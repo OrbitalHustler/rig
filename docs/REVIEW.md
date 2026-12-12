@@ -66,7 +66,7 @@ Look for independent features that keep touching unrelated files, parameters thr
 
 For example, switching chats, refreshing the browser and reconnecting a remote host might each introduce a separate subscription path. Trace all three together. If one reconnect creates duplicate listeners, identify a single owner and verify that repeated reconnects still deliver each event once.
 
-Report the highest-impact patterns with evidence across changes. Distinguish current defects from optional redesigns. Record the reviewed scope, baseline, outcome and any accepted follow-up in the [roadmap](PLAN.md) when closing a milestone. Keep the review itself read-only when requested on its own.
+Report the highest-impact patterns with evidence across changes. Distinguish current defects from optional redesigns. Record the reviewed scope, baseline, outcome and any accepted follow-up in the [roadmap](PLAN.md) when closing a milestone. Standalone reviews produce only [review reports](../.agents/skills/rig-review/references/reports.md).
 
 ## Detect what reviews miss
 
