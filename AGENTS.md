@@ -1,6 +1,6 @@
 # Working on Rig
 
-At the start of every session, read [the engineering guide](docs/ENGINEERING.md) and [the architecture map](docs/ARCHITECTURE.md) in full. Read the relevant [roadmap](docs/PLAN.md) milestone for scope and check the [review history](docs/PLAN.md#review-history) for relevant past failures. Keep the map accurate when boundaries change.
+At the start of every session, read [the product vision](docs/VISION.md), [the engineering guide](docs/ENGINEERING.md) and [the architecture map](docs/ARCHITECTURE.md) in full. Read the relevant [roadmap](docs/PLAN.md) milestone for scope and check the [review history](docs/PLAN.md#review-history) for relevant past failures. Keep the map accurate when boundaries change.
 
 ## Review checkpoints
 
@@ -9,7 +9,7 @@ Use [rig-review](.agents/skills/rig-review/SKILL.md) at the checkpoints below. R
 - For every change, consider simplification and verify the affected behavior. Routine local edits need only a self-check.
 - For a new feature or a change to ownership, lifecycle, persistence, protocol, permissions or cross-component behavior, run design review once a concrete approach exists and before implementation. Revisit it if the approach changes materially.
 - After a significant implementation or bug fix, run relevant checks and review the complete change before marking it ready or committing. Include changes to tests and verification rules. Resolve supported findings and reverify affected paths.
-- Before closing a milestone, run cumulative review and record the outcome in the roadmap. For a new recurrence or competing owners across changes, follow the [feedback procedure](docs/REVIEW.md#detect-what-reviews-miss) for one focused cumulative review per incident.
+- Before closing a milestone, revisit the [friction log](docs/FRICTION.md), run cumulative review and record the outcome in the roadmap. For a new recurrence or competing owners across changes, follow the [feedback procedure](docs/REVIEW.md#detect-what-reviews-miss) for one focused cumulative review per incident.
 
 For every review, including explicitly requested reviews, spawn a new read-only reviewer with fresh context (use `fork_turns="none"` when available). Never reuse the design reviewer for implementation or cumulative review. Give the reviewer the original requirements, mode, repository path, scope or baseline, proposal or diff and verification evidence. Leave out the implementer's rationale and previous verdicts on this change. The reviewer runs the skill directly and never delegates.
 

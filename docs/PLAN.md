@@ -1,6 +1,6 @@
 # Rig prototype
 
-Rig should let me work with coding agents on my laptop and a remote work machine from one browser. The prototype should tell us how many conversations we can comfortably keep available, what an active agent costs, and how quickly we can bring a stopped session back.
+The [product vision](VISION.md) explains where Rig is headed. For this prototype, I want to work with coding agents on my laptop and a remote work machine from one browser. The prototype should tell us how many conversations we can comfortably keep available, what an active agent costs, and how quickly we can bring a stopped session back.
 
 Use this file to track implementation. Check off verified behavior, record measurements below, and update decisions when evidence changes them. Keep [the seed](seed.md) as background and follow [the engineering guide](ENGINEERING.md) on every change.
 
