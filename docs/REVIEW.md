@@ -4,7 +4,7 @@ Ask what the simplest coherent design would be if we knew all of today's require
 
 ## One review, five questions
 
-Apply these questions in order to a proposal, an implementation or a whole subsystem. Carry evidence between questions. Return one prioritized report and combine findings with the same cause.
+Cover these questions across the review team. Each specialist concentrates on the assigned perspective. Carry evidence between questions. Return one prioritized report and combine findings with the same cause.
 
 | Perspective | Question |
 | --- | --- |
@@ -73,7 +73,7 @@ Report the highest-impact patterns with evidence across changes. Distinguish cur
 Look for evidence beyond previous review reports. A bug discovered after a clean review, a recurring workaround, a flaky test that passed on retry or a measurable regression can expose a gap. An empty log by itself says little about quality.
 
 1. On the first material miss, the implementer records the affected guarantee, evidence, which check missed it and why, and a corrective action in the [review history](PLAN.md#review-history). Mark uncertain causes as hypotheses.
-2. Each reviewer checks relevant entries against the current proposal or code. Search for the same mechanism across different symptoms. Reviewers only flag evidence. The implementer identifies each new recurrence by its incident or failing change and records it as pending before dispatching one focused cumulative review. Repeated reports of the same incident reuse that entry. A cumulative review covering the incident satisfies the checkpoint itself. Record its outcome against that incident. Only a distinct later recurrence opens another checkpoint.
+2. After independent findings are in, the coordinator checks relevant entries against the current proposal or code. Search for the same mechanism across different symptoms. Reviewers only flag evidence. The implementer identifies each new recurrence by its incident or failing change and records it as pending before dispatching one focused cumulative review. Repeated reports of the same incident reuse that entry. A cumulative review covering the incident satisfies the checkpoint itself. Record its outcome against that incident. Only a distinct later recurrence opens another checkpoint.
 3. Prefer a change that prevents recurrence through ownership or types, then a reproducible test or mechanical check. Adjust the review questions when the gap genuinely needs judgment.
 4. At cumulative review, sample a previously clean path and inspect recent fixes, retries, weakened assertions and benchmark changes independently of the log. Verify earlier remedies by showing the old failure is detected and the fix passes, or explain the evidence still needed. Keep unverified items open.
 
@@ -87,4 +87,12 @@ Use the consequence to set priority. Give the implementer enough evidence to rep
 - **Required improvement**. Correct a concrete design regression introduced by this change, such as competing owners of a rule. Show the maintenance cost and the smallest correction.
 - **Suggestion**. Explain the trade-off for optional improvements or wider redesigns. Keep them out of the current scope unless requested.
 
-A clean review is valid. State what was verified and any important gaps. Recheck affected behavior after fixes. Repeat a full review only if the solution changes materially.
+A clean review is valid. State what was verified and any important gaps.
+
+## When to repeat a review
+
+The developer tracks the round number and scope per checkpoint. Assess findings against evidence and explain any rejected material finding. Suggestions alone never force another round. A review-only request ends with the report.
+
+During implementation, fix supported blockers and required improvements and rerun relevant checks. A round with either requires a new independent review of the entire updated change. Repeat for material changes even if the previous round was clean. Keep the original baseline and leave prior verdicts out of the new briefing.
+
+After three rounds requiring changes, pause automatic iteration. Report recurring causes, disagreements and remaining evidence gaps to the user before continuing. The checkpoint stays open. If handing off mid-cycle, preserve the count, baseline and unresolved work in the handoff.

@@ -83,6 +83,14 @@ The implementer records [missed failures](REVIEW.md#detect-what-reviews-miss) he
 - A width-only assertion missed the clipped end of a long reply on a narrow screen. Screenshot inspection caught it. The assistant-ui viewport now owns scrolling and the browser suite also checks the final scroll position.
 - The initial mode test covered successful Auto selection only. Implementation review found that a successful acknowledgement could overwrite an adapter fallback. The [fallback scenario](../tests/chat.spec.ts) reproduced Auto displayed while Default was effective. Rig now preserves explicit mode updates received during a switch.
 
+### Follow-up review of the first chat
+
+A blind specialist review of `0f84b9b..6cd8215` found open issues after the initial cumulative review. Resolve and independently recheck them before marking the chat ready.
+
+- **Mode and submission**. In two tabs a delayed tab showed Default while a prompt ran in Auto. Concurrent submissions also cleared both drafts although only one was accepted. The [composer](../web/main.tsx) assumes success and the [server](../src/chat.rs) checks turn but not expected mode. Verify delayed snapshots and simultaneous sends. Each prompt must run in the mode shown at submission or remain recoverable with a visible rejection.
+- **Interrupted history**. Behavior and verification reviewers found that cancelling a permission left the earlier tool pending after reload and another turn. The [test](../tests/chat.spec.ts) checked button removal. Preserve the historical outcome and assert it after interruption and reload.
+- **Denial evidence**. The [simulator](../scripts/agent.mjs) treats unexpected option IDs as denial. Reject malformed decisions and assert the advertised denial and resulting tool status.
+
 ### Milestone one cumulative review
 
 Reviewed `75524d7..6cd8215` against the original tooling and conversation guarantees. No outstanding implementation findings or recurring ownership issues surfaced. [Browser coverage](../tests/chat.spec.ts) includes all three misses above. The [friction log](FRICTION.md) had no usage entries.
