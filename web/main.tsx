@@ -12,6 +12,7 @@ import "./style.css";
 type Message = {
 	role: "user" | "assistant";
 	text: string;
+	outcome: Chat["status"] | null;
 	tools: Record<string, { title: string; status: string }>;
 };
 type Chat = {
@@ -50,7 +51,19 @@ function convertMessage(message: Message, index: number): ThreadMessageLike {
 	return {
 		id: String(index),
 		role: message.role,
-		content: [...tools, message.text].join("\n"),
+		content: [
+			...tools,
+			message.text,
+			message.outcome === "Offline"
+				? "Turn interrupted"
+				: message.outcome === "Cancelled"
+					? "Turn cancelled"
+					: message.outcome === "Failed"
+						? "Turn failed"
+						: "",
+		]
+			.filter(Boolean)
+			.join("\n"),
 	};
 }
 const components = {
@@ -66,33 +79,59 @@ const components = {
 	),
 };
 
-function Conversation({
-	chat,
-	socket,
-	connected,
-}: {
-	chat: Chat;
-	socket: WebSocket;
-	connected: boolean;
-}) {
+function App() {
+	const [socket, setSocket] = useState<WebSocket>();
+	const [chat, setChat] = useState<Chat>();
+	const [connected, setConnected] = useState(true);
 	const [draft, setDraft] = useState("");
+	const [submission, setSubmission] = useState<"idle" | "waiting" | "rejected">(
+		"idle",
+	);
+	useEffect(() => {
+		const socket = new WebSocket(`ws://${location.host}/ws`);
+		setSocket(socket);
+		socket.onmessage = (event) => {
+			const frame: Chat | { accepted: boolean } = JSON.parse(event.data);
+			if ("accepted" in frame) {
+				if (frame.accepted) setDraft("");
+				setSubmission(frame.accepted ? "idle" : "rejected");
+			} else setChat(frame);
+		};
+		socket.onclose = () => setConnected(false);
+		return () => socket.close();
+	}, []);
+	if (!socket || !chat)
+		return <p>{connected ? "Connecting…" : "Disconnected"}</p>;
 	const running = chat.status === "Streaming";
+	const waiting = submission === "waiting";
 	const idle =
 		connected &&
+		!waiting &&
 		["Ready", "Complete", "Cancelled", "Failed"].includes(chat.status);
+	const unavailable =
+		chat.modes &&
+		!chat.modes.availableModes.some(
+			(mode) => mode.id === chat.modes?.currentModeId,
+		);
 	const send = (command: object) =>
 		socket.send(JSON.stringify({ turn: chat.turn, ...command }));
-	const runtime = useExternalStoreRuntime({
-		messages: chat.messages,
-		convertMessage,
-		isRunning: running,
-		onNew: async (message) => {
-			const part = message.content[0];
-			if (part?.type === "text") send({ action: "prompt", text: part.text });
-		},
-	});
+	function submit(text: string) {
+		if (
+			idle &&
+			!unavailable &&
+			text.trim() &&
+			socket?.readyState === WebSocket.OPEN
+		) {
+			setSubmission("waiting");
+			send({
+				action: "prompt",
+				text,
+				mode: chat?.modes?.currentModeId ?? null,
+			});
+		}
+	}
 	return (
-		<AssistantRuntimeProvider runtime={runtime}>
+		<Conversation chat={chat} submit={submit}>
 			<header>
 				<strong>Rig</strong>
 				<span>Local / {chat.agent}</span>
@@ -120,7 +159,9 @@ function Conversation({
 						<p role="alert">
 							{connected
 								? "Agent unavailable. Restart Rig to begin a new session."
-								: "Connection lost. Reload to reconnect."}
+								: waiting
+									? "Delivery unconfirmed. Copy your draft before reloading and check the conversation before resending."
+									: "Connection lost. Reload to reconnect."}
 						</p>
 					)}
 					{chat.status === "Failed" && (
@@ -150,16 +191,16 @@ function Conversation({
 							))}
 						</aside>
 					))}
+					{submission === "rejected" && (
+						<p role="alert">
+							Not sent. Review the latest conversation and mode before trying
+							again.
+						</p>
+					)}
 					<form
 						onSubmit={(event) => {
 							event.preventDefault();
-							if (idle && draft.trim()) {
-								runtime.thread.append({
-									role: "user",
-									content: [{ type: "text", text: draft }],
-								});
-								setDraft("");
-							}
+							submit(draft);
 						}}
 					>
 						<textarea
@@ -167,6 +208,7 @@ function Conversation({
 							placeholder={`Message ${chat.agent}…`}
 							value={draft}
 							maxLength={10000}
+							readOnly={waiting && connected}
 							onChange={(event) => setDraft(event.target.value)}
 							onKeyDown={(e) => {
 								if (
@@ -189,6 +231,11 @@ function Conversation({
 										send({ action: "mode", id: event.target.value })
 									}
 								>
+									{unavailable && (
+										<option value={chat.modes.currentModeId} disabled>
+											Mode unavailable
+										</option>
+									)}{" "}
 									{chat.modes.availableModes.map((mode) => (
 										<option key={mode.id} value={mode.id}>
 											{mode.name}
@@ -205,8 +252,11 @@ function Conversation({
 									Cancel
 								</button>
 							) : (
-								<button type="submit" disabled={!idle || !draft.trim()}>
-									Send ↑
+								<button
+									type="submit"
+									disabled={!idle || !!unavailable || !draft.trim()}
+								>
+									{waiting && connected ? "Sending…" : "Send ↑"}
 								</button>
 							)}
 						</div>
@@ -214,25 +264,32 @@ function Conversation({
 					<code>{chat.workspace}</code>
 				</footer>
 			</main>
-		</AssistantRuntimeProvider>
+		</Conversation>
 	);
 }
-
-function App() {
-	const [socket, setSocket] = useState<WebSocket>();
-	const [chat, setChat] = useState<Chat>();
-	const [connected, setConnected] = useState(true);
-	useEffect(() => {
-		const socket = new WebSocket(`ws://${location.host}/ws`);
-		setSocket(socket);
-		socket.onmessage = (event) => setChat(JSON.parse(event.data));
-		socket.onclose = () => setConnected(false);
-		return () => socket.close();
-	}, []);
-	return chat && socket ? (
-		<Conversation chat={chat} socket={socket} connected={connected} />
-	) : (
-		<p>{connected ? "Connecting…" : "Disconnected"}</p>
+function Conversation({
+	chat,
+	submit,
+	children,
+}: {
+	chat: Chat;
+	submit: (text: string) => void;
+	children: React.ReactNode;
+}) {
+	const running = chat.status === "Streaming";
+	const runtime = useExternalStoreRuntime({
+		messages: chat.messages,
+		convertMessage,
+		isRunning: running,
+		onNew: async (message) => {
+			const part = message.content[0];
+			if (part?.type === "text") submit(part.text);
+		},
+	});
+	return (
+		<AssistantRuntimeProvider runtime={runtime}>
+			{children}
+		</AssistantRuntimeProvider>
 	);
 }
 const root = document.getElementById("root");

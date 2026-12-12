@@ -1,6 +1,6 @@
 mod chat;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use axum::{
     Router,
     extract::{
@@ -11,7 +11,7 @@ use axum::{
     response::IntoResponse,
     routing::get,
 };
-use chat::{Chat, Command};
+use chat::{Chat, Command, Input};
 use nix::{
     sys::{
         prctl,
@@ -38,7 +38,7 @@ use tower_http::services::ServeDir;
 struct App {
     host: String,
     state: watch::Receiver<Chat>,
-    commands: mpsc::Sender<Command>,
+    commands: mpsc::Sender<Input>,
 }
 
 async fn upgrade(
@@ -74,7 +74,13 @@ async fn connect(mut socket: WebSocket, mut app: App) {
             message = socket.recv() => match message {
                 Some(Ok(Message::Text(text))) => {
                     let Ok(command) = serde_json::from_str(&text) else { break };
-                    if app.commands.try_send(command).is_err() { break }
+                    let prompt = matches!(command, Command::Prompt { .. });
+                    let (accepted, receipt) = tokio::sync::oneshot::channel();
+                    if app.commands.try_send((command,accepted)).is_err() { break }
+                    if prompt {
+                        let reply = serde_json::json!({"accepted":receipt.await.is_ok()});
+                        if socket.send(Message::Text(reply.to_string().into())).await.is_err() { break }
+                    }
                 }
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                 _ => break,
@@ -100,6 +106,10 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|| root.join("workspace"));
     fs::create_dir_all(&workspace)?;
     let workspace = workspace.canonicalize()?;
+    let reservation = fs::File::open(&workspace)?;
+    reservation
+        .try_lock()
+        .context("workspace is in use or cannot be locked")?;
     ensure!(
         workspace.read_dir()?.next().is_none(),
         "use an empty scratch workspace"

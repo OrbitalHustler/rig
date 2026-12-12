@@ -8,8 +8,12 @@ const log = (event) =>
 		process.env.RIG_LOG,
 		`${JSON.stringify({ event, pid: process.pid })}\n`,
 	);
-const send = (message) =>
-	process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+const send = (...messages) =>
+	process.stdout.write(
+		messages
+			.map((message) => `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`)
+			.join(""),
+	);
 const update = (update) =>
 	send({ method: "session/update", params: { sessionId, update } });
 const chunk = (text) =>
@@ -19,6 +23,12 @@ const chunk = (text) =>
 	});
 let prompt;
 let permission = 100;
+let pending;
+const cancelled = new Set();
+const options = [
+	{ optionId: "yes", kind: "allow_once", name: "Allow once" },
+	{ optionId: "no", kind: "reject_once", name: "Deny" },
+];
 let scenario;
 let mode = "default";
 function finish(stopReason = "end_turn") {
@@ -43,16 +53,14 @@ function ask() {
 		status: "pending",
 	};
 	update({ sessionUpdate: "tool_call", ...toolCall });
+	pending = ++permission;
 	send({
-		id: ++permission,
+		id: pending,
 		method: "session/request_permission",
 		params: {
 			sessionId,
 			toolCall,
-			options: [
-				{ optionId: "yes", kind: "allow_once", name: "Allow once" },
-				{ optionId: "no", kind: "reject_once", name: "Deny" },
-			],
+			options,
 		},
 	});
 	chunk("Awaiting your decision.");
@@ -76,19 +84,31 @@ for await (const line of createInterface({ input: process.stdin })) {
 				},
 			);
 			writeFileSync("child", String(child.pid));
-			send({
-				id,
-				result: {
+			// The effective mode can change in the same read as session creation.
+			const current = (sessionId, currentModeId) => ({
+				method: "session/update",
+				params: {
 					sessionId,
-					modes: {
-						currentModeId: mode,
-						availableModes: [
-							{ id: mode, name: "Default" },
-							{ id: "auto", name: "Auto" },
-						],
-					},
+					update: { sessionUpdate: "current_mode_update", currentModeId },
 				},
 			});
+			send(
+				{
+					id,
+					result: {
+						sessionId,
+						modes: {
+							currentModeId: "auto",
+							availableModes: [
+								{ id: mode, name: "Default" },
+								{ id: "auto", name: "Auto" },
+							],
+						},
+					},
+				},
+				current(sessionId, mode),
+				current("foreign", "auto"),
+			);
 			break;
 		}
 		case "session/set_mode":
@@ -103,6 +123,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 			send({ id, result: {} });
 			break;
 		case "session/prompt":
+			if (prompt !== undefined) process.exit(3);
 			prompt = id;
 			scenario = params.prompt[0].text;
 			if (["permission", "crash"].includes(scenario)) ask();
@@ -116,6 +137,11 @@ for await (const line of createInterface({ input: process.stdin })) {
 			}
 			break;
 		case "session/cancel":
+			if (prompt === undefined) break;
+			if (pending !== undefined) {
+				cancelled.add(pending);
+				pending = undefined;
+			}
 			if (scenario === "hold") {
 				writeFileSync("cancelled", "");
 				checkpoint("release", () => {
@@ -127,12 +153,28 @@ for await (const line of createInterface({ input: process.stdin })) {
 			} else finish("cancelled");
 			break;
 		case undefined: {
-			if (id !== permission) process.exit(3);
-			if (result.outcome.outcome === "cancelled") {
+			const outcome = result?.outcome;
+			if (
+				outcome?.outcome === "cancelled" &&
+				outcome.optionId === undefined &&
+				cancelled.delete(id)
+			) {
 				log("cancelled");
 				break;
 			}
-			const allowed = result.outcome.optionId === "yes";
+			if (
+				pending === undefined ||
+				id !== pending ||
+				outcome?.outcome !== "selected"
+			)
+				process.exit(3);
+			const choice = options.find(
+				(option) => option.optionId === outcome.optionId,
+			);
+			if (!choice) process.exit(3);
+			pending = undefined;
+			log(choice.kind);
+			const allowed = choice.kind === "allow_once";
 			if (allowed) writeFileSync("note.txt", "approved");
 			update({
 				sessionUpdate: "tool_call_update",

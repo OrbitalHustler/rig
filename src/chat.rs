@@ -2,7 +2,11 @@ use agent_client_protocol::{self as acp, Agent as _, SessionUpdate};
 use anyhow::{Result, ensure};
 use futures::{FutureExt, StreamExt, channel::mpsc::unbounded};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::Path,
+    time::Duration,
+};
 use tokio::{
     process::Child,
     sync::{mpsc, oneshot, watch},
@@ -13,13 +17,28 @@ use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
 pub enum Command {
-    Prompt { turn: u64, text: String },
-    Cancel { turn: u64 },
-    Choose { request: u64, option: String },
-    Mode { turn: u64, id: String },
+    Prompt {
+        turn: u64,
+        text: String,
+        mode: Option<String>,
+    },
+    Cancel {
+        turn: u64,
+    },
+    Choose {
+        request: u64,
+        option: String,
+    },
+    Mode {
+        turn: u64,
+        id: String,
+    },
 }
 
-#[derive(Serialize, Default, PartialEq, Debug)]
+// A dropped receipt means the command never reached prompt admission.
+pub type Input = (Command, oneshot::Sender<()>);
+
+#[derive(Serialize, Default, PartialEq, Debug, Clone, Copy)]
 enum Status {
     #[default]
     Starting,
@@ -33,6 +52,10 @@ enum Status {
     Offline,
 }
 impl Status {
+    fn active(&self) -> bool {
+        matches!(self, Self::Streaming | Self::Cancelling)
+    }
+
     fn idle(&self) -> bool {
         matches!(
             self,
@@ -60,6 +83,8 @@ pub struct Chat {
     modes: Option<acp::SessionModeState>,
     #[serde(skip)]
     mode_revision: u64,
+    #[serde(skip)]
+    startup_modes: HashMap<acp::SessionId, acp::SessionModeId>,
     pending: BTreeMap<u64, Approval>,
     #[serde(skip)]
     next_request: u64,
@@ -71,15 +96,49 @@ struct Message {
     role: &'static str,
     text: String,
     tools: BTreeMap<String, Tool>,
+    outcome: Option<Status>,
 }
 
 #[derive(Default, Serialize)]
 struct Tool {
     title: String,
-    status: String,
+    status: ToolStatus,
+}
+
+#[derive(Default, Serialize, PartialEq, Debug)]
+enum ToolStatus {
+    #[default]
+    Pending,
+    InProgress,
+    Completed,
+    Failed,
+    Interrupted,
+}
+
+impl From<acp::ToolCallStatus> for ToolStatus {
+    fn from(status: acp::ToolCallStatus) -> Self {
+        match status {
+            acp::ToolCallStatus::Completed => Self::Completed,
+            acp::ToolCallStatus::Failed => Self::Failed,
+            acp::ToolCallStatus::InProgress => Self::InProgress,
+            _ => Self::Pending,
+        }
+    }
 }
 
 impl Chat {
+    fn accepts_mode(&self, expected: Option<&str>) -> bool {
+        match &self.modes {
+            None => expected.is_none(),
+            Some(m) => {
+                expected == Some(m.current_mode_id.0.as_ref())
+                    && m.available_modes
+                        .iter()
+                        .any(|option| option.id == m.current_mode_id)
+            }
+        }
+    }
+
     pub fn new(workspace: &Path, agent: String) -> Self {
         Self {
             workspace: workspace.display().to_string(),
@@ -92,6 +151,17 @@ impl Chat {
     }
     fn transition(&mut self, status: Status) {
         tracing::info!(turn = self.turn, ?status, "transition");
+        if self.status.active()
+            && !status.active()
+            && let Some(message) = self.messages.last_mut()
+        {
+            message.outcome = Some(status);
+            for tool in message.tools.values_mut() {
+                if matches!(tool.status, ToolStatus::Pending | ToolStatus::InProgress) {
+                    tool.status = ToolStatus::Interrupted;
+                }
+            }
+        }
         if status != Status::Streaming {
             self.pending.clear();
         }
@@ -111,18 +181,29 @@ impl Chat {
             }
         }
     }
-    fn update(&mut self, args: acp::SessionNotification) {
-        if self.session.as_ref() != Some(&args.session_id) {
-            return;
+    fn report_mode(&mut self, id: acp::SessionModeId) {
+        self.mode_revision += 1;
+        match &mut self.modes {
+            Some(modes) => modes.current_mode_id = id,
+            None => self.modes = Some(acp::SessionModeState::new(id, vec![])),
         }
+    }
+
+    fn update(&mut self, args: acp::SessionNotification) {
         if let SessionUpdate::CurrentModeUpdate(change) = args.update {
-            if let Some(modes) = &mut self.modes {
-                self.mode_revision += 1;
-                modes.current_mode_id = change.current_mode_id
+            if self.session.as_ref() == Some(&args.session_id) {
+                self.report_mode(change.current_mode_id);
+            } else if self.session.is_none() && self.status == Status::Starting {
+                // SDK callbacks can run before new_session returns its session ID.
+                self.startup_modes
+                    .insert(args.session_id, change.current_mode_id);
             }
             return;
         }
-        if !matches!(self.status, Status::Streaming | Status::Cancelling) {
+        if self.session.as_ref() != Some(&args.session_id) {
+            return;
+        }
+        if !self.status.active() {
             return;
         }
         let Some(message) = self.messages.last_mut() else {
@@ -146,7 +227,7 @@ impl Chat {
                     call.tool_call_id.to_string(),
                     Tool {
                         title: call.title,
-                        status: format!("{:?}", call.status),
+                        status: call.status.into(),
                     },
                 );
             }
@@ -159,7 +240,7 @@ impl Chat {
                     tool.title = title
                 }
                 if let Some(status) = change.fields.status {
-                    tool.status = format!("{status:?}")
+                    tool.status = status.into()
                 }
             }
             _ => {}
@@ -179,6 +260,7 @@ impl acp::Client for Client {
         &self,
         args: acp::RequestPermissionRequest,
     ) -> acp::Result<acp::RequestPermissionResponse> {
+        let turn = self.0.borrow().turn;
         let (reply, wait) = oneshot::channel();
         self.0.send_modify(move |chat| {
             if chat.status == Status::Streaming && chat.session.as_ref() == Some(&args.session_id) {
@@ -199,11 +281,14 @@ impl acp::Client for Client {
                 );
             }
         });
-        let outcome = match wait.await {
-            Ok(id) => {
+        // Cancellation can overtake a choice while its ACP callback is suspended.
+        let choice = wait.await;
+        let chat = self.0.borrow();
+        let outcome = match choice {
+            Ok(id) if chat.turn == turn && chat.status == Status::Streaming => {
                 acp::RequestPermissionOutcome::Selected(acp::SelectedPermissionOutcome::new(id))
             }
-            Err(_) => acp::RequestPermissionOutcome::Cancelled,
+            _ => acp::RequestPermissionOutcome::Cancelled,
         };
         Ok(acp::RequestPermissionResponse::new(outcome))
     }
@@ -213,7 +298,7 @@ pub async fn run(
     child: &mut Child,
     workspace: &Path,
     state: State,
-    mut commands: mpsc::Receiver<Command>,
+    mut commands: mpsc::Receiver<Input>,
 ) -> Result<()> {
     let (spawn, tasks) = unbounded();
     let (conn, io) = acp::ClientSideConnection::new(
@@ -243,7 +328,7 @@ async fn conversation(
     conn: &acp::ClientSideConnection,
     workspace: &Path,
     state: &State,
-    commands: &mut mpsc::Receiver<Command>,
+    commands: &mut mpsc::Receiver<Input>,
 ) -> Result<()> {
     let session = timeout(Duration::from_secs(60), async {
         let init = conn
@@ -264,9 +349,12 @@ async fn conversation(
     state.send_modify(|chat| {
         chat.session = Some(id.clone());
         chat.modes = session.modes;
+        if let Some(mode) = std::mem::take(&mut chat.startup_modes).remove(&id) {
+            chat.report_mode(mode);
+        }
         chat.transition(Status::Ready)
     });
-    while let Some(command) = commands.recv().await {
+    while let Some((command, accepted)) = commands.recv().await {
         match command {
             Command::Mode { turn, id: mode }
                 if turn == state.borrow().turn
@@ -298,10 +386,11 @@ async fn conversation(
                     }
                 });
             }
-            Command::Prompt { turn, text }
+            Command::Prompt { turn, text, mode }
                 if !text.trim().is_empty()
                     && turn == state.borrow().turn
-                    && state.borrow().status.idle() =>
+                    && state.borrow().status.idle()
+                    && state.borrow().accepts_mode(mode.as_deref()) =>
             {
                 state.send_modify(|chat| {
                     chat.turn += 1;
@@ -310,10 +399,12 @@ async fn conversation(
                             role,
                             text,
                             tools: BTreeMap::new(),
+                            outcome: None,
                         })
                     }
                     chat.transition(Status::Streaming)
                 });
+                let _ = accepted.send(());
                 let request = acp::PromptRequest::new(id.clone(), vec![text.into()]);
                 let response = run_turn(conn, state, commands, request).await?;
                 state.send_modify(|chat| {
@@ -337,7 +428,7 @@ async fn conversation(
 async fn run_turn(
     conn: &acp::ClientSideConnection,
     state: &State,
-    commands: &mut mpsc::Receiver<Command>,
+    commands: &mut mpsc::Receiver<Input>,
     request: acp::PromptRequest,
 ) -> Result<acp::Result<acp::PromptResponse>> {
     let id = request.session_id.clone();
@@ -346,7 +437,7 @@ async fn run_turn(
     loop {
         let command = tokio::select! {
             response = &mut prompt => return Ok(response),
-            command = commands.recv() => command,
+            command = commands.recv() => command.map(|(command,_)|command),
         };
         match command {
             Some(Command::Choose { request, option }) => {
@@ -373,6 +464,104 @@ async fn run_turn(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancellation_supersedes_a_queued_permission_choice() {
+        for successor in [false, true] {
+            use acp::Client as _;
+            let (state, _) = watch::channel(Chat {
+                status: Status::Streaming,
+                session: Some("session".into()),
+                ..Chat::default()
+            });
+            let client = Client(state.clone());
+            let mut decision = client.request_permission(acp::RequestPermissionRequest::new(
+                "session",
+                acp::ToolCallUpdate::new("write", Default::default()),
+                vec![acp::PermissionOption::new(
+                    "yes",
+                    "Allow",
+                    acp::PermissionOptionKind::AllowOnce,
+                )],
+            ));
+            assert!(decision.as_mut().now_or_never().is_none());
+            state.send_modify(|chat| {
+                chat.choose(1, "yes".into());
+                chat.transition(Status::Cancelling);
+                if successor {
+                    chat.transition(Status::Cancelled);
+                    chat.turn += 1;
+                    chat.transition(Status::Streaming);
+                }
+            });
+            assert_eq!(
+                decision.await.unwrap().outcome,
+                acp::RequestPermissionOutcome::Cancelled
+            );
+        }
+    }
+
+    #[test]
+    fn only_advertised_current_modes_are_usable() {
+        let mut chat = Chat {
+            session: Some("session".into()),
+            ..Chat::default()
+        };
+        assert!(chat.accepts_mode(None));
+        assert!(!chat.accepts_mode(Some("auto")));
+        let update = acp::SessionNotification::new(
+            "session",
+            SessionUpdate::CurrentModeUpdate(acp::CurrentModeUpdate::new("unknown")),
+        );
+        chat.update(update.clone());
+        assert!(!chat.accepts_mode(None));
+        assert!(!chat.accepts_mode(Some("unknown")));
+        chat.modes = Some(acp::SessionModeState::new(
+            "default",
+            vec![acp::SessionMode::new("default", "Default")],
+        ));
+        assert!(chat.accepts_mode(Some("default")));
+        assert!(!chat.accepts_mode(None));
+        chat.update(update);
+        assert!(!chat.accepts_mode(Some("default")));
+        assert!(!chat.accepts_mode(Some("unknown")));
+    }
+
+    #[test]
+    fn interruption_only_finishes_active_tools_and_turns() {
+        let mut chat = Chat {
+            status: Status::Streaming,
+            ..Chat::default()
+        };
+        let tools = [
+            ("done", ToolStatus::Completed),
+            ("working", ToolStatus::InProgress),
+        ]
+        .into_iter()
+        .map(|(id, status)| {
+            (
+                id.into(),
+                Tool {
+                    title: id.into(),
+                    status,
+                },
+            )
+        })
+        .collect();
+        chat.messages.push(Message {
+            role: "assistant",
+            text: String::new(),
+            tools,
+            outcome: None,
+        });
+        chat.transition(Status::Cancelling);
+        chat.transition(Status::Cancelled);
+        chat.offline();
+        let message = &chat.messages[0];
+        assert_eq!(message.outcome, Some(Status::Cancelled));
+        assert_eq!(message.tools["done"].status, ToolStatus::Completed);
+        assert_eq!(message.tools["working"].status, ToolStatus::Interrupted);
+    }
 
     #[test]
     fn only_the_originating_request_can_consume_an_advertised_choice() {
