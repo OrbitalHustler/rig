@@ -1,0 +1,20 @@
+[tasks.setup]
+run = """
+npm ci
+git config --local core.hooksPath .githooks
+"""
+[tasks.fmt]
+run = "node scripts/files.mjs format"
+[tasks.test]
+run = """
+cargo test --locked
+node --test scripts/*.test.mjs
+"""
+[tasks.check]
+run = """
+node scripts/files.mjs check
+cargo check --locked --all-targets
+cargo clippy --locked --all-targets -- -D warnings
+node_modules/.bin/tsc --noEmit
+mise run test
+"""

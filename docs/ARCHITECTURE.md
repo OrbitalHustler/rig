@@ -1,6 +1,6 @@
 # Rig architecture
 
-**Current state**. The repository contains design documents and a review skill. No application behavior has been verified yet.
+**Current state**. [Local checks](../mise.toml) and [staged checks](../scripts/files.mjs) protect source edits. [Fixtures](../scripts/files.test.mjs) exercise partially staged changes. Application boundaries remain proposed.
 
 Use this page to find where a decision lives and what happens when an operation fails. As each boundary lands, move its description from the proposal into the current state. Link to the entry point and the test that protects its most important guarantee. Keep deferred choices visibly separate.
 

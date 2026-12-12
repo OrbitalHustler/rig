@@ -18,9 +18,9 @@ Work through the milestones in order. Apply the [day-one practices](ENGINEERING.
 
 Set up mechanical checks alongside the first source files.
 
-- [ ] Pin formatters and provide one command for changed files. Support format on save and document the equivalent agent command.
-- [ ] Add a fast, read-only pre-commit hook for staged formatting, whitespace and lint checks. Install it through documented project setup. Test a bad staged file with a clean working copy and the reverse. Confirm the index and working copy remain unchanged.
-- [ ] Implement `mise run check` for formatting, Rust compilation and Clippy, frontend type checking and linting, deterministic tests and documentation links. Include new files and check the entire project.
+- [x] Pin formatters and provide one command for changed files. Support format on save and document the equivalent agent command.
+- [x] Add a fast, read-only pre-commit hook for staged formatting, whitespace and lint checks. Install it through documented project setup. Test a bad staged file with a clean working copy and the reverse. Confirm the index and working copy remain unchanged.
+- [x] Implement `mise run check` for formatting, Rust compilation and Clippy, frontend type checking and linting, deterministic tests and documentation links. Include new files and check the entire project.
 - [ ] Run the same checks plus isolated Playwright tests in continuous integration on pushes and pull requests. Verify a deliberately failing fixture fails the check even when local hooks are bypassed. Keep live providers opt-in.
 
 Verify the first chat end to end.
