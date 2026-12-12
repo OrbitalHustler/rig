@@ -1,0 +1,4 @@
+interface:
+  display_name: "Rig Review"
+  short_description: "Review Rig designs and code against engineering guidelines"
+  default_prompt: "Use $rig-review to review this proposal or change against Rig engineering guidelines."
