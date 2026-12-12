@@ -82,3 +82,11 @@ The implementer records [missed failures](REVIEW.md#detect-what-reviews-miss) he
 - First chat development. Compilation and type checks passed while the simulator sometimes finished with an empty reply. The SDK queues notifications separately from responses. The [client](../src/chat.rs) now starts callbacks in wire order before polling the prompt result. The [fixture](../scripts/agent.mjs) batches updates with completion and the [browser suite](../tests/chat.spec.ts) checks exact replies and cancellation ordering.
 - A width-only assertion missed the clipped end of a long reply on a narrow screen. Screenshot inspection caught it. The assistant-ui viewport now owns scrolling and the browser suite also checks the final scroll position.
 - The initial mode test covered successful Auto selection only. Implementation review found that a successful acknowledgement could overwrite an adapter fallback. The [fallback scenario](../tests/chat.spec.ts) reproduced Auto displayed while Default was effective. Rig now preserves explicit mode updates received during a switch.
+
+### Milestone one cumulative review
+
+Reviewed `75524d7..6cd8215` against the original tooling and conversation guarantees. No outstanding implementation findings or recurring ownership issues surfaced. [Browser coverage](../tests/chat.spec.ts) includes all three misses above. The [friction log](FRICTION.md) had no usage entries.
+
+A clean local clone at `6cd8215` passed setup, full checks and six headless Chromium scenarios. In that disposable clone the installed hook rejected a staged `debugger;` with a clean working file and passed the reverse. Git tree and working file hashes stayed unchanged across both checks. After committing the failing fixture with `--no-verify`, `mise run check` rejected the clean checkout with Biome's `noDebugger` diagnostic. This bypass experiment was manual. [Automated fixtures](../scripts/files.test.mjs) cover staged checks.
+
+**Open verification**. Confirm the [workflow](../.github/workflows/check.yml) on a hosted run and verify a real Claude conversation with explicit provider opt-in. The local review covers the simulator and adapter version only.
