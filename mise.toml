@@ -18,3 +18,18 @@ cargo clippy --locked --all-targets -- -D warnings
 node_modules/.bin/tsc --noEmit
 mise run test
 """
+
+[tasks.build]
+run = """
+cargo build --locked
+node_modules/.bin/vite build
+"""
+[tasks.dev]
+depends = ["build"]
+run = "exec target/debug/rig"
+[tasks.e2e]
+depends = ["build"]
+run = "node_modules/.bin/playwright test tests/chat.spec.ts"
+[tasks.test-live]
+depends = ["build"]
+run = "RIG_LIVE_TEST=1 node_modules/.bin/playwright test tests/live.spec.ts"

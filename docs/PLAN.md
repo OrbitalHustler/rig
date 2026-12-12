@@ -25,11 +25,13 @@ Set up mechanical checks alongside the first source files.
 
 Verify the first chat end to end.
 
-- [ ] Serve a Vite-built React and TypeScript page from a loopback-only Rust server using Axum and Tokio. Validate browser origins for WebSocket connections.
+- [x] Serve a Vite-built React and TypeScript page from a loopback-only Rust server using Axum and Tokio. Validate browser origins for WebSocket connections.
 - [ ] Use the official Rust ACP SDK and stable ACP v1 over stdio to start the Claude adapter in a scratch directory. Record the actual SDK and adapter versions used.
 - [ ] Stream a real prompt through the server to assistant-ui using ExternalStoreRuntime. Keep conversation state in the server and translate events for display at the UI boundary.
-- [ ] Display tool activity, handle permission requests without blocking other events, and support cancellation. Offer only modes advertised by the session, including Auto when available.
-- [ ] Verify a complete turn, approval, denial, cancellation, and clean process shutdown.
+- [x] Display tool activity, handle permission requests without blocking other events, and support cancellation. Offer only modes advertised by the session, including Auto when available.
+- [x] Verify a complete turn, approval, denial, cancellation, and clean process shutdown.
+
+The [workflow](../.github/workflows/check.yml) runs local checks and browser tests. A fresh clone of a disposable commit made with hooks bypassed rejected a new TypeScript file containing a debugger statement. Hosted execution remains unverified. The [browser suite](../tests/chat.spec.ts) verifies the conversation scenarios with the simulator. Rust SDK 0.10.2 uses ACP v1. The installed Claude adapter reports 0.117.1. Its [live smoke test](../tests/live.spec.ts) remains opt-in and unrun.
 
 ### 2. Concurrent chats and resource inspector
 
@@ -77,4 +79,6 @@ No measurements yet. Record results here with links to raw data before choosing 
 
 The implementer records [missed failures](REVIEW.md#detect-what-reviews-miss) here as they surface, starting with the first occurrence. At milestone close, add the reviewed baseline and scope, outcome and follow-ups. Link to durable evidence such as a regression test or commit. Keep one entry per underlying issue and append recurrences and verification results to it.
 
-No application milestones or missed failures recorded yet.
+- First chat development. Compilation and type checks passed while the simulator sometimes finished with an empty reply. The SDK queues notifications separately from responses. The [client](../src/chat.rs) now starts callbacks in wire order before polling the prompt result. The [fixture](../scripts/agent.mjs) batches updates with completion and the [browser suite](../tests/chat.spec.ts) checks exact replies and cancellation ordering.
+- A width-only assertion missed the clipped end of a long reply on a narrow screen. Screenshot inspection caught it. The assistant-ui viewport now owns scrolling and the browser suite also checks the final scroll position.
+- The initial mode test covered successful Auto selection only. Implementation review found that a successful acknowledgement could overwrite an adapter fallback. The [fallback scenario](../tests/chat.spec.ts) reproduced Auto displayed while Default was effective. Rig now preserves explicit mode updates received during a switch.

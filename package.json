@@ -3,6 +3,7 @@
 	"private": true,
 	"type": "module",
 	"devDependencies": {
+		"@agentclientprotocol/claude-agent-acp": "0.117.1",
 		"@biomejs/biome": "2.6.10",
 		"@playwright/test": "1.66.0",
 		"@types/node": "26.6.12",

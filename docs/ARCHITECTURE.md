@@ -1,23 +1,19 @@
 # Rig architecture
 
-**Current state**. [Local checks](../mise.toml) and [staged checks](../scripts/files.mjs) protect source edits. [Fixtures](../scripts/files.test.mjs) exercise partially staged changes. Application boundaries remain proposed.
+**Current state**. [Local checks](../mise.toml) and [staged checks](../scripts/files.mjs) protect source edits. [Fixtures](../scripts/files.test.mjs) exercise partially staged changes.
 
 Use this page to find where a decision lives and what happens when an operation fails. As each boundary lands, move its description from the proposal into the current state. Link to the entry point and the test that protects its most important guarantee. Keep deferred choices visibly separate.
 
-## Proposed boundaries and guarantees
+## One local conversation
 
-Each machine runs its own Rig server. The browser can disconnect without ending a turn. Keep each decision in the layer that owns its consequences.
+- [Axum and Tokio](../src/main.rs) serve the Vite build on IPv4 loopback and require the exact listener Host and HTTP Origin on WebSocket upgrades. One instance owns a temporary root and one adapter process group. On SIGINT, SIGTERM or adapter loss, the Linux server kills and reaps the group. On adapter loss it remains available to show the offline transcript.
+- [The Rust client](../src/chat.rs) negotiates ACP v1 over stdio with the official SDK. It owns one in-memory transcript and session, validates advertised mode and permission choices and publishes snapshots. A permission waits on its own reply. Cancellation drops pending replies, suppresses further text and waits for the terminal prompt result. A cancellation timeout takes the adapter offline. ACP has no turn ID for chunks, so the adapter must honor the terminal response boundary.
+- [React and assistant-ui](../web/main.tsx) render snapshots through ExternalStoreRuntime and send commands. Reloading receives the current snapshot. Closing a tab leaves the turn running. Restarting Rig discards history.
+- [Playwright](../tests/chat.spec.ts) drives the [scripted executable](../scripts/agent.mjs) through the same pipes as the opt-in Claude adapter. It covers approval, cancellation, process exit, isolation, reset and origin rejection.
 
-| Boundary | Choice | Responsibility |
-| --- | --- | --- |
-| Browser | React, TypeScript, Vite | Navigation, rendering and input |
-| Chat view | assistant-ui ExternalStoreRuntime | Present server state and forward actions |
-| Server | Rust, Axum, Tokio, WebSocket | Authoritative state, commands and updates |
-| Agent | Official Rust ACP SDK, stable v1 over stdio | Adapter lifecycle and capability negotiation |
-| Storage | Host-local SQLite | History and session references across restarts |
-| Remote access | SSH forwarding first | Reach a host without exposing its listener publicly |
+## Deferred boundaries
 
-Validate WebSocket origins. Route browser actions and programmatic setup through the same application operations. Keep ACP translation at the server boundary. A future command-line client can reuse those operations without duplicating policy.
+SQLite history, multiple chats, resource management and SSH access remain proposed. Each machine will run its own Rig server.
 
 A **chat** belongs to a host and retains its history. An **ACP session** represents the agent's context. A **process** consumes resources while it runs. A **turn** connects a prompt to its updates. Keep those identities separate.
 

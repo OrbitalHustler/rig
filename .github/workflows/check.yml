@@ -13,3 +13,5 @@ jobs:
       - uses: jdx/mise-action@v3
       - run: npm ci
       - run: mise run check
+      - run: node_modules/.bin/playwright install --with-deps chromium
+      - run: mise run e2e
