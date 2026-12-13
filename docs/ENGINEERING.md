@@ -48,17 +48,16 @@ Use real temporary files, Git repositories, sockets and processes when cheap. Us
 
 Set up unrelated state programmatically. Exercise the feature through its user-facing interface. Prefer roles and labels in Playwright. Inspect screenshots for layout defects, including long output, narrow windows and collapsed panels. Investigate flaky checks and lint failures at their source.
 
-### Reproduce cancellation during streaming
+### Make an ordering failure reproducible
 
-A stale update from a cancelled turn must never appear in its successor. A deterministic browser test can force the race.
+Use explicit checkpoints to force the order that matters. Consider a document editor that generates previews in the background. The preview should always correspond to the latest saved revision.
 
-1. Start a scripted conversation and wait until the browser shows the first chunk.
-2. Click Cancel and wait for the simulator to receive the cancellation. Hold back the last chunk and the terminal response.
-3. Try to send the second prompt. If Rig queues it or disables input, verify that behavior. Release the old chunk and terminal response, then submit the second prompt if needed.
-4. Wait for the second turn to complete. Verify its exact content and check the transcript again after reload when persistence is available.
-5. Check the trace for the event ordering. If the protocol cannot attribute a late chunk, test the turn boundary that prevents ambiguous delivery. Never assume the adapter supplies a turn ID.
+1. Save revision A. Wait until the preview worker accepts it and hold the result.
+2. Save revision B and let its preview finish. Check that the browser shows B.
+3. Release A. Wait for evidence that the application processed the late result before checking that B remains visible.
+4. Repeat in the ordinary completion order. Both revisions should produce a visible preview when each is current.
 
-Reuse the scenario for manual exploration. Extend the simulator as failures arise, including hangs, process exits, malformed events and pending approvals. Keep its controls outside the production server.
+For Rig, establish which events the adapter can actually distinguish. Use the simulator to control delivery and traces to verify ordering. Keep those controls outside the production server and reuse the scenarios for manual exploration.
 
 ## Diagnose and verify
 

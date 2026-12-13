@@ -46,7 +46,7 @@ Follow an operation until its work finishes and its resources are released.
 | Unstructured concurrency | Detached tasks, unbounded queues or subscriptions surviving reconnect | Who cancels, waits, handles overload and observes errors? |
 | Architectural drift | Browser or storage quietly takes over server decisions | Was the ownership change intentional and verified? |
 
-For Rig, trace an old agent's final event after its replacement starts. Check whether stale work can mutate the new session. Check cleanup when a process dies while awaiting permission. Look for discarded errors, lock guards held across waits, unchecked panics and retries of operations with side effects.
+Trace an operation beyond the point where the caller considers it finished. What work can still run, what can it change and who releases its resources? Look for discarded errors, lock guards held across waits, unchecked panics and retries of operations with side effects.
 
 ### When confidence becomes misleading
 
@@ -66,7 +66,7 @@ At milestone close, compare the current subsystem with the last reviewed milesto
 
 Look for independent features that keep touching unrelated files, parameters threaded through layers, scattered conditionals, tests that require elaborate setup or repeated edits after refactors, and modules whose dependencies make their purpose hard to name. File length and churn help locate questions. They cannot establish the answer.
 
-For example, switching chats, refreshing the browser and reconnecting a remote host might each introduce a separate subscription path. Trace all three together. If one reconnect creates duplicate listeners, identify a single owner and verify that repeated reconnects still deliver each event once.
+For example, a shop might calculate discounts separately in the catalog, basket and checkout. Follow a single purchase through all three. If the prices diverge, determine which differences are intentional and which rules need one owner.
 
 Report the highest-impact patterns with evidence across changes. Distinguish current defects from optional redesigns. Record the reviewed scope, baseline, outcome and any accepted follow-up in the [roadmap](PLAN.md) when closing a milestone. Standalone reviews produce only [review reports](../.agents/skills/rig-review/references/reports.md).
 
@@ -79,7 +79,7 @@ Look for evidence beyond previous review reports. A bug discovered after a clean
 3. Prefer a change that prevents recurrence through ownership or types, then a reproducible test or mechanical check. Adjust the review questions when the gap genuinely needs judgment.
 4. At cumulative review, sample a previously clean path and inspect recent fixes, retries, weakened assertions and benchmark changes independently of the log. Verify earlier remedies by showing the old failure is detected and the fix passes, or explain the evidence still needed. Keep unverified items open.
 
-For example, if refresh creates duplicate messages after a clean review, record the missing subscription check immediately. A later report of duplicate permission dialogs on reconnect should prompt a comparison of both subscription paths, even if the symptoms have different names.
+For example, a monthly report might omit the last day of a period. If a later export also drops records at midnight, check whether both rely on the same date boundary before treating them as separate issues.
 
 ## Decide what must change
 
