@@ -1,0 +1,4 @@
+interface:
+  display_name: "Rig Design"
+  short_description: "Design Rig changes from guarantees and failure scenarios"
+  default_prompt: "Use $rig-design to propose a Rig change and its acceptance evidence before implementation."

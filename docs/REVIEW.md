@@ -2,6 +2,8 @@
 
 Ask what the simplest coherent design would be if we knew all of today's requirements at once. Compare that design with the one we have. Preserve established guarantees and account for migration risk before recommending a rewrite.
 
+Use the [shared analysis questions](ANALYSIS.md) to derive independent invariants before assessing the solution. The [review skill](../.agents/skills/rig-review/SKILL.md) assigns that work to a fresh behavior specialist and the comparison to the coordinator.
+
 ## One review, five questions
 
 Cover these questions across the review team. Each specialist concentrates on the assigned perspective. Carry evidence between questions. Return one prioritized report and combine findings with the same cause.

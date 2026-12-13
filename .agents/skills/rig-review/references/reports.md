@@ -14,7 +14,9 @@ mkdir "$review/round-1" || exit 1
 printf '%s\n' "$review"
 ```
 
-Write `scope.md` once at the checkpoint root. Include the mode, user-facing requirements, proposal for design reviews, baseline, scope and safe verification instructions. Keep it neutral. Reuse that scope for fresh rounds on the same change. Reserve each new `round-N` with exclusive `mkdir`. Never reuse or overwrite a previous attempt. Only rounds requiring changes count toward the [escalation threshold](../../../../docs/REVIEW.md#when-to-repeat-a-review).
+Write `scope.md` once at the checkpoint root. Include the mode, user-facing requirements, baseline, scope and safe verification instructions. Keep it neutral. Reuse that scope for fresh rounds on the same change. Reserve each new `round-N` with exclusive `mkdir`. Never reuse or overwrite a previous attempt. Only rounds requiring changes count toward the [escalation threshold](../../../../docs/REVIEW.md#when-to-repeat-a-review).
+
+For design review, the developer writes the current neutral proposal only in `round-N/design.md` before dispatch. Use the supplied proposal for a standalone review, including a chat-only proposal. Keep the proposal out of `scope.md`. Supply it separately by message in no-write mode. Never reuse an earlier draft after revision.
 
 Pass the absolute round path and target revision to the coordinator. For uncommitted work include the base commit and changed paths, including untracked files. Distinguish that snapshot from a committed revision. If the target changes during review, flag the stale evidence and review the updated change.
 
@@ -26,13 +28,13 @@ Use Markdown with a short header identifying the author role, round, target and 
 | --- | --- | --- |
 | Each specialist | Unique role name such as `architecture.md` or `behavior.md` | Scope, investigation, findings with stable local IDs and evidence, uncertainties and coverage gaps, even when clean |
 | Coordinator | `verdict.md` | Specialist roster and relative links, coverage, prioritized verdict, disposition of every finding including duplicates and disagreements |
-| Developer | `resolution.md` | For implementation work, map verdict IDs to accepted, deferred or rejected decisions with reasons, corrections, verification and remaining work. Record clean outcomes too. |
+| Developer | `resolution.md` | For development checkpoints including design, map verdict IDs to accepted, deferred or rejected decisions with reasons, corrections, verification and remaining work. Record clean outcomes too. |
 
 Keep standalone reviews at the verdict. Keep the verdict independent of later fixes. On handoff, provide the checkpoint path and outstanding items to the next developer. Before deleting a temporary worktree, preserve its reports under the main checkout's ignored review directory and verify the copy. Stop cleanup if the destination collides or verification fails.
 
 ## Independence and completion
 
-Give specialists their own assignment and output path. They must not read sibling or earlier reports. Keep the behavior brief limited to observable requirements and safe launch instructions. Coordinators may compare previous rounds only after collecting the current independent evidence.
+Give specialists their own assignment and output path. They must not read sibling or earlier reports. Give behavior only the user-facing requirements, shared questions, safe launch instructions and assigned output path. Never route it through scope or design files. Coordinators may compare previous rounds only after collecting the current independent evidence.
 
 Write each report once. Send its path and an explicit completion message to the recipient. The recipient checks that the file is readable, complete and covers the assigned scope. A partial file or missing confirmation leaves coverage pending. Preserve interrupted files and assign a new filename for a replacement specialist. For a restarted coordinator reserve a new round directory.
 
