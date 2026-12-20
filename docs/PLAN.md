@@ -97,9 +97,10 @@ Record shortcuts taken in working slices here. Use one checkbox per concrete lim
 
 Keep live Herdr App settings untouched. Keep the old chat off the desktop startup path. Retire it separately when the desktop replacement is usable.
 
-## When to revisit a background service
+## Local delivery and background waits
 
-Revisit [process lifetime and transport](ARCHITECTURE.md#when-a-service-would-help) when a real operation must outlive the desktop or another client needs concurrent access. Record the use case before choosing a local socket, WebSocket or another transport. Keep this separate from experiments with the Codex daemon.
+- [x] [Stage and activate committed local main](LAUNCHER.md) with independent recovery. Check storage and renderer readiness, back up compatible data and preserve newer notes through rollback. Verify with disposable releases and keep live installation separate.
+- [x] [Recover exact assignments](WAKE.md) with the desktop closed. Save wait intent, retain uncertain claims and verify one notice after downtime. Supervision and executor reload are opt-in on Linux. Desktop switching leaves the current executor running.
 
 ## 2. Start and find conversations
 
@@ -113,15 +114,19 @@ Local Claude and Codex are available for personal testing. The [native checks](A
 - [x] [Create multiple Codex conversations from the CLI](CLI.md) on an existing page, see them in the running desktop and message each by Rig UUID. Verify lost replies, concurrent starts and unsaved drafts offline.
 - [x] Add local Codex as a second provider. Verify [shared daemon attachment and reconnect](ARCHITECTURE.md#local-codex-conversations) with empty and populated threads in a private offline profile.
 - [ ] Explore navigating back from Herdr App.
-- [ ] Offer supported quick replies, selected Markdown, status, history and background execution based on the experiments. Distinguish queued, delivered and answered. Require explicit confirmation before replacing lost context with a new conversation.
+- [x] Read Codex text history, send replies and keep drafts across page switches in the current window. Verify with two same-named conversations and an uncertain receipt.
+- [ ] Extend quick replies to selected Markdown and background execution based on the experiments. Distinguish queued, delivered and answered. Require explicit confirmation before replacing lost context with a new conversation.
 
 ## 3. See what needs attention
 
-- [ ] Implement the [desktop sidebar rules](ARCHITECTURE.md#herdr-app-sidebar) with real associations. Verify ordinary spaces and agents keep working. Back up existing custom settings and disable legacy custom integrations reversibly at the agreed switchover.
+- [x] Verify [Herdr App grouping](ARCHITECTURE.md#herdr-app-sidebar) with real associations in a disposable home. Check ordinary rows, priority, folds and automatic startup with a competing default profile.
+- [ ] Back up existing custom settings and disable legacy custom integrations reversibly at the agreed switchover.
 - [ ] Show questions, recent outcomes and a path to the evidence on the node. Try the morning workflow across several simultaneous conversations.
 
 ## 4. Link conversations as needed
 
+- [x] Inspect saved watches from a Codex row and open a related conversation on the same page. A saved watch records an assignment notification request. It does not prove who delegated the work.
+- [x] Exercise a [scripted journal keeper](../experiments/journal/README.md) with two overlapping assignments, a newer reply, a quiet outcome and replay. The fixture owns publication.
 - [ ] Start with a one-off investigator tied to a message. Link existing conversations, inspect the relationship and share a result deliberately.
 - [ ] Try the [journal keeper](CONVERSATIONS.md#journal-keeper) after a completed turn. Verify a quiet wake, a second fresh fork, interrupted writes, retries and pausing the link.
 - [ ] Add time-based observation, selective memory and access controls as needed. Exercise duplicate events, overlapping triggers, cancellation, limits and feedback loops. Try the silent reviewer and intent guardian before generalizing.
