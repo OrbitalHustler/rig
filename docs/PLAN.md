@@ -47,6 +47,8 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 ### Beta follow-ups
 
+- [ ] The [local launcher](LAUNCHER.md) checks layout only. Before automatic rollback in #27, verify a complete but unstartable release never gains a healthy record and manual selection survives stale results.
+
 - [ ] The Codex picker scans up to 100 pages of 100 entries within the foreground daemon budget. Revisit when a large home stalls or fails to load. Verify incremental search can find a late match while earlier pages stay usable and incomplete results are clearly marked.
 
 - [ ] Codex guidance uses the CLI path at thread creation. Revisit if moving a build or resuming a cold thread loses discovery. Verify the first command after native resume finds the current executable without editing user files.
@@ -185,3 +187,5 @@ A kept Codex terminal returned as a shell after Core stopped. The earlier restar
 On 7a73dd1, Ctrl+C in the launch terminal could kill storage during the final layout write and leave Rig open. Window close tests missed the shared foreground process group. Pausing storage across a real terminal interrupt reproduced the failed write twice. Electron now starts storage in its own session. The [desktop tests](../desktop/pages.test.mjs) interrupt the mise task with storage paused, verify the edit and layout after exit and exercise a genuine save veto and retry.
 
 Sandboxed workers stopped when `whoami` reported the same error for a denied socket and an offline daemon. The offline workflow checked refusal without distinguishing the cause. A disposable listening socket with mode 000 reproduced the ambiguity. The [CLI test](../desktop/src/conversations/cli.rs) checks both permission codes against missing and refused sockets and a wrapped denial. Only the direct denial matches the one-time approval guidance.
+
+Launcher review found that truncating the selection for AB to A could silently launch retained A. Restore tests always wrote complete records. The [launcher tests](../deploy/test_launcher.py) now truncate the record directly, verify status and launch refuse it and recover through restore. Both readers require the final line feed through the same parser.
