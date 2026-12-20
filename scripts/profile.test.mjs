@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import {
+	cpSync,
 	mkdirSync,
 	mkdtempSync,
 	realpathSync,
+	renameSync,
 	rmSync,
+	statSync,
 	symlinkSync,
+	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -47,4 +51,43 @@ test("desktop defaults stay outside the checkout", (t) => {
 	symlinkSync(join(home, "missing"), legacy);
 	assert.throws(() => choose({}), /legacy/);
 	assert.throws(() => choose({ RIG_PROFILE_DIR: legacy }), /ENOENT/);
+});
+
+test("the checkout recognizes a moved default but refuses a substituted copy", (t) => {
+	const home = mkdtempSync(join(tmpdir(), "rig-moved-"));
+	t.after(() => rmSync(home, { recursive: true, force: true }));
+	const checkout = join(home, "repo"),
+		legacy = join(checkout, ".rig/desktop");
+	const moved = join(home, ".local/share/rig");
+	mkdirSync(join(checkout, ".rig"), { recursive: true });
+	mkdirSync(moved, { recursive: true });
+	const choose = () => profile({ HOME: home }, checkout);
+	symlinkSync(moved, legacy);
+	writeFileSync(join(moved, "pages.sqlite"), "fixture");
+	assert.throws(choose, /legacy/);
+	writeFileSync(
+		join(moved, ".rig-profile.json"),
+		JSON.stringify({
+			version: 1,
+			id: crypto.randomUUID(),
+			inode: String(statSync(moved, { bigint: true }).ino),
+			aliases: [legacy],
+		}),
+		{ mode: 0o600 },
+	);
+	assert.equal(choose(), moved);
+	const installed = () =>
+		profile({ RIG_PROFILE_DIR: moved }, join(home, "release"));
+	const standalone = () => profile({ HOME: home }, join(home, "release"));
+	assert.equal(installed(), moved);
+	const parked = join(home, "original");
+	renameSync(moved, parked);
+	cpSync(parked, moved, { recursive: true });
+	assert.throws(choose, /legacy/);
+	assert.throws(installed, /moved profile/);
+	assert.throws(standalone, /moved profile/);
+	renameSync(moved, join(home, "copy"));
+	renameSync(parked, moved);
+	assert.equal(installed(), moved);
+	assert.equal(standalone(), moved);
 });

@@ -28,7 +28,20 @@ impl Profile {
         })
     }
 
+    // A saved registration may predate a move. Live peers must still agree
+    // on the current physical path, even while a previous alias resolves.
+    fn owns(&self, saved: &Self) -> bool {
+        self.directory == saved.directory
+            && self.database == saved.database
+            && (self.path == saved.path || rig_pages::profile_alias(&self.path, &saved.path))
+    }
+
     pub(super) fn verify(&self, dir: &Path) -> Result<()> {
+        ensure!(Self::open(dir)?.owns(self), "Wait profile changed");
+        Ok(())
+    }
+
+    fn verify_live(&self, dir: &Path) -> Result<()> {
         ensure!(*self == Self::open(dir)?, "Wait profile changed");
         Ok(())
     }
@@ -39,7 +52,7 @@ impl Profile {
 
     fn handle(&self, request: Request) -> Result<Wait> {
         ensure!(request.profile == *self, "Wrong executor profile");
-        self.verify(&self.path)?;
+        self.verify_live(&self.path)?;
         let Request {
             worker,
             task,
@@ -53,7 +66,7 @@ impl Profile {
         ensure!(files.wait.try_exists()?, "Unknown wait");
         let w = load(&files.wait)?;
         ensure!(
-            w.executor.as_ref() == Some(self),
+            w.executor.as_ref().is_some_and(|owner| self.owns(owner)),
             "Not registered with this executor"
         );
         if let Some(start) = start {
@@ -63,7 +76,7 @@ impl Profile {
     }
 
     fn sweep(&self) -> Result<()> {
-        self.verify(&self.path)?;
+        self.verify_live(&self.path)?;
         for entry in fs::read_dir(&self.path)? {
             let path = entry?.path();
             if wait_record(&path) && self.check(&path).is_err() {
@@ -75,7 +88,8 @@ impl Profile {
 
     fn check(&self, path: &Path) -> Result<()> {
         let pending = |w: &Wait| {
-            w.executor.as_ref() == Some(self) && matches!(w.state, State::Pending { .. })
+            w.executor.as_ref().is_some_and(|owner| self.owns(owner))
+                && matches!(w.state, State::Pending { .. })
         };
         let w = load(path)?;
         if !pending(&w) {
@@ -145,7 +159,9 @@ pub(super) async fn request(
         let reply: Result<Wait, String> = read(&mut stream).await?;
         let wait = reply.map_err(anyhow::Error::msg)?;
         ensure!(
-            wait.executor.as_ref() == Some(&request.profile)
+            wait.executor
+                .as_ref()
+                .is_some_and(|owner| request.profile.owns(owner))
                 && wait.worker == worker
                 && wait.task == task,
             "Wrong executor reply"
@@ -169,7 +185,7 @@ pub(super) fn serve(dir: &Path, supervised: bool) -> Result<(i32, Value)> {
     owner
         .try_lock()
         .context("Cannot acquire wait executor lock")?;
-    profile.verify(dir)?;
+    profile.verify_live(dir)?;
     // Runtime shutdown joins any blocking sweep left behind by an accept error.
     // Keep the directory lock until that work can no longer write.
     run_executor(profile, supervised)
@@ -218,5 +234,44 @@ async fn run_executor(profile: Profile, supervised: bool) -> Result<(i32, Value)
         result = shutdown => result,
         result = polling => result,
         result = accepting => result,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn only_a_verified_move_preserves_wait_ownership() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let old = home.path().canonicalize()?.join("original");
+        let moved = old.with_file_name("new location");
+        fs::create_dir(&old)?;
+        fs::write(old.join("pages.sqlite"), [])?;
+        let owner = Profile::open(&old)?;
+        fs::rename(&old, &moved)?;
+        symlink(&moved, &old)?;
+        assert!(owner.verify(&moved).is_err());
+
+        let marker = moved.join(".rig-profile.json");
+        fs::write(
+            &marker,
+            serde_json::to_vec(&json!({
+                "version":1, "id":uuid()?, "aliases":[old], "inode":owner.directory[1].to_string()
+            }))?,
+        )?;
+        fs::set_permissions(&marker, fs::Permissions::from_mode(0o600))?;
+        owner.verify(&moved)?;
+        assert!(owner.verify_live(&moved).is_err());
+        let db = moved.join("pages.sqlite");
+        fs::rename(&db, moved.join("first"))?;
+        fs::write(&db, [])?;
+        assert!(owner.verify(&moved).is_err());
+        fs::rename(moved.join("first"), &db)?;
+        owner.verify(&moved)?;
+        fs::remove_file(&old)?;
+        assert!(owner.verify(&moved).is_err());
+        Ok(())
     }
 }

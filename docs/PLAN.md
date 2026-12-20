@@ -62,7 +62,7 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 - [ ] A [wake](WAKE.md) can remain uncertain after a crash between exclusive claim and queue submission. Revisit when Codex offers authoritative idempotent submission. Verify recovery after both pre-add death and lost acceptance produces exactly one notice.
 
-- [ ] Before moving personal bound profiles, prove fresh Herdr attachment and recovery without carrying stale pins. The [offline trial](WORKFLOW.md#relocate-one-disposable-codex-conversation) covers one exclusively held managed Codex link, provider interruption, cold history before commit and actual execution afterward. Standalone activity and copied profiles cannot be excluded from shared daemon evidence alone. Keep them unsupported until exclusive ownership can be verified. See [profile location](ARCHITECTURE.md#profile-location).
+- [ ] The [closed move](LAUNCHER.md) supports stable local paths on one filesystem, quiescent writers and retained compatibility links. Revisit when a user needs to retire the original checkout or cross filesystems. Verify a cold provider turn, fresh and surviving terminal attachments and one pending wait without the old path.
 
 - [ ] The [local launcher](LAUNCHER.md) checks layout only. Before automatic rollback in #27, verify a complete but unstartable release never gains a healthy record and manual selection survives stale results.
 
@@ -144,6 +144,8 @@ Local Claude and Codex are available for personal testing. The [native checks](A
 - [ ] Add remote hosts. Keep local work usable through disconnections. Verify host changes, reconnection and identical provider IDs on different machines. Decide sharing separately.
 
 ## Review history
+
+Closed profile relocation passed cumulative review after the installed launcher refused a substituted marked copy and the sidebar grouped surviving and fresh attachments by physical database. Tests using only checkout discovery and newly opened terminals had missed both cases. The integrated checkout passed 60 desktop scenarios. In a disposable profile the original executor registration survived two moves with its deadline intact and delivered once. A parallel copy could not claim it. The native test now checks both retained providers after a release switch.
 
 Cumulative review of local delivery through 262574a passed after fixing terminal interruption of chat sends and watch submissions. The integration checkout passed 60 desktop cases and five control cases. With offline Codex, a coordinator delegated to two workers, followed up, kept the original links and received one matching notification. In an isolated upgrade and rollback trial between 92cae70 and 45cd7af the database, note, running executor and deadline survived both switches. The [launcher guide](LAUNCHER.md#running-from-the-checkout) covers repeated interrupts under mise. Live installation, profile relocation and daily use remain separate decisions.
 
