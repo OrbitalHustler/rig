@@ -23,10 +23,12 @@ export type Conversation = {
 	bound: boolean;
 	imported: boolean;
 };
+export type Assignment = { task: string; turn: string; texts: string[] };
 export type Watch = {
 	worker: string;
 	coordinator: string;
 	task: string;
+	deadlineMs: number;
 	state: "pending" | "stopped" | "uncertain" | "queued" | "observed";
 };
 export type Candidate = {
@@ -62,6 +64,10 @@ declare global {
 				client: string,
 				text: string,
 			): Promise<{ queued?: true; error?: string }>;
+			notify(
+				request: Assignment &
+					Pick<Watch, "worker" | "coordinator"> & { page: number },
+			): Promise<Watch | "unknown" | undefined>;
 			watches(): Promise<Watch[] | undefined>;
 			activity(page: number): Promise<Activity | undefined>;
 			summaries(): Promise<{ rows: Conversation[]; pages: Page[] } | undefined>;

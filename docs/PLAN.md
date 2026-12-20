@@ -47,6 +47,8 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 ### Beta follow-ups
 
+- [ ] Desktop notification confirmation rechecks full history and the profile conversation list with a three second, 8 MiB limit per read. Revisit if large histories or profiles prevent registration. Verify the exact assignment and both bindings still match under load before submitting.
+
 - [ ] Saved watch inspection reads the entire profile through wake list. A malformed record or a list exceeding three seconds or 8 MiB makes the snapshot unavailable. Revisit when retained history interferes with inspection. Verify bounded access to a late match and distinguish incomplete results from absence.
 
 - [ ] [Wait supervision](WAKE.md#supervise-a-disposable-profile-on-linux) requires manual startup and reload. Before unattended use, verify logout and crash recovery with a disposable user manager and confirm one notice after restart.
@@ -228,3 +230,5 @@ Sidebar discovery with a rollback database and a stray WAL created a shared memo
 During #29 review, forcing the wait listener to fail while a sweep was blocked let a second owner acquire the profile before the first finished writing. SIGKILL tests ended both threads together. The lock now outlives runtime shutdown. The [offline test](../tests/wake/offline.mjs) exhausts descriptors during a held provider read and checks lock contention before releasing it.
 
 During sidebar grouping review, folding a Rig agent changed an ordinary split peer's label to the shared tab name. Separate tabs in the restart check hid the problem. A disposable native split reproduced it. Herdr now gets all native peers for label selection and the projected order for navigation. The restart test compares the peer's label across a fold and checks its focus target.
+
+During #29 verification the picker test passed alone but full-suite teardown hit ENOTEMPTY and left the simulated listener open. The fixture removed its home after requesting Electron exit while profile files could still change. Both desktop fixtures now wait for process exit before removing disposable profiles.

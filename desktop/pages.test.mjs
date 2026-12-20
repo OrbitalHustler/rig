@@ -22,6 +22,7 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { _electron, chromium, expect } from "@playwright/test";
+import { exitFixture } from "./fixture-exit.mjs";
 import {
 	associations,
 	candidate,
@@ -64,7 +65,7 @@ function desktop(t, main = "desktop/main.cjs") {
 			await win
 				?.screenshot({ path: join(artifacts, "failure.png"), timeout: 2000 })
 				.catch(() => {});
-			await app.evaluate(({ app }) => app.exit()).catch(() => {});
+			await exitFixture(app);
 		}
 		rmSync(home, { recursive: true, force: true });
 	});
@@ -1735,6 +1736,8 @@ async function sharedDaemon(t, home) {
 					threads.get(params.threadId).name = params.name;
 					if (fixture.fault === "lost-name") return socket.terminate();
 					return send({});
+				case "thread/queue/list":
+					return send({ data: [], nextCursor: null });
 				case "thread/queue/add":
 					return fixture.add(params, send, () => socket.terminate());
 				case "thread/read": {
@@ -3942,6 +3945,177 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 	await expect.poll(() => typeof daemon.release).toBe("function");
 	assert.equal(probe().status, "healthy");
 	await close();
+});
+
+test("notify once for the selected Codex assignment", async (t) => {
+	const { home, profile, database, launch, create, resize, shot, close } =
+		desktop(t);
+	const daemon = await sharedDaemon(t, home);
+	let win = await launch();
+	const button = (name) => win.getByRole("button", { name, exact: true });
+	for (let i = 1; i <= 4; i++) {
+		if (i <= 2) await create();
+		await button("New Codex").click();
+		await button("Start Codex").click();
+		await expect(win.getByText(`Codex #${i}`, { exact: true })).toBeVisible();
+	}
+	const db = new DatabaseSync(database);
+	db.exec(
+		"CREATE TABLE conversation_names(rig TEXT PRIMARY KEY,name TEXT NOT NULL); INSERT INTO conversation_names SELECT rig,'Review' FROM conversations",
+	);
+	const [outside, worker, recipient, other] = db
+		.prepare("SELECT rig FROM conversations ORDER BY number")
+		.all()
+		.map((r) => r.rig);
+	db.close();
+	const [, source, target] = daemon.threads.values();
+	const task = crypto.randomUUID().toUpperCase();
+	const duplicate = crypto.randomUUID();
+	const text = "Review token expiry";
+	const turn = (clientId, text) => ({
+		id: crypto.randomUUID(),
+		status: "completed",
+		items: [
+			{ type: "userMessage", clientId, content: [{ type: "text", text }] },
+		],
+	});
+	const first = turn(task, text);
+	first.status = "inProgress";
+	const mixed = turn(crypto.randomUUID(), "Mixed");
+	mixed.items.push(...turn(crypto.randomUUID(), "Mixed again").items);
+	source.turns = [
+		first,
+		turn(null, crypto.randomUUID()),
+		turn("invalid", "Invalid"),
+		{ ...turn(crypto.randomUUID(), "Failed"), status: "failed" },
+		turn(duplicate, "One"),
+		turn(duplicate, "Two"),
+		mixed,
+		turn(crypto.randomUUID(), "Later"),
+	];
+	const sessions = () => win.locator(".session-open");
+	await expect(sessions().getByText("Review")).toHaveCount(3);
+	await sessions().first().click();
+	const draft = win.getByRole("textbox", { name: "Reply to Codex" });
+	await draft.fill("Keep draft");
+	const notify = button("Notify on completion…");
+	await expect(notify).toHaveCount(2);
+	const dialog = win.getByRole("dialog");
+	const confirm = button("Notify once");
+	async function select(id = recipient) {
+		await notify.first().click();
+		await expect(confirm).toBeDisabled();
+		await expect(dialog.getByRole("option")).toHaveCount(3);
+		await dialog.getByRole("combobox").selectOption(id);
+		await expect(dialog).toContainText(task);
+		await expect(dialog).toContainText(worker);
+		await expect(dialog).toContainText(id);
+	}
+	const records = () =>
+		readdirSync(profile).filter(
+			(f) => f.startsWith(".wait-") && f.endsWith(".json"),
+		);
+	await select();
+	await button("Cancel").click();
+	await resize(560, 360);
+	await select();
+	await expect(dialog).toContainText("20 minutes");
+	await expect(dialog).toContainText("recipient’s permissions");
+	await expect(confirm).toBeInViewport();
+	await shot("notify-narrow");
+	await confirm.click();
+	await expect(dialog).toContainText("Registration unknown");
+	await button("Close").click();
+	assert.deepEqual(records(), []);
+	const rig = resolve("target/debug/rig");
+	const env = { HOME: home };
+	const executor = spawn(rig, ["wake", "serve", "--profile", profile], { env });
+	t.after(async () => {
+		if (executor.kill()) await once(executor, "exit");
+	});
+	await expect.poll(() => inspect().error).toBe("Unknown wait");
+	function inspect() {
+		return JSON.parse(
+			spawnSync(
+				rig,
+				["wake", "inspect", worker, "--client-id", task, "--profile", profile],
+				{ env, encoding: "utf8" },
+			).stdout,
+		);
+	}
+	const request = {
+		worker,
+		coordinator: outside,
+		task,
+		turn: first.id,
+		texts: [text],
+		page: 2,
+	};
+	assert.equal(
+		await win.evaluate((req) => window.pages.notify(req), request),
+		undefined,
+	);
+	await select();
+	first.items[0].content[0].text = "Changed";
+	await confirm.click();
+	await expect(dialog).toContainText("Not submitted");
+	await button("Close").click();
+	first.items[0].content[0].text = text;
+	assert.deepEqual(records(), []);
+	const adds = () =>
+		daemon.calls
+			.filter((c) => c.method === "thread/queue/add")
+			.map((c) => c.params);
+	daemon.add = (params, reply) =>
+		reply({ queuedSubmission: { ...params, id: "accepted" } });
+	await resize(1120, 760);
+	await select();
+	await shot("notify");
+	const before = Date.now();
+	await confirm.click();
+	await expect(dialog).toContainText("Saved watch");
+	const initial = inspect();
+	assert.equal(initial.coordinator, recipient);
+	assert.ok(
+		initial.deadlineMs >= before + 1200000 &&
+			initial.deadlineMs <= Date.now() + 1200000,
+	);
+	await button("Close").click();
+	await expect.poll(() => inspect().reason).toBe("active");
+	assert.equal(adds().length, 0);
+	first.status = "completed";
+	await expect.poll(() => inspect().state).toBe("queued");
+	for (const id of [recipient, other]) {
+		await select(id);
+		await confirm.click();
+		await expect(dialog).toContainText("Notice queued");
+		if (id === other) await expect(dialog).toContainText("another recipient");
+		await expect(dialog).toContainText(recipient);
+		await button("Close").click();
+	}
+	assert.equal(inspect().deadlineMs, initial.deadlineMs);
+	assert.equal(inspect().clientId, initial.clientId);
+	await expect(draft).toHaveValue("Keep draft");
+	await close();
+	win = await launch();
+	await sessions().first().click({ button: "right" });
+	await button("Saved watches").click();
+	await expect(win.locator(".watch")).toContainText(task);
+	await expect(win.locator(".watch")).toContainText("Notice queued");
+	await button("Read in Rig").click();
+	await button("Notify on completion…").last().click();
+	await win.getByRole("combobox").selectOption(recipient);
+	daemon.hold = source.id;
+	await button("Notify once").click();
+	await expect.poll(() => typeof daemon.release).toBe("function");
+	await close();
+	assert.deepEqual(records(), [`.wait-${worker}-${task}.json`]);
+	assert.equal(adds().length, 1);
+	assert.equal(adds()[0].threadId, target.id);
+	assert.equal(
+		adds()[0].input[0].text,
+		`RIGwake worker ${worker} request ${task} completed turn ${first.id}`,
+	);
 });
 
 test("saved watches identify assignments without contacting workers", async (t) => {
