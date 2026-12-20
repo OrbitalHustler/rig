@@ -67,7 +67,7 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 - [ ] A lost Codex creation reply can leave an unbound row. Revisit when the daemon offers a reliable creation token. Drop the reply and recover exactly one original thread without trusting its mutable name.
 
 - [ ] The optional sidebar can omit restored Codex clients because Core shows only shell arguments. Revisit if needed for navigation. Verify decoration with independent live evidence while rejecting switched and unrelated clients.
-- [ ] The optional Herdr sidebar reads one fixed local profile and refreshes visible lists every two seconds. Revisit before wider use if profile switching or refresh cost gets in the way. Verify stale links disappear and switching never brands another profile’s terminals.
+- [ ] Automatic Herdr App startup drops a private RIG_PROFILE_DIR override. Before using automatic startup with custom profiles, [pass the canonical profile to App](../desktop/sidebar/README.md) and verify both startup orders with a populated competing default and unchanged provider environments.
 - [ ] Stock Herdr App names are snapshots on space creation. Existing spaces can retain an earlier title after rename or detach. If this makes conversations hard to find, test an explicit refresh that preserves personal labels and never selects a terminal by name.
 
 Record shortcuts taken in working slices here. Use one checkbox per concrete limitation with its revisit trigger and completion check. Remove resolved items after verification. The [friction log](FRICTION.md) captures observations from use.
@@ -213,3 +213,5 @@ During release focus review a copied database could focus an imported terminal a
 On ec3448a two dropped history reads ended both foreground watchers while their assignments were active. The original wake fixture dropped only a send receipt. The [offline scenario](../tests/wake/offline.mjs) now drops simultaneous reads, checks retry and exercises explicit recovery after all Rig processes exit.
 
 On 5bebab1 a loaded window reported healthy with its storage process stopped and again after the process exited. The initial control checks covered failed startup and a paused renderer but missed storage loss after load. Each probe now requires a fresh read on the editor child. The [control regression](../desktop/control.test.mjs) suspends and terminates that disposable child separately, verifies save recovery and checks socket removal after clean exit.
+
+Sidebar discovery with a rollback database and a stray WAL created a shared memory file even on a read-only connection. A WAL-mode test missed the inconsistent pair. Discovery now rejects either a WAL header or a neighboring WAL before SQLite reads. The regression checks directory entries and file contents.

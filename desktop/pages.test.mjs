@@ -7,6 +7,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	renameSync,
 	rmSync,
@@ -21,7 +22,12 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { _electron, chromium, expect } from "@playwright/test";
-import { associations, pendingTitle } from "./sidebar/associations.js";
+import {
+	associations,
+	candidate,
+	pendingTitle,
+	sidebarRows,
+} from "./sidebar/associations.js";
 
 function childOf(pid) {
 	return readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8")
@@ -2944,15 +2950,87 @@ test("CCAM remap after Claude trust prevents dispatch until explicit retry", (t)
 	assert.equal(inventory().length, 1);
 });
 
+test("Rig sidebar selects an existing desktop profile without writes", (t) => {
+	const home = mkdtempSync(join(tmpdir(), "rig-sidebar-"));
+	t.after(() => rmSync(home, { recursive: true, force: true }));
+	const run = (env = {}, ok = false) => {
+		const result = spawnSync(resolve("target/debug/rig-pages"), ["--sidebar"], {
+			cwd: home,
+			env: { HOME: home, ...env },
+			encoding: "utf8",
+			timeout: 5000,
+		});
+		assert.equal(result.status, ok ? 0 : 1, result.stderr);
+		assert.equal(result.stdout, ok ? "[]\n" : "");
+	};
+	run();
+	assert.deepEqual(readdirSync(home), []);
+	const profile = join(home, ".local/share/rig");
+	const db = join(profile, "pages.sqlite");
+	mkdirSync(profile, { recursive: true });
+	run();
+	assert.deepEqual(readdirSync(profile), []);
+	execFileSync(resolve("target/debug/rig-pages"), [db], {
+		env: { HOME: home },
+		input: "",
+	});
+	const snapshot = readFileSync(db);
+	run({}, true);
+	run({ RIG_PROFILE_DIR: join(home, "missing") });
+	run({ RIG_PROFILE_DIR: "relative" });
+	run({ RIG_PROFILE: "legacy" });
+	assert.ok(!existsSync(join(home, "missing")));
+	const data = join(home, "other data");
+	mkdirSync(data);
+	symlinkSync(profile, join(data, "rig"));
+	run({ XDG_DATA_HOME: data }, true);
+	run({ XDG_DATA_HOME: home, RIG_PROFILE_DIR: profile }, true);
+	// Electron and Linux can resolve this alias to different existing directories.
+	mkdirSync(join(home, "nested/sub"), { recursive: true });
+	symlinkSync(join(home, "nested/sub"), join(home, "link"));
+	symlinkSync(profile, join(home, "nested/profile"));
+	copyFileSync(db, join(data, "pages.sqlite"));
+	symlinkSync(data, join(home, "profile"));
+	symlinkSync("link/../profile", join(home, "rig"));
+	run({ XDG_DATA_HOME: home });
+	run({ RIG_PROFILE_DIR: join(home, "rig") });
+	assert.deepEqual(readFileSync(db), snapshot);
+	// Even with a rollback header SQLite can create -shm from a stray WAL.
+	const wal = Buffer.alloc(512);
+	writeFileSync(db + "-wal", wal);
+	run();
+	assert.deepEqual(readdirSync(profile).sort(), [
+		"pages.sqlite",
+		"pages.sqlite-wal",
+	]);
+	assert.deepEqual(readFileSync(db + "-wal"), wal);
+	assert.deepEqual(readFileSync(db), snapshot);
+	rmSync(db + "-wal");
+	for (const sql of [
+		"PRAGMA user_version=5",
+		"PRAGMA user_version=6; PRAGMA journal_mode=WAL",
+	]) {
+		const connection = new DatabaseSync(db);
+		connection.exec(sql);
+		connection.close();
+		const before = readFileSync(db);
+		run();
+		assert.deepEqual(readFileSync(db), before);
+		assert.deepEqual(readdirSync(profile), ["pages.sqlite"]);
+	}
+});
+
 test("Rig sidebar requires the current local attachment, including its selector", () => {
 	const source = {
 		binary: "/fixture/rig-pages",
 		database: "/fixture/pages.sqlite",
 	};
+	const nonce = crypto.randomUUID();
 	const key = crypto.randomUUID();
 	const row = {
 		key,
-		nonce: "attempt",
+		nonce,
+		launch: [source.binary, "--attach", source.database, key, nonce],
 		page: "Rendering",
 		number: 22,
 		created: 2,
@@ -2979,11 +3057,71 @@ test("Rig sidebar requires the current local attachment, including its selector"
 	const space = { id: "s", machine: null, tabs: [tab] };
 	const pane = { pane: "p", terminal: "t7", tab: "b" };
 	const match = (r = row, terminal = t, agent = a, s = space, p = pane) =>
-		associations(source, [r], [terminal], [agent], [s], [p]);
+		associations(
+			source,
+			sidebarRows(JSON.stringify([r])),
+			[terminal],
+			[agent],
+			[s],
+			[p],
+		);
 	const clipped = `${key.slice(0, 29)}...`;
 	const codex = { ...row, codex: { shell: 888, titles: [key, clipped] } };
 	const terminal = { ...t, pid: 888, title: clipped, foreground: undefined };
 	const agent = { ...a, app: "codex", title: clipped };
+	const installed = { binary: "/home/user/.local/bin/rig-pages" };
+	const display = (argv, rows = [codex]) =>
+		associations(
+			installed,
+			sidebarRows(JSON.stringify(rows)),
+			[{ ...terminal, argv }],
+			[agent],
+			[space],
+			[pane],
+		);
+	assert.equal(display(["shell", ...t.argv]).byAddress.size, 1);
+	for (const rows of [
+		null,
+		{},
+		[null],
+		[{ ...codex, launch: null }],
+		[{ ...codex, codex: {} }],
+	]) {
+		assert.equal(display(t.argv, rows).byAddress.size, 0);
+	}
+	for (const index of t.argv.keys()) {
+		const changed = t.argv.with(index, "/untrusted");
+		assert.equal(display(changed).byAddress.size, 0);
+		assert.equal(display(changed).candidates.size, 0);
+	}
+	for (const [index, value] of [
+		"/other/rig-pages",
+		"--restore-codex",
+		"/other/pages.sqlite",
+		crypto.randomUUID(),
+		crypto.randomUUID(),
+	].entries()) {
+		assert.equal(display(t.argv.with(index, value)).byAddress.size, 0);
+	}
+	assert.ok(candidate(terminal, installed));
+	assert.equal(display(t.argv, []).candidates.size, 0);
+	assert.equal(display(t.argv).candidates.has("t7"), true);
+	const lookalike = [
+		"other",
+		"/other/rig-pages",
+		"--attach",
+		"/other/pages.sqlite",
+		crypto.randomUUID(),
+		crypto.randomUUID(),
+	];
+	assert.ok(candidate({ ...terminal, argv: lookalike }, installed));
+	assert.equal(display(lookalike, []).candidates.size, 0);
+	assert.equal(display(lookalike).candidates.size, 0);
+	assert.equal(
+		associations(source, [], [t], [a], [space], [pane]).candidates.has("t7"),
+		true,
+	);
+	assert.equal(display(t.argv).byAddress.size, 1);
 	assert.equal(
 		match(codex, terminal, agent).byAddress.get("t7").secondary,
 		"Codex #22",
@@ -3040,6 +3178,7 @@ test("Rig sidebar requires the current local attachment, including its selector"
 				terminal: "t9",
 				key: "second",
 				nonce: "next",
+				launch: [...t.argv.slice(0, -2), "second", "next"],
 				pid: 445,
 				number: 23,
 			},

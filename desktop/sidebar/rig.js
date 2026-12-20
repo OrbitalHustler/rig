@@ -9,13 +9,13 @@ import {
 	terminals,
 	window,
 } from "herdr";
-import { associations, candidate } from "./associations.js";
+import { associations, candidate, sidebarRows } from "./associations.js";
 import { source } from "./source.js";
 
 export class RigLinks {
 	constructor(cx) {
 		this.rows = [];
-		if (checking()) return;
+		if (checking() || !source.binary?.startsWith("/")) return;
 		const refresh = (cx) => {
 			if (this.busy || !window()?.visible) return;
 			if (!terminals().some((t) => candidate(t, source))) {
@@ -26,10 +26,12 @@ export class RigLinks {
 			cx.spawn(async (cx) => {
 				let rows = [];
 				try {
-					const r = await exec(source.binary, ["--sidebar", source.database], {
+					const args = ["--sidebar"];
+					if (source.database !== undefined) args.push(source.database);
+					const r = await exec(source.binary, args, {
 						timeout: 1400,
 					});
-					if (r.code === 0) rows = JSON.parse(r.stdout);
+					if (r.code === 0) rows = sidebarRows(r.stdout);
 				} catch {
 					/* Missing helper or busy database leaves the native UI usable. */
 				}

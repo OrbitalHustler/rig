@@ -309,7 +309,7 @@ impl Pin {
         ensure!(panes.next().is_none(), "Multiple panes");
         Ok(pane.into())
     }
-    fn launch_args(&self, args: &[String], codex: bool) -> Result<Option<Vec<String>>> {
+    pub(super) fn launch_args(&self, args: &[String], codex: bool) -> Result<Option<Vec<String>>> {
         if !codex || (!self.restored && self.binding.is_none()) {
             return Ok(Some(args.to_vec()));
         }

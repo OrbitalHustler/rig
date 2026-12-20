@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess as sp
 import sys
 from pathlib import Path
@@ -31,7 +32,7 @@ def migration(home):
         return result.stdout + result.stderr
 
     original = snapshot()
-    assert "Stale: agents.js, associations.js" in run(code=2)
+    assert "Stale: agents.js, rig.js, associations.js" in run(code=2)
     assert original == snapshot()
     target = mod / "agents.js"
     target.write_text(target.read_text() + "// custom")
@@ -46,7 +47,9 @@ def migration(home):
     source.write_bytes(original[source.name])
     run("--apply")
     current = snapshot()
-    assert {k for k in current if current[k] != original[k]} == {"agents.js", "associations.js"}
+    assert {k for k in current if current[k] != original[k]} == {
+        "agents.js", "rig.js", "associations.js"
+    }
     run()
     run("--apply")
     (backup,) = home.glob("rig-side-backup-*/rig-side")
@@ -90,7 +93,7 @@ def restart():
             for t in tab["terminals"]
         }
 
-    def capture(name, count):
+    def capture(name, count, offset=0):
         # Count the cyan wash at the left inset of both lists in the stock light theme.
         path = ROOT / (name + ".png")
 
@@ -106,7 +109,7 @@ def restart():
             for start, end in ((77, 390), (457, 720)):
                 if abs(sum(pixels[start:end]) - count * 42) > 6:
                     return False
-                if not all(pixels[start + i * 46 + 20] for i in range(count)):
+                if not all(pixels[start + offset + i * 46 + 20] for i in range(count)):
                     return False
             return True
 
@@ -162,6 +165,46 @@ def restart():
     app = launch()
     assert pins() == live
     capture("refreshed", 2)
+    close()
+    source = home / "mods/rig-side/source.js"
+    installed = 'export const source = {binary: "/fixture/.local/bin/rig-pages"};\n'
+    source.write_text(installed)
+    active = ROOT / ".local/opt/rig/active"
+    active.write_text("A\n")
+    # Start App directly before the selected profile is available.
+    profile = ROOT / "selected profile"
+    os.environ["RIG_PROFILE_DIR"] = str(profile)
+    app = launch()
+    capture("missing", 0)
+    assert not profile.exists()
+    profile.symlink_to(ROOT)
+    capture("installed", 2)
+    # A copied profile has the same keys and live processes, but no matching launch.
+    copied = ROOT / "copy"
+    copied.mkdir()
+    shutil.copyfile(DB, copied / DB.name)
+    replacement = ROOT / "next"
+    replacement.symlink_to(copied)
+    replacement.replace(profile)
+    capture("foreign", 0)
+    replacement.symlink_to(ROOT)
+    replacement.replace(profile)
+    capture("original", 2)
+    active.write_text("B\n")
+    capture("retained", 1, offset=32)
+    active.write_text("unknown\n")
+    capture("unavailable", 0)
+    active.write_text("A\n")
+    capture("recovered", 2)
+    close()
+    del os.environ["RIG_PROFILE_DIR"]
+    data = ROOT / "data"
+    data.mkdir()
+    (data / "rig").symlink_to(ROOT)
+    os.environ["XDG_DATA_HOME"] = str(data)
+    app = launch()
+    capture("xdg", 2)
+    assert source.read_text() == installed
     output("hc", "keys", codex, "ctrl+d")
     until(lambda: codex not in pins().values())
     capture("detached", 1)
