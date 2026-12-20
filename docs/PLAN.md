@@ -48,6 +48,7 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 ### Beta follow-ups
 
 - [ ] Usage reads only the last 8 MiB of the verified rollout. Revisit if large tool results hide measurements. Verify bounded retrieval behind a large result while still rejecting an incomplete tail.
+- [ ] A page reads all linked entries and outgoing link IDs in one bounded reply. Revisit if large collections approach 8 MiB. Page the incoming entries separately and verify the oldest entry remains reachable and removable without losing outbound selections.
 
 - [ ] Desktop notification confirmation rechecks full history and the profile conversation list with a three second, 8 MiB limit per read. Revisit if large histories or profiles prevent registration. Verify the exact assignment and both bindings still match under load before submitting.
 - [ ] [Delegation](CLI.md#delegate-on-the-same-page) shows only the last saved confirmed client ID per same-page pair and direction. Revisit if overlapping assignments need separate navigation. Verify both receipts remain independently accessible without replay.
@@ -146,6 +147,8 @@ Local Claude and Codex are available for personal testing. The [native checks](A
 - [ ] Add remote hosts. Keep local work usable through disconnections. Verify host changes, reconnection and identical provider IDs on different machines. Decide sharing separately.
 
 ## Review history
+
+Journal link review caught a failed save appearing on a different entry after dismissal. The renderer test covered a lost receipt while the picker stayed open and missed dismissal during the write and reread. The picker now keeps the initiating entry visible through both phases. The regression holds each reply separately and checks Done, Escape and the next entry.
 
 The owned Herdr App sidebar and release workflow passed cumulative review. The private app reloaded three successive valid versions in one window and kept the last valid sidebar after a broken edit. Two disposable releases switched the sidebar with the desktop on upgrade and rollback. A failed candidate recovered the confirmed release without publishing the broken candidate.
 

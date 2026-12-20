@@ -64,6 +64,11 @@ type Request =
 declare global {
 	interface Window {
 		pages: {
+			journalLinks(page: number): Promise<import("./journal-links").Links>;
+			setJournalLink(
+				page: number,
+				change: import("./journal-links").Membership,
+			): Promise<boolean>;
 			journal(id: string): Promise<import("./journal").Snapshot>;
 			journalSource(
 				id: string,

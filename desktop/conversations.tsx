@@ -3,6 +3,8 @@ import { Chat } from "./chat";
 import { ConversationActions } from "./conversation-actions";
 import { Finder } from "./finder";
 import { Icon } from "./icon";
+import { LinkAction } from "./journal";
+import { useJournalLinks } from "./journal-links";
 import type { Activity, Provider, Reply, Workspace } from "./workspace";
 import "./conversations.css";
 
@@ -124,6 +126,7 @@ export function Conversations({
 				: "",
 		);
 	}
+	const links = useJournalLinks(workspace, page);
 	const list = (
 		<div className="conversations">
 			{!form && (
@@ -146,6 +149,7 @@ export function Conversations({
 					>
 						<Icon name="link" /> Link existing Codex
 					</button>
+					{links.button}
 				</div>
 			)}
 			{picker && (
@@ -395,6 +399,7 @@ export function Conversations({
 	return (
 		<>
 			{list}
+			{links.dialog}
 			{target && (
 				<ConversationActions
 					key={target.key}
@@ -412,14 +417,16 @@ export function Conversations({
 				/>
 			)}
 			{chat && (
-				<Chat
-					key={chat.key}
-					rows={available}
-					row={chat}
-					openPeer={select}
-					activity={activity?.[chat.key]}
-					close={() => select(undefined)}
-				/>
+				<LinkAction value={links.action}>
+					<Chat
+						key={chat.key}
+						rows={available}
+						row={chat}
+						openPeer={select}
+						activity={activity?.[chat.key]}
+						close={() => select(undefined)}
+					/>
+				</LinkAction>
 			)}
 		</>
 	);

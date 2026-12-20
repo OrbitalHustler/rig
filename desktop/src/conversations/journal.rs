@@ -1,3 +1,4 @@
+pub(crate) mod links;
 use super::{Profile, has_table, load, valid_uuid};
 use anyhow::{Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -49,6 +50,15 @@ fn positions(db: &Connection, rig: &str, thread: &str) -> Result<(i64, i64)> {
     Ok((observed, published))
 }
 
+fn entry(row: &rusqlite::Row) -> Result<Value> {
+    Ok(json!({
+        "from":row.get::<_,i64>("start")?, "to":row.get::<_,i64>("stop")?,
+        "fingerprint":row.get::<_,String>("fingerprint")?, "timestampMs":row.get::<_,i64>("timestamp_ms")?,
+        "body":row.get::<_,Option<String>>("body")?,
+        "firstTurnId":row.get::<_,String>("first_turn_id")?, "lastTurnId":row.get::<_,String>("last_turn_id")?
+    }))
+}
+
 pub(crate) fn list(db: &mut Connection, rig: &str) -> Result<Value> {
     let tx = db.transaction()?;
     let id = thread(&tx, rig)?;
@@ -60,12 +70,7 @@ pub(crate) fn list(db: &mut Connection, rig: &str) -> Result<Value> {
         )?;
         let mut rows = statement.query([rig])?;
         while let Some(row) = rows.next()? {
-            entries.push(json!({
-                "from":row.get::<_,i64>(0)?, "to":row.get::<_,i64>(1)?,
-                "fingerprint":row.get::<_,String>(2)?, "timestampMs":row.get::<_,i64>(3)?,
-                "body":row.get::<_,Option<String>>(4)?,
-                "firstTurnId":row.get::<_,String>(5)?, "lastTurnId":row.get::<_,String>(6)?
-            }));
+            entries.push(entry(row)?);
         }
         positions(&tx, rig, &id)?
     } else {

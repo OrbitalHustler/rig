@@ -265,9 +265,14 @@ function openWindow() {
 
 	let closing = false;
 	let journal;
-	for (const channel of ["journal", "journalSource", "journalNow"]) {
+	for (const channel of [
+		"journal",
+		"journalSource",
+		"journalNow",
+		"journalLinks",
+	]) {
 		ipcMain.handle(channel, (event, id, to) => {
-			if (!trusted(event) || !valid(id) || closing || stopping)
+			if (!trusted(event) || closing || stopping)
 				throw new Error("Journal unavailable");
 			try {
 				journal ??= require("./journal.cjs")({

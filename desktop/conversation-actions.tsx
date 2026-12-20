@@ -11,7 +11,7 @@ const status = {
 	observed: "Notice in history",
 };
 
-function useDialog() {
+export function useDialog() {
 	const dialog = useRef<HTMLDialogElement>(null);
 	useLayoutEffect(() => {
 		const node = dialog.current;

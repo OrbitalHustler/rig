@@ -126,7 +126,7 @@
 		padding-right: 0;
 		--chat-width: 100%;
 	}
-	.document:has(.chat) > :not(.chat) {
+	.document:has(.chat) > :not(.chat, dialog) {
 		visibility: hidden;
 	}
 }
