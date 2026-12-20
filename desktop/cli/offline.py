@@ -27,7 +27,7 @@ subprocess.run(
         *mounts, "--chdir", "/app", "node", "desktop/cli/offline.mjs",
     ],
     env=dict(HOME="/fixture", PATH="/package/bin:/usr/bin", USER="fixture",
-             SHELL="/bin/bash", LANG="C.UTF-8", RIG_PROFILE="/fixture/profile"),
+             SHELL="/bin/bash", LANG="C.UTF-8", RIG_PROFILE_DIR="/fixture/profile"),
     check=True,
     timeout=90,
 )

@@ -10,7 +10,7 @@ import { _electron, expect } from "@playwright/test";
 assert.equal(process.cwd(), "/app");
 assert.equal(process.env.HOME, "/fixture");
 const profile = "/fixture/profile";
-assert.equal(process.env.RIG_PROFILE, profile);
+assert.equal(process.env.RIG_PROFILE_DIR, profile);
 const root = "/fixture/.codex";
 
 const rig = "/app/Rig tools/rig";
@@ -57,7 +57,7 @@ function daemon(cmd) {
 	return JSON.parse(
 		execFileSync("codex", ["app-server", "daemon", cmd], {
 			timeout: 12000,
-			env: { ...process.env, RIG_PROFILE: undefined },
+			env: { ...process.env, RIG_PROFILE_DIR: undefined },
 		}),
 	);
 }

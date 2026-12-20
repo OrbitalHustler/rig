@@ -2,15 +2,21 @@ const { app, BrowserWindow, Menu, ipcMain } = require("electron");
 const { promisify } = require("node:util");
 const run = promisify(require("node:child_process").execFile);
 const { mkdirSync, realpathSync } = require("node:fs");
-const { resolve, join, dirname } = require("node:path");
+const { join, dirname } = require("node:path");
 const { pathToFileURL } = require("node:url");
 const start = require("./core.cjs");
 
-const profile = resolve(
-	process.env.RIG_PROFILE || join(__dirname, "../.rig/desktop"),
-);
-mkdirSync(profile, { recursive: true, mode: 0o700 });
-const directory = realpathSync(profile);
+const profileDirectory = require("./profile.cjs");
+
+let directory;
+try {
+	const profile = profileDirectory(process.env, dirname(__dirname));
+	mkdirSync(profile, { recursive: true, mode: 0o700 });
+	directory = realpathSync.native(profile);
+} catch (error) {
+	console.error("Cannot open Rig profile.", error.message);
+	process.exit(1);
+}
 app.setName("Rig");
 app.setDesktopName("dev.rig.Rig.desktop");
 app.setPath("userData", directory);

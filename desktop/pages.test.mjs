@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
 	chmodSync,
@@ -17,7 +17,7 @@ import {
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { _electron, chromium, expect } from "@playwright/test";
@@ -43,7 +43,7 @@ async function waitingForLock(pid) {
 		.toContain("nanosleep");
 }
 
-function desktop(t) {
+function desktop(t, main = "desktop/main.cjs") {
 	const home = mkdtempSync(join(tmpdir(), "rig-pages-"));
 	const profile = join(home, "profile");
 	const database = join(profile, "pages.sqlite");
@@ -60,11 +60,16 @@ function desktop(t) {
 		}
 		rmSync(home, { recursive: true, force: true });
 	});
-	async function launch(dir = profile) {
+	async function launch(dir = profile, dataHome) {
 		app = await _electron.launch({
 			executablePath: resolve("node_modules/electron/dist/electron"),
-			args: ["--ozone-platform=headless", "--disable-gpu", "desktop/main.cjs"],
-			env: { HOME: home, PATH: process.env.PATH, RIG_PROFILE: dir },
+			args: ["--ozone-platform=headless", "--disable-gpu", main],
+			env: {
+				HOME: home,
+				PATH: process.env.PATH,
+				RIG_PROFILE_DIR: dir ?? undefined,
+				XDG_DATA_HOME: dataHome,
+			},
 			chromiumSandbox: true,
 			timeout: 10000,
 		});
@@ -130,6 +135,105 @@ function desktop(t) {
 		resize,
 	};
 }
+
+test("move a closed notes profile and reopen it explicitly", async (t) => {
+	const checkout = mkdtempSync(join(tmpdir(), "rig-checkout-"));
+	t.after(() => rmSync(checkout, { recursive: true, force: true }));
+	mkdirSync(join(checkout, "desktop"));
+	for (const file of [
+		"main.cjs",
+		"core.cjs",
+		"profile.cjs",
+		"preload.cjs",
+		"rig.png",
+	])
+		copyFileSync(join("desktop", file), join(checkout, "desktop", file));
+	symlinkSync(resolve("target"), join(checkout, "target"));
+	const main = join(checkout, "desktop/main.cjs");
+	const d = desktop(t, main);
+	const data = join(d.home, "data");
+	const original = join(data, "rig");
+	await d.launch(null, data);
+	await d.create();
+	await d.title().fill("Before");
+	await d.close();
+	const node = join("nodes", "1");
+	mkdirSync(join(original, node), { recursive: true });
+	writeFileSync(join(original, node, "note"), "local file");
+	const legacy = join(checkout, ".rig/desktop");
+	mkdirSync(dirname(legacy));
+	renameSync(original, legacy);
+	function refused(env, reason) {
+		const result = spawnSync(
+			resolve("node_modules/electron/dist/electron"),
+			["--ozone-platform=headless", "--disable-gpu", main],
+			{
+				env: {
+					HOME: d.home,
+					PATH: process.env.PATH,
+					XDG_DATA_HOME: data,
+					...env,
+				},
+				encoding: "utf8",
+				timeout: 5000,
+			},
+		);
+		assert.equal(result.status, 1, result.stderr);
+		assert.match(result.stderr, reason);
+		assert.ok(!existsSync(original));
+	}
+	symlinkSync(legacy, join(d.home, "alias"));
+	refused(
+		{ RIG_PROFILE_DIR: `${d.home}/alias/../profile` },
+		/without \.\. components/,
+	);
+	assert.ok(!existsSync(d.profile));
+	refused({}, /legacy profile.*RIG_PROFILE_DIR/);
+	refused({ RIG_PROFILE: legacy }, /Unset RIG_PROFILE /);
+	refused(
+		{ RIG_PROFILE: legacy, RIG_PROFILE_DIR: original },
+		/Unset RIG_PROFILE /,
+	);
+	await d.launch(legacy, data);
+	await expect(d.title()).toHaveValue("Before");
+	await d.close();
+	renameSync(legacy, d.profile);
+	await d.launch(d.profile, data);
+	await expect(d.title()).toHaveValue("Before");
+	assert.equal(
+		readFileSync(join(d.profile, node, "note"), "utf8"),
+		"local file",
+	);
+	await d.title().fill("After");
+	await d.close();
+	await d.launch();
+	await expect(d.title()).toHaveValue("After");
+	await d.close();
+	assert.ok(!existsSync(original));
+
+	// A parent component hidden inside a link can also change which notes open.
+	const nested = join(d.home, "nested");
+	const second = join(nested, "profile");
+	mkdirSync(join(nested, "sub"), { recursive: true });
+	await d.launch(second);
+	await d.create();
+	await d.title().fill("Separate");
+	await d.close();
+	symlinkSync(join(nested, "sub"), join(d.home, "link"));
+	const ambiguous = join(d.home, "rig");
+	symlinkSync("link/../profile", ambiguous);
+	const snapshots = [d.profile, second].map((dir) =>
+		readFileSync(join(dir, "pages.sqlite")),
+	);
+	refused({ RIG_PROFILE_DIR: ambiguous }, /Ambiguous profile path/);
+	refused({ XDG_DATA_HOME: d.home }, /Ambiguous profile path/);
+	for (const [index, dir] of [d.profile, second].entries()) {
+		assert.deepEqual(readFileSync(join(dir, "pages.sqlite")), snapshots[index]);
+		await d.launch(dir);
+		await expect(d.title()).toHaveValue(index === 0 ? "After" : "Separate");
+		await d.close();
+	}
+});
 
 test("local pages", { timeout: 60000 }, async (t) => {
 	const {
@@ -1618,7 +1722,7 @@ for (const edit of [false, true]) {
 					MISE_CEILING_PATHS: resolve(".."),
 					MISE_TRUSTED_CONFIG_PATHS: process.cwd(),
 					MISE_OFFLINE: "true",
-					RIG_PROFILE: profile,
+					RIG_PROFILE_DIR: profile,
 				},
 			},
 		);

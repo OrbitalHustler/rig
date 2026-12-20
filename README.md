@@ -6,12 +6,18 @@ Rig is a desktop workspace for notes and coding agents. Start with a page, launc
 
 ## Try the desktop
 
-With the Linux tools below and a working Chromium sandbox, run `npm ci` once and `mise run desktop` to build and open Rig. The first build downloads the pinned Electron binary and Rust dependencies. Later launches can run offline. The default profile lives in `.rig/desktop/` with notes in `pages.sqlite`. To try a fresh profile and reopen it after closing the window, use the same directory both times.
+With the Linux tools below and a working Chromium sandbox, run `npm ci` once and `mise run desktop` to build and open Rig. The first build downloads the pinned Electron binary and Rust dependencies. Later launches can run offline. Rig stores notes in `pages.sqlite` under `$XDG_DATA_HOME/rig`, falling back to `$HOME/.local/share/rig` when XDG_DATA_HOME is unset, empty or relative. Keep these roots stable and outside the checkout. Use absolute paths without `..` components for the selected root or override.
+
+**Upgrading an existing desktop**. Unset `RIG_PROFILE` and set `RIG_PROFILE_DIR` to the absolute directory you previously used. For the old default, run `RIG_PROFILE_DIR="$PWD/.rig/desktop" mise run desktop` from the original checkout. Rig stops with instructions in the terminal if the old variable is present (even alongside the new one) or if this checkout has a legacy profile path and you have not explicitly selected a directory. If Electron and Linux disagree about a symlink, verify which physical directory holds your notes and select that directory directly. Another checkout cannot detect the old location. Keep selecting the same path on every launch.
+
+Rig never moves profile data automatically. Leave profiles with conversations or linked worktrees in place. For notes alone, close Rig completely before manually moving the whole profile and selecting its new path. See [relocation limits](docs/ARCHITECTURE.md#profile-location).
+
+To try a fresh profile and reopen it after closing the window, use the same directory both times.
 
 ```sh
 profile=$(mktemp -d)
-RIG_PROFILE="$profile" mise run desktop
-RIG_PROFILE="$profile" mise run desktop
+RIG_PROFILE_DIR="$profile" mise run desktop
+RIG_PROFILE_DIR="$profile" mise run desktop
 ```
 
 Use **+** beside Pages to add a root. Hover over a page or Tab to it to reveal **Add sibling** and **Add child**. Both append at the end of their group. Type a title and press Enter to write Markdown. Click the title to rename it. Use the chevron to expand or collapse a branch. Collapsing a branch containing the open page selects the parent.
@@ -30,7 +36,7 @@ With `script` from util-linux installed, run `mise run desktop-e2e` for real Ele
 
 ### Start a local Claude conversation
 
-Rig expects `ccam`, `claude`, `herdr-app` and `hc` under `~/.local/bin`. **RIG_PROFILE isolates Rig’s database and page files.** Launch and Open use your actual local tools and accounts. Choose **New Claude**, review the page directory and CCAM account, then **Start in background**. The first preview creates `nodes/<page-id>/` in the profile. New conversations on that page share this directory. Each child has its own. Moving, renaming, deleting and restoring a page leave files in place. Existing conversations keep their original locations. Notes stay in SQLite and Rig sends no note text.
+Rig expects `ccam`, `claude`, `herdr-app` and `hc` under `~/.local/bin`. **RIG_PROFILE_DIR isolates Rig’s database and page files.** Launch and Open use your actual local tools and accounts. Choose **New Claude**, review the page directory and CCAM account, then **Start in background**. The first preview creates `nodes/<page-id>/` in the profile. New conversations on that page share this directory. Each child has its own. Moving, renaming, deleting and restoring a page leave files in place. Existing conversations keep their original locations. Notes stay in SQLite and Rig sends no note text.
 
 **Start automatically trusts the profile’s entire `nodes/` directory for the selected CCAM account.** This covers all current and future pages. Only put files you trust there. Before each new launch Rig checks Claude’s config and sets the grant if missing or false. Removing the grant won’t prevent the next Start from restoring it. Preview, Check and Open do not grant trust. The grant can remain if launch fails.
 
