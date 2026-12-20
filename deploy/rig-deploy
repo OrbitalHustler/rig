@@ -37,6 +37,7 @@ SIDEBAR = (
 )
 CLONE = ROOT.parents[2] / ".config/herdr-app/mods/rig-side"
 MAIN = "desktop/main.cjs"
+# Minimum layout shared by retained releases, including pre-journal builds.
 DESKTOP = (
     MAIN,
     "desktop/core.cjs",
@@ -247,6 +248,14 @@ def snapshot(source):
 
 
 def build(source, tree):
+    # Select runtime modules from the snapshot before tools can add files.
+    reserved = {"test", "tests", "spec", "specs", "fixture", "fixtures", "config"}
+    modules = sorted(
+        f"desktop/{path.name}" for path in (source / "desktop").glob("*.cjs")
+        if re.fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*", path.stem)
+        and reserved.isdisjoint(path.stem.split("-"))
+    )
+
     env = {k: os.environ[k] for k in (
         "PATH", "HOME", "CARGO_HOME", "RUSTUP_HOME", "XDG_CACHE_HOME",
         "npm_config_cache", "NPM_CONFIG_CACHE",
@@ -283,7 +292,7 @@ def build(source, tree):
     dist.mkdir(parents=True)
     run("unzip", "-q", matches[0], "-d", dist)
 
-    for item in (*DESKTOP, *(f"desktop/sidebar/{name}" for name in SIDEBAR),
+    for item in (*modules, "desktop/rig.png", *(f"desktop/sidebar/{name}" for name in SIDEBAR),
                  PROGRAMS["rig"], PROGRAMS["rig-pages"]):
         target = tree / item
         target.parent.mkdir(parents=True, exist_ok=True)

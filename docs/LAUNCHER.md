@@ -13,6 +13,23 @@ Run `./deploy/install.py` once from the source tree as the intended user. It ins
 
 Use one installer at a time with stable, trusted parent directories. Retry the same installer after interruption. It accepts identical files and refuses conflicts. Changes to the bootstrap itself require separate deliberate maintenance. Never reinstall it during a release switch.
 
+Before staging the first journal release, update an older fixed-list dispatcher once. Stage and rollback leave the installed dispatcher unchanged. With deployment and sidebar development idle, review the difference between the installed regular file and the trusted checkout’s `deploy/rig-deploy`. Keep a backup and stop if you find unexpected local changes. From the checkout root, replace only the dispatcher atomically on the same filesystem.
+
+```sh
+(
+    set -eu
+    bin="$HOME/.local/bin"
+    tmp=$(mktemp -d "$bin/.rig-update.XXXXXXXX")
+    cp -p "$bin/rig-deploy" "$tmp/previous"
+    printf 'Dispatcher backup in %s/previous\n' "$tmp"
+    install -m 0755 deploy/rig-deploy "$tmp/new"
+    mv -T "$tmp/new" "$bin/rig-deploy"
+    cmp deploy/rig-deploy "$bin/rig-deploy"
+)
+```
+
+Rebuild any incomplete release from its committed sources. Updating the dispatcher leaves retained builds, selection and command links intact.
+
 For optional Linux background waits see [user supervision](WAKE.md#supervise-a-disposable-profile-on-linux). Release selection and executor reload are separate manual steps. Desktop commands work without an executor.
 
 ## Iterate on the Herdr App sidebar
@@ -65,11 +82,13 @@ Under `~/.local/opt/rig`, reserve `rig.png` for the menu and `active` for a sing
 
 ```text
 node_modules/electron/dist/    entire distribution including executable electron
-desktop/                       main.cjs core.cjs preload.cjs profile.cjs rig.png
+desktop/                       runtime .cjs modules and rig.png
 desktop/sidebar/               owned Herdr App runtime files
 target/desktop/                index.html and built renderer assets
 target/debug/                  executable rig and rig-pages
 ```
+
+Keep runtime CommonJS files directly under `desktop/`. Use lowercase letters and digits in hyphen-separated words, starting with a letter, followed by `.cjs`. Stage copies every such module from the snapshot, including lazy dependencies like `journal.cjs` and `journal-keeper.cjs`. Reserve the words `test`, `tests`, `spec`, `specs`, `fixture`, `fixtures` and `config` for excluded files. Name non-runtime files accordingly, use dotted suffixes like `.test.cjs` or `.config.cjs`, or keep them elsewhere. Stage does not trace imports or discover nested modules. Launch and rollback still require only `main.cjs`, `core.cjs`, `preload.cjs` and `profile.cjs` among these modules.
 
 Stage publishes the complete tree without links by atomic rename to a fresh ID. Automatic deployment adds a schema marker before publication. Restore selects an ID separately. Atomic replacement covers process interruption on a local filesystem. Power loss durability is outside this contract. Keep every published directory unchanged, including failed versions. Workers and Herdr restore commands may retain absolute paths indefinitely. Retention alone does not guarantee a newer core can focus an older terminal whose recorded helper command differs. Each new invocation reads one selection and executes absolute paths within that tree. Desktop owns profile resolution and sibling lookup.
 
