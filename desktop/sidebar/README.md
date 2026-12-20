@@ -51,7 +51,7 @@ supporting atomic directory exchange. Run from the Rig checkout as the owner of 
    ```
 
    Save the printed undo command. The tool rebuilds from stock and the preview patch,
-   changes only recognized old copies of `agents.js`, `rig.js` and `associations.js` in a private
+   changes only recognized old copies of `spaces.js`, `agents.js`, `rig.js` and `associations.js` in a private
    copy, runs `herdr-app check`, then exchanges directories. The original clone stays
    at `$home/rig-side-backup-*/rig-side`. Layout files stay in place and `source.js`
    keeps its exact contents. Repeating on a current clone creates no backup.
@@ -88,4 +88,10 @@ trees. With B selected only the Codex client launched by A retains a badge.
 The default control has its own live link. Compare its badge with both lists
 after automatic startup and after opening that link again in the running App.
 Inspect the PNGs for labels and badges.
+
+Inspect expanded.png and folded.png for saved names, page counts and the leading native status.
+Click a page header to fold or reopen its rows. Spaces preserves manual order,
+so separate runs of a page fold together. Priority ranks within Pinned and
+unpinned agents separately. Unpinned idle agents remain in the native Idle section.
+The compact rail still opens individual terminals. Fold choices reset on restart.
 The automatic tint checks assume the fixture's default light layout at 1280×768.

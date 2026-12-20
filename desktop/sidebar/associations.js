@@ -1,6 +1,7 @@
 // Display only. Never run anything from a terminal's argv or title.
 const uuid =
 	/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-(?:[0-9a-f]{12}|[0-9a-f]{5}\.{3})/i;
+const internal = new RegExp(`^(?:rig-)?${uuid.source}$`, "i");
 const same = (a, b) =>
 	Array.isArray(a) && a.length === b.length && a.every((v, i) => v === b[i]);
 
@@ -59,6 +60,9 @@ function human(value) {
 
 function description(row, a, tab) {
 	const page = human(row.page) || "Untitled";
+	// Keep descriptive saved names even if they mention a job identifier.
+	const saved = typeof row.name === "string" && row.name.trim();
+	const name = saved && !internal.test(saved) && saved;
 	const topic = [a.pane_name, (tab.named && tab.name) || "", a.title]
 		.map(human)
 		.find(
@@ -68,14 +72,19 @@ function description(row, a, tab) {
 				!/^(?:Claude(?: Code)?|\d+|t\d+)$/i.test(text) &&
 				!/^[~/]/.test(text),
 		);
-	const secondary = topic
-		? `#${row.number} · ${topic}`
-		: `${row.codex ? "Codex" : "Claude"} #${row.number}`;
+	const provider = row.codex ? "Codex" : "Claude";
+	const primary = name || topic || provider;
+	const secondary = `${provider} #${row.number} · ${page}`;
 	return {
 		page,
+		primary,
 		secondary,
-		heading: `#${row.number} · ${page}`,
-		tooltip: `${page} · ${secondary}`,
+		group:
+			typeof row.pageId === "string" && /^[1-9]\d*$/.test(row.pageId)
+				? JSON.stringify([row.launch[2], row.pageId])
+				: null,
+		heading: `${primary} · #${row.number}`,
+		tooltip: `${primary} · ${secondary}`,
 	};
 }
 
@@ -137,4 +146,53 @@ export function associations(source, rows, all, agents, spaces, panes) {
 // During loading or after a failed read do not expose the internal job name.
 export function pendingTitle(value, app) {
 	return human(value) || (app === "codex" ? "Codex" : "Claude");
+}
+
+// Preserve Herdr's machine order and never put a disclosure inside a Git family.
+export function spaceRows(rows, links, folded) {
+	const result = [];
+	let run;
+	for (const [index, row] of rows.entries()) {
+		const link = links.get(row.w.id);
+		if (!link?.group || row.tree || rows[index + 1]?.tree) {
+			run = null;
+			result.push(row);
+			continue;
+		}
+		if (run?.key !== link.group) {
+			run = { key: link.group, link, members: [], active: false };
+			result.push(run);
+		}
+		run.members.push(row);
+		if (folded.has(run.key)) run.active ||= row.w.active;
+		else result.push(row);
+	}
+	return result;
+}
+
+// Input is one native priority tier already sorted by effective helper status,
+// recency and sequence. The first occurrence owns the page's place and status.
+export function priorityRows(rows, links, folded) {
+	const groups = new Map();
+	const result = [];
+	for (const row of rows) {
+		const link = links.get(row.agent.address);
+		if (
+			!link?.group ||
+			(!row.agent.pinned && (!row.state || row.state === "idle"))
+		) {
+			result.push(row);
+			continue;
+		}
+		const key = (row.agent.pinned ? "pin" : "live") + link.group;
+		let group = groups.get(key);
+		if (!group) {
+			group = { ...row, key, link, members: [], visible: [] };
+			groups.set(key, group);
+			result.push(group);
+		}
+		group.members.push(row);
+		if (!folded.has(key)) group.visible.push(row);
+	}
+	return result;
 }

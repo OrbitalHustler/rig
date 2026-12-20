@@ -261,8 +261,8 @@ trust_level = "trusted"
             output("git", "init", "-b", "shader", preview["cwd"])
         assert next(s["name"] for s in spaces() if s["id"] == original[page][0]) == f"Rig #{page} · {title}"
     codex = command("space.new", name="Godot", folder=str(game), machine="",
-                    argv=["codex", "Review the renderer"])
-    assert working.wait(8)
+                    argv=["codex", "--no-daemon", "Review the renderer"])
+    assert working.wait(8), output("hc", "read", codex["terminal"])
     until(lambda: "Working" in output("hc", "read", codex["terminal"]))
     if "frame-welcome" in read(APP, "status")["overlays"]:
         click(945, 110)
@@ -278,7 +278,7 @@ trust_level = "trusted"
     click(245, 504)  # Expand stock Idle below Working.
     capture("priority")
     if custom:
-        click(85, 100)
+        click(85, 123)
         assert read(APP, "status")["agent"] == original[2][1]
         capture("hover", 110, 584)
         # Both idle agents are native peers. Do not assume their recency.
@@ -302,8 +302,8 @@ trust_level = "trusted"
         settings.write_text(json.dumps(dict(json.loads(settings.read_text()), appearance="dark")))
         time.sleep(0.9)
         capture("dark", 110, 540)
-        capture("git-hover", 105, 95)
-        click(105, 95)
+        capture("git-hover", 105, 123)
+        click(105, 123)
         command("layout.resize", id="sidebar", px=202)
         capture("narrow")
         command("layout.resize", id="sidebar", px=268)
@@ -376,7 +376,7 @@ trust_level = "trusted"
     capture("reattached")
     if custom:
         mixed = command("tab.new", space=new, folder=str(game), name="Physics",
-                        argv=["codex", "Review the collision shape"], focus=False)
+                        argv=["codex", "--no-daemon", "Review the collision shape"], focus=False)
         until(lambda: "Working" in output("hc", "read", mixed["terminal"]))
         capture("mixed")
         command("layout.resize", id="spaces", weight=0.23)

@@ -757,10 +757,12 @@ pub fn sidebar(path: &Path) -> Result<Value> {
     );
     let db = read_only(path)?;
     check_schema(&db)?;
-    let mut query = db.prepare(
-        "SELECT number,title,rig,nonce,pin,provider,session,root FROM conversations JOIN pages ON pages.id=page
+    let tx = db.unchecked_transaction()?;
+    let source = named_rows(&tx)?;
+    let mut query = tx.prepare(&format!(
+        "SELECT number,title,rig,nonce,pin,provider,session,root,page,name FROM {source} JOIN pages ON pages.id=page
          WHERE session IS NOT NULL AND pin IS NOT NULL AND deleted IS NULL",
-    )?;
+    ))?;
     let mut rows = query.query([])?;
     let mut result = Vec::new();
     while let Some(row) = rows.next()? {
@@ -775,6 +777,10 @@ pub fn sidebar(path: &Path) -> Result<Value> {
         ) else {
             continue;
         };
+        display["pageId"] = row.get::<_, i64>(8)?.to_string().into();
+        if let Some(name) = row.get::<_, Option<String>>(9)? {
+            display["name"] = herdr::page_label(&name).into();
+        }
         display["number"] = row.get::<_, i64>(0)?.into();
         display["page"] = herdr::page_label(&row.get::<_, String>(1)?).into();
         let key: String = row.get(2)?;

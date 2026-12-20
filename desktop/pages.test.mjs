@@ -26,7 +26,9 @@ import {
 	associations,
 	candidate,
 	pendingTitle,
+	priorityRows,
 	sidebarRows,
+	spaceRows,
 } from "./sidebar/associations.js";
 
 function childOf(pid) {
@@ -3059,15 +3061,15 @@ test("Rig sidebar selects an existing desktop profile without writes", (t) => {
 	assert.deepEqual(readFileSync(db), snapshot);
 	// Even with a rollback header SQLite can create -shm from a stray WAL.
 	const wal = Buffer.alloc(512);
-	writeFileSync(db + "-wal", wal);
+	writeFileSync(`${db}-wal`, wal);
 	run();
 	assert.deepEqual(readdirSync(profile).sort(), [
 		"pages.sqlite",
 		"pages.sqlite-wal",
 	]);
-	assert.deepEqual(readFileSync(db + "-wal"), wal);
+	assert.deepEqual(readFileSync(`${db}-wal`), wal);
 	assert.deepEqual(readFileSync(db), snapshot);
-	rmSync(db + "-wal");
+	rmSync(`${db}-wal`);
 	for (const sql of [
 		"PRAGMA user_version=5",
 		"PRAGMA user_version=6; PRAGMA journal_mode=WAL",
@@ -3186,7 +3188,7 @@ test("Rig sidebar requires the current local attachment, including its selector"
 	assert.equal(display(t.argv).byAddress.size, 1);
 	assert.equal(
 		match(codex, terminal, agent).byAddress.get("t7").secondary,
-		"Codex #22",
+		"Codex #22 · Rendering",
 	);
 	assert.equal(pendingTitle(clipped, "codex"), "Codex");
 	for (const changed of [{ title: "another" }, { pid: 111 }, { created_ms: 3 }])
@@ -3195,13 +3197,28 @@ test("Rig sidebar requires the current local attachment, including its selector"
 			0,
 		);
 	const current = match();
-	assert.equal(current.byAddress.get("t7").secondary, "Claude #22");
+	assert.equal(current.byAddress.get("t7").secondary, "Claude #22 · Rendering");
 	assert.equal(pendingTitle(a.title), "Claude");
 	assert.ok(!JSON.stringify(current.bySpace.get("s")).includes(key));
 	assert.equal(
-		match(row, t, { ...a, pane_name: "Baking" }).byAddress.get("t7").secondary,
-		"#22 · Baking",
+		match(row, t, { ...a, pane_name: "Baking" }).byAddress.get("t7").primary,
+		"Baking",
 	);
+	const named = (pageId, page = "Rendering", name = "Review lighting") =>
+		match({ ...row, pageId, page, name }, t, {
+			...a,
+			pane_name: "Baking",
+		}).byAddress.get("t7");
+	assert.equal(named("1").primary, "Review lighting");
+	assert.equal(
+		named("1", "Rendering", "rig-deadbeef regression").primary,
+		"rig-deadbeef regression",
+	);
+	assert.equal(named("1", "Rendering", `rig-${key}`).primary, "Baking");
+	assert.equal(named("1").group, named("1", "Renamed").group);
+	assert.notEqual(named("1").group, named("2").group);
+	assert.equal(named(undefined).group, null);
+	assert.equal(named("bad").group, null);
 	for (const view of [
 		match({ ...row, nonce: "old" }),
 		match({ ...row, key: "wrong" }),
@@ -3260,6 +3277,70 @@ test("Rig sidebar requires the current local attachment, including its selector"
 	);
 	assert.equal(two.byAddress.size, 2);
 	assert.equal(two.bySpace.get("s"), null);
+});
+
+test("Rig Spaces preserve intervening rows and checkout families when folded", () => {
+	const rows = [1, 2, 3, 4, 5, 6].map((id) => ({
+		w: { id, active: id === 4 },
+		tree: id === 6,
+	}));
+	const links = new Map([1, 2, 4, 5, 6].map((id) => [id, { group: "page" }]));
+	const expanded = spaceRows(rows, links, new Set());
+	assert.deepEqual(
+		expanded.filter((r) => r.w),
+		rows,
+	);
+	assert.deepEqual(
+		expanded.filter((r) => r.members).map((r) => r.members.length),
+		[2, 1],
+	);
+	const folded = spaceRows(rows, links, new Set(["page"]));
+	assert.deepEqual(
+		folded.map((r) => r.w?.id ?? "header"),
+		["header", 3, "header", 5, 6],
+	);
+	assert.equal(
+		folded.findIndex((r) => r.active),
+		2,
+	);
+});
+
+test("Priority keeps the most urgent effective member first and a folded page in place", () => {
+	const links = new Map([
+		["a", { group: "one" }],
+		["b", { group: "one" }],
+		["c", { group: "two" }],
+	]);
+	const item = (address, state) => ({
+		agent: { address, status: "working" },
+		state,
+	});
+	const a = item("a", "working"),
+		b = item("b", "blocked"),
+		c = item("c", "working"),
+		ordinary = item("other", "done");
+	const group = (rows, folded = new Set()) => priorityRows(rows, links, folded);
+	const urgent = group([b, ordinary, c, a]);
+	assert.deepEqual(
+		urgent.map((r) => r.agent.address),
+		["b", "other", "c"],
+	);
+	assert.deepEqual(urgent[0].visible, [b, a]);
+	const folds = new Set([urgent[0].key]);
+	const collapsed = group([b, ordinary, c, a], folds);
+	assert.equal(collapsed[0].state, "blocked");
+	assert.equal(collapsed[0].members.length, 2);
+	assert.deepEqual(
+		collapsed.flatMap((r) => r.visible ?? [r]),
+		[ordinary, c],
+	);
+	const resolved = group([ordinary, c, a], folds);
+	assert.equal(resolved[2].state, "working");
+	assert.deepEqual(resolved[2].visible, []);
+	const idle = item("a", "idle");
+	assert.deepEqual(group([ordinary, idle], folds), [ordinary, idle]);
+	idle.agent.pinned = true;
+	assert.deepEqual(group([idle], folds)[0].visible, [idle]);
 });
 
 test("external children refresh in order without disturbing the editor or preview", async (t) => {
