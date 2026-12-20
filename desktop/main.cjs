@@ -218,6 +218,43 @@ function openWindow() {
 	const jobs = new Map();
 	const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 	const valid = (value) => typeof value === "string" && uuid.test(value);
+	let inspection;
+	ipcMain.handle("watches", async (event) => {
+		if (!trusted(event) || stopping || closing || inspection) return;
+		try {
+			inspection = run(
+				join(__dirname, "../target/debug/rig"),
+				["wake", "list", "--profile", directory],
+				{
+					env: { HOME: process.env.HOME },
+					timeout: 3000,
+					killSignal: "SIGKILL",
+					maxBuffer: 8 * 1024 * 1024,
+				},
+			);
+			const { stdout } = await inspection;
+			const { waits } = JSON.parse(stdout);
+			if (!Array.isArray(waits)) return;
+			const result = [];
+			for (const { worker, coordinator, task, state } of waits) {
+				if (
+					!valid(worker) ||
+					!valid(coordinator) ||
+					!valid(task) ||
+					!["pending", "stopped", "uncertain", "queued", "observed"].includes(
+						state,
+					)
+				)
+					return;
+				result.push({ worker, coordinator, task, state });
+			}
+			return result;
+		} catch {
+			return;
+		} finally {
+			inspection = undefined;
+		}
+	});
 	ipcMain.handle("chat", async (event, action, id, client, text) => {
 		const sending = action === "send";
 		if (
@@ -277,8 +314,9 @@ function openWindow() {
 		if (stopping) return;
 		stopping = true;
 		probe?.child.kill("SIGKILL");
+		inspection?.child.kill("SIGKILL");
 		for (const [job, sending] of jobs) if (!sending) job.child.kill("SIGKILL");
-		await Promise.allSettled([probe, core?.stop(), ...jobs.keys()]);
+		await Promise.allSettled([probe, inspection, core?.stop(), ...jobs.keys()]);
 		if (drained) acknowledge?.("drained");
 		if (!win.isDestroyed()) win.destroy();
 		app.quit();

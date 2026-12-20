@@ -1,0 +1,63 @@
+.conversation-actions {
+	inset: 0;
+	margin: auto;
+	width: min(420px, 92vw);
+	max-height: 90vh;
+	font-size: 12px;
+	color: var(--muted);
+}
+.conversation-actions::backdrop {
+	background: #0006;
+}
+.conversation-actions > div {
+	padding: 12px 16px;
+}
+.watch-heading,
+.watch > div {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	justify-content: space-between;
+}
+.watch-heading strong,
+.watch bdi {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.watch-heading strong {
+	font-size: 14px;
+	color: var(--ink);
+}
+.conversation-actions .actions {
+	margin: 8px 0;
+	color: var(--accent);
+}
+.watch {
+	border-top: 1px solid var(--line);
+	padding: 8px 0;
+}
+.watch button {
+	flex: 1;
+	color: var(--ink);
+	font-weight: 550;
+	gap: 5px;
+}
+.watch svg {
+	color: var(--accent);
+	width: 13px;
+}
+.watch code {
+	display: block;
+	font-size: 11px;
+	overflow-wrap: anywhere;
+}
+.watch [data-state="pending"] {
+	color: #bdaaff;
+}
+.watch [data-state="uncertain"] {
+	color: #ffbe91;
+}
+.conversation-actions button:hover {
+	background: #ffffff10;
+}

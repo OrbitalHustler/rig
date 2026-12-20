@@ -2070,6 +2070,10 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 	await win.keyboard.press("Tab");
 	await expect(herdr).toBeFocused();
 	await win.keyboard.press("Tab");
+	await expect(
+		rows.nth(2).getByRole("button", { name: "Conversation actions" }),
+	).toBeFocused();
+	await win.keyboard.press("Tab");
 	await expect(check).toBeFocused();
 	await expect(hint).toBeHidden();
 	assert.deepEqual(await open.boundingBox(), focusedBounds);
@@ -2090,6 +2094,7 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 		);
 	};
 	await assertFits();
+	await win.keyboard.press("Shift+Tab");
 	await win.keyboard.press("Shift+Tab");
 	await win.keyboard.press("Shift+Tab");
 	await expect(open).toBeFocused();
@@ -3936,5 +3941,174 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 	await open(1);
 	await expect.poll(() => typeof daemon.release).toBe("function");
 	assert.equal(probe().status, "healthy");
+	await close();
+});
+
+test("saved watches identify assignments without contacting workers", async (t) => {
+	const {
+		home,
+		profile,
+		database,
+		launch,
+		create,
+		resize,
+		shot,
+		close,
+		title,
+	} = desktop(t);
+	const daemon = await sharedDaemon(t, home);
+	const win = await launch();
+	const button = (name) => win.getByRole("button", { name, exact: true });
+	await create();
+	await title().fill("Authentication");
+	for (let i = 1; i <= 4; i++) {
+		await button("New Codex").click();
+		await button("Start Codex").click();
+		await expect(win.getByText(`Codex #${i}`, { exact: true })).toBeVisible();
+	}
+	const db = new DatabaseSync(database);
+	t.after(() => db.close());
+	db.exec(
+		"CREATE TABLE conversation_names(rig TEXT PRIMARY KEY,name TEXT NOT NULL); INSERT INTO conversation_names SELECT rig,'Review' FROM conversations",
+	);
+	const ids = db
+		.prepare("SELECT rig FROM conversations ORDER BY number")
+		.all()
+		.map((r) => r.rig);
+	const threads = [...daemon.threads.values()];
+	const sessions = win.locator(".session-open");
+	await expect(sessions.getByText("Review")).toHaveCount(4);
+	const [a, b, c] = ids;
+	let deadlineMs = 0;
+	function save(coordinator, worker, fields) {
+		const task = crypto.randomUUID();
+		const links = [worker, coordinator].map((id) => {
+			const thread = threads[ids.indexOf(id)];
+			return {
+				page: 1,
+				cwd: threads[0].cwd,
+				root: join(home, ".codex"),
+				thread: thread?.id ?? crypto.randomUUID(),
+				imported: false,
+			};
+		});
+		const wait = {
+			worker,
+			coordinator,
+			task,
+			links,
+			clientId: crypto.randomUUID(),
+			deadlineMs: ++deadlineMs,
+			...fields,
+		};
+		writeFileSync(
+			join(profile, `.wait-${worker}-${task}.json`),
+			JSON.stringify(wait),
+		);
+		return task;
+	}
+	const first = save(a, b, { state: "pending", reason: "registered" });
+	const next = save(a, c, {
+		state: "queued",
+		turn: crypto.randomUUID(),
+		queueId: "ok",
+	});
+	const claimed = save(a, b, { state: "stopped", error: "timeout" });
+	writeFileSync(join(profile, `.wake-${b}-${claimed}.json`), "{}");
+	const other = crypto.randomUUID();
+	save(other, a, { state: "observed" });
+	save(b, c, { state: "stopped", error: "timeout" });
+	const records = () =>
+		readdirSync(profile)
+			.filter((f) => /^\.(wait|wake)-/.test(f))
+			.sort()
+			.map((f) => {
+				const path = join(profile, f);
+				return [f, statSync(path).mtimeMs, readFileSync(path, "utf8")];
+			});
+	const before = records();
+	const calls = () => daemon.calls.filter((c) => !c.activity);
+	const start = calls().length;
+	const dialog = win.getByRole("dialog");
+	const watches = dialog.locator(".watch");
+	await sessions.first().click({ button: "right" });
+	await button("Saved watches").click();
+	await expect(watches).toHaveCount(4);
+	for (const [i, task] of [first, next, claimed].entries()) {
+		await expect(watches.nth(i)).toContainText(task);
+		await expect(watches.nth(i)).toContainText("Watches");
+	}
+	await expect(watches.nth(0)).toContainText("Pending");
+	await expect(watches.nth(1)).toContainText("Notice queued");
+	await expect(watches.nth(2)).toContainText("Notice uncertain");
+	await expect(watches.last()).toContainText(other);
+	await expect(watches.last()).toContainText("Notice in history");
+	await expect(watches.last().getByRole("button")).toHaveCount(0);
+	await shot("watches");
+	const bad = join(profile, ".wait-invalid.json");
+	writeFileSync(bad, "{");
+	await button("Refresh watches").click();
+	await expect(dialog).toContainText("Saved watches unavailable");
+	await expect(watches).toHaveCount(0);
+	rmSync(bad);
+	await win.keyboard.press("Escape");
+	await expect(sessions.first()).toBeFocused();
+	await resize(560, 360);
+	await sessions.last().press("Shift+F10");
+	await expect(dialog).toHaveAccessibleName("Codex #4 actions");
+	await win.keyboard.press("Tab");
+	await win.keyboard.press("Enter");
+	await expect(dialog).toContainText("No saved watches");
+	await win.keyboard.press("Escape");
+	await expect(sessions.last()).toBeFocused();
+	await button("Conversation actions").nth(1).click();
+	await button("Saved watches").click();
+	await expect(watches).toHaveCount(3);
+	await expect(watches.first()).toContainText("Watched by");
+	await expect(watches.last()).toContainText("Stopped");
+	await shot("watches-narrow");
+	assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth));
+	assert.equal(calls().length, start);
+	await watches.last().getByRole("button", { name: /#3/ }).click();
+	await expect(win.locator(".chat-bar")).toContainText("Codex #3");
+	await expect(button("Refresh")).toBeEnabled();
+	assert.deepEqual(
+		calls()
+			.slice(start)
+			.filter((c) => c.method === "thread/read")
+			.map((c) => c.params.threadId),
+		[threads[2].id, threads[2].id],
+	);
+	await button("Close conversation").click();
+	await resize(1120, 760);
+	await sessions.first().click({ button: "right" });
+	await button("Read in Rig").click();
+	await expect(win.locator(".chat-bar")).toContainText("Codex #1");
+	await expect(button("Refresh")).toBeEnabled();
+	const draft = win.getByRole("textbox", { name: "Reply to Codex" });
+	await draft.fill("Keep draft");
+	daemon.fault = "id";
+	await sessions.nth(1).press("Shift+F10");
+	await button("Open in Herdr ↗").click();
+	await expect(win.locator(".conversation-notice")).toContainText("#2");
+	assert.equal(
+		calls()
+			.filter((c) => c.method === "thread/read")
+			.at(-1).params.threadId,
+		threads[1].id,
+	);
+	await expect(draft).toHaveValue("Keep draft");
+	await button("Close conversation").click();
+	db.exec("BEGIN IMMEDIATE");
+	await title().fill("Blocked");
+	await button("Conversation actions").first().click();
+	await expect(dialog).toBeVisible();
+	await expect(win.getByRole("alert")).toContainText("save");
+	await expect(dialog).toHaveCount(0);
+	db.exec("ROLLBACK");
+	await button("Retry").click();
+	await expect(win.getByRole("status")).toHaveText("Saved");
+	await expect(dialog).toHaveCount(0);
+	assert.deepEqual(records(), before);
 	await close();
 });
