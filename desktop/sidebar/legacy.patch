@@ -14,10 +14,57 @@
 -const uuid =
 -	/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-(?:[0-9a-f]{12}|[0-9a-f]{5}\.{3})/i;
 +const uuid = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i;
-@@ -35 +34 @@
+@@ -7,2 +5,0 @@
+-// Installed hints only trigger polling. Preview has a fixed executable and database.
+-// A badge always requires the complete, independently returned launch argv.
+@@ -10,10 +6,0 @@
+-	if (
+-		t.state !== "live" ||
+-		!/^t[a-z0-9]+$/i.test(t.address) ||
+-		!Array.isArray(t.argv)
+-	)
+-		return false;
+-	const [binary, mode, database, key, nonce] = t.argv.slice(-5);
+-	if (mode !== "--attach") return false;
+-	if (source.database !== undefined)
+-		return binary === source.binary && database === source.database;
+@@ -21,29 +8,3 @@
+-		/^\/.*\/rig-pages$/s.test(binary) &&
+-		/^\/.*\/pages\.sqlite$/s.test(database) &&
+-		[key, nonce].every((id) => id?.length === 36 && uuid.test(id))
+-	);
+-}
+-
+-// Only a complete helper reply can supply evidence. An older dispatcher
+-// target can fail or return a different protocol during a release switch.
+-export function sidebarRows(stdout) {
+-	const rows = JSON.parse(stdout);
+-	if (!Array.isArray(rows)) return [];
+-	return rows.filter(
+-		(row) =>
+-			typeof row?.terminal === "string" &&
+-			typeof row.page === "string" &&
+-			Number.isInteger(row.number) &&
+-			Number.isInteger(row.created) &&
+-			Number.isInteger(row.pid) &&
+-			Array.isArray(row.launch) &&
+-			row.launch.length === 5 &&
+-			row.launch.every((part) => typeof part === "string" && part.length > 0) &&
+-			row.launch[1] === "--attach" &&
+-			row.launch[3] === row.key &&
+-			row.launch[4] === row.nonce &&
+-			(row.codex
+-				? Number.isInteger(row.codex.shell) &&
+-					Array.isArray(row.codex.titles) &&
+-					row.codex.titles.every((title) => typeof title === "string")
+-				: Array.isArray(row.foreground)),
++		t.state === "live" &&
++		/^t[a-z0-9]+$/i.test(t.address) &&
++		same(t.argv?.slice(-5, -2), [source.binary, "--attach", source.database])
+@@ -73 +34 @@
 -		: `${row.codex ? "Codex" : "Claude"} #${row.number}`;
 +		: `Claude #${row.number}`;
-@@ -44,14 +42,0 @@
+@@ -82,14 +42,0 @@
 -function attached(row, t, a) {
 -	if (row.codex)
 -		return (
@@ -32,16 +79,39 @@
 -	);
 -}
 -
-@@ -83 +68 @@
+@@ -121 +68 @@
 -			!attached(row, t, a) ||
 +			a.app !== "claude-code" ||
-@@ -85 +70,3 @@
--			!same(t.argv.slice(-2), [row.key, row.nonce])
+@@ -123 +70,3 @@
+-			!same(t.argv.slice(-5), row.launch)
 +			t.foreground?.pid !== row.pid ||
 +			!same(t.argv.slice(-2), [row.key, row.nonce]) ||
 +			!same(t.foreground.argv, row.foreground)
-@@ -96,2 +83,2 @@
+@@ -130,5 +79 @@
+-	return {
+-		byAddress,
+-		bySpace,
+-		candidates: source.database === undefined ? byAddress : terminals,
+-	};
++	return { byAddress, bySpace, candidates: terminals };
+@@ -138,2 +83,2 @@
 -export function pendingTitle(value, app) {
 -	return human(value) || (app === "codex" ? "Codex" : "Claude");
 +export function pendingTitle(value) {
 +	return human(value) || "Claude";
+--- rig.js
++++ rig.js
+@@ -12 +12 @@
+-import { associations, candidate, sidebarRows } from "./associations.js";
++import { associations, candidate } from "./associations.js";
+@@ -18 +18 @@
+-		if (checking() || !source.binary?.startsWith("/")) return;
++		if (checking()) return;
+@@ -29,3 +29 @@
+-					const args = ["--sidebar"];
+-					if (source.database !== undefined) args.push(source.database);
+-					const r = await exec(source.binary, args, {
++					const r = await exec(source.binary, ["--sidebar", source.database], {
+@@ -34 +32 @@
+-					if (r.code === 0) rows = sidebarRows(r.stdout);
++					if (r.code === 0) rows = JSON.parse(r.stdout);

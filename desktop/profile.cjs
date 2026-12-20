@@ -62,3 +62,9 @@ module.exports = function profileDirectory(env, checkout) {
 		throw new Error("Choose a RIG_PROFILE_DIR outside this checkout.");
 	return profile;
 };
+
+// Read-only discovery runs in this release's Electron in Node mode.
+if (require.main === module) {
+	const profile = module.exports(process.env, dirname(__dirname));
+	process.stdout.write(JSON.stringify(realpathSync.native(profile)));
+}

@@ -4,11 +4,49 @@ const uuid =
 const same = (a, b) =>
 	Array.isArray(a) && a.length === b.length && a.every((v, i) => v === b[i]);
 
+// Installed hints only trigger polling. Preview has a fixed executable and database.
+// A badge always requires the complete, independently returned launch argv.
 export function candidate(t, source) {
+	if (
+		t.state !== "live" ||
+		!/^t[a-z0-9]+$/i.test(t.address) ||
+		!Array.isArray(t.argv)
+	)
+		return false;
+	const [binary, mode, database, key, nonce] = t.argv.slice(-5);
+	if (mode !== "--attach") return false;
+	if (source.database !== undefined)
+		return binary === source.binary && database === source.database;
 	return (
-		t.state === "live" &&
-		/^t[a-z0-9]+$/i.test(t.address) &&
-		same(t.argv?.slice(-5, -2), [source.binary, "--attach", source.database])
+		/^\/.*\/rig-pages$/s.test(binary) &&
+		/^\/.*\/pages\.sqlite$/s.test(database) &&
+		[key, nonce].every((id) => id?.length === 36 && uuid.test(id))
+	);
+}
+
+// Only a complete helper reply can supply evidence. An older dispatcher
+// target can fail or return a different protocol during a release switch.
+export function sidebarRows(stdout) {
+	const rows = JSON.parse(stdout);
+	if (!Array.isArray(rows)) return [];
+	return rows.filter(
+		(row) =>
+			typeof row?.terminal === "string" &&
+			typeof row.page === "string" &&
+			Number.isInteger(row.number) &&
+			Number.isInteger(row.created) &&
+			Number.isInteger(row.pid) &&
+			Array.isArray(row.launch) &&
+			row.launch.length === 5 &&
+			row.launch.every((part) => typeof part === "string" && part.length > 0) &&
+			row.launch[1] === "--attach" &&
+			row.launch[3] === row.key &&
+			row.launch[4] === row.nonce &&
+			(row.codex
+				? Number.isInteger(row.codex.shell) &&
+					Array.isArray(row.codex.titles) &&
+					row.codex.titles.every((title) => typeof title === "string")
+				: Array.isArray(row.foreground)),
 	);
 }
 
@@ -82,14 +120,18 @@ export function associations(source, rows, all, agents, spaces, panes) {
 			pane.tab !== a.tab ||
 			!attached(row, t, a) ||
 			t.created_ms !== row.created ||
-			!same(t.argv.slice(-2), [row.key, row.nonce])
+			!same(t.argv.slice(-5), row.launch)
 		)
 			continue;
 		const label = description(row, a, place.tab);
 		byAddress.set(a.address, label);
 		bySpace.set(a.space, bySpace.has(a.space) ? null : label);
 	}
-	return { byAddress, bySpace, candidates: terminals };
+	return {
+		byAddress,
+		bySpace,
+		candidates: source.database === undefined ? byAddress : terminals,
+	};
 }
 
 // During loading or after a failed read do not expose the internal job name.

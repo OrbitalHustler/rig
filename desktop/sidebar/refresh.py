@@ -15,10 +15,14 @@ PATCHED = ("main.js", "spaces.js", "agents.js")
 # The only generated file eligible for replacement must come from stock.
 STOCK_AGENTS = "dca612faf3334d2518b80dda99f6ba11706861f3f5ec5e41abed43e5374e30f4"
 COPIED = ("rig.js", "associations.js", "rig.svg")
-# Only these two files changed since the Claude-only clone.
+# Exact hashes of the Claude-only and previous fixed-profile clones.
 LEGACY = {
-    "agents.js": "406823d4e9f839d5f4141962fe8e4ebbec7bf710dd092a487d6d5f47ac6fedae",
-    "associations.js": "284a9175052501c7307074b3d7bf09edef2901a0438ca4c27d6adf7d618d5143",
+    "rig.js": {"a437de7ee19fa6478b0ac1bd4b51e169ead817659b4bf163777304e1da668054"},
+    "agents.js": {"406823d4e9f839d5f4141962fe8e4ebbec7bf710dd092a487d6d5f47ac6fedae"},
+    "associations.js": {
+        "36cc8092bac337d979c2d2993d7d2cc64c1810cabc1596edd34ea0457953f764",
+        "284a9175052501c7307074b3d7bf09edef2901a0438ca4c27d6adf7d618d5143",
+    },
 }
 
 
@@ -62,7 +66,7 @@ def refresh(home, apply):
         for name in PATCHED + COPIED:
             data = (clone / name).read_bytes()
             if data != (expected / name).read_bytes():
-                if hashlib.sha256(data).hexdigest() != LEGACY.get(name):
+                if hashlib.sha256(data).hexdigest() not in LEGACY.get(name, ()):
                     raise SystemExit(f"Unrecognized changes in {name}, refusing refresh")
                 stale.append(name)
 

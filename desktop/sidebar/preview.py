@@ -13,7 +13,7 @@ def clone(command, output, read, until):
     command("mod.clone", name="sheet-side", **{"as": "rig-side"})
     mod = home / "mods/rig-side"
     assemble(mod)
-    source = {"binary": "/fixture/rig-pages", "database": "/fixture/pages.sqlite"}
+    source = {"binary": str(Path("/fixture/rig-pages").resolve()), "database": "/fixture/pages.sqlite"}
     (mod / "source.js").write_text("export const source = " + json.dumps(source) + ";\n")
     print(output("herdr-app", "check", mod))
     command("layout.clone", name="main", **{"as": "rig-preview"})

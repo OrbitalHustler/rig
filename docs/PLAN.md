@@ -65,7 +65,7 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 - [ ] A lost Codex creation reply can leave an unbound row. Revisit when the daemon offers a reliable creation token. Drop the reply and recover exactly one original thread without trusting its mutable name.
 
 - [ ] The optional sidebar can omit restored Codex clients because Core shows only shell arguments. Revisit if needed for navigation. Verify decoration with independent live evidence while rejecting switched and unrelated clients.
-- [ ] The optional Herdr sidebar reads one fixed local profile and refreshes visible lists every two seconds. Revisit before wider use if profile switching or refresh cost gets in the way. Verify stale links disappear and switching never brands another profile’s terminals.
+- [ ] Automatic Herdr App startup drops a private RIG_PROFILE_DIR override. Before using automatic startup with custom profiles, [pass the canonical profile to App](../desktop/sidebar/README.md) and verify both startup orders with a populated competing default and unchanged provider environments.
 - [ ] Stock Herdr App names are snapshots on space creation. Existing spaces can retain an earlier title after rename or detach. If this makes conversations hard to find, test an explicit refresh that preserves personal labels and never selects a terminal by name.
 
 Record shortcuts taken in working slices here. Use one checkbox per concrete limitation with its revisit trigger and completion check. Remove resolved items after verification. The [friction log](FRICTION.md) captures observations from use.
@@ -207,3 +207,5 @@ In the offline relocation trial, design and the first workflow run assumed disti
 At 1e6f929 a second Rig release reported a live Codex attachment as unverified while the launching release still focused it. The restart check ran every reader from the same executable path. The [offline fixture](../desktop/restore.py) now checks both directions between retained releases, including refusal after a native switch and from a copied profile.
 
 During release focus review a copied database could focus an imported terminal after recovery. The launch-only copy test missed that Core shows just the shell command after recovery and the external folder is still valid. The pin now binds the helper’s database, key and nonce. The restart test challenges copied profiles after both startup orders and during recovery. A separate probe redirected a pre-binding ticket inside the original shell and the new helper claimed the copy. The helper now requires prior binding evidence before takeover.
+
+Sidebar discovery with a rollback database and a stray WAL created a shared memory file even on a read-only connection. A WAL-mode test missed the inconsistent pair. Discovery now rejects either a WAL header or a neighboring WAL before SQLite reads. The regression checks directory entries and file contents.

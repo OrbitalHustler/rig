@@ -715,8 +715,12 @@ pub fn handle(pages: &mut Pages, page: i64, action: Action) -> Result<Value> {
     Ok(json!({"rows":list(db)?,"message":message}))
 }
 
-// Read-only projection for the optional desktop mod. Never open via Pages:
-// even an old profile must stay untouched until Rig itself upgrades it.
+fn check_schema(db: &Connection) -> Result<()> {
+    let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    ensure!(version == 6, "Unsupported profile schema");
+    Ok(())
+}
+
 fn read_only(path: &Path) -> Result<Connection> {
     let db = Connection::open_with_flags(
         path,
@@ -726,8 +730,29 @@ fn read_only(path: &Path) -> Result<Connection> {
     Ok(db)
 }
 
+// Read-only projection for the optional desktop mod. Never open via Pages:
+// even an old profile must stay untouched until Rig itself upgrades it.
 pub fn sidebar(path: &Path) -> Result<Value> {
+    // Even a read-only SQLite connection can create WAL sidecars. Rig uses
+    // rollback journals. Check both format bytes before asking SQLite to read.
+    use std::os::unix::fs::{FileExt, OpenOptionsExt};
+    let file = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    ensure!(file.metadata()?.is_file(), "Expected a database file");
+    let mut format = [0; 2];
+    file.read_exact_at(&mut format, 18)?;
+    ensure!(format == [1, 1], "Unsupported journal format");
+    // SQLite also consults stray WAL files beside a rollback database.
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    ensure!(
+        fs::symlink_metadata(wal).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+        "Cannot rule out a write-ahead log"
+    );
     let db = read_only(path)?;
+    check_schema(&db)?;
     let mut query = db.prepare(
         "SELECT number,title,rig,nonce,pin,provider,session,root FROM conversations JOIN pages ON pages.id=page
          WHERE session IS NOT NULL AND pin IS NOT NULL AND deleted IS NULL",
@@ -738,8 +763,9 @@ pub fn sidebar(path: &Path) -> Result<Value> {
         let Ok(pin) = serde_json::from_str::<herdr::Pin>(&row.get::<_, String>(4)?) else {
             continue;
         };
+        let provider: String = row.get(5)?;
         let Ok(mut display) = pin.sidebar(
-            &row.get::<_, String>(5)?,
+            &provider,
             &row.get::<_, String>(6)?,
             &row.get::<_, String>(7)?,
         ) else {
@@ -747,8 +773,15 @@ pub fn sidebar(path: &Path) -> Result<Value> {
         };
         display["number"] = row.get::<_, i64>(0)?.into();
         display["page"] = herdr::page_label(&row.get::<_, String>(1)?).into();
-        display["key"] = row.get::<_, String>(2)?.into();
-        display["nonce"] = row.get::<_, String>(3)?.into();
+        let key: String = row.get(2)?;
+        let nonce: String = row.get(3)?;
+        let args = herdr::argv(path.to_str().context("Database path")?, &key, &nonce)?;
+        let Ok(Some(launch)) = pin.launch_args(&args, provider == "codex") else {
+            continue;
+        };
+        display["launch"] = json!(launch);
+        display["key"] = key.into();
+        display["nonce"] = nonce.into();
         result.push(display);
     }
     Ok(Value::Array(result))

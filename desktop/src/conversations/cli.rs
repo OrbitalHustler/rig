@@ -1,5 +1,5 @@
 use super::{
-    Budget, Launch, Preview, Profile,
+    Budget, Launch, Preview, Profile, check_schema,
     codex::{self, Operation, Outcome, ThreadKind},
     load, node_directory, read_only, reserved, start, valid_uuid,
 };
@@ -207,12 +207,6 @@ fn bound(tx: &Connection, id: &str) -> Result<Bound> {
         thread,
         kind: ThreadKind::for_link(link.imported),
     })
-}
-
-fn check_schema(db: &Connection) -> Result<()> {
-    let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    ensure!(version == 6, "Unsupported profile schema");
-    Ok(())
 }
 
 pub(super) fn writer(profile: &Path) -> Result<Connection> {

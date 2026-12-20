@@ -658,6 +658,26 @@ def isolated(scenario, drift=False, *, imported=False, binary="target/debug/rig-
             shutil.copy(Path(binary).with_name("rig"), fixture / "rig")
         # No fallback. The inner code is passed on stdin only inside bwrap.
         shutil.copy(__file__, fixture / "native.py")
+        if scenario == "restart":
+            repo = Path(__file__).resolve().parents[1]
+            shutil.copy(repo / "deploy/rig-deploy", tools)
+            (tools / "rig-pages").symlink_to("rig-deploy")
+            for name in ("A", "B"):
+                tree = Path(".local/opt/rig/releases") / name
+                release = fixture / tree
+                for item in ("desktop/profile.cjs", "desktop/core.cjs", "desktop/main.cjs",
+                             "desktop/preload.cjs", "desktop/rig.png"):
+                    (release / item).parent.mkdir(exist_ok=True, parents=True)
+                    shutil.copy(repo / item, release / item)
+                (release / "target/desktop").mkdir(parents=True)
+                (release / "target/desktop/index.html").touch()
+                (release / "target/debug").mkdir()
+                for exe in ("rig", "rig-pages"):
+                    shutil.copy(fixture / exe, release / "target/debug" / exe)
+                dist = "node_modules/electron/dist"
+                mounts.extend(["--ro-bind", repo / dist, ROOT / tree / dist])
+            (fixture / "rig-pages").unlink()
+            (fixture / "rig-pages").symlink_to(".local/opt/rig/releases/A/target/debug/rig-pages")
         if scenario == "restore":
             for release in ("A", "B"):
                 tree = Path(".local/opt/rig/releases") / release

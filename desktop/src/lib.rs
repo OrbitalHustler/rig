@@ -67,6 +67,28 @@ fn handle(pages: &mut Pages, operation: Operation) -> Result<Value> {
 
 pub use conversations::cli::conversation_cli;
 
+fn sidebar_database() -> Result<PathBuf> {
+    if let Some(path) = env::args_os().nth(2) {
+        return Ok(path.into());
+    }
+    let exe = env::current_exe()?;
+    let release = exe.ancestors().nth(3).context("Missing release")?;
+    let result = std::process::Command::new(release.join("node_modules/electron/dist/electron"))
+        .env_clear()
+        .env("ELECTRON_RUN_AS_NODE", "1")
+        .envs(env::vars_os().filter(|(key, _)| {
+            ["HOME", "XDG_DATA_HOME", "RIG_PROFILE_DIR", "RIG_PROFILE"]
+                .iter()
+                .any(|name| key == name)
+        }))
+        .arg(release.join("desktop/profile.cjs"))
+        .output()?;
+    anyhow::ensure!(result.status.success(), "Cannot select profile");
+    let profile: PathBuf = serde_json::from_slice(&result.stdout)?;
+    anyhow::ensure!(profile.is_absolute(), "Invalid profile");
+    Ok(profile.join("pages.sqlite"))
+}
+
 pub fn desktop() -> Result<()> {
     let path = PathBuf::from(env::args_os().nth(1).context("missing database path")?);
     if path == std::path::Path::new("--attach") || path == std::path::Path::new("--restore-codex") {
@@ -81,8 +103,7 @@ pub fn desktop() -> Result<()> {
         return Ok(());
     }
     if path == std::path::Path::new("--sidebar") {
-        let db = PathBuf::from(env::args_os().nth(2).context("Missing profile")?);
-        println!("{}", conversations::sidebar(&db)?);
+        println!("{}", conversations::sidebar(&sidebar_database()?)?);
         return Ok(());
     }
     let mut pages = Pages::open(&path)?;
