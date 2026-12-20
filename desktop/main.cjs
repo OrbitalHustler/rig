@@ -214,13 +214,71 @@ function openWindow() {
 	);
 
 	let closing = false;
+	// Keep daemon waits outside the storage queue and its health probe.
+	const jobs = new Map();
+	const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+	const valid = (value) => typeof value === "string" && uuid.test(value);
+	ipcMain.handle("chat", async (event, action, id, client, text) => {
+		const sending = action === "send";
+		if (
+			!trusted(event) ||
+			stopping ||
+			closing ||
+			jobs.size >= 4 ||
+			!valid(id) ||
+			(sending
+				? !valid(client) ||
+					typeof text !== "string" ||
+					!text.trim() ||
+					Buffer.byteLength(text) > 65536
+				: action !== "read")
+		)
+			return { error: "Request unavailable" };
+		const args = ["conversation", action, id, "--profile", directory];
+		if (sending) args.push("--client-id", client);
+		const job = run(join(__dirname, "../target/debug/rig"), args, {
+			env: { HOME: process.env.HOME },
+			timeout: 8000,
+			killSignal: "SIGKILL",
+			maxBuffer: 8 * 1024 * 1024,
+		});
+		jobs.set(job, sending);
+		try {
+			// Early CLI exit can close stdin. Only the process result can prove refusal.
+			if (sending) job.child.stdin.on("error", () => {}).end(text);
+			const { stdout } = await job;
+			const reply = JSON.parse(stdout);
+			if (reply.id === id && valid(reply.threadId)) {
+				if (!sending && Array.isArray(reply.turns))
+					return { turns: reply.turns };
+				if (
+					sending &&
+					reply.clientId === client &&
+					reply.delivery === "queued" &&
+					typeof reply.queueId === "string" &&
+					reply.queueId.trim()
+				)
+					return { queued: true };
+			}
+		} catch (error) {
+			if (error.code === 1 && !error.killed && error.stdout) {
+				const refusal = JSON.parse(error.stdout);
+				if (typeof refusal.error === "string" && refusal.error)
+					return { error: refusal.error };
+			}
+		} finally {
+			jobs.delete(job);
+		}
+		return {};
+	});
 	let registered;
 	let acknowledge;
 	async function stop(drained = false) {
 		if (stopping) return;
 		stopping = true;
 		probe?.child.kill("SIGKILL");
-		await Promise.allSettled([probe, core?.stop()]);
+		for (const [job, sending] of jobs) if (!sending) job.child.kill("SIGKILL");
+		await Promise.allSettled([probe, core?.stop(), ...jobs.keys()]);
 		if (drained) acknowledge?.("drained");
 		if (!win.isDestroyed()) win.destroy();
 		app.quit();

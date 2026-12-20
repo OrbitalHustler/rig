@@ -48,6 +48,14 @@ type Request =
 declare global {
 	interface Window {
 		pages: {
+			readChat(
+				id: string,
+			): Promise<{ turns?: import("./chat").Turn[]; error?: string }>;
+			sendChat(
+				id: string,
+				client: string,
+				text: string,
+			): Promise<{ queued?: true; error?: string }>;
 			activity(page: number): Promise<Activity | undefined>;
 			summaries(): Promise<{ rows: Conversation[]; pages: Page[] } | undefined>;
 			list(): Promise<{

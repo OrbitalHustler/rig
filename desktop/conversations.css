@@ -1,5 +1,6 @@
 .conversations {
 	anchor-name: --conversations;
+	container-type: inline-size;
 	margin: 0 24px 12px;
 	max-height: 40%;
 	overflow: auto;
@@ -132,9 +133,12 @@
 .uncertain {
 	color: #ffbe91;
 }
-@media (max-width: 700px) {
+@container (max-width: 460px) {
 	.session .session-open {
 		grid-template-columns: minmax(0, 1fr) 24px auto;
+	}
+	.session .session-open[aria-expanded] {
+		grid-template-columns: minmax(0, 1fr) 88px 0;
 	}
 	.session-details {
 		display: contents;
@@ -150,6 +154,15 @@
 	.uncertain {
 		grid-area: 2 / 2 / 3 / 4;
 		justify-self: end;
+	}
+}
+@container (max-width: 365px) {
+	.session .session-open[aria-expanded] .session-meta {
+		grid-column: 1 / -1;
+	}
+	.session .session-open[aria-expanded] :is(.activity, .uncertain) {
+		grid-area: 3 / 1 / 4 / 4;
+		justify-self: start;
 	}
 }
 .launch {

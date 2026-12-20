@@ -325,7 +325,10 @@ export async function testLink({
 	assert.equal(linked.name, name);
 	assert.equal(linked.page, 2);
 	assert.notEqual(linked.id, id);
-	const open = win.getByRole("button", { name: /Codex #.*Linked/ });
+	const open = win
+		.locator(".session")
+		.filter({ hasText: /Codex #.*Linked/ })
+		.getByTitle(/^Open in Herdr App/);
 	await expect(open).toHaveAttribute(
 		"title",
 		/Open in Herdr App.*work\/desktop/,
