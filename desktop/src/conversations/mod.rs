@@ -57,6 +57,10 @@ pub enum Action {
     Open {
         key: String,
     },
+    Browse,
+    Link {
+        selection: codex::existing::Selection,
+    },
     List,
 }
 #[derive(Deserialize, Serialize)]
@@ -91,6 +95,7 @@ pub struct Summary {
     profile: String,
     provider: String,
     bound: bool,
+    imported: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<String>,
 }
@@ -114,16 +119,18 @@ fn save_name(tx: &rusqlite::Transaction<'_>, key: &str, name: &str) -> Result<()
     Ok(())
 }
 
-// A v6 profile may never have had a named creation. Resolve the optional
-// table within the same snapshot as the rows, including on first insert.
-fn named_rows(tx: &rusqlite::Transaction<'_>) -> Result<&'static str> {
-    // sqlite3_table_column_metadata can use a cached schema without starting a read.
-    let named: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema
-         WHERE name='conversation_names' AND type='table')",
-        [],
+// Consult sqlite_schema inside the row snapshot. SQLite column metadata
+// can use a cached schema without starting a read.
+fn has_table(db: &Connection, name: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=? AND type='table')",
+        [name],
         |r| r.get(0),
-    )?;
+    )
+}
+
+fn named_rows(tx: &rusqlite::Transaction<'_>) -> Result<&'static str> {
+    let named = has_table(tx, "conversation_names")?;
     Ok(if named {
         "conversations LEFT JOIN conversation_names USING(rig)"
     } else {
@@ -131,11 +138,31 @@ fn named_rows(tx: &rusqlite::Transaction<'_>) -> Result<&'static str> {
     })
 }
 
+// Older schema 6 profiles have no imports. Use within the row snapshot.
+fn imported_sql(db: &Connection) -> Result<&'static str> {
+    Ok(if has_table(db, "codex_imports")? {
+        "rig IN (SELECT rig FROM codex_imports)"
+    } else {
+        "0"
+    })
+}
+
+fn check_directory(db: &Connection, page: i64, cwd: &str, imported: bool) -> Result<()> {
+    let valid = if imported {
+        codex::existing::directory(cwd)
+    } else {
+        node_directory(db, page, false)? == cwd
+    };
+    ensure!(valid, "Directory changed");
+    Ok(())
+}
+
 pub fn list(db: &Connection) -> Result<Vec<Summary>> {
     let tx = db.unchecked_transaction()?;
     let source = named_rows(&tx)?;
+    let imported = imported_sql(&tx)?;
     let mut query = tx.prepare(&format!(
-        "SELECT number,rig,page,cwd,account,session IS NOT NULL,provider,name FROM {source} ORDER BY number"
+        "SELECT number,rig,page,cwd,account,session IS NOT NULL,provider,name,{imported} FROM {source} ORDER BY number"
     ))?;
     let rows = query.query_map([], |r| {
         Ok(Summary {
@@ -147,6 +174,7 @@ pub fn list(db: &Connection) -> Result<Vec<Summary>> {
             bound: r.get(5)?,
             provider: r.get(6)?,
             name: r.get(7)?,
+            imported: r.get(8)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -176,6 +204,7 @@ fn node_directory(db: &Connection, page: i64, create: bool) -> Result<String> {
 }
 
 struct Link {
+    imported: bool,
     key: String,
     page: i64,
     number: i64,
@@ -187,13 +216,14 @@ struct Link {
     pin: Option<String>,
 }
 fn load(db: &Connection, page: Option<i64>, key: &str) -> Result<Link> {
-    Ok(db.query_row(
+    let mut link = db.query_row(
         "SELECT number,cwd,account,root,session,nonce,pin,p.title,provider,page
          FROM conversations c JOIN pages p ON p.id=c.page
          WHERE rig=?1 AND (?2 IS NULL OR page=?2) AND deleted IS NULL",
         params![key, page],
         |r| {
             Ok(Link {
+                imported: false,
                 key: key.into(),
                 number: r.get(0)?,
                 cwd: r.get(1)?,
@@ -212,7 +242,16 @@ fn load(db: &Connection, page: Option<i64>, key: &str) -> Result<Link> {
                 title: r.get(7)?,
             })
         },
-    )?)
+    )?;
+    if matches!(link.profile, Profile::Codex { .. }) {
+        let imported = imported_sql(db)?;
+        link.imported = db.query_row(
+            &format!("SELECT {imported} FROM conversations WHERE rig=?"),
+            [key],
+            |r| r.get(0),
+        )?;
+    }
+    Ok(link)
 }
 
 fn bind(db: &Connection, key: &str, session: &str) -> Result<()> {
@@ -292,10 +331,7 @@ fn start(
     }
     // A native thread ID must never select another Codex conversation.
     // Include deleted pages for undo. bind checks the opposite write order.
-    if matches!(p.profile, Profile::Codex { .. }) && tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM conversations WHERE provider='codex' AND session=? COLLATE NOCASE)",
-        [&p.key], |row| row.get::<_,bool>(0),
-    )? {
+    if matches!(p.profile, Profile::Codex { .. }) && native_selector(&tx, &p.key)? {
         return refuse("Request ID is already a native Codex thread ID.");
     }
     let (acknowledged, name) = match origin {
@@ -348,6 +384,13 @@ fn start(
     }
 }
 
+fn native_selector(db: &Connection, key: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM conversations WHERE provider='codex' AND session=? COLLATE NOCASE)",
+        [key], |row| row.get::<_,bool>(0),
+    )?)
+}
+
 fn reserved(db: &Connection, key: &str) -> Result<bool> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM conversations WHERE rig=?)",
@@ -377,7 +420,7 @@ fn codex_receipt(db: &Connection, b: &Budget, p: &Preview) -> Result<Launch> {
         anyhow::bail!("Request belongs to another provider");
     };
     ensure!(
-        link.cwd == p.cwd && root == expected,
+        !link.imported && link.cwd == p.cwd && root == expected,
         "Request belongs to another launch"
     );
     let Some(session) = &link.session else {
@@ -430,10 +473,8 @@ impl Link {
         match &self.profile {
             Profile::Claude(p) => Ok(Selector::Claude(claude::live(b, &self.cwd, p, session)?)),
             Profile::Codex { root } => {
-                ensure!(
-                    node_directory(db, self.page, false)? == self.cwd,
-                    "Directory changed"
-                );
+                ensure!(!self.imported, "No managed attachment");
+                check_directory(db, self.page, &self.cwd, self.imported)?;
                 Ok(Selector::Codex(codex::lookup(
                     b, root, &self.cwd, &self.key, session, attached,
                 )?))
@@ -444,6 +485,22 @@ impl Link {
 
 fn visit(db: &Connection, b: &Budget, page: i64, key: &str, open: bool) -> Result<&'static str> {
     let row = load(db, Some(page), key)?;
+    if row.imported {
+        if open {
+            return Ok("Use the original Codex client for linked conversations.");
+        }
+        let Profile::Codex { root } = &row.profile else {
+            anyhow::bail!("Invalid import")
+        };
+        let id = row.session.as_deref().context("Missing thread")?;
+        let verified = check_directory(db, page, &row.cwd, true)
+            .and_then(|()| codex::Client::connect(b, root)?.metadata(b, root, &row.cwd, id));
+        return Ok(if verified.is_ok() {
+            "Codex thread found. Use the original Codex client."
+        } else {
+            "Cannot verify the linked thread. Check its folder, saved history and shared daemon."
+        });
+    }
     let session = match (&row.session, &row.profile) {
         (Some(s), _) => s.clone(),
         (None, Profile::Codex { .. }) => {
@@ -562,6 +619,18 @@ pub fn handle(pages: &mut Pages, page: i64, action: Action) -> Result<Value> {
     let db = &mut pages.0;
     let b = Budget::new()?;
     let message = match action {
+        Action::Browse => {
+            return Ok(codex::existing::browse(db, &b, page).unwrap_or_else(|_| {
+                json!({"message":"Could not load saved conversations. Check the local Codex daemon and try again."})
+            }));
+        }
+        Action::Link { selection } => {
+            if codex::existing::link(db, &b, page, selection).is_ok() {
+                "Conversation linked. Continue in your original Codex client.".into()
+            } else {
+                "Could not link this conversation. Check its folder, history and daemon, or refresh to see if it’s already linked.".into()
+            }
+        }
         Action::List => String::new(),
         Action::Preview { provider } => {
             let Ok(cwd) = node_directory(db, page, true) else {

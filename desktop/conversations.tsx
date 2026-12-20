@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Finder } from "./finder";
 import { Icon } from "./icon";
 import type { Activity, Provider, Reply, Workspace } from "./workspace";
 import "./conversations.css";
@@ -43,6 +44,19 @@ function useActivity(page: number, enabled: boolean) {
 	return states;
 }
 
+function relative(updated: number | null) {
+	if (!updated) return "Time unknown";
+	const seconds = Math.floor(Date.now() / 1000) - updated;
+	if (seconds < -60) return "Time unknown";
+	if (seconds < 60) return "Just now";
+	if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
+	if (seconds < 86400) return `${Math.floor(seconds / 3600)} hr ago`;
+	return new Intl.RelativeTimeFormat("en", { numeric: "auto" }).format(
+		-Math.floor(seconds / 86400),
+		"day",
+	);
+}
+
 export function Conversations({
 	workspace,
 	page,
@@ -51,6 +65,13 @@ export function Conversations({
 	page: number;
 }) {
 	const [form, setForm] = useState<Reply & { provider: Provider }>();
+	const [picker, setPicker] = useState<Reply>();
+	async function browse() {
+		setNotice("");
+		setPicker({});
+		const reply = await workspace.conversation(page, { action: "browse" });
+		setPicker((current) => current && reply);
+	}
 	const [notice, setNotice] = useState("");
 	const message = useRef<HTMLDivElement>(null);
 	useLayoutEffect(() => {
@@ -108,7 +129,70 @@ export function Conversations({
 							{provider === "claude" ? "Claude" : "Codex"}
 						</button>
 					))}
+					<button
+						type="button"
+						disabled={!workspace.canManage}
+						onClick={browse}
+					>
+						<Icon name="link" /> Link existing Codex
+					</button>
 				</div>
+			)}
+			{picker && (
+				<Finder
+					key={picker.message ?? "inventory"}
+					title="Link existing Codex conversation"
+					heading={
+						<div className="link-heading">
+							<strong>Link existing Codex conversation</strong>
+							<span>↑ ↓ Select · Enter to link</span>
+						</div>
+					}
+					items={picker.candidates ?? []}
+					close={() => setPicker(undefined)}
+					search="Search name, preview, folder or ID"
+					noMatch="No matching conversations"
+					empty={
+						picker.message ? (
+							<>
+								{picker.message}{" "}
+								<button type="button" onClick={browse}>
+									Try again
+								</button>
+							</>
+						) : picker.candidates ? (
+							"No saved Codex conversations available to link."
+						) : (
+							"Loading conversations…"
+						)
+					}
+					matches={(t, q) =>
+						[t.name, t.preview, t.cwd, t.id, t.source].some((v) =>
+							v?.toLowerCase().includes(q),
+						)
+					}
+					choose={(item) => act({ action: "link", key: item.id })}
+					render={(t) => (
+						<>
+							<span
+								className="thread"
+								title={[t.name, t.preview, t.cwd, t.source, t.id]
+									.filter(Boolean)
+									.join("\n")}
+							>
+								<b>{t.name ?? t.preview ?? "Untitled conversation"}</b>
+								{t.name && <span>{t.preview ?? "No preview available"}</span>}
+								<span className="origin">
+									<bdi>{t.source ?? "Unknown source"}</bdi> · <bdi>{t.cwd}</bdi>
+								</span>
+							</span>
+							<small>
+								{relative(t.updated)}
+								<span>{t.id.slice(-10)}</span>
+							</small>
+						</>
+					)}
+				/>
 			)}
 			{form && (
 				<div className="launch">
@@ -186,11 +270,13 @@ export function Conversations({
 					<div className="session" key={row.key}>
 						<button
 							type="button"
-							disabled={!row.bound || !workspace.canManage}
+							disabled={row.imported || !row.bound || !workspace.canManage}
 							title={
-								row.provider === "codex"
-									? `Open in Herdr App · ${row.name ? `${row.name} · ` : ""}${row.cwd}`
-									: `Open in Herdr App · ${row.cwd}. A simultaneous stop can cause native attach to restart Claude.`
+								row.imported
+									? `Linked · ${row.cwd} · Use the original Codex client`
+									: row.provider === "codex"
+										? `Open in Herdr App · ${row.name ? `${row.name} · ` : ""}${row.cwd}`
+										: `Open in Herdr App · ${row.cwd}. A simultaneous stop can cause native attach to restart Claude.`
 							}
 							onClick={() => act({ action: "open", key: row.key })}
 						>
@@ -205,7 +291,7 @@ export function Conversations({
 									{activity?.[row.key] ?? "Unavailable"}
 								</small>
 							)}
-							{row.bound ? "↗" : "Uncertain"}
+							{row.imported ? "Linked" : row.bound ? "↗" : "Uncertain"}
 						</button>
 						<button
 							type="button"

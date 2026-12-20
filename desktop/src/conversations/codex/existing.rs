@@ -1,0 +1,248 @@
+// Listing never loads turns. A listing is a hint, not authority to bind.
+use super::{Budget, Client, home, rollout_path, verify_file};
+use crate::conversations::{bind, label_control, native_selector, save_name, uuid, valid_uuid};
+use crate::pages::visible;
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{collections::HashSet, path::Path};
+
+#[derive(Deserialize)]
+pub struct Selection {
+    root: String,
+    id: String,
+    cwd: String,
+}
+
+pub(crate) fn directory(cwd: &str) -> bool {
+    let path = Path::new(cwd);
+    path.is_absolute() && path.is_dir() && path.canonicalize().is_ok_and(|p| p == path)
+}
+
+fn text(value: &Value, limit: usize) -> Option<String> {
+    let label = value
+        .as_str()?
+        .split(|c: char| c.is_whitespace() || label_control(c))
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!label.is_empty()).then(|| label.chars().take(limit).collect())
+}
+
+#[derive(Serialize)]
+struct Candidate {
+    id: String,
+    cwd: String,
+    name: Option<String>,
+    preview: Option<String>,
+    source: Option<&'static str>,
+    updated: Option<i64>,
+}
+
+fn candidate(root: &str, t: &Value) -> Option<Candidate> {
+    let cwd = t["cwd"].as_str()?;
+    let id = super::root_thread(t, cwd).ok()?;
+    if !t["attachedToThreadId"].is_null() || !directory(cwd) {
+        return None;
+    }
+    verify_file(rollout_path(root, id, t).ok()?).ok()?;
+    // originator can name the reader. The generic vscode source also
+    // appears on custom app-server clients.
+    let source = match t["source"].as_str() {
+        Some("cli") => Some("Codex CLI"),
+        Some("exec") => Some("Codex exec"),
+        Some("appServer") => Some("App server"),
+        _ => None,
+    };
+    Some(Candidate {
+        id: id.into(),
+        cwd: cwd.into(),
+        name: text(&t["name"], 96),
+        preview: text(&t["preview"], 320),
+        source,
+        updated: t["updatedAt"].as_i64().filter(|v| *v > 0),
+    })
+}
+
+pub(crate) fn browse(db: &Connection, b: &Budget, page: i64) -> Result<Value> {
+    ensure!(visible(db, page)?, "Missing page");
+    let root = home()?;
+    let mut client = Client::connect(b, &root)?;
+    let mut cursor = Value::Null;
+    let mut cursors = HashSet::new();
+    let mut candidates = Vec::new();
+    loop {
+        ensure!(cursors.len() < 100, "Too many pages");
+        let params = json!({
+            "sortKey":"updated_at", "archived":false, "modelProviders":[],
+            "limit":100, "cursor":cursor
+        });
+        let result = b.wait(client.call("thread/list", params))?;
+        for t in result["data"].as_array().context("Missing data")? {
+            if let Some(item) = candidate(&root, t) {
+                candidates.push(item);
+            }
+        }
+        cursor = result.get("nextCursor").context("Missing cursor")?.clone();
+        if cursor.is_null() {
+            break;
+        }
+        ensure!(
+            cursor.is_string() && cursors.insert(cursor.clone()),
+            "Invalid cursor"
+        );
+    }
+    // Preserve native order for ties (the daemon exposes whole seconds).
+    candidates.sort_by_key(|t| std::cmp::Reverse(t.updated));
+    let mut excluded = HashSet::new();
+    let mut stmt =
+        db.prepare("SELECT rig,session,root FROM conversations WHERE provider='codex'")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        excluded.insert(row.get::<_, String>(0)?.to_ascii_lowercase());
+        if row.get::<_, String>(2)? == root
+            && let Some(id) = row.get::<_, Option<String>>(1)?
+        {
+            excluded.insert(id.to_ascii_lowercase());
+        }
+    }
+    candidates.retain(|t| excluded.insert(t.id.to_ascii_lowercase()));
+    Ok(json!({"root":root,"candidates":candidates}))
+}
+
+pub(crate) fn link(db: &mut Connection, b: &Budget, page: i64, selection: Selection) -> Result<()> {
+    let Selection { root, id, cwd } = selection;
+    ensure!(valid_uuid(&id) && directory(&cwd), "Invalid selection");
+    let metadata = Client::connect(b, &root)?.metadata(b, &root, &cwd, &id)?;
+    let label = text(&metadata["name"], 96).or_else(|| text(&metadata["preview"], 96));
+    record(db, page, &root, &id, &cwd, label.as_deref())
+}
+
+fn record(
+    db: &mut Connection,
+    page: i64,
+    root: &str,
+    id: &str,
+    cwd: &str,
+    label: Option<&str>,
+) -> Result<()> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    ensure!(visible(&tx, page)?, "Page unavailable");
+    let existing = tx
+        .query_row(
+            "SELECT page,cwd FROM conversations
+         WHERE provider='codex' AND root=? AND session=? COLLATE NOCASE",
+            [root, id],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()?;
+    if let Some((owner, folder)) = existing {
+        ensure!(owner == page && folder == cwd, "Already linked elsewhere");
+        return Ok(());
+    }
+    let key = uuid()?;
+    ensure!(!native_selector(&tx, &key)?, "Conflicting ID");
+    tx.execute(
+        "INSERT INTO conversations(rig,page,cwd,account,root,provider)
+         VALUES(?,?,?,'Local',?,'codex')",
+        params![key, page, cwd, root],
+    )?;
+    bind(&tx, &key, id)?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS codex_imports (
+        rig TEXT PRIMARY KEY REFERENCES conversations(rig) ON DELETE CASCADE
+    ) STRICT;",
+    )?;
+    tx.execute("INSERT INTO codex_imports VALUES(?)", [&key])?;
+    if let Some(name) = label {
+        save_name(&tx, &key, name)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::conversations::{
+        Budget, Preview, Profile, codex_receipt, list, node_directory, visit,
+    };
+    use crate::pages::{Change, Pages};
+
+    #[test]
+    fn replay_and_undo_preserve_one_link_even_inside_nodes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("pages.sqlite");
+        let mut pages = Pages::open(&path)?;
+        pages.create("one", None)?;
+        pages.create("two", None)?;
+        let cwd = node_directory(&pages.0, 1, true)?;
+        let id = uuid()?;
+        record(&mut pages.0, 1, "root", &id, &cwd, Some("Coordinator"))?;
+        let key = list(&pages.0)?[0].key.clone();
+        drop(pages);
+        let mut pages = Pages::open(&path)?;
+        record(&mut pages.0, 1, "root", &id, &cwd, Some("Changed"))?;
+        let rows = list(&pages.0)?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].key, key);
+        assert_eq!(rows[0].name.as_deref(), Some("Coordinator"));
+        assert!(rows[0].imported);
+        let b = Budget::new()?;
+        assert!(visit(&pages.0, &b, 1, &key, true)?.contains("original Codex client"));
+        let preview = Preview {
+            key: key.clone(),
+            page: 1,
+            cwd: cwd.clone(),
+            profile: Profile::Codex {
+                root: "root".into(),
+            },
+        };
+        assert!(codex_receipt(&pages.0, &b, &preview).is_err());
+        pages.change(Change::Delete { id: 1 })?;
+        assert!(
+            record(
+                &mut pages.0,
+                2,
+                "root",
+                &id.to_ascii_uppercase(),
+                &cwd,
+                None
+            )
+            .is_err()
+        );
+        assert!(record(&mut pages.0, 1, "root", &uuid()?, &cwd, None).is_err());
+        assert!(record(&mut pages.0, 2, "root", &key, &cwd, None).is_err());
+        pages.change(Change::Restore { id: 1 })?;
+        let rows = list(&pages.0)?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].key, key);
+        assert_eq!(rows[0].page, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn missing_metadata_does_not_invent_a_name_or_source() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().to_str().unwrap();
+        std::fs::create_dir(dir.path().join("sessions"))?;
+        let id = uuid()?;
+        let path = dir.path().join(format!("sessions/rollout-test-{id}.jsonl"));
+        let mut t = json!({"id":id,"sessionId":id,"path":path,"ephemeral":false,"cwd":root,
+            "originator":"reader","preview":"  one\n two "});
+        assert!(candidate(root, &t).is_none());
+        std::fs::write(path, "fixture")?;
+        let item = json!(candidate(root, &t).unwrap());
+        assert_eq!(item["preview"], "one two");
+        for key in ["name", "updated", "source"] {
+            assert!(item[key].is_null());
+        }
+        for key in ["attachedToThreadId", "parentThreadId", "forkedFromId"] {
+            t[key] = json!(uuid()?);
+            assert!(candidate(root, &t).is_none());
+            t[key] = Value::Null;
+        }
+        Ok(())
+    }
+}

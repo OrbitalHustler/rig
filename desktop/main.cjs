@@ -112,7 +112,7 @@ function openWindow() {
 						core = undefined;
 					});
 				}
-				return present(await core.request(operation(arg)));
+				return present(await core.request(operation(arg)), arg);
 			} finally {
 				foreground = false;
 			}
@@ -135,12 +135,28 @@ function openWindow() {
 
 	// Only main may supply a path or the frozen profile to the Rust child.
 	let preview;
+	let inventory;
 	handle(
 		"conversation",
 		({ page, action, key, acknowledged, provider }) => {
 			if (!Number.isSafeInteger(page)) throw new Error("Missing page");
 			let request;
+			const snapshot = inventory;
+			inventory = undefined;
 			switch (action) {
+				case "browse":
+					request = { action };
+					break;
+				case "link": {
+					const item = snapshot?.candidates.find((item) => item.id === key);
+					if (!item || snapshot.page !== page)
+						throw new Error("Expired selection");
+					request = {
+						action,
+						selection: { root: snapshot.root, id: item.id, cwd: item.cwd },
+					};
+					break;
+				}
 				case "start":
 					if (!preview || preview.page !== page || preview.key !== key)
 						throw new Error("Expired preview");
@@ -173,7 +189,11 @@ function openWindow() {
 			preview = undefined;
 			return { op: "conversation", page, request };
 		},
-		(result) => {
+		(result, { page }) => {
+			if (result.candidates) {
+				inventory = { page, root: result.root, candidates: result.candidates };
+				return { candidates: result.candidates };
+			}
 			if (!result.preview) return result;
 			preview = result.preview;
 			const { key, cwd, profile } = preview;

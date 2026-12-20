@@ -14,6 +14,7 @@ assert.equal(process.env.RIG_PROFILE, profile);
 const root = "/fixture/.codex";
 
 const rig = "/app/Rig tools/rig";
+let external;
 const model = createServer(async (req, res) => {
 	let body = "";
 	for await (const chunk of req) body += chunk;
@@ -377,6 +378,7 @@ function tool(name, args, owner = lead) {
 	};
 }
 async function respond(input, threadId) {
+	if (external) return external(input, threadId);
 	// Codex can append a developer message after a running tool result.
 	let last = input.findLast(
 		(m) => m.type === "function_call_output" || m.role === "user",
@@ -528,6 +530,24 @@ history(await cli("read", lead.id), lead, kickoff, {
 assert.equal(wakes, 1);
 await rejectsIdentity(batcher.threadId);
 await rows(["Idle", "Idle", "Idle"], "completed");
+const { testLink } = await import("./link.mjs");
+await testLink({
+	execute,
+	app,
+	win,
+	rig,
+	profile,
+	root,
+	cli,
+	answer,
+	tool,
+	finished,
+	worker: batcher.id,
+	task: draw.key,
+	setModel: (handler) => {
+		external = handler;
+	},
+});
 await app.close();
 daemon("stop");
 model.close();

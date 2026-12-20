@@ -45,6 +45,7 @@ pub struct Client {
 }
 
 mod activity;
+pub(super) mod existing;
 pub(crate) use activity::activity;
 mod messaging;
 pub(super) use messaging::{Operation, Outcome, execute};
@@ -256,7 +257,10 @@ fn verify_file(path: &Path) -> Result<()> {
 }
 
 fn thread<'a>(result: &'a Value, cwd: &str) -> Result<&'a str> {
-    let t = &result["thread"];
+    root_thread(&result["thread"], cwd)
+}
+
+fn root_thread<'a>(t: &'a Value, cwd: &str) -> Result<&'a str> {
     let id = t["id"].as_str().context("Missing thread ID")?;
     ensure!(
         valid_uuid(id)

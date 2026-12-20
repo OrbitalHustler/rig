@@ -113,3 +113,50 @@
 .conversations button:enabled:hover {
 	background: #ffffff0d;
 }
+.session button:disabled:has(.activity) {
+	opacity: 1;
+}
+.finder:has(.link-heading) {
+	width: min(610px, 92vw);
+	inset: 0;
+	margin: auto;
+	max-height: 90vh;
+	font-size: 13px;
+}
+.link-heading {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	padding: 14px 16px 0;
+}
+.link-heading span {
+	color: var(--muted);
+	font-size: 12px;
+}
+.finder:has(.link-heading) .matches {
+	max-height: min(90vh - 95px, 450px);
+}
+.finder:has(.link-heading) .matches button {
+	scroll-margin-block: 5px;
+	color: var(--ink);
+	justify-content: space-between;
+	padding: 10px;
+}
+.thread b {
+	font-weight: 550;
+}
+.matches .thread span {
+	font-size: 12px;
+	margin-top: 3px;
+}
+.matches .thread .origin {
+	color: #a1b4ce;
+}
+.thread + small {
+	text-align: right;
+}
+.matches .thread + small span {
+	display: block;
+	font: 11px monospace;
+	margin-top: 5px;
+}

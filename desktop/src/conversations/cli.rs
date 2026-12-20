@@ -39,18 +39,22 @@ fn validate_ids(id: &str, thread: &str) -> Result<()> {
     Ok(())
 }
 
-fn whoami() -> Result<Outcome> {
+fn whoami(explicit: Option<&Path>) -> Result<Outcome> {
     let thread = env::var("CODEX_THREAD_ID").context("Run inside a Rig Codex thread")?;
     ensure!(
         valid_uuid(&thread) && env::var("CODEX_SESSION_ID").as_ref() == Ok(&thread),
         "Missing or conflicting Codex identity"
     );
     let cwd = env::current_dir()?;
-    let profile = cwd
-        .parent()
-        .filter(|p| p.ends_with("nodes"))
-        .and_then(Path::parent)
-        .context("Run in the original Rig page directory")?;
+    let profile = match explicit {
+        Some(path) => path.canonicalize()?,
+        None => cwd
+            .parent()
+            .filter(|p| p.ends_with("nodes"))
+            .and_then(Path::parent)
+            .context("Run in the original Rig page directory or specify --profile DIR")?
+            .to_owned(),
+    };
     let root = codex::home()?;
     let (id, link) = {
         let mut db = read_only(&profile.join("pages.sqlite")).context("Cannot open profile")?;
@@ -86,9 +90,10 @@ fn run() -> Result<Outcome> {
         .collect::<Result<Vec<_>>>()?;
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let args = match args.as_slice() {
-        ["whoami"] => return whoami(),
+        ["whoami"] => return whoami(None),
+        ["whoami", "--profile", dir] if !dir.is_empty() => return whoami(Some(Path::new(dir))),
         ["conversation", args @ ..] => args,
-        _ => bail!("Usage: rig whoami"),
+        _ => bail!("Usage: rig whoami [--profile DIR]"),
     };
     let (profile, target) = match args {
         [
@@ -169,10 +174,7 @@ fn bound(tx: &Connection, id: &str) -> Result<Bound> {
     let (Profile::Codex { root }, Some(thread)) = (link.profile, link.session) else {
         bail!("Expected a bound Codex conversation");
     };
-    ensure!(
-        node_directory(tx, link.page, false)? == link.cwd,
-        "Invalid Codex link"
-    );
+    super::check_directory(tx, link.page, &link.cwd, link.imported)?;
     validate_ids(id, &thread)?;
     Ok(Bound {
         page: link.page,

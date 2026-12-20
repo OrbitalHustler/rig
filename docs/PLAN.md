@@ -47,6 +47,8 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 ### Beta follow-ups
 
+- [ ] The Codex picker scans up to 100 pages of 100 entries within the foreground daemon budget. Revisit when a large home stalls or fails to load. Verify incremental search can find a late match while earlier pages stay usable and incomplete results are clearly marked.
+
 - [ ] Codex guidance uses the CLI path at thread creation. Revisit if moving a build or resuming a cold thread loses discovery. Verify the first command after native resume finds the current executable without editing user files.
 
 - [ ] Activity checks run in conversation order with a shared time limit. Revisit if several slow threads regularly leave later workers Unavailable. Verify healthy workers near the end update within bounded time while early reads stall and editing continues.
@@ -89,6 +91,7 @@ Local Claude and Codex are available for personal testing. The [native checks](A
 
 - [ ] Start a native local Claude Code background conversation from any page. Show the resolved directory and CCAM profile before launch. Verify that Review and its parent Authentication use separate stable directories under the active profile. Preserve files through tree edits and keep earlier sessions in their original locations. On each new Start ensure Claude trusts the managed nodes root for that CCAM profile.
 - [ ] Preserve multiple conversations per page across renames, moves and restarts. List them on the page. Open or focus the correct native terminal in Herdr App. Show missing attachments and uncertain launches. Verify closing Rig leaves Claude running and reopening reconnects to the same session.
+- [x] [Link an existing Codex conversation](CLI.md#link-a-running-coordinator) and verify a running external coordinator in the [offline workflow](WORKFLOW.md#link-an-external-coordinator).
 - [x] [Identify running Codex agents](CLI.md#identify-a-running-agent) and supply thread-specific guidance. Verify independent discovery for a coordinator and two workers on one page [offline](WORKFLOW.md).
 - [x] [Name Codex workers at creation](CLI.md) and show verified activity on the open page. Exercise simultaneous workers, stalled reads, saved edits and cold restart offline.
 - [x] [Create multiple Codex conversations from the CLI](CLI.md) on an existing page, see them in the running desktop and message each by Rig UUID. Verify lost replies, concurrent starts and unsaved drafts offline.
@@ -161,3 +164,5 @@ CLI creation review reproduced a native thread UUID becoming another conversatio
 During named worker verification the offline test saw the saved name but missed a first insertion between schema inspection and listing. A two-connection test observed the new row without its name because SQLite could answer the metadata call from cache before taking a snapshot. Both lists now read sqlite_schema through SQL in the listing transaction. The store regression commits the first named worker between those reads and checks both snapshots.
 
 During agent discovery verification a concurrent rebuild changed the running desktop core’s executable name. Inferring its role from that name refused a valid start. A standalone rerun missed the overlap. Replacing the core between Preview and Start reproduced the refusal and then succeeded with explicit desktop and CLI origins. The [workflow](../tests/workflow/offline.mjs) also runs a renamed core without its sibling CLI and verifies that it cannot advertise itself or reserve a conversation.
+
+The first picker screenshot showed the reader’s client name on conversations started by a different fixture client. Checking for a populated originator missed that distinction. The picker now limits source labels to recognized source kinds and the metadata test leaves an originator alone unknown.

@@ -1,12 +1,9 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import "./tab-bar.css";
+import { Finder } from "./finder";
 import { Icon } from "./icon";
 import { indexTree, nameOf } from "./tree";
 import type { Page, Workspace } from "./workspace";
-
-function revealMatch(node: HTMLButtonElement | null) {
-	node?.scrollIntoView({ block: "nearest" });
-}
 
 function revealTab(node: HTMLDivElement | null) {
 	if (!node?.parentElement) return;
@@ -28,83 +25,26 @@ function QuickOpen({
 	path: (page: Page) => string;
 	close: () => void;
 }) {
-	const dialog = useRef<HTMLDialogElement>(null);
-	const [query, setQuery] = useState("");
-	const [cursor, setCursor] = useState(0);
-	const matches = workspace.pages.filter((p) =>
-		nameOf(p).toLowerCase().includes(query.trim().toLowerCase()),
-	);
-	useLayoutEffect(() => {
-		const node = dialog.current;
-		node?.showModal();
-		return () => node?.close();
-	}, []);
-	function choose(page: Page) {
-		close();
-		workspace.select(page.id);
-	}
 	return (
-		<dialog
-			ref={dialog}
-			className="finder"
-			aria-label="Quick open"
-			onCancel={close}
-			onPointerDown={(e) => {
-				if (e.target === e.currentTarget) close();
-			}}
-		>
-			<div className="query">
-				<Icon name="search" />
-				<input
-					aria-label="Search page titles"
-					placeholder="Search page titles…"
-					value={query}
-					onChange={(e) => {
-						setQuery(e.target.value);
-						setCursor(0);
-					}}
-					onKeyDown={(e) => {
-						if (e.nativeEvent.isComposing || !matches.length) return;
-						if (e.key === "Enter") {
-							e.preventDefault();
-							choose(matches[cursor]);
-						}
-						if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-							e.preventDefault();
-							setCursor(
-								(cursor + (e.key === "ArrowUp" ? -1 : 1) + matches.length) %
-									matches.length,
-							);
-						}
-					}}
-				/>
-				<button type="button" aria-label="Close search" onClick={close}>
-					Esc
-				</button>
-			</div>
-			<div key={query} className="matches">
-				{matches.length ? (
-					matches.map((page, i) => (
-						<button
-							type="button"
-							key={page.id}
-							ref={cursor === i ? revealMatch : null}
-							className={cursor === i ? "highlight" : ""}
-							onClick={() => choose(page)}
-						>
-							<Icon name="page" />
-							<span>
-								{nameOf(page)}
-								<span>{path(page) || "Root"}</span>
-							</span>
-							<small>#{page.id}</small>
-						</button>
-					))
-				) : (
-					<p>No matching pages</p>
-				)}
-			</div>
-		</dialog>
+		<Finder
+			title="Quick open"
+			search="Search page titles"
+			empty="No matching pages"
+			items={workspace.pages}
+			matches={(page, q) => nameOf(page).toLowerCase().includes(q)}
+			close={close}
+			choose={(page) => workspace.select(page.id)}
+			render={(page) => (
+				<>
+					<Icon name="page" />
+					<span>
+						{nameOf(page)}
+						<span>{path(page) || "Root"}</span>
+					</span>
+					<small>#{page.id}</small>
+				</>
+			)}
+		/>
 	);
 }
 

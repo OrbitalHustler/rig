@@ -1,5 +1,5 @@
 use super::{Budget, Client, Purpose, home, valid_uuid};
-use crate::conversations::{node_directory, read_only};
+use crate::conversations::{check_directory, imported_sql, read_only};
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
@@ -8,16 +8,26 @@ pub(crate) fn activity(path: &Path, page: i64) -> Result<Value> {
     let root = home()?;
     let mut db = read_only(path)?;
     let tx = db.transaction()?;
-    let cwd = node_directory(&tx, page, false)?;
+    anyhow::ensure!(crate::pages::visible(&tx, page)?, "Missing page");
+    let imported = imported_sql(&tx)?;
     let targets = tx
-        .prepare(
-            "SELECT rig,session FROM conversations WHERE page=? AND provider='codex'
-         AND root=? AND cwd=? AND session IS NOT NULL ORDER BY number",
-        )?
-        .query_map(rusqlite::params![page, root, cwd], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        .prepare(&format!(
+            "SELECT rig,session,cwd,{imported} FROM conversations WHERE page=? AND provider='codex'
+         AND root=? AND session IS NOT NULL ORDER BY number"
+        ))?
+        .query_map(rusqlite::params![page, root], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, bool>(3)?,
+            ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let targets: Vec<_> = targets
+        .into_iter()
+        .filter(|(_, _, cwd, imported)| check_directory(&tx, page, cwd, *imported).is_ok())
+        .collect();
     drop(tx);
     drop(db);
 
@@ -25,7 +35,7 @@ pub(crate) fn activity(path: &Path, page: i64) -> Result<Value> {
     let b = Budget::with_limits(Duration::from_millis(1200), Duration::from_millis(350))?;
     let mut states = json!({});
     let mut connection = None;
-    for (key, thread) in targets {
+    for (key, thread, cwd, _) in targets {
         if b.remaining().is_zero() {
             break;
         }

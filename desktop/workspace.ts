@@ -21,8 +21,18 @@ export type Conversation = {
 	cwd: string;
 	profile: string;
 	bound: boolean;
+	imported: boolean;
+};
+export type Candidate = {
+	id: string;
+	name: string | null;
+	preview: string | null;
+	cwd: string;
+	source: string | null;
+	updated: number | null;
 };
 export type Reply = {
+	candidates?: Candidate[];
 	rows?: Conversation[];
 	message?: string;
 	key?: string;
@@ -32,8 +42,8 @@ export type Reply = {
 };
 type Request =
 	| { action: "preview"; provider: Provider }
-	| { action: "list" }
-	| { action: "open" | "check"; key: string }
+	| { action: "list" | "browse" }
+	| { action: "open" | "check" | "link"; key: string }
 	| { action: "start"; key: string; acknowledged: string[] };
 declare global {
 	interface Window {
