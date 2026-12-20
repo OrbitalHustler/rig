@@ -1,7 +1,47 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "./icon";
-import type { Provider, Reply, Workspace } from "./workspace";
+import type { Activity, Provider, Reply, Workspace } from "./workspace";
 import "./conversations.css";
+
+// Editor is keyed by page. Each mount owns only its own observations.
+function useActivity(page: number, enabled: boolean) {
+	const [states, setStates] = useState<Activity>();
+	useEffect(() => {
+		if (!enabled) {
+			setStates(undefined);
+			return;
+		}
+		let disposed = false;
+		let pending = false;
+		let expiry: number | undefined;
+		async function refresh() {
+			if (pending || document.hidden) return;
+			pending = true;
+			const started = Date.now();
+			const result = await window.pages.activity(page).catch(() => undefined);
+			pending = false;
+			if (disposed) return;
+			window.clearTimeout(expiry);
+			const age = Date.now() - started;
+			setStates(!document.hidden && age < 2000 ? result : undefined);
+			expiry = window.setTimeout(() => setStates(undefined), 4000 - age);
+		}
+		function visibility() {
+			if (document.hidden) setStates(undefined);
+			else void refresh();
+		}
+		void refresh();
+		const timer = window.setInterval(refresh, 2000);
+		document.addEventListener("visibilitychange", visibility);
+		return () => {
+			disposed = true;
+			window.clearInterval(timer);
+			window.clearTimeout(expiry);
+			document.removeEventListener("visibilitychange", visibility);
+		};
+	}, [page, enabled]);
+	return states;
+}
 
 export function Conversations({
 	workspace,
@@ -17,6 +57,10 @@ export function Conversations({
 		if (notice) message.current?.scrollIntoView({ block: "nearest" });
 	}, [notice]);
 	const rows = workspace.conversations.filter((row) => row.page === page);
+	const activity = useActivity(
+		page,
+		!form && rows.some((row) => row.bound && row.provider === "codex"),
+	);
 	const pending = rows.filter((row) => !row.bound);
 	const keys = pending.map((row) => row.key);
 	const [approval, setApproval] = useState("");
@@ -145,7 +189,7 @@ export function Conversations({
 							disabled={!row.bound || !workspace.canManage}
 							title={
 								row.provider === "codex"
-									? `Open in Herdr App · ${row.cwd}`
+									? `Open in Herdr App · ${row.name ? `${row.name} · ` : ""}${row.cwd}`
 									: `Open in Herdr App · ${row.cwd}. A simultaneous stop can cause native attach to restart Claude.`
 							}
 							onClick={() => act({ action: "open", key: row.key })}
@@ -153,9 +197,14 @@ export function Conversations({
 							<b>
 								{row.provider === "claude" ? "Claude" : "Codex"} #{row.number}
 							</b>
-							<span>
-								{row.profile} · {row.cwd}
+							<span className={row.name ? "worker-name" : undefined}>
+								{row.name ?? `${row.profile} · ${row.cwd}`}
 							</span>
+							{row.provider === "codex" && row.bound && (
+								<small className="activity" data-state={activity?.[row.key]}>
+									{activity?.[row.key] ?? "Unavailable"}
+								</small>
+							)}
 							{row.bound ? "↗" : "Uncertain"}
 						</button>
 						<button

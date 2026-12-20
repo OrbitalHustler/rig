@@ -32,6 +32,13 @@
 .session {
 	border-top: 1px solid var(--line);
 }
+@media (max-height: 400px) {
+	.new-conversation button,
+	.session button {
+		height: 24px;
+		padding-block: 3px;
+	}
+}
 .session button:first-child {
 	flex: 1;
 	min-width: 0;
@@ -49,6 +56,18 @@
 	text-overflow: ellipsis;
 	text-align: left;
 	color: var(--muted);
+}
+.session .worker-name {
+	color: var(--ink);
+	unicode-bidi: isolate;
+}
+.activity {
+	font-size: inherit;
+	color: var(--muted);
+	flex: none;
+}
+.activity[data-state="Working"] {
+	color: #80d6bf;
 }
 .session b {
 	white-space: nowrap;

@@ -1,4 +1,6 @@
 const { app, BrowserWindow, Menu, ipcMain } = require("electron");
+const { promisify } = require("node:util");
+const run = promisify(require("node:child_process").execFile);
 const { mkdirSync, realpathSync } = require("node:fs");
 const { resolve, join, dirname } = require("node:path");
 const { pathToFileURL } = require("node:url");
@@ -50,6 +52,35 @@ function openWindow() {
 
 	let core;
 	let stopping = false;
+	// Activity never enters the foreground child or its request queue.
+	let probe;
+	ipcMain.handle("activity", async (event, page) => {
+		if (
+			!trusted(event) ||
+			stopping ||
+			probe ||
+			!Number.isSafeInteger(page) ||
+			page < 1
+		)
+			return;
+		try {
+			probe = run(
+				join(__dirname, "../target/debug/rig-pages"),
+				["--activity", join(directory, "pages.sqlite"), String(page)],
+				{
+					env: { HOME: process.env.HOME },
+					timeout: 1500,
+					killSignal: "SIGKILL",
+				},
+			);
+			const { stdout } = await probe;
+			return JSON.parse(stdout);
+		} catch {
+			return;
+		} finally {
+			probe = undefined;
+		}
+	});
 	// A background read may finish ahead of a foreground request. Never
 	// queue foreground writes behind one another or consume a preview here.
 	let refreshing;
@@ -157,7 +188,8 @@ function openWindow() {
 	async function stop() {
 		if (stopping) return;
 		stopping = true;
-		await core?.stop();
+		probe?.child.kill("SIGKILL");
+		await Promise.allSettled([probe, core?.stop()]);
 		if (!win.isDestroyed()) win.destroy();
 		app.quit();
 	}

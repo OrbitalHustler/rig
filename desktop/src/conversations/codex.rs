@@ -37,15 +37,23 @@ pub struct Client {
     next: u32,
 }
 
+mod activity;
+pub(crate) use activity::activity;
 mod messaging;
 pub(super) use messaging::{Operation, Outcome, execute};
 
+enum Purpose {
+    Native,
+    Messaging,
+    Activity,
+}
+
 impl Client {
     pub fn connect(b: &Budget, root: &str) -> Result<Self> {
-        Self::open(b, root, false)
+        Self::open(b, root, Purpose::Native)
     }
 
-    fn open(b: &Budget, root: &str, experimental: bool) -> Result<Self> {
+    fn open(b: &Budget, root: &str, purpose: Purpose) -> Result<Self> {
         ensure!(home()? == root, "Home changed");
         b.wait(async {
             let stream = UnixStream::connect(
@@ -72,9 +80,13 @@ impl Client {
                 daemon,
                 next: 0,
             };
+            let name = match purpose {
+                Purpose::Native | Purpose::Messaging => "rig",
+                Purpose::Activity => "rig-activity",
+            };
             let mut params =
-                json!({"clientInfo":{"name":"rig","version":env!("CARGO_PKG_VERSION")}});
-            if experimental {
+                json!({"clientInfo":{"name":name,"version":env!("CARGO_PKG_VERSION")}});
+            if matches!(purpose, Purpose::Messaging) {
                 params["capabilities"] = json!({"experimentalApi":true});
             }
             let init = client.call("initialize", params).await?;
@@ -130,6 +142,17 @@ impl Client {
             .await?;
         ensure!(thread(&result, cwd)? == id, "Unexpected thread");
         Ok(result["thread"].take())
+    }
+
+    // Observation must never bootstrap history or load turns.
+    fn metadata(&mut self, b: &Budget, root: &str, cwd: &str, thread: &str) -> Result<Value> {
+        let metadata = b
+            .wait(self.read(cwd, thread, false))
+            .context("Cannot verify Codex thread")?;
+        let path = rollout_path(root, thread, &metadata)?;
+        verify_file(path).context("Missing saved history")?;
+        ensure!(metadata["attachedToThreadId"].is_null(), "Attached thread");
+        Ok(metadata)
     }
 
     async fn require_rollout(

@@ -16,8 +16,10 @@ Use the numeric page ID shown in Quick open or the tab tooltip. Run the current 
 page=1
 request=$(cat /proc/sys/kernel/random/uuid)
 printf 'Keep this request ID %s for page %s\n' "$request" "$page"
-"$rig" conversation create --profile "$profile" --page "$page" --request-id "$request"
+"$rig" conversation create --profile "$profile" --page "$page" --request-id "$request" --name "Web UI"
 ```
+
+The trailing `--name` is optional. Rig trims surrounding spaces and accepts 1 to 96 Unicode characters on one line, excluding controls and bidirectional formatting marks. Names may repeat. The first reservation fixes the label, even if a retry omits or changes it. Rig keeps it in the profile. Codex still receives only the generated native name.
 
 A verified creation returns `id` (the request UUID), `page` and `threadId`. The thread starts empty in `nodes/<page-id>/`. Creation sends no note or prompt and opens no terminal. The open desktop refreshes conversation rows about once a second without saving or replacing drafts. To add another conversation, repeat with a new UUID after the first binds.
 
@@ -27,9 +29,13 @@ A verified creation returns `id` (the request UUID), `page` and `threadId`. The 
 - Exit 1 means this invocation did not start a thread. It says nothing about earlier attempts. A busy database, unavailable daemon or another pending start may prevent creation. Resolve the problem and retry the same request.
 - Deletion before reservation prevents launch. Later deletion can hide an already admitted launch. Undo restores the page and its links. A missing CLI receipt is safe to retry with the original request, even after restart.
 
+## Watch the open page
+
+The number stays visible beside the name. Click the row to open the native thread or use Check to verify it. About every two seconds the visible page samples bound Codex threads. **Working** means Codex reported active, **Idle** means idle, and **Unloaded** means a verified saved thread is asleep. **Unavailable** means no current verified sample, including while waiting for the first read. An uncertain launch still shows **Uncertain**. These snapshots can miss short turns. They neither load threads nor prove a message was delivered.
+
 ## Use a conversation
 
-Pick the Rig UUID in `id` from the page you want. The display number and native Codex thread UUID cannot select a conversation.
+Pick the Rig UUID in `id` from the page you want. The name, display number and native Codex thread UUID cannot select a conversation.
 
 ```sh
 id='paste-the-rig-uuid-here'
@@ -50,7 +56,7 @@ printf '%s' 'Which tests passed?' |
 
 Each invocation writes one JSON object on stdout. Exit 0 means verified creation, a requested snapshot or a queue receipt was obtained. Exit 1 returns an `error` and no queue add was attempted. Exit 2 indicates uncertainty or output failure. **If a send receipt is missing, do not resend automatically.** Codex can run the same client ID multiple times. A killed command or broken pipe can leave no usable output.
 
-- `list` reads committed local associations on active pages, including the saved title, page ID and conversation number. It works with the daemon down. It makes no claim about reachability.
+- `list` reads committed local associations on active pages, including the saved title, page ID, conversation number and optional `name` beside the Rig UUID in `id`. It works with the daemon down. It makes no claim about reachability.
 - `status` returns the verified `threadId`, native `status` and pending `queue` entries with `queueId` and `clientId`. A busy thread can accept more work. A saved `notLoaded` thread stays asleep.
 - `send` attempts one queue add on an idle or active thread. A matching receipt gives `delivery: "queued"` and a `queueId`. A lost, failed or mismatched add response gives `delivery: "uncertain"`. Both include `id`, `threadId` and `clientId`. Rig never starts a daemon, resumes, replaces, interrupts or steers the thread.
 - `read` returns turns with their IDs, native status and ordered user and assistant messages. It projects text only and skips tools, reasoning and attachments. A matching user `clientId` shows the input in thread history. It cannot prove model receipt. A turn has `answered: true` only when completed with one user message and a last assistant message carrying nonblank `final_answer` text. Unphased replies remain visible. Inspect the messages when several inputs share a turn.
@@ -71,4 +77,4 @@ mise run desktop-build
 python3 desktop/cli/offline.py
 ```
 
-The [scenario](../desktop/cli/offline.mjs) runs headless Electron, the CLI, a private managed Codex daemon and a simulated Responses server in an isolated network and temporary home. It checks contention, identity, delivery and recovery. Tested with Codex 0.177.3. No live account is needed.
+The [scenario](../desktop/cli/offline.mjs) runs headless Electron, the CLI, a private managed Codex daemon and a simulated Responses server in an isolated network and temporary home. It checks contention, identity, named workers, activity during edits, delivery and recovery. It prints the screenshot directory under `artifacts/`. Tested with Codex 0.177.3. No live account is needed.

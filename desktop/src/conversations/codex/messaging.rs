@@ -1,4 +1,4 @@
-use super::{Budget, Client, rollout_path, verify_file};
+use super::{Budget, Client, Purpose, rollout_path, verify_file};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -22,13 +22,9 @@ pub(crate) fn execute(
     op: Operation,
 ) -> Result<Outcome> {
     let b = Budget::new()?;
-    let mut daemon = Client::open(&b, root, true).context("Cannot verify Codex daemon")?;
-    let metadata = b
-        .wait(daemon.read(cwd, thread, false))
-        .context("Cannot verify Codex thread")?;
-    let path = rollout_path(root, thread, &metadata)?;
-    verify_file(path).context("Missing saved history")?;
-    ensure!(metadata["attachedToThreadId"].is_null(), "Attached thread");
+    let mut daemon =
+        Client::open(&b, root, Purpose::Messaging).context("Cannot verify Codex daemon")?;
+    let metadata = daemon.metadata(&b, root, cwd, thread)?;
     let status = &metadata["status"];
     let state = status["type"].as_str().context("Missing thread status")?;
     let mut output = json!({"id":id,"threadId":thread});
@@ -47,7 +43,7 @@ pub(crate) fn execute(
                 history["path"] == metadata["path"] && history["attachedToThreadId"].is_null(),
                 "Thread changed"
             );
-            verify_file(path)?;
+            verify_file(rollout_path(root, thread, &metadata)?)?;
             output["turns"] = turns(&history).context("Invalid Codex history")?;
         }
         Operation::Send { client, text } => {
