@@ -30,7 +30,9 @@ Start a new Codex conversation from desktop or the CLI. Ask it “Which Rig conv
 
 In an active Codex turn, run the advertised command with `exec_command` from the original page directory. The JSON fields are `id` (Rig UUID), `page` (numeric ID), `profile` (absolute directory) and `executable` (absolute CLI path). Use these values for the examples below. No PATH setup or agent-specific files are required.
 
-Exit 1 with an error means stop. An ordinary shell, conflicting native IDs, missing association, deleted page or unverifiable daemon cannot establish identity. The shell environment is trusted local context. Copying both IDs of a running peer can impersonate it. This lookup grants no permissions. Codex sandbox and approval rules still apply. Guidance is supplied at creation and may be unavailable after native resume or moving the installation.
+Stop unless verification succeeds. Only the exact error `Permission denied connecting to the Codex daemon socket` warrants requesting one-time approval, where supported, for the identical read-only command in the original directory. Explain why local socket access is needed. Never request persistent permission. If approval is denied or unavailable, or the retry fails, report the error and stop.
+
+Exit 1 returns an error without identity fields. An ordinary shell, conflicting native IDs, missing association, deleted page or unverifiable daemon cannot establish identity. The shell environment is trusted local context. Copying both IDs of a running peer can impersonate it. This lookup grants no permissions. Codex sandbox and approval rules still apply. Guidance is supplied at creation and may be unavailable after native resume or moving the installation.
 
 ## Create on an existing page
 

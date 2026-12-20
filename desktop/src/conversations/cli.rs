@@ -39,6 +39,22 @@ fn validate_ids(id: &str, thread: &str) -> Result<()> {
     Ok(())
 }
 
+fn whoami_daemon_error(error: anyhow::Error) -> anyhow::Error {
+    // Verify passes socket errors through but wraps peer and handshake failures.
+    // Looking through that context could invite approval for an unrelated denial.
+    let cause: &(dyn std::error::Error + 'static) = error.as_ref();
+    let message = match cause
+        .downcast_ref::<io::Error>()
+        .and_then(io::Error::raw_os_error)
+    {
+        Some(libc::EACCES | libc::EPERM) => {
+            "Permission denied connecting to the Codex daemon socket"
+        }
+        _ => "Cannot verify Codex daemon",
+    };
+    error.context(message)
+}
+
 fn whoami(explicit: Option<&Path>) -> Result<Outcome> {
     let thread = env::var("CODEX_THREAD_ID").context("Run inside a Rig Codex thread")?;
     ensure!(
@@ -72,7 +88,7 @@ fn whoami(explicit: Option<&Path>) -> Result<Outcome> {
         (id, link)
     };
     let b = Budget::new()?;
-    let mut daemon = codex::Client::connect(&b, &root).context("Cannot verify Codex daemon")?;
+    let mut daemon = codex::Client::connect(&b, &root).map_err(whoami_daemon_error)?;
     let metadata = daemon.metadata(&b, &root, &link.cwd, &thread, link.kind)?;
     ensure!(
         metadata["status"]["type"] == "active",
@@ -247,4 +263,22 @@ fn list(db: &rusqlite::Transaction<'_>) -> Result<Value> {
         links.push(item);
     }
     Ok(json!({"conversations":links}))
+}
+
+#[test]
+fn whoami_only_reports_direct_socket_denials_to_workers() {
+    let denied = "Permission denied connecting to the Codex daemon socket";
+    let generic = "Cannot verify Codex daemon";
+    for errno in [libc::EACCES, libc::EPERM] {
+        let error = io::Error::from_raw_os_error(errno);
+        assert_eq!(whoami_daemon_error(error.into()).to_string(), denied);
+    }
+    for errno in [libc::ENOENT, libc::ECONNREFUSED] {
+        let error = io::Error::from_raw_os_error(errno);
+        assert_eq!(whoami_daemon_error(error.into()).to_string(), generic);
+    }
+    let peer =
+        anyhow::Error::from(io::Error::from_raw_os_error(libc::EACCES)).context("peer identity");
+    assert_eq!(whoami_daemon_error(peer).to_string(), generic);
+    assert!(include_str!("codex/guidance.md").contains(denied));
 }
