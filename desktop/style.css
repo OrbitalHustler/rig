@@ -144,6 +144,21 @@ nav ul {
 	color: var(--accent);
 	background: #769cff26;
 }
+.row:has([aria-pressed="true"]) {
+	background: #55d7bc28;
+	position: relative;
+}
+.row:has([aria-pressed="true"])::before {
+	content: "";
+	position: absolute;
+	inset: 3px auto 3px 0;
+	width: 3px;
+	border-radius: 2px;
+	background: #64d8be;
+}
+.row:has([aria-current][aria-pressed="true"]) {
+	background: #769cff36;
+}
 [aria-current] svg {
 	color: inherit;
 }
@@ -282,6 +297,10 @@ dialog::backdrop {
 }
 .confirm-delete::backdrop {
 	background: #0006;
+}
+.delete-targets {
+	max-height: 32vh;
+	overflow: auto;
 }
 .delete-target {
 	display: flex;

@@ -3242,7 +3242,7 @@ test("external reads cannot roll back acknowledged edits or a committed deletion
 	read = Promise.withResolvers();
 	const pending = tick();
 	committed = Promise.withResolvers();
-	workspace.change({ kind: "delete", id: 1, expected: [1] });
+	workspace.change({ kind: "delete", roots: [1], expected: [1] });
 	await committed.promise;
 	read.resolve({ pages: initial.pages, rows: [] });
 	await pending;
@@ -3288,4 +3288,203 @@ test("external renames keep Quick open on a valid page", async (t) => {
 	await expect(query).toBeFocused();
 	assert.deepEqual(errors, []);
 	await close();
+});
+
+test("batch selection, drag, exact deletion and restart", async (t) => {
+	const {
+		home,
+		profile,
+		database,
+		launch,
+		close,
+		shot,
+		rows,
+		title,
+		body,
+		retry,
+		resize,
+	} = desktop(t);
+	const db = seedTree(t, profile, database, [
+		[1, "a", "Journal", `${"Notes\n".repeat(140)}End`, null],
+		[3, "b", "Work", "", null],
+		[6, "c", "Plan", "", 3],
+		[4, "d", "Hidden", "", 6],
+		[5, "e", "Other", "", null],
+		[2, "f", "Review", "", 5],
+		[7, "g", "Target", "", null],
+		[8, "h", "First", "", 7],
+	]);
+	let win = await launch();
+	const row = (id) => win.locator(`#page-${id}`);
+	const ctrl = (id) => row(id).click({ modifiers: ["Control"] });
+	const selected = (...ids) =>
+		expect(win.locator(".page[aria-pressed=true]")).toHaveText(ids);
+	const key = (k) => win.keyboard.press(k);
+	const heading = () => win.getByRole("heading");
+	const children = () =>
+		db
+			.prepare("SELECT id FROM pages WHERE parent_id=7 ORDER BY position")
+			.all()
+			.map((r) => r.id);
+	await win.getByRole("button", { name: "Collapse Plan" }).click();
+	await body().press("Control+End");
+	await win.keyboard.insertText(" draft");
+	const scroll = () =>
+		win.locator(".cm-scroller").evaluate((el) => el.scrollTop);
+	await expect.poll(scroll).toBeGreaterThan(1000);
+	await win.evaluate(() => new Promise(requestAnimationFrame));
+	const top = await scroll();
+	await ctrl(2);
+	await ctrl(2);
+	await key("Delete");
+	await expect(win.getByRole("dialog")).toHaveCount(0);
+	await ctrl(2);
+	await row(3).click({ modifiers: ["Shift"] });
+	await selected("Work", "Plan", "Other", "Review");
+	await ctrl(5);
+	await selected("Work", "Plan", "Review");
+	await expect(title()).toHaveValue("Journal");
+	await expect(body()).toContainText("End draft");
+	assert.equal(await scroll(), top);
+	await key("Delete");
+	await expect(heading()).toHaveText("Delete 4 pages?");
+	await key("Escape");
+	await ctrl(1);
+	await shot("batch");
+	await ctrl(1);
+	await body().press("Control+End");
+	await key("Home");
+	await key("Delete");
+	await expect(body()).toContainText("nd draft");
+	await key("Control+z");
+	await expect(body()).toContainText("End draft");
+	// Select Review before Work. Both click order and numeric order oppose tree order.
+	await ctrl(3);
+	await ctrl(3);
+	await row(2).dragTo(row(6));
+	await expect(win.getByRole("alert")).toHaveCount(0);
+	assert.equal(
+		db.prepare("SELECT parent_id FROM pages WHERE id=2").get().parent_id,
+		5,
+	);
+	assert.deepEqual(children(), [8]);
+	db.exec(
+		"CREATE TRIGGER reject_move BEFORE UPDATE OF parent_id ON pages WHEN NEW.id=2 BEGIN SELECT RAISE(ABORT,'blocked'); END",
+	);
+	await row(6).hover();
+	await win.mouse.down();
+	const box = await row(7).boundingBox();
+	await win.mouse.move(box.x + 14, box.y + 14, { steps: 8 });
+	await win.mouse.move(box.x + 16, box.y + 14);
+	await expect(win.locator("[data-drop=inside]")).toHaveAttribute(
+		"data-id",
+		"7",
+	);
+	await shot("batch-drag");
+	await win.mouse.up();
+	await expect(win.getByRole("alert")).toContainText("move");
+	assert.deepEqual(children(), [8]);
+	db.exec("DROP TRIGGER reject_move");
+	await retry();
+	await expect(rows()).toHaveText([
+		"Journal",
+		"Other",
+		"Target",
+		"First",
+		"Work",
+		"Plan",
+		"Review",
+	]);
+	assert.deepEqual(children(), [8, 3, 2]);
+	await selected("Work", "Plan", "Review");
+	await row(2).click({ button: "right" });
+	await win.getByRole("button", { name: /Delete selection/ }).click();
+	await expect(heading()).toHaveText("Delete 4 pages?");
+	await resize(620, 460);
+	await shot("batch-delete");
+	await win.getByRole("button", { name: "Cancel" }).click();
+	await selected("Work", "Plan", "Review");
+	await key("Delete");
+	fixtureRequest(home, database, { op: "create", token: "late", parent: 4 });
+	fixtureRequest(home, database, {
+		op: "create",
+		token: "marker",
+		parent: null,
+	});
+	await expect(row(10)).toBeVisible();
+	await confirmDelete(win);
+	await expect(win.getByRole("alert")).toContainText("Nothing deleted");
+	await selected("Work", "Plan", "Review");
+	await key("Delete");
+	await expect(heading()).toHaveText("Delete 5 pages?");
+	await confirmDelete(win);
+	await expect(rows()).toHaveText([
+		"Journal",
+		"Other",
+		"Target",
+		"First",
+		"Untitled",
+	]);
+	await expect(title()).toHaveValue("Journal");
+	await close();
+	win = await launch();
+	await win.getByRole("button", { name: /Undo deletion/ }).click();
+	await expect(row(2)).toBeFocused();
+	await selected();
+	assert.deepEqual(children(), [8, 3, 2]);
+	await win.getByRole("button", { name: "Expand Plan" }).click();
+	await expect(rows()).toHaveText([
+		"Journal",
+		"Other",
+		"Target",
+		"First",
+		"Work",
+		"Plan",
+		"Hidden",
+		"Untitled",
+		"Review",
+		"Untitled",
+	]);
+	await row(4).click();
+	await ctrl(2);
+	await ctrl(3);
+	await key("Delete");
+	await confirmDelete(win);
+	await expect(row(10)).toBeFocused();
+	await key("Control+z");
+	await expect(row(2)).toBeFocused();
+	await close();
+});
+
+test("a waiting external child cannot outlive a deleted parent", async (t) => {
+	const { home, profile, database } = desktop(t);
+	mkdirSync(profile);
+	fixtureRequest(home, database, {
+		op: "create",
+		token: "parent",
+		parent: null,
+	});
+	const db = new DatabaseSync(database);
+	t.after(() => db.close());
+	db.exec("BEGIN IMMEDIATE; UPDATE pages SET deleted=1 WHERE id=1");
+	const writer = spawn("target/debug/rig-pages", [database], {
+		env: { HOME: home, PATH: "/usr/bin" },
+	});
+	t.after(() => writer.kill());
+	const exit = once(writer, "close");
+	let response = "";
+	writer.stdout.on("data", (chunk) => {
+		response += chunk;
+	});
+	writer.stdin.end(
+		JSON.stringify({ id: 1, op: "create", token: "late", parent: 1 }),
+	);
+	await waitingForLock(writer.pid);
+	db.exec("COMMIT");
+	assert.deepEqual(await exit, [0, null]);
+	assert.equal(JSON.parse(response).error, true);
+	assert.equal(
+		db.prepare("SELECT count(*) AS n FROM pages WHERE deleted IS NULL").get().n,
+		0,
+	);
 });

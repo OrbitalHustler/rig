@@ -7,7 +7,13 @@ import {
 } from "react";
 import { Icon } from "./icon";
 
-import { type Deletion, indexTree, nameOf, type Placement } from "./tree";
+import {
+	type Branches,
+	type Deletion,
+	indexTree,
+	nameOf,
+	type Placement,
+} from "./tree";
 import type { Page, Workspace } from "./workspace";
 
 const moves = [
@@ -66,11 +72,47 @@ export function PageTree({ workspace }: { workspace: Workspace }) {
 	const { pages, active, collapsed, failure, busy } = workspace;
 	const tree = indexTree(pages, collapsed);
 	const [dialog, setDialog] = useState<
-		Menu | { action: Deletion; name: string }
+		Menu | { action: Deletion; names: string[] }
 	>();
 	const menu = dialog && "x" in dialog ? dialog : undefined;
 	const confirmation = dialog && "action" in dialog ? dialog : undefined;
-	const source = useRef<number | null>(null);
+	const source = useRef<number | Branches | null>(null);
+	const visible = [...tree.visible()];
+	const [selection, setSelection] = useState<{
+		ids?: Set<number>;
+		anchor?: number;
+	}>({});
+	const { ids, anchor } = selection;
+	const shown = new Set(visible);
+	if (
+		(anchor !== undefined && !shown.has(anchor)) ||
+		(ids?.size && [...ids].some((id) => !shown.has(id)))
+	) {
+		const remaining = new Set(visible.filter((id) => ids?.has(id)));
+		setSelection({
+			anchor: anchor !== undefined && shown.has(anchor) ? anchor : undefined,
+			ids: remaining?.size ? remaining : undefined,
+		});
+	}
+	function click(id: number, ctrl: boolean, shift: boolean) {
+		if (!workspace.canNavigate) return;
+		if (shift) {
+			const start = anchor ?? active?.id ?? id;
+			const a = visible.indexOf(start);
+			const b = visible.indexOf(id);
+			setSelection({
+				anchor: start,
+				ids: new Set(visible.slice(Math.min(a, b), Math.max(a, b) + 1)),
+			});
+		} else if (ctrl) {
+			const next = new Set(ids);
+			if (!next.delete(id)) next.add(id);
+			setSelection({ ids: next, anchor: id });
+		} else {
+			setSelection({ anchor: id });
+			workspace.select(id);
+		}
+	}
 	const [indicator, setIndicator] = useState<Indicator>();
 	const dismiss = () => setDialog(undefined);
 	const enabled = workspace.canManage;
@@ -84,12 +126,15 @@ export function PageTree({ workspace }: { workspace: Workspace }) {
 	}, [enabled]);
 	function openMenu(id: number, x: number, y: number) {
 		if (!workspace.canManage || !tree.byId.has(id)) return;
+		if (!ids?.has(id)) setSelection({ anchor: id });
 		document.getElementById(`page-${id}`)?.focus();
 		setDialog({ id, x, y });
 	}
 	function askDelete(page: Page) {
-		if (workspace.canManage)
-			setDialog({ action: tree.deletion(page.id), name: nameOf(page) });
+		if (!workspace.canManage || (ids?.size === 0 && anchor === page.id)) return;
+		const branches = tree.branches(ids?.size ? ids : new Set([page.id]));
+		const names = branches.roots.map((id) => nameOf(tree.byId.get(id) ?? page));
+		setDialog({ action: { kind: "delete", ...branches }, names });
 	}
 	function key(event: KeyboardEvent, page: Page) {
 		if (event.nativeEvent.isComposing || event.ctrlKey || event.metaKey) return;
@@ -192,7 +237,11 @@ export function PageTree({ workspace }: { workspace: Workspace }) {
 									onKeyDown={(e) => key(e, page)}
 									draggable={enabled}
 									onDragStart={(e) => {
-										source.current = page.id;
+										if (!ids?.has(page.id)) setSelection({ anchor: page.id });
+										source.current =
+											ids?.has(page.id) && ids.size > 1
+												? tree.branches(ids)
+												: page.id;
 										e.dataTransfer.effectAllowed = "move";
 										e.dataTransfer.setData(
 											"application/x-rig-page",
@@ -201,13 +250,14 @@ export function PageTree({ workspace }: { workspace: Workspace }) {
 									}}
 									onDragEnd={endDrag}
 									ref={current ? revealPage : null}
+									aria-pressed={ids?.has(page.id) ?? false}
 									aria-current={current ? "page" : undefined}
 									disabled={!!failure && !workspace.canNavigate}
 									title={name}
 									onAuxClick={(e) => {
 										if (e.button === 1) workspace.select(page.id, true);
 									}}
-									onClick={() => workspace.select(page.id)}
+									onClick={(e) => click(page.id, e.ctrlKey, e.shiftKey)}
 								>
 									<Icon name="page" />
 									<span>{name}</span>
@@ -280,7 +330,11 @@ export function PageTree({ workspace }: { workspace: Workspace }) {
 					className="delete"
 					onClick={() => askDelete(page)}
 				>
-					{tree.children.has(page.id) ? "Delete subtree" : "Delete page"}
+					{ids && ids.size > 1
+						? "Delete selection"
+						: tree.children.has(page.id)
+							? "Delete subtree"
+							: "Delete page"}
 					<kbd>Del</kbd>
 				</button>
 			</>
@@ -328,9 +382,13 @@ export function PageTree({ workspace }: { workspace: Workspace }) {
 						Delete {confirmation.action.expected.length}{" "}
 						{confirmation.action.expected.length === 1 ? "page" : "pages"}?
 					</h1>
-					<div className="delete-target">
-						<bdi title={confirmation.name}>{confirmation.name}</bdi> #
-						{confirmation.action.id}
+					<div className="delete-targets">
+						{confirmation.action.roots.map((id, i) => (
+							<div key={id} className="delete-target">
+								<bdi title={confirmation.names[i]}>{confirmation.names[i]}</bdi>{" "}
+								#{id}
+							</div>
+						))}
 					</div>
 					<p>
 						{confirmation.action.expected.length > 1 &&

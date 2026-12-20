@@ -31,12 +31,12 @@ pub struct Tree {
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Change {
     Move {
-        id: i64,
+        roots: Vec<i64>,
         parent: Option<i64>,
         before: Option<i64>,
     },
     Delete {
-        id: i64,
+        roots: Vec<i64>,
         expected: BTreeSet<i64>,
     },
     Restore {
@@ -155,34 +155,15 @@ impl Pages {
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         match change {
-            Change::Move { id, parent, before } => move_page(&tx, id, parent, before)?,
-            Change::Delete { id, expected } => {
-                let deleted: Option<i64> =
-                    tx.query_row("SELECT deleted FROM pages WHERE id=?", [id], |row| {
-                        row.get(0)
-                    })?;
-                if deleted.is_some() {
-                    ensure!(latest(&tx)? == Some(id), "page already deleted");
-                } else {
-                    // A nested, earlier deletion keeps its own undo entry.
-                    let batch: i64 =
-                        tx.query_row("SELECT coalesce(max(deleted),0)+1 FROM pages", [], |row| {
-                            row.get(0)
-                        })?;
-                    let affected = tx
-                        .prepare(
-                            "WITH RECURSIVE branch(id) AS (
-                            SELECT ?1 UNION ALL
-                            SELECT p.id FROM pages p JOIN branch b ON p.parent_id=b.id
-                            WHERE p.deleted IS NULL
-                        ) UPDATE pages SET deleted=?2 WHERE id IN branch RETURNING id",
-                        )?
-                        .query_map(params![id, batch], |row| row.get(0))?
-                        .collect::<rusqlite::Result<BTreeSet<i64>>>()?;
-                    if affected != expected {
-                        tx.rollback()?;
-                        return Ok(None);
-                    }
+            Change::Move {
+                roots,
+                parent,
+                before,
+            } => move_pages(&tx, &roots, parent, before)?,
+            Change::Delete { roots, expected } => {
+                if !delete_pages(&tx, &roots, &expected)? {
+                    tx.rollback()?;
+                    return Ok(None);
                 }
             }
             Change::Restore { id } => {
@@ -204,12 +185,11 @@ impl Pages {
 
     pub fn create(&self, token: &str, parent: Option<i64>) -> Result<Page> {
         ensure!(!token.is_empty(), "missing creation token");
-        if let Some(id) = parent {
-            ensure!(visible(&self.0, id)?, "missing parent");
-        }
+        // A waiting insert must check the parent after acquiring the writer lock.
         self.0.execute(
             "INSERT INTO pages(token, parent_id, position)
-             VALUES (?1, ?2, (SELECT coalesce(max(position),0)+1 FROM pages WHERE parent_id IS ?2))
+             SELECT ?1, ?2, (SELECT coalesce(max(position),0)+1 FROM pages WHERE parent_id IS ?2)
+             WHERE ?2 IS NULL OR EXISTS(SELECT 1 FROM pages WHERE id=?2 AND deleted IS NULL)
              ON CONFLICT(token) DO NOTHING",
             params![token, parent],
         )?;
@@ -240,11 +220,11 @@ pub(crate) fn visible(db: &Connection, id: i64) -> Result<bool> {
 }
 
 fn latest(db: &Connection) -> Result<Option<i64>> {
-    // The root is the only member whose parent is outside the latest batch.
+    // Use one deterministic root to identify and focus a restored group.
     Ok(db
         .query_row(
             "SELECT p.id FROM pages p LEFT JOIN pages parent ON parent.id=p.parent_id
-             WHERE p.deleted=(SELECT max(deleted) FROM pages) AND parent.deleted IS NOT p.deleted",
+             WHERE p.deleted=(SELECT max(deleted) FROM pages) AND parent.deleted IS NOT p.deleted ORDER BY p.id LIMIT 1",
             [],
             |row| row.get(0),
         )
@@ -264,25 +244,77 @@ fn read_tree(db: &Connection) -> Result<Tree> {
     })
 }
 
-fn move_page(db: &Connection, id: i64, parent: Option<i64>, before: Option<i64>) -> Result<()> {
-    ensure!(visible(db, id)?, "missing page");
+fn delete_pages(db: &Connection, roots: &[i64], expected: &BTreeSet<i64>) -> Result<bool> {
+    ensure!(!roots.is_empty(), "missing roots");
+    let requested = roots.iter().copied().collect::<BTreeSet<_>>();
+    if !requested.is_subset(expected) {
+        return Ok(false);
+    }
+    if !visible(db, roots[0])? {
+        // Lost acknowledgment. Only the same latest group can be a replay.
+        let mut query = db.prepare(
+            "SELECT id, parent_id FROM pages WHERE deleted=(SELECT max(deleted) FROM pages)",
+        )?;
+        let mut members = BTreeSet::new();
+        let mut group_roots = BTreeSet::new();
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let id = row.get(0)?;
+            members.insert(id);
+            if row
+                .get::<_, Option<i64>>(1)?
+                .is_none_or(|parent| !expected.contains(&parent))
+            {
+                group_roots.insert(id);
+            }
+        }
+        return Ok(members == *expected && group_roots == requested);
+    }
+    let affected = db
+        .prepare(
+            "WITH RECURSIVE branch(id) AS (
+            SELECT id FROM pages WHERE id IN (SELECT value FROM json_each(?1)) AND deleted IS NULL
+            UNION
+            SELECT p.id FROM pages p JOIN branch b ON p.parent_id=b.id WHERE p.deleted IS NULL
+        ) UPDATE pages SET deleted=(SELECT coalesce(max(deleted),0)+1 FROM pages)
+          WHERE id IN branch RETURNING id",
+        )?
+        .query_map([serde_json::to_string(roots)?], |row| row.get(0))?
+        .collect::<rusqlite::Result<BTreeSet<i64>>>()?;
+    Ok(affected == *expected)
+}
+
+fn move_pages(
+    db: &Connection,
+    roots: &[i64],
+    parent: Option<i64>,
+    before: Option<i64>,
+) -> Result<()> {
+    let moving = roots.iter().copied().collect::<BTreeSet<_>>();
+    ensure!(
+        !roots.is_empty() && moving.len() == roots.len(),
+        "invalid move roots"
+    );
     if let Some(parent) = parent {
         ensure!(visible(db, parent)?, "missing parent");
-        let cycle: bool = db.query_row(
-            "WITH RECURSIVE ancestors(id) AS (
-                SELECT ?1 UNION SELECT p.parent_id FROM pages p JOIN ancestors a ON p.id=a.id
-            ) SELECT EXISTS(SELECT 1 FROM ancestors WHERE id=?2)",
-            params![parent, id],
-            |row| row.get(0),
-        )?;
-        ensure!(!cycle, "cannot move into own subtree");
     }
+    // Neither the destination nor another root may be inside a moved branch.
+    let valid: bool = db.query_row(
+        "WITH RECURSIVE moving(id) AS (SELECT value FROM json_each(?1)),
+        ancestors(id) AS (
+            SELECT parent_id FROM pages WHERE id IN moving
+            UNION SELECT ?2
+            UNION SELECT p.parent_id FROM pages p JOIN ancestors a ON p.id=a.id
+        ) SELECT (SELECT count(*) FROM pages WHERE id IN moving AND deleted IS NULL)=(SELECT count(*) FROM moving)
+             AND NOT EXISTS(SELECT 1 FROM ancestors WHERE id IN moving)",
+        params![serde_json::to_string(roots)?, parent], |row| row.get(0))?;
+    ensure!(valid, "missing or nested move target");
     // Keep deleted siblings in order so undo can restore them in place.
-    let mut query =
-        db.prepare("SELECT id FROM pages WHERE parent_id IS ? AND id!=? ORDER BY position,id")?;
+    let mut query = db.prepare("SELECT id FROM pages WHERE parent_id IS ? ORDER BY position,id")?;
     let mut siblings = query
-        .query_map(params![parent, id], |row| row.get::<_, i64>(0))?
+        .query_map([parent], |row| row.get::<_, i64>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    siblings.retain(|id| !moving.contains(id));
     let index = if let Some(anchor) = before {
         ensure!(visible(db, anchor)?, "missing anchor");
         siblings
@@ -292,7 +324,7 @@ fn move_page(db: &Connection, id: i64, parent: Option<i64>, before: Option<i64>)
     } else {
         siblings.len()
     };
-    siblings.insert(index, id);
+    siblings.splice(index..index, roots.iter().copied());
     let mut update = db.prepare(
         "UPDATE pages SET parent_id=?1,position=?2
          WHERE id=?3 AND (parent_id IS NOT ?1 OR position!=?2)",
@@ -363,7 +395,7 @@ mod management {
         ] {
             assert!(
                 db.change(Move {
-                    id: a,
+                    roots: vec![a],
                     parent,
                     before
                 })
@@ -372,7 +404,7 @@ mod management {
             assert_eq!(db.list()?.pages, initial);
         }
         let change = Move {
-            id: child,
+            roots: vec![child],
             parent: None,
             before: Some(b),
         };
@@ -394,12 +426,84 @@ mod management {
     }
 
     #[test]
+    fn batch_replay_preserves_order_and_older_undo() -> Result<()> {
+        let mut db = Pages::open(Path::new(":memory:"))?;
+        let leaf = db.create("leaf", None)?.id;
+        let a = db.create("a", None)?.id;
+        let b = db.create("b", None)?.id;
+        let dest = db.create("dest", None)?.id;
+        let old = db.create("old", Some(a))?.id;
+        db.change(Delete {
+            roots: vec![old],
+            expected: [old].into(),
+        })?;
+        db.change(Move {
+            roots: vec![leaf],
+            parent: Some(a),
+            before: None,
+        })?;
+        let before = db.list()?.pages;
+        for (roots, parent) in [
+            (vec![b, a], leaf),
+            (vec![a, leaf], dest),
+            (vec![a, 99], dest),
+            (vec![b, b], dest),
+        ] {
+            assert!(
+                db.change(Move {
+                    roots,
+                    parent: Some(parent),
+                    before: None
+                })
+                .is_err()
+            );
+            assert_eq!(db.list()?.pages, before);
+        }
+        let movement = Move {
+            roots: vec![a, b],
+            parent: Some(dest),
+            before: None,
+        };
+        db.change(movement.clone())?;
+        let late = db.create("late", Some(dest))?.id;
+        let moved = db.change(movement.clone())?.unwrap().pages;
+        assert_eq!(
+            moved
+                .iter()
+                .filter(|p| p.parent == Some(dest))
+                .map(|p| p.id)
+                .collect::<Vec<_>>(),
+            [late, a, b]
+        );
+        assert_eq!(db.change(movement)?.unwrap().pages, moved);
+        let wrong = Delete {
+            roots: vec![a, b],
+            expected: [a, b, dest].into(),
+        };
+        assert!(db.change(wrong.clone())?.is_none());
+        assert_eq!(db.list()?.pages, moved);
+        let deletion = Delete {
+            roots: vec![a, b],
+            expected: [a, b, leaf].into(),
+        };
+        db.change(deletion.clone())?;
+        assert!(db.change(wrong)?.is_none());
+        assert_eq!(db.change(deletion)?.unwrap().undo, Some(a));
+        let restore = Restore { id: a };
+        db.change(restore.clone())?;
+        let tree = db.change(restore)?.unwrap();
+        assert_eq!(tree.pages, moved);
+        assert_eq!(tree.undo, Some(old));
+        Ok(())
+    }
+
+    #[test]
     fn stale_membership_preserves_tree_and_previous_undo() -> Result<()> {
         let mut db = Pages::open(Path::new(":memory:"))?;
         let root = db.create("root", None)?.id;
         let old = db.create("old", Some(root))?.id;
         db.change(Delete {
-            id: old,
+            roots: vec![old],
             expected: [old].into(),
         })?
         .unwrap();
@@ -407,7 +511,7 @@ mod management {
         let before = db.list()?;
         assert!(
             db.change(Delete {
-                id: root,
+                roots: vec![root],
                 expected: [root, old].into()
             })?
             .is_none()
@@ -424,21 +528,21 @@ mod management {
         let child = db.create("child", Some(root.id))?;
         let leaf = db.create("leaf", Some(child.id))?;
         db.change(Delete {
-            id: child.id,
+            roots: vec![child.id],
             expected: [child.id, leaf.id].into(),
         })?;
         assert!(db.create("bad", Some(leaf.id)).is_err());
         assert!(db.save(&child).is_err());
         assert!(
             db.change(Move {
-                id: root.id,
+                roots: vec![root.id],
                 parent: Some(child.id),
                 before: None
             })
             .is_err()
         );
         let delete = Delete {
-            id: root.id,
+            roots: vec![root.id],
             expected: [root.id].into(),
         };
         db.change(delete.clone())?;

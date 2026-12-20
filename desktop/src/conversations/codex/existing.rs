@@ -200,7 +200,7 @@ mod tests {
         assert!(codex_receipt(&pages.0, &b, &preview).is_err());
         pages
             .change(Change::Delete {
-                id: 1,
+                roots: vec![1],
                 expected: [1].into(),
             })?
             .unwrap();
