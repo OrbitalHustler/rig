@@ -1,4 +1,5 @@
 mod chat;
+mod wake;
 
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -91,6 +92,9 @@ async fn connect(mut socket: WebSocket, mut app: App) {
 }
 
 fn main() -> Result<()> {
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("wake")) {
+        std::process::exit(wake::run());
+    }
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("conversation")) {
         std::process::exit(rig_pages::conversation_cli());
     }
