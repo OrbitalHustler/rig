@@ -12,20 +12,17 @@ preview supplies a second `database` property and a matching build path. A
 refresh preserves that choice. Switching an existing fixed clone to installed
 mode requires a separate, deliberate change to this file once.
 
-Start Herdr App and Rig with the same desktop session environment. A shell-only
-`RIG_PROFILE_DIR` is invisible to an independently launched App. Restart both
-with matching inputs after changing profiles. The selected release resolves
-the inherited override or XDG default at each poll, even before Rig opens.
-An unavailable release, missing database or rejected selector clears badges.
-Neither terminal arguments nor open Rig windows select a database.
+When Open starts Herdr App, Rig sets `RIG_PROFILE_DIR` on that launch to the
+physical directory containing its database. Rig keeps this variable out of
+provider commands. The sidebar resolves the inherited profile on each poll.
+A missing database, rejected selector or unavailable release clears badges.
 
-**Automatic startup limit.** The desktop core and filtered command environment
-pass XDG_DATA_HOME but drop RIG_PROFILE_DIR. Until this changes, start Herdr
-separately with the same override when using a custom profile. The proposed
-change is to pass the canonical database parent as RIG_PROFILE_DIR only to
-`herdr::show` when starting App. Test against a populated default, including
-that provider commands still receive no override. An already running App keeps
-its own environment.
+An already running App keeps its own profile even when another Rig profile
+opens a terminal. That terminal can still open and focus. Only the App’s
+selected profile can supply badges. To switch, quit App and use Open from the
+desired profile. For independent startup, give both applications the same
+desktop session override or XDG default. A shell-only override cannot reach
+an independently launched App.
 
 ## Refresh the Rig sidebar
 
@@ -72,7 +69,7 @@ Reopen the app after rollback. No layout or database restore is involved.
 ## Offline restart test
 
 Use the native smoke prerequisites (standalone Codex, Claude, CCAM, hc and Herdr App
-in `~/.local/bin`, bubblewrap, Xvfb, xdpyinfo, xdotool, software GL) plus ImageMagick 7 and the project Electron distribution.
+in `~/.local/bin`, bubblewrap, Xvfb, xdpyinfo, xdotool, software GL) plus ImageMagick 7, pgrep and the project Electron distribution.
 Supply a new screenshot directory.
 
 ```sh
@@ -88,5 +85,7 @@ recreates the known clone in that home. The test compares both lists across
 window exits and relaunches, including an ordinary Codex with the same space
 name and a shell left by Ctrl+D. The fixture also switches the real dispatcher between two disposable release
 trees. With B selected only the Codex client launched by A retains a badge.
+The default control has its own live link. Compare its badge with both lists
+after automatic startup and after opening that link again in the running App.
 Inspect the PNGs for labels and badges.
 The automatic tint checks assume the fixture's default light layout at 1280×768.

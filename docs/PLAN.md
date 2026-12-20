@@ -71,7 +71,6 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 - [ ] A lost Codex creation reply can leave an unbound row. Revisit when the daemon offers a reliable creation token. Drop the reply and recover exactly one original thread without trusting its mutable name.
 
 - [ ] The optional sidebar can omit restored Codex clients because Core shows only shell arguments. Revisit if needed for navigation. Verify decoration with independent live evidence while rejecting switched and unrelated clients.
-- [ ] Automatic Herdr App startup drops a private RIG_PROFILE_DIR override. Before using automatic startup with custom profiles, [pass the canonical profile to App](../desktop/sidebar/README.md) and verify both startup orders with a populated competing default and unchanged provider environments.
 - [ ] Stock Herdr App names are snapshots on space creation. Existing spaces can retain an earlier title after rename or detach. If this makes conversations hard to find, test an explicit refresh that preserves personal labels and never selects a terminal by name.
 
 Record shortcuts taken in working slices here. Use one checkbox per concrete limitation with its revisit trigger and completion check. Remove resolved items after verification. The [friction log](FRICTION.md) captures observations from use.

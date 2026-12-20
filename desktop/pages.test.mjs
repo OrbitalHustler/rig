@@ -2979,6 +2979,39 @@ test("CCAM remap after Claude trust prevents dispatch until explicit retry", (t)
 	assert.equal(inventory().length, 1);
 });
 
+test("provider commands never inherit the App profile", (t) => {
+	const home = mkdtempSync(join(tmpdir(), "rig-providers-"));
+	t.after(() => rmSync(home, { recursive: true, force: true }));
+	const bin = join(home, ".local/bin");
+	mkdirSync(bin, { recursive: true });
+	mkdirSync(join(home, ".codex"));
+	const database = join(home, "pages.sqlite");
+	const run = (op) =>
+		execFileSync(resolve("target/debug/rig-pages"), [database], {
+			env: { HOME: home, RIG_PROFILE_DIR: join(home, "other") },
+			input: JSON.stringify({ id: 1, ...op }),
+			timeout: 8000,
+		});
+	run({ op: "create", token: "root" });
+	for (const [provider, name] of [
+		["claude", "ccam"],
+		["codex", "codex"],
+	]) {
+		writeFileSync(
+			join(bin, name),
+			'#!/bin/sh\n/usr/bin/printenv RIG_PROFILE_DIR > "$HOME/probe"\nexit 1\n',
+			{ mode: 0o700 },
+		);
+		run({
+			op: "conversation",
+			page: 1,
+			request: { action: "preview", provider },
+		});
+		assert.equal(readFileSync(join(home, "probe"), "utf8"), "");
+		rmSync(join(home, "probe"));
+	}
+});
+
 test("Rig sidebar selects an existing desktop profile without writes", (t) => {
 	const home = mkdtempSync(join(tmpdir(), "rig-sidebar-"));
 	t.after(() => rmSync(home, { recursive: true, force: true }));
