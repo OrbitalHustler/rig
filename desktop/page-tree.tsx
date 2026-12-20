@@ -7,7 +7,7 @@ import {
 } from "react";
 import { Icon } from "./icon";
 
-import { indexTree, nameOf, type Placement } from "./tree";
+import { type Deletion, indexTree, nameOf, type Placement } from "./tree";
 import type { Page, Workspace } from "./workspace";
 
 const moves = [
@@ -19,12 +19,14 @@ const moves = [
 type Menu = { id: number; x: number; y: number };
 type Indicator = { id: number | null; placement: Placement };
 
-function ContextMenu({
+function TreeDialog({
+	onKeyDown,
 	menu,
 	close,
 	children,
 }: {
-	menu: Menu;
+	onKeyDown?: (e: KeyboardEvent<HTMLDialogElement>) => void;
+	menu?: Menu;
 	close: () => void;
 	children: React.ReactNode;
 }) {
@@ -34,20 +36,24 @@ function ContextMenu({
 		if (!dialog) return;
 		dialog.showModal();
 
-		dialog.style.left = `clamp(6px, ${menu.x}px, 100vw - ${dialog.offsetWidth + 6}px)`;
-		dialog.style.top = `clamp(6px, ${menu.y}px, 100vh - ${dialog.offsetHeight + 6}px)`;
+		if (menu) {
+			dialog.style.left = `clamp(6px, ${menu.x}px, 100vw - ${dialog.offsetWidth + 6}px)`;
+			dialog.style.top = `clamp(6px, ${menu.y}px, 100vh - ${dialog.offsetHeight + 6}px)`;
+		}
 		return () => dialog.close();
 	}, [menu]);
 	return (
 		<dialog
 			ref={ref}
-			aria-label="Page actions"
+			onKeyDown={onKeyDown}
+			className={menu ? undefined : "confirm-delete"}
+			aria-label={menu ? "Page actions" : "Confirm deletion"}
 			onCancel={close}
 			onPointerDown={(e) => {
-				if (e.target === e.currentTarget) close();
+				if (menu && e.target === e.currentTarget) close();
 			}}
 		>
-			<div className="commands">{children}</div>
+			{children}
 		</dialog>
 	);
 }
@@ -59,15 +65,19 @@ export function revealPage(row: HTMLElement | null) {
 export function PageTree({ workspace }: { workspace: Workspace }) {
 	const { pages, active, collapsed, failure, busy } = workspace;
 	const tree = indexTree(pages, collapsed);
-	const [menu, setMenu] = useState<Menu>();
+	const [dialog, setDialog] = useState<
+		Menu | { action: Deletion; name: string }
+	>();
+	const menu = dialog && "x" in dialog ? dialog : undefined;
+	const confirmation = dialog && "action" in dialog ? dialog : undefined;
 	const source = useRef<number | null>(null);
 	const [indicator, setIndicator] = useState<Indicator>();
-	const dismiss = () => setMenu(undefined);
+	const dismiss = () => setDialog(undefined);
 	const enabled = workspace.canManage;
 	const menuPage = menu && tree.byId.get(menu.id);
 	useLayoutEffect(() => {
 		if (!enabled) {
-			setMenu(undefined);
+			setDialog(undefined);
 			source.current = null;
 			setIndicator(undefined);
 		}
@@ -75,21 +85,33 @@ export function PageTree({ workspace }: { workspace: Workspace }) {
 	function openMenu(id: number, x: number, y: number) {
 		if (!workspace.canManage || !tree.byId.has(id)) return;
 		document.getElementById(`page-${id}`)?.focus();
-		setMenu({ id, x, y });
+		setDialog({ id, x, y });
 	}
-	function key(event: KeyboardEvent<HTMLButtonElement>, page: Page) {
+	function askDelete(page: Page) {
+		if (workspace.canManage)
+			setDialog({ action: tree.deletion(page.id), name: nameOf(page) });
+	}
+	function key(event: KeyboardEvent, page: Page) {
+		if (event.nativeEvent.isComposing || event.ctrlKey || event.metaKey) return;
+		if (event.shiftKey) {
+			if (!menu && !event.altKey && event.key === "F10") {
+				event.preventDefault();
+				const rect = event.currentTarget.getBoundingClientRect();
+				openMenu(page.id, rect.left, rect.bottom);
+			}
+			return;
+		}
 		const arrow = moves.find(([, , key]) => key === event.key);
 		if (event.altKey && arrow) {
 			event.preventDefault();
 			const move = tree.step(page, arrow[0]);
-			if (move) workspace.change(move);
-		} else if (event.key === "Delete") {
+			if (move) {
+				dismiss();
+				workspace.change(move);
+			}
+		} else if (!event.altKey && event.key === "Delete") {
 			event.preventDefault();
-			if (!event.repeat) workspace.change({ kind: "delete", id: page.id });
-		} else if (event.shiftKey && event.key === "F10") {
-			event.preventDefault();
-			const rect = event.currentTarget.getBoundingClientRect();
-			openMenu(page.id, rect.left, rect.bottom);
+			if (!event.repeat) askDelete(page);
 		}
 	}
 	function endDrag() {
@@ -256,9 +278,7 @@ export function PageTree({ workspace }: { workspace: Workspace }) {
 				<button
 					type="button"
 					className="delete"
-					onClick={() =>
-						run(() => workspace.change({ kind: "delete", id: page.id }))
-					}
+					onClick={() => askDelete(page)}
 				>
 					{tree.children.has(page.id) ? "Delete subtree" : "Delete page"}
 					<kbd>Del</kbd>
@@ -293,9 +313,46 @@ export function PageTree({ workspace }: { workspace: Workspace }) {
 				{branch(null, 0)}
 			</nav>
 			{enabled && menu && menuPage && (
-				<ContextMenu menu={menu} close={dismiss}>
-					{commands(menuPage)}
-				</ContextMenu>
+				<TreeDialog
+					key="menu"
+					menu={menu}
+					close={dismiss}
+					onKeyDown={(e) => key(e, menuPage)}
+				>
+					<div className="commands">{commands(menuPage)}</div>
+				</TreeDialog>
+			)}
+			{enabled && confirmation && (
+				<TreeDialog key="confirm" close={dismiss}>
+					<h1>
+						Delete {confirmation.action.expected.length}{" "}
+						{confirmation.action.expected.length === 1 ? "page" : "pages"}?
+					</h1>
+					<div className="delete-target">
+						<bdi title={confirmation.name}>{confirmation.name}</bdi> #
+						{confirmation.action.id}
+					</div>
+					<p>
+						{confirmation.action.expected.length > 1 &&
+							"Includes all descendants. "}
+						Undo in Pages.
+					</p>
+					<div className="choices">
+						<button type="button" onClick={dismiss}>
+							Cancel
+						</button>
+						<button
+							type="button"
+							className="delete"
+							onClick={() => {
+								dismiss();
+								workspace.change(confirmation.action);
+							}}
+						>
+							Delete
+						</button>
+					</div>
+				</TreeDialog>
 			)}
 		</>
 	);

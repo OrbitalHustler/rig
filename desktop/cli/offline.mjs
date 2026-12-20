@@ -586,6 +586,10 @@ await create(a, 1, 2);
 const deletedKey = crypto.randomUUID();
 const deleting = await pauseStart(deletedKey, 2, 2);
 await win.locator("#page-2").press("Delete");
+await win
+	.getByRole("dialog", { name: "Confirm deletion" })
+	.getByRole("button", { name: "Delete", exact: true })
+	.click();
 await expect(win.locator("#page-2")).toHaveCount(0);
 deleting.release();
 assert.equal((await deleting.done).creation, "uncertain");

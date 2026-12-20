@@ -234,6 +234,13 @@ function App() {
 								Retry
 							</button>
 						</div>
+					) : workspace.staleDeletion ? (
+						<div role="alert">
+							Branch changed. Nothing deleted.
+							<button type="button" onClick={() => workspace.dismissNotice()}>
+								Dismiss
+							</button>
+						</div>
 					) : workspace.working ? (
 						<output>Checking conversation…</output>
 					) : workspace.operation ? (

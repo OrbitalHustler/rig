@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
-use std::{path::Path, time::Duration};
+use std::{collections::BTreeSet, path::Path, time::Duration};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Page {
@@ -27,7 +27,7 @@ pub struct Tree {
     undo: Option<i64>,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Change {
     Move {
@@ -37,6 +37,7 @@ pub enum Change {
     },
     Delete {
         id: i64,
+        expected: BTreeSet<i64>,
     },
     Restore {
         id: i64,
@@ -149,13 +150,13 @@ impl Pages {
         read_tree(&self.0)
     }
 
-    pub fn change(&mut self, change: Change) -> Result<Tree> {
+    pub fn change(&mut self, change: Change) -> Result<Option<Tree>> {
         let tx = self
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         match change {
             Change::Move { id, parent, before } => move_page(&tx, id, parent, before)?,
-            Change::Delete { id } => {
+            Change::Delete { id, expected } => {
                 let deleted: Option<i64> =
                     tx.query_row("SELECT deleted FROM pages WHERE id=?", [id], |row| {
                         row.get(0)
@@ -168,14 +169,20 @@ impl Pages {
                         tx.query_row("SELECT coalesce(max(deleted),0)+1 FROM pages", [], |row| {
                             row.get(0)
                         })?;
-                    tx.execute(
-                        "WITH RECURSIVE branch(id) AS (
+                    let affected = tx
+                        .prepare(
+                            "WITH RECURSIVE branch(id) AS (
                             SELECT ?1 UNION ALL
                             SELECT p.id FROM pages p JOIN branch b ON p.parent_id=b.id
                             WHERE p.deleted IS NULL
-                        ) UPDATE pages SET deleted=?2 WHERE id IN branch",
-                        params![id, batch],
-                    )?;
+                        ) UPDATE pages SET deleted=?2 WHERE id IN branch RETURNING id",
+                        )?
+                        .query_map(params![id, batch], |row| row.get(0))?
+                        .collect::<rusqlite::Result<BTreeSet<i64>>>()?;
+                    if affected != expected {
+                        tx.rollback()?;
+                        return Ok(None);
+                    }
                 }
             }
             Change::Restore { id } => {
@@ -192,7 +199,7 @@ impl Pages {
         }
         let tree = read_tree(&tx)?;
         tx.commit()?;
-        Ok(tree)
+        Ok(Some(tree))
     }
 
     pub fn create(&self, token: &str, parent: Option<i64>) -> Result<Page> {
@@ -369,8 +376,8 @@ mod management {
             parent: None,
             before: Some(b),
         };
-        db.change(change)?;
-        let tree = db.change(change)?;
+        db.change(change.clone())?;
+        let tree = db.change(change)?.unwrap();
         assert_eq!(
             tree.pages
                 .iter()
@@ -387,12 +394,39 @@ mod management {
     }
 
     #[test]
+    fn stale_membership_preserves_tree_and_previous_undo() -> Result<()> {
+        let mut db = Pages::open(Path::new(":memory:"))?;
+        let root = db.create("root", None)?.id;
+        let old = db.create("old", Some(root))?.id;
+        db.change(Delete {
+            id: old,
+            expected: [old].into(),
+        })?
+        .unwrap();
+        db.create("new", Some(root))?;
+        let before = db.list()?;
+        assert!(
+            db.change(Delete {
+                id: root,
+                expected: [root, old].into()
+            })?
+            .is_none()
+        );
+        assert_eq!(db.list()?.pages, before.pages);
+        assert_eq!(db.list()?.undo, Some(old));
+        Ok(())
+    }
+
+    #[test]
     fn retry_restores_exactly_one_batch() -> Result<()> {
         let mut db = Pages::open(Path::new(":memory:"))?;
         let root = db.create("root", None)?;
         let child = db.create("child", Some(root.id))?;
         let leaf = db.create("leaf", Some(child.id))?;
-        db.change(Delete { id: child.id })?;
+        db.change(Delete {
+            id: child.id,
+            expected: [child.id, leaf.id].into(),
+        })?;
         assert!(db.create("bad", Some(leaf.id)).is_err());
         assert!(db.save(&child).is_err());
         assert!(
@@ -403,17 +437,20 @@ mod management {
             })
             .is_err()
         );
-        let delete = Delete { id: root.id };
-        db.change(delete)?;
-        assert!(db.change(delete)?.pages.is_empty());
+        let delete = Delete {
+            id: root.id,
+            expected: [root.id].into(),
+        };
+        db.change(delete.clone())?;
+        assert!(db.change(delete)?.unwrap().pages.is_empty());
         assert!(db.change(Restore { id: child.id }).is_err());
         let restore = Restore { id: root.id };
-        db.change(restore)?;
-        let tree = db.change(restore)?;
+        db.change(restore.clone())?;
+        let tree = db.change(restore)?.unwrap();
         assert_eq!(tree.undo, Some(child.id));
         assert_eq!(tree.pages, vec![root.clone()]);
         let later = db.create("later", Some(root.id))?;
-        let tree = db.change(Restore { id: child.id })?;
+        let tree = db.change(Restore { id: child.id })?.unwrap();
         assert_eq!(tree.undo, None);
         assert_eq!(tree.pages, vec![root, child, leaf, later]);
         Ok(())

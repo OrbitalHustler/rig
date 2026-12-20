@@ -129,9 +129,9 @@ function openWindow() {
 		op: "remember",
 		layout: { tabs, selected, collapsed },
 	}));
-	handle("change", ({ kind, id, parent, before }) => ({
+	handle("change", ({ kind, id, parent, before, expected }) => ({
 		op: "change",
-		change: { kind, id, parent, before },
+		change: { kind, id, parent, before, expected },
 	}));
 	handle("create", ({ token, parent }) => ({ op: "create", token, parent }));
 	handle("save", ({ id, title, body }) => ({
