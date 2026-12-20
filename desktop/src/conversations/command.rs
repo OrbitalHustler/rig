@@ -54,19 +54,24 @@ pub fn command(name: &str) -> Result<Command> {
 pub struct Budget {
     runtime: Runtime,
     end: Instant,
+    per_call: Duration,
 }
 impl Budget {
     pub fn new() -> Result<Self> {
+        Self::with_limits(Duration::from_secs(12), Duration::from_secs(5))
+    }
+    pub fn with_limits(total: Duration, per_call: Duration) -> Result<Self> {
         Ok(Self {
             runtime: Builder::new_current_thread().enable_all().build()?,
-            end: Instant::now() + Duration::from_secs(12),
+            end: Instant::now() + total,
+            per_call,
         })
     }
     pub fn remaining(&self) -> Duration {
         self.end.saturating_duration_since(Instant::now())
     }
     pub fn wait<T>(&self, task: impl Future<Output = Result<T>>) -> Result<T> {
-        let wait = self.remaining().min(Duration::from_secs(5));
+        let wait = self.remaining().min(self.per_call);
         ensure!(!wait.is_zero(), "Timed out");
         self.runtime
             .block_on(async { timeout(wait, task).await.context("Timed out")? })
@@ -90,7 +95,7 @@ impl Budget {
     }
 
     fn spawn(&self, mut command: Command, stderr: Stdio) -> Result<Result<Output>> {
-        let wait = self.remaining().min(Duration::from_secs(5));
+        let wait = self.remaining().min(self.per_call);
         ensure!(!wait.is_zero(), "Timed out");
         // Tokio Command::spawn can fail while registering pipes after exec.
         // Use the OS spawn boundary and keep all async setup inside the receipt.

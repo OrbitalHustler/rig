@@ -1411,9 +1411,12 @@ async function sharedDaemon(t, home) {
 	const calls = [];
 	const fixture = { threads, calls, fault: "" };
 	server.on("connection", (socket) => {
+		let activity = false;
 		socket.on("message", (bytes) => {
 			const { id, method, params } = JSON.parse(bytes);
-			calls.push({ method, params });
+			if (method === "initialize")
+				activity = params.clientInfo.name === "rig-activity";
+			calls.push({ method, params, activity });
 			const send = (result) => socket.send(JSON.stringify({ id, result }));
 			switch (method) {
 				case "initialize":
@@ -1598,7 +1601,10 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 	daemon.fault = "";
 	await check(3);
 	await expect(win.getByText(/Codex thread found/)).toBeVisible();
-	assert.equal(daemon.calls.at(-1).params.threadId, original[3].session);
+	assert.equal(
+		daemon.calls.findLast((call) => !call.activity).params.threadId,
+		original[3].session,
+	);
 	await win.locator("#page-1").click();
 	await expect(win.locator(".session")).toHaveCount(0);
 	await win.locator("#page-2").click();

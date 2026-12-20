@@ -1,6 +1,7 @@
 mod claude;
 pub(crate) mod cli;
 mod codex;
+pub(crate) use codex::activity;
 mod command;
 mod herdr;
 
@@ -90,12 +91,52 @@ pub struct Summary {
     profile: String,
     provider: String,
     bound: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+}
+
+fn label_control(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+fn save_name(tx: &rusqlite::Transaction<'_>, key: &str, name: &str) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS conversation_names (
+            rig TEXT PRIMARY KEY REFERENCES conversations(rig) ON DELETE CASCADE,
+            name TEXT NOT NULL
+        ) STRICT;",
+    )?;
+    tx.execute(
+        "INSERT INTO conversation_names(rig,name) VALUES(?,?)",
+        params![key, name],
+    )?;
+    Ok(())
+}
+
+// A v6 profile may never have had a named creation. Resolve the optional
+// table within the same snapshot as the rows, including on first insert.
+fn named_rows(tx: &rusqlite::Transaction<'_>) -> Result<&'static str> {
+    // sqlite3_table_column_metadata can use a cached schema without starting a read.
+    let named: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema
+         WHERE name='conversation_names' AND type='table')",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(if named {
+        "conversations LEFT JOIN conversation_names USING(rig)"
+    } else {
+        "(SELECT *, NULL AS name FROM conversations)"
+    })
 }
 
 pub fn list(db: &Connection) -> Result<Vec<Summary>> {
-    let mut query = db.prepare(
-        "SELECT number,rig,page,cwd,account,session IS NOT NULL,provider FROM conversations ORDER BY number",
-    )?;
+    let tx = db.unchecked_transaction()?;
+    let source = named_rows(&tx)?;
+    let mut query = tx.prepare(&format!(
+        "SELECT number,rig,page,cwd,account,session IS NOT NULL,provider,name FROM {source} ORDER BY number"
+    ))?;
     let rows = query.query_map([], |r| {
         Ok(Summary {
             number: r.get(0)?,
@@ -105,6 +146,7 @@ pub fn list(db: &Connection) -> Result<Vec<Summary>> {
             profile: r.get(4)?,
             bound: r.get(5)?,
             provider: r.get(6)?,
+            name: r.get(7)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -193,6 +235,7 @@ fn start(
     page: i64,
     p: &Preview,
     acknowledged: &[String],
+    name: Option<&str>,
 ) -> Result<Launch> {
     let refuse = |message: &str| Ok(Launch::Refused(message.into()));
     ensure!(page == p.page, "Page changed");
@@ -251,6 +294,9 @@ fn start(
     )?;
     if fresh == 0 {
         return refuse("Launch already handled or page unavailable. Check the list.");
+    }
+    if let Some(name) = name {
+        save_name(&tx, &p.key, name)?;
     }
     tx.commit()?;
     // Only the winner of the durable insert may cross the launch boundary.
@@ -530,7 +576,7 @@ pub fn handle(pages: &mut Pages, page: i64, action: Action) -> Result<Value> {
         Action::Start {
             preview,
             acknowledged,
-        } => match start(db, &b, page, &preview, &acknowledged)? {
+        } => match start(db, &b, page, &preview, &acknowledged, None)? {
             Launch::Bound(_) => "Conversation added. Open it in Herdr App.".into(),
             Launch::Uncertain(message) => message.into(),
             Launch::Refused(message) => message,
@@ -650,6 +696,32 @@ fn enrich_pin(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn first_label_and_reservation_share_a_snapshot() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("pages.sqlite");
+        let mut pages = Pages::open(&path)?;
+        pages.create("page", None)?;
+        pages.0.pragma_update(None, "journal_mode", "WAL")?;
+        let reader = pages.0.transaction()?;
+        let source = named_rows(&reader)?;
+        let mut other = Connection::open(&path)?;
+        let writer = other.transaction()?;
+        writer.execute(
+            "INSERT INTO conversations(rig,page,cwd,account,root,provider)
+             VALUES('first',1,'cwd','Local','root','codex')",
+            [],
+        )?;
+        save_name(&writer, "first", "Worker")?;
+        writer.commit()?;
+        let count: i64 =
+            reader.query_row(&format!("SELECT COUNT(*) FROM {source}"), [], |r| r.get(0))?;
+        assert_eq!(count, 0);
+        drop(reader);
+        assert_eq!(list(&pages.0)?[0].name.as_deref(), Some("Worker"));
+        Ok(())
+    }
+
     #[test]
     fn display_evidence_never_replaces_another_claim_or_waits_for_a_writer() -> Result<()> {
         let dir = tempfile::tempdir()?;

@@ -12,7 +12,7 @@ use std::{
     path::Path,
 };
 
-const USAGE: &str = "rig conversation list|status|read|send [RIG_UUID] --profile DIR [--client-id UUID for send] or rig conversation create --profile DIR --page ID --request-id UUID";
+const USAGE: &str = "rig conversation list|status|read|send [RIG_UUID] --profile DIR [--client-id UUID for send] or rig conversation create --profile DIR --page ID --request-id UUID [--name NAME]";
 const MAX_INPUT: usize = 64 * 1024;
 
 pub fn conversation_cli() -> i32 {
@@ -54,14 +54,31 @@ fn run() -> Result<Outcome> {
             page,
             "--request-id",
             key,
+            tail @ ..,
         ] => {
+            let name =
+                match tail {
+                    [] => None,
+                    ["--name", value] => {
+                        let name = value.trim();
+                        ensure!(
+                            !name.is_empty()
+                                && name.chars().count() <= 96
+                                && !value.chars().any(|c| super::label_control(c)
+                                    || matches!(c, '\u{2028}' | '\u{2029}')),
+                            "Expected a single-line name of 1 to 96 characters"
+                        );
+                        Some(name)
+                    }
+                    _ => bail!(USAGE),
+                };
             ensure!(
                 !dir.is_empty() && valid_uuid(key) && !key.bytes().any(|b| b.is_ascii_uppercase()),
                 USAGE
             );
             let page = page.parse::<i64>().context("Invalid page ID")?;
             ensure!(page > 0, "Invalid page ID");
-            return create(Path::new(dir), page, key);
+            return create(Path::new(dir), page, key, name);
         }
         ["list", "--profile", dir] => (dir, None),
         ["status", id, "--profile", dir] => (dir, Some((id, Operation::Status))),
@@ -109,7 +126,7 @@ fn check_schema(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn create(profile: &Path, page: i64, key: &str) -> Result<Outcome> {
+fn create(profile: &Path, page: i64, key: &str, name: Option<&str>) -> Result<Outcome> {
     let mut db = Connection::open_with_flags(
         profile.join("pages.sqlite"),
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -131,7 +148,7 @@ fn create(profile: &Path, page: i64, key: &str) -> Result<Outcome> {
     let result = if replay {
         codex_receipt(&db, &b, &preview)?
     } else {
-        start(&mut db, &b, page, &preview, &[])?
+        start(&mut db, &b, page, &preview, &[], name)?
     };
     match result {
         Launch::Bound(thread) => Ok(Outcome::Success(
@@ -144,23 +161,28 @@ fn create(profile: &Path, page: i64, key: &str) -> Result<Outcome> {
     }
 }
 
-fn list(db: &Connection) -> Result<Value> {
-    let mut query = db.prepare(
-        "SELECT rig,number,page,title,session FROM conversations JOIN pages ON pages.id=page
-         WHERE provider='codex' AND session IS NOT NULL AND deleted IS NULL ORDER BY number",
-    )?;
+fn list(db: &rusqlite::Transaction<'_>) -> Result<Value> {
+    let source = super::named_rows(db)?;
+    let mut query = db.prepare(&format!(
+        "SELECT rig,number,page,title,session,name FROM {source} JOIN pages ON pages.id=page
+         WHERE provider='codex' AND session IS NOT NULL AND deleted IS NULL ORDER BY number"
+    ))?;
     let mut rows = query.query([])?;
     let mut links = Vec::new();
     while let Some(row) = rows.next()? {
         let id: String = row.get(0)?;
         let thread: String = row.get(4)?;
         validate_ids(&id, &thread)?;
-        links.push(json!({
+        let mut item = json!({
             "id":id,
             "number":row.get::<_,i64>(1)?,
             "page":row.get::<_,i64>(2)?,
             "title":row.get::<_,String>(3)?
-        }));
+        });
+        if let Some(name) = row.get::<_, Option<String>>(5)? {
+            item["name"] = name.into();
+        }
+        links.push(item);
     }
     Ok(json!({"conversations":links}))
 }

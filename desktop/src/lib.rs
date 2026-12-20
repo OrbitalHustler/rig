@@ -71,6 +71,12 @@ pub fn desktop() -> Result<()> {
             anyhow::anyhow!("Rig could not verify this attachment. Check the conversation in Rig.")
         });
     }
+    if path == std::path::Path::new("--activity") {
+        let db = PathBuf::from(env::args_os().nth(2).context("Missing profile")?);
+        let page = env::args().nth(3).context("Missing page")?.parse()?;
+        println!("{}", conversations::activity(&db, page)?);
+        return Ok(());
+    }
     if path == std::path::Path::new("--sidebar") {
         let db = PathBuf::from(env::args_os().nth(2).context("Missing profile")?);
         println!("{}", conversations::sidebar(&db)?);

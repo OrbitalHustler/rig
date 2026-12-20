@@ -11,7 +11,9 @@ export type Page = {
 };
 type Destination = "open" | "layout" | Creation | Change;
 export type Provider = "claude" | "codex";
+export type Activity = Record<string, "Working" | "Idle" | "Unloaded">;
 export type Conversation = {
+	name?: string;
 	provider: Provider;
 	key: string;
 	number: number;
@@ -36,6 +38,7 @@ type Request =
 declare global {
 	interface Window {
 		pages: {
+			activity(page: number): Promise<Activity | undefined>;
 			summaries(): Promise<Conversation[] | undefined>;
 			list(): Promise<{
 				tree: Tree;

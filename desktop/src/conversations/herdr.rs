@@ -70,9 +70,7 @@ pub(super) fn page_label(title: &str) -> String {
     for c in title.chars() {
         if c.is_whitespace() {
             gap = !clean.is_empty();
-        } else if !c.is_control()
-            && !matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        {
+        } else if !super::label_control(c) {
             if gap {
                 clean.push(' ');
                 gap = false;

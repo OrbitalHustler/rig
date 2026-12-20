@@ -24,6 +24,7 @@ const profile = "/fixture/profile";
 assert.equal(process.env.RIG_PROFILE, profile);
 const root = "/fixture/.codex";
 const socket = `${root}/app-server-control/app-server-control.sock`;
+const worker = Promise.withResolvers();
 const gate = Promise.withResolvers();
 const seen = [];
 const model = createServer(async (req, res) => {
@@ -35,6 +36,7 @@ const model = createServer(async (req, res) => {
 	const marker = JSON.stringify(last ?? "").match(/RIG[a-z]+/)?.[0];
 	if (!marker) return res.writeHead(404).end();
 	seen.push(marker);
+	if (marker === "RIGone") await worker.promise;
 	if (marker === "RIGhold") await gate.promise;
 	res.writeHead(200, { "Content-Type": "text/event-stream" });
 	const item = {
@@ -79,14 +81,27 @@ function daemon(cmd) {
 }
 const { pid } = daemon("start");
 console.log("Codex", daemon("version").appServerVersion);
-const app = await _electron.launch({
-	executablePath: "/app/node_modules/electron/dist/electron",
-	args: ["--ozone-platform=headless", "--disable-gpu", "desktop/main.cjs"],
-	env: process.env,
-	chromiumSandbox: true,
-	timeout: 10000,
-});
+const launchDesktop = () =>
+	_electron.launch({
+		executablePath: "/app/node_modules/electron/dist/electron",
+		args: ["--ozone-platform=headless", "--disable-gpu", "desktop/main.cjs"],
+		env: process.env,
+		chromiumSandbox: true,
+		timeout: 10000,
+	});
+const app = await launchDesktop();
 const win = await app.firstWindow({ timeout: 5000 });
+async function resize(width, height) {
+	await app.evaluate(
+		({ BrowserWindow }, size) =>
+			BrowserWindow.getAllWindows()[0].setSize(...size),
+		[width, height],
+	);
+	await expect
+		.poll(() => win.evaluate(() => [innerWidth, innerHeight]))
+		.toEqual([width, height]);
+}
+await resize(1120, 760);
 win.setDefaultTimeout(5000);
 const button = (name) => win.getByRole("button", { name, exact: true }).first();
 await button("New page").click();
@@ -95,6 +110,7 @@ await title.fill("Rendering");
 await button("New Codex").click();
 await button("Start Codex").click();
 await expect(win.getByText(/Conversation added/)).toBeVisible();
+await button("Refresh list").click();
 const database = `${profile}/pages.sqlite`;
 const db = new DatabaseSync(database);
 const { rig, session } = db
@@ -239,12 +255,31 @@ let fault = "";
 const held = Promise.withResolvers();
 const release = Promise.withResolvers();
 let pause;
+let blocked;
+let stall;
+const nativeNames = new Map();
+const activityReads = [];
 server.on("connection", (client) => {
+	let activity = false;
 	const methods = new Map();
 	const upstream = new Socket(`ws+unix://${socket}.real:/`);
 	client.on("close", () => upstream.terminate());
 	client.on("message", async (bytes) => {
 		const request = JSON.parse(bytes);
+		if (request.method === "initialize")
+			activity = request.params.clientInfo.name === "rig-activity";
+		if (activity && !["initialize", "initialized"].includes(request.method)) {
+			assert.equal(request.method, "thread/read");
+			assert.equal(request.params.includeTurns, false);
+			activityReads.push(request.params.threadId);
+			if (blocked === request.params.threadId) return;
+			if (stall) {
+				stall.resolve();
+				return;
+			}
+		}
+		if (request.method === "thread/name/set")
+			nativeNames.set(request.params.threadId, request.params.name);
 		calls.push(request.method);
 		if (request.id) methods.set(request.id, request.method);
 		if (request.method === "thread/queue/list") request.params.limit = 1;
@@ -264,7 +299,7 @@ server.on("connection", (client) => {
 		}
 		const thread = reply.result?.thread;
 		if (thread) {
-			if (fault === "hold") {
+			if (!activity && fault === "hold") {
 				held.resolve();
 				await release.promise;
 			}
@@ -377,6 +412,11 @@ assert.equal(starts(), 0);
 const a = crypto.randomUUID();
 for (const args of [
 	createArgs("bad"),
+	...[" ", "a\nb", "x".repeat(97), "a\u202eb"].map((name) => [
+		...createArgs(a),
+		"--name",
+		name,
+	]),
 	createArgs(a, 0),
 	createArgs(a, 99),
 	createArgs(a, 1, other),
@@ -395,9 +435,16 @@ db.exec("ROLLBACK");
 assert.equal(starts(), 0);
 await body.press("End");
 await win.keyboard.insertText(" pending");
-const firstCreated = await create(a);
+const named = (key, name) => [...createArgs(key), "--name", name];
+const firstCreated = await cli(named(a, "  Web UI  "));
 assert.deepEqual(firstCreated, { id: a, page: 1, threadId: saved(a).session });
 await expect(row(2)).toBeVisible();
+const sessionRow = (n, page = win) =>
+	page
+		.locator(".session")
+		.filter({ has: page.getByText(`Codex #${n}`, { exact: true }) });
+const state = (n, page) => sessionRow(n, page).locator(".activity");
+await expect(sessionRow(2)).toContainText("Web UI");
 await expect(body).toBeFocused();
 await expect(body).toHaveText("draft pending");
 await win.keyboard.insertText("!");
@@ -409,14 +456,30 @@ assert.equal(db.prepare("SELECT body FROM pages").get().body, "draft pending!");
 // Lose the CLI receipt after a successful write, then repeat in a fresh process.
 const b = crypto.randomUUID();
 const full = openSync("/dev/full", "w");
-const lost = spawn("target/debug/rig", ["conversation", ...createArgs(b)], {
-	stdio: ["ignore", full, "inherit"],
-});
+const lost = spawn(
+	"target/debug/rig",
+	["conversation", ...named(b, "Sidebar reviewer")],
+	{
+		stdio: ["ignore", full, "inherit"],
+	},
+);
 closeSync(full);
 assert.deepEqual(await once(lost, "exit"), [2, null]);
 assert.ok(saved(b).session);
 const secondCreated = await create(b);
 await expect(row(3)).toBeVisible();
+assert.deepEqual(await cli(named(b, "Renamed")), secondCreated);
+assert.deepEqual(
+	(await list()).conversations.map(({ id, name }) => [id, name]),
+	[
+		[rig, undefined],
+		[a, "Web UI"],
+		[b, "Sidebar reviewer"],
+	],
+);
+await cli(["status", "Web UI", "--profile", profile], "", 1);
+for (const { id, threadId } of [firstCreated, secondCreated])
+	assert.equal(nativeNames.get(threadId), `rig-${id}`);
 assert.equal(starts(), 2);
 assert.notEqual(firstCreated.threadId, secondCreated.threadId);
 assert.deepEqual(seen, ["RIGidle", "RIGhold", "RIGnext", "RIGnext", "RIGnext"]);
@@ -433,6 +496,39 @@ for (const [{ id, threadId }, marker] of [
 		marker,
 	);
 	assert.equal(receipt.delivery, "queued");
+	if (id === a) {
+		await expect(state(2)).toHaveText("Working");
+		await expect(state(3)).toHaveText("Idle");
+		await expect(sessionRow(3)).toContainText("Sidebar reviewer");
+		await win.screenshot({ path: "/shots/working.png" });
+		await resize(560, 360);
+		await sessionRow(3).scrollIntoViewIfNeeded();
+		await win.screenshot({ path: "/shots/narrow.png" });
+		await resize(1120, 760);
+		blocked = threadId;
+		await expect(state(2)).toHaveText("Unavailable");
+		await expect(state(1)).toHaveText("Idle");
+		await expect(state(3)).toHaveText("Idle");
+		blocked = undefined;
+		await expect(state(2)).toHaveText("Working");
+		// Withhold all three reads. The write and foreground Check must
+		// complete while the old Working observation is still pending.
+		stall = Promise.withResolvers();
+		await stall.promise;
+		await body.press("End");
+		await win.keyboard.insertText(" saved");
+		await sessionRow(2).getByText("Check").click();
+		await expect(win.getByText(/#2 · Codex thread found/)).toBeVisible();
+		assert.equal(
+			db.prepare("SELECT body FROM pages").get().body,
+			"draft pending! saved",
+		);
+		assert.equal(await state(2).textContent(), "Working");
+		await expect(state(2)).toHaveText("Unavailable");
+		stall = undefined;
+		worker.resolve();
+		await expect(state(2)).toHaveText("Idle");
+	}
 	await expect
 		.poll(async () => (await inspect("read")).turns.map((t) => t.answered))
 		.toEqual([true]);
@@ -448,7 +544,7 @@ async function pauseStart(key, code = 0, page = 1) {
 	const arrived = Promise.withResolvers();
 	const resume = Promise.withResolvers();
 	pause = { arrived, resume };
-	const done = create(key, code, page);
+	const done = cli([...createArgs(key, page), "--name", "Web UI"], "", code);
 	await arrived.promise;
 	return { done, release: resume.resolve };
 }
@@ -477,8 +573,14 @@ await next.done;
 await expect(win.getByRole("button", { name: /Codex #5/ })).toBeEnabled();
 assert.equal(starts(), 5);
 
+// Leave while a sweep for page one is in flight. A late response
+// must not put any of its workers on the new page.
+stall = Promise.withResolvers();
+await stall.promise;
 await button("New page").click();
+stall = undefined;
 await title.fill("Committed");
+await expect(win.locator(".session")).toHaveCount(0);
 await expect(win.getByRole("status")).toHaveText("Saved");
 await create(a, 1, 2);
 const deletedKey = crypto.randomUUID();
@@ -494,6 +596,16 @@ await create(crypto.randomUUID(), 1, 2);
 await expect(row(7)).toHaveCount(0);
 await win.getByRole("button", { name: /Undo deletion/ }).click();
 await expect(row(7)).toBeVisible();
+await expect(sessionRow(7)).toContainText("Web UI");
+await expect(win.locator(".session")).toHaveCount(1);
+await expect(state(7)).toHaveText("Idle");
+fault = "wrong";
+await expect(state(7)).toHaveText("Unavailable");
+fault = "";
+await expect(state(7)).toHaveText("Idle");
+activityReads.length = 0;
+await expect.poll(() => activityReads.length).toBeGreaterThan(0);
+assert.deepEqual([...new Set(activityReads)], [saved(deletedKey).session]);
 assert.equal(
 	(await create(deletedKey, 0, 2)).threadId,
 	saved(deletedKey).session,
@@ -543,11 +655,33 @@ peer.on("error", () => {});
 process.kill(pid, "SIGKILL");
 await closed;
 await send("RIGoffline", 1);
+await expect(state(7)).toHaveText("Unavailable");
+assert.equal(
+	(await list()).conversations.find((c) => c.id === a).name,
+	"Web UI",
+);
+await win.locator("#page-1").click();
+await expect(body).toHaveText("draft pending! saved");
+await app.close();
+const restarted = await launchDesktop();
+const restored = await restarted.firstWindow({ timeout: 5000 });
+await expect(restored.getByRole("textbox", { name: "Markdown" })).toHaveText(
+	"draft pending! saved",
+);
+await expect(sessionRow(2, restored)).toContainText("Web UI");
+await expect(sessionRow(3, restored)).toContainText("Sidebar reviewer");
+await expect(state(2, restored)).toHaveText("Unavailable");
 const offline = crypto.randomUUID();
 await create(offline, 1);
 assert.equal(saved(offline), undefined);
 assert.equal((await create(a, 2)).creation, "uncertain");
 daemon("start");
+await expect(state(2, restored)).toHaveText("Unloaded");
+await expect(state(3, restored)).toHaveText("Unloaded");
+assert.equal(
+	(await cli(["status", a, "--profile", profile])).status.type,
+	"notLoaded",
+);
 assert.equal((await status()).status.type, "notLoaded");
 assert.equal((await send("RIGcold", 1)).error, "notLoaded");
 assert.deepEqual(
@@ -562,6 +696,6 @@ assert.equal(seen.length, 7);
 assert.deepEqual(await create(a), firstCreated);
 assert.equal(db.prepare("SELECT count(*) AS n FROM conversations").get().n, 8);
 db.close();
-await app.close();
+await restarted.close();
 console.log("PASS unloaded and unavailable daemon");
 process.exit();
