@@ -105,7 +105,7 @@ def restart():
             pixels = [
                 b - r >= 10 and g - r >= 10 for r, g, b in zip(strip[::3], strip[1::3], strip[2::3])
             ]
-            # Verified rows come first. Reject an equal number of marks on other rows.
+            # Check the expected row positions as well as the total number of marks.
             for start, end in ((77, 390), (457, 720)):
                 if abs(sum(pixels[start:end]) - count * 42) > 6:
                     return False
@@ -147,7 +147,25 @@ def restart():
         argv=["codex", "--no-daemon"],
     )["terminal"]
     until(lambda: applications().get(ordinary) == "codex")
-    for terminal in [live[keys["claude"]], codex, ordinary]:
+
+    # Give the competing default a real, independently verifiable terminal.
+    default = ROOT / ".local/share/rig/pages.sqlite"
+    default.parent.mkdir(parents=True)
+    request(database=default, op="create", token="default")
+    request(database=default, op="save", page={"id": 1, "title": "Default", "body": ""})
+
+    def default_conversation(action, **params):
+        return request(
+            database=default, op="conversation", page=1, request=dict(action=action, **params)
+        )
+
+    preview = default_conversation("preview", provider="codex")["preview"]
+    default_conversation("start", preview=preview, confirmed=False)
+    assert default_conversation("open", key=preview["key"])["message"].startswith("Pane selected")
+    (default_row,) = read("./rig-pages", "--sidebar", default)
+    default_terminal = default_row["terminal"]
+    until(lambda: applications().get(default_terminal) == "codex")
+    for terminal in [live[keys["claude"]], codex, ordinary, default_terminal]:
         command("terminal.pin", terminal=terminal, pinned=True)
     clone(command, output, read, until)
     close()
@@ -198,6 +216,37 @@ def restart():
     capture("recovered", 2)
     close()
     del os.environ["RIG_PROFILE_DIR"]
+    app = launch()
+    capture("default", 1, offset=96)
+    close()
+
+    # Desktop passes only the database to its core. No profile variable here.
+    assert conversation("open", key=keys["codex"])["message"].startswith("Pane selected")
+    capture("automatic", 2)
+
+    def app_pid():
+        return output("pgrep", "-x", APP).strip()
+
+    started = Path("/proc") / app_pid()
+    assert b"RIG_PROFILE_DIR=/fixture" in (started / "environ").read_bytes().split(b"\0")
+    assert default_conversation("open", key=preview["key"])["message"].startswith("Pane selected")
+    # A second invocation may still be forwarding to the original window.
+    until(lambda: app_pid() == started.name)
+    assert pins() == live and applications()[ordinary] == "codex"
+    assert applications()[default_terminal] == "codex"
+    shell_env = ROOT / "shell-env"
+    command(
+        "space.new",
+        machine="",
+        folder="/fixture",
+        argv=["/bin/bash", "-c", 'echo "${RIG_PROFILE_DIR-unset}" > /fixture/shell-env; exec bash'],
+    )
+    until(lambda: shell_env.exists() and shell_env.stat().st_size)
+    assert shell_env.read_text().strip() == "unset"
+    capture("running", 2)
+    assert command("window.close")["ok"]
+    until(lambda: not started.exists())
+
     data = ROOT / "data"
     data.mkdir()
     (data / "rig").symlink_to(ROOT)

@@ -38,8 +38,10 @@ pub fn wait<T>(b: &Budget, mut check: impl FnMut() -> Result<T>) -> Result<T> {
     }
     bail!("Terminal not ready")
 }
-pub fn show(b: &Budget) -> Result<()> {
+pub fn show(b: &Budget, database: &std::path::Path) -> Result<()> {
+    // Only a new App inherits this profile. Never change the shared command filter.
     let mut child = command("herdr-app")?
+        .env("RIG_PROFILE_DIR", super::profile_directory(database)?)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

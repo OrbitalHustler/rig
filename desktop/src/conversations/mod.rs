@@ -182,15 +182,19 @@ pub fn list(db: &Connection) -> Result<Vec<Summary>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+fn profile_directory(database: &Path) -> Result<std::path::PathBuf> {
+    Ok(database
+        .parent()
+        .context("Missing profile")?
+        .canonicalize()?)
+}
+
 // Page IDs survive deletion and undo. Neither tree position nor title
 // participates in the filesystem layout. Existing conversations use Link.cwd.
 fn node_directory(db: &Connection, page: i64, create: bool) -> Result<String> {
     ensure!(page > 0 && visible(db, page)?, "Missing page");
     let database = Path::new(db.path().context("Missing database")?);
-    let mut path = database
-        .parent()
-        .context("Missing profile")?
-        .canonicalize()?;
+    let mut path = profile_directory(database)?;
     for component in ["nodes", &page.to_string()] {
         path.push(component);
         if create
@@ -562,7 +566,7 @@ fn visit(db: &Connection, b: &Budget, page: i64, key: &str, open: bool) -> Resul
     }
     // Starting App can itself start the restore helper. Give it first chance,
     // then revoke only the exact ended attempt. A later helper must lose.
-    if open && (ended.is_none() || recovering) && herdr::show(b).is_err() {
+    if open && (ended.is_none() || recovering) && herdr::show(b, Path::new(path)).is_err() {
         return Ok("Herdr App unavailable. Check the desktop installation.");
     }
     if ended.is_some() {
@@ -896,6 +900,19 @@ fn enrich_pin(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn profile_follows_the_physical_database_parent() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let alias = dir.path().join("alias");
+        let profile = dir.path().join("custom profile");
+        std::os::unix::fs::symlink(&profile, &alias)?;
+        let database = alias.join("pages.sqlite");
+        assert!(profile_directory(&database).is_err());
+        fs::create_dir(&profile)?;
+        assert_eq!(profile_directory(&database)?, profile.canonicalize()?);
+        Ok(())
+    }
+
     #[test]
     fn first_label_and_reservation_share_a_snapshot() -> Result<()> {
         let dir = tempfile::tempdir()?;
