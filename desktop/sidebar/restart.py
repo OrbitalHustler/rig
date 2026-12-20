@@ -1,0 +1,182 @@
+"""Offline Herdr restart scenario. The native smoke launcher owns isolation."""
+
+import json
+import os
+import subprocess as sp
+import sys
+from pathlib import Path
+
+
+def migration(home):
+    mod = home / "mods/rig-side"
+    layout = home / "layouts/rig-preview.json"
+    custom = json.loads(layout.read_text())
+    custom["options"]["pane_gaps"]["default"] = "8"
+    layout.write_text(json.dumps(custom))
+    source = mod / "source.js"
+    source.write_text("// personal\n" + source.read_text())
+
+    def snapshot():
+        return {p.name: p.read_bytes() for p in [layout, *mod.iterdir()]}
+
+    def run(*flags, code=0):
+        result = sp.run(
+            ["python3", "sidebar/refresh.py", home, *flags],
+            timeout=10,
+            text=True,
+            check=False,
+            capture_output=True,
+        )
+        assert result.returncode == code, result
+        return result.stdout + result.stderr
+
+    original = snapshot()
+    assert "Stale: agents.js, associations.js" in run(code=2)
+    assert original == snapshot()
+    target = mod / "agents.js"
+    target.write_text(target.read_text() + "// custom")
+    edited = snapshot()
+    assert "Unrecognized changes" in run("--apply", code=1)
+    assert snapshot() == edited
+    target.write_bytes(original[target.name])
+    source.write_text("export const source = ;")
+    broken = snapshot()
+    assert "check failed" in run("--apply", code=1)
+    assert snapshot() == broken
+    source.write_bytes(original[source.name])
+    run("--apply")
+    current = snapshot()
+    assert {k for k in current if current[k] != original[k]} == {"agents.js", "associations.js"}
+    run()
+    run("--apply")
+    (backup,) = home.glob("rig-side-backup-*/rig-side")
+    sp.run(["mv", "--exchange", "--no-copy", "-T", "--", mod, backup], check=True)
+    assert snapshot() == original
+    run("--apply")
+    assert snapshot() == current
+
+
+def restart():
+    from native import APP, DB, ROOT, conversation, output, read, request, until
+    from sidebar.preview import clone
+
+    def command(action, **args):
+        return read(APP, "do", action, json.dumps(args))
+
+    def launch():
+        app = sp.Popen([APP], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        until(
+            lambda: (
+                sp.run([APP, "status"], check=False, capture_output=True, timeout=2).returncode == 0
+            )
+        )
+        if "frame-welcome" in read(APP, "status")["overlays"]:
+            output("xdotool", "mousemove", "945", "110", "click", "1")
+            until(lambda: not read(APP, "status")["overlays"])
+        return app
+
+    def close():
+        assert command("window.close")["ok"]
+        app.wait(timeout=8)
+
+    def pins():
+        return {r["key"]: r["terminal"] for r in read("./rig-pages", "--sidebar", DB)}
+
+    def applications():
+        return {
+            t["terminal"]: t["app"]
+            for s in read(APP, "ls")["spaces"]
+            for tab in s["tabs"]
+            for t in tab["terminals"]
+        }
+
+    def capture(name, count):
+        # Count the cyan wash at the left inset of both lists in the stock light theme.
+        path = ROOT / (name + ".png")
+
+        def painted():
+            status = read(APP, "status")
+            assert not status["errors"] and status["layout"] == "rig-preview", status
+            output(APP, "shot", path)
+            strip = sp.check_output(["magick", path, "-crop", "1x720+12+0", "-depth", "8", "rgb:-"])
+            pixels = [
+                b - r >= 10 and g - r >= 10 for r, g, b in zip(strip[::3], strip[1::3], strip[2::3])
+            ]
+            # Verified rows come first. Reject an equal number of marks on other rows.
+            for start, end in ((77, 390), (457, 720)):
+                if abs(sum(pixels[start:end]) - count * 42) > 6:
+                    return False
+                if not all(pixels[start + i * 46 + 20] for i in range(count)):
+                    return False
+            return True
+
+        until(painted)
+        print(name, count, "verified rows in each list", flush=True)
+
+    config = ROOT / ".claude-test"
+    config.mkdir()
+    (config / ".claude.json").write_text('{"hasCompletedOnboarding":true}')
+    output("ccam", "import", config, "--name", "beta", "-y")
+    (ROOT / ".codex").mkdir()
+    (ROOT / ".codex/config.toml").write_text(
+        'model_provider="fixture"\nmodel="gpt-5"\ncheck_for_update_on_startup=false\n'
+        '[model_providers.fixture]\nname="fixture"\nbase_url="http://127.0.0.1:1/v1"\n'
+        'wire_api="responses"\n[projects."/fixture"]\ntrust_level="trusted"\n'
+    )
+    output("codex", "app-server", "daemon", "start")
+    app = launch()
+    request(op="create", token="root")
+    request(op="save", page={"id": 1, "title": "Rendering", "body": ""})
+    keys = {}
+    for provider in ("claude", "codex"):
+        preview = conversation("preview", provider=provider)["preview"]
+        keys[provider] = preview["key"]
+        conversation("start", preview=preview, confirmed=False)
+        assert conversation("open", key=preview["key"])["message"].startswith("Pane selected")
+    live = pins()
+    assert len(live) == 2
+    codex = live[keys["codex"]]
+    ordinary = command(
+        "space.new",
+        name="Rig #2 · Rendering",
+        folder="/fixture",
+        machine="",
+        argv=["codex", "--no-daemon"],
+    )["terminal"]
+    until(lambda: applications().get(ordinary) == "codex")
+    for terminal in [live[keys["claude"]], codex, ordinary]:
+        command("terminal.pin", terminal=terminal, pinned=True)
+    clone(command, output, read, until)
+    close()
+    home = ROOT / ".config/herdr-app"
+    sp.run(
+        ["patch", "--batch", "--fuzz=0", "-p0", "-i", ROOT / "sidebar/legacy.patch"],
+        cwd=home / "mods/rig-side",
+        check=True,
+    )
+    app = launch()
+    capture("legacy", 1)
+    assert pins() == live
+    close()
+    migration(home)
+    app = launch()
+    assert pins() == live
+    capture("refreshed", 2)
+    output("hc", "keys", codex, "ctrl+d")
+    until(lambda: codex not in pins().values())
+    capture("detached", 1)
+    close()
+    app = launch()
+    capture("restored", 1)
+    assert read("hc", "get", codex)["state"] == "live"
+    terminals = applications()
+    assert not terminals[codex] and terminals[ordinary] == "codex", terminals
+    # No Check or Open reconciled the ended attempt. The shell still has the old argv.
+    assert keys["codex"] in read("hc", "get", codex)["argv"]
+    assert list(pins().values()) == [t for t in live.values() if t != codex]
+    close()
+
+
+if __name__ == "__main__":
+    launcher = Path(__file__).resolve().parents[1] / "native-smoke.py"
+    os.execl(sys.executable, sys.executable, launcher, "--restart", *sys.argv[1:])

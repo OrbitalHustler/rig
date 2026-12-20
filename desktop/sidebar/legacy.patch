@@ -1,0 +1,47 @@
+--- agents.js
++++ agents.js
+@@ -204,2 +204,2 @@
+-      label = pendingTitle(label, a.app);
+-      if (detail) detail = pendingTitle(detail, a.app);
++      label = pendingTitle(label);
++      if (detail) detail = pendingTitle(detail);
+@@ -273 +273 @@
+-      ? { ...a, space_name: pendingTitle(a.space_name, a.app), tab_name: pendingTitle(a.tab_name, a.app) } : a);
++      ? { ...a, space_name: pendingTitle(a.space_name), tab_name: pendingTitle(a.tab_name) } : a);
+--- associations.js
++++ associations.js
+@@ -2,2 +2 @@
+-const uuid =
+-	/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-(?:[0-9a-f]{12}|[0-9a-f]{5}\.{3})/i;
++const uuid = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i;
+@@ -35 +34 @@
+-		: `${row.codex ? "Codex" : "Claude"} #${row.number}`;
++		: `Claude #${row.number}`;
+@@ -44,14 +42,0 @@
+-function attached(row, t, a) {
+-	if (row.codex)
+-		return (
+-			a.app === "codex" &&
+-			t.pid === row.codex.shell &&
+-			row.codex.titles.includes(t.title)
+-		);
+-	return (
+-		a.app === "claude-code" &&
+-		t.foreground?.pid === row.pid &&
+-		same(t.foreground.argv, row.foreground)
+-	);
+-}
+-
+@@ -83 +68 @@
+-			!attached(row, t, a) ||
++			a.app !== "claude-code" ||
+@@ -85 +70,3 @@
+-			!same(t.argv.slice(-2), [row.key, row.nonce])
++			t.foreground?.pid !== row.pid ||
++			!same(t.argv.slice(-2), [row.key, row.nonce]) ||
++			!same(t.foreground.argv, row.foreground)
+@@ -96,2 +83,2 @@
+-export function pendingTitle(value, app) {
+-	return human(value) || (app === "codex" ? "Codex" : "Claude");
++export function pendingTitle(value) {
++	return human(value) || "Claude";

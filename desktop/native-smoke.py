@@ -606,7 +606,7 @@ wire_api = "responses"
     print("Mixed native focus, empty recovery, daemon loss and switched thread passed")
 
 
-def isolated(scenario, drift=False):
+def isolated(scenario, drift=False, *, binary="target/debug/rig-pages", screenshots=None):
     with tempfile.TemporaryDirectory() as directory:
         fixture = Path(directory)
         (fixture / "runtime").mkdir(mode=0o700)
@@ -617,35 +617,45 @@ def isolated(scenario, drift=False):
         if scenario in ("labels", "sidebar"):
             shutil.copy(Path.home() / ".local/bin/codex", tools / "codex")
         mounts = []
-        if scenario == "codex":
+        if scenario in ("codex", "restart"):
             package = (Path.home() / ".local/bin/codex").resolve().parents[1]
-            assert (package / "codex-package.json").is_file()
+            if not (package / "codex-package.json").is_file() or not (package / "bin/codex").is_file():
+                raise SystemExit("Expected standalone Codex package")
             mounts = ["--ro-bind", package, "/package"]
             if drift:
                 old = Path.home() / ".codex/packages/app-server-daemon/releases/0.157.1-x86_64-unknown-linux-musl"
                 mounts.extend(["--ro-bind", old, "/old"])
             (tools / "codex").symlink_to("/package/bin/codex")
-        if scenario in ("sidebar", "codex"):
-            shutil.copytree("desktop/sidebar", fixture / "sidebar")
-        shutil.copy("target/debug/rig-pages", fixture)
+        if scenario in ("sidebar", "codex", "restart"):
+            shutil.copytree(Path(__file__).resolve().with_name("sidebar"), fixture / "sidebar")
+        shutil.copy(binary, fixture / "rig-pages")
         # No fallback. The inner code is passed on stdin only inside bwrap.
         shutil.copy(__file__, fixture / "native.py")
-        inner = f"""from native import sp, until, {scenario}, Path
+        module = "sidebar.restart" if scenario == "restart" else "native"
+        inner = f"""from native import sp, until, Path
+from {module} import {scenario}
 Path("/tmp/.X11-unix").mkdir(mode=0o700)
 display = sp.Popen(["Xvfb", ":91", "-screen", "0", "1280x768x24", "-nolisten", "tcp"])
-until(lambda: sp.run(["xdpyinfo"], capture_output=True, timeout=2).returncode == 0)
+until(lambda: sp.run(["xdpyinfo"], check=False, capture_output=True, timeout=2).returncode == 0)
 {scenario}()
 """
-        sp.run(["/usr/bin/bwrap", "--unshare-all", "--die-with-parent", *mounts,
-                "--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc",
-                "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
-                "--symlink", "usr/lib", "/lib64", "--proc", "/proc", "--dev", "/dev",
-                "--tmpfs", "/tmp", "--bind", fixture, ROOT, "--chdir", ROOT,
-                "/usr/bin/python3", "-"], input=inner, text=True, check=True, timeout=100,
-               env=dict(HOME=str(ROOT), PATH="/fixture/.local/bin:/usr/bin",
-                        USER="fixture", SHELL="/bin/bash", DISPLAY=":91",
-                        XDG_RUNTIME_DIR="/fixture/runtime", LIBGL_ALWAYS_SOFTWARE="1",
-                        __EGL_VENDOR_LIBRARY_FILENAMES="/usr/share/glvnd/egl_vendor.d/50_mesa.json"))
+        if screenshots is not None:
+            screenshots.mkdir(mode=0o700)
+        try:
+            sp.run(["/usr/bin/bwrap", "--unshare-all", "--die-with-parent", *mounts,
+                    "--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc",
+                    "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
+                    "--symlink", "usr/lib", "/lib64", "--proc", "/proc", "--dev", "/dev",
+                    "--tmpfs", "/tmp", "--bind", fixture, ROOT, "--chdir", ROOT,
+                    "/usr/bin/python3", "-"], input=inner, text=True, check=True, timeout=100,
+                   env=dict(HOME=str(ROOT), PATH="/fixture/.local/bin:/usr/bin",
+                            USER="fixture", SHELL="/bin/bash", DISPLAY=":91",
+                            XDG_RUNTIME_DIR="/fixture/runtime", LIBGL_ALWAYS_SOFTWARE="1",
+                            __EGL_VENDOR_LIBRARY_FILENAMES="/usr/share/glvnd/egl_vendor.d/50_mesa.json"))
+        finally:
+            if screenshots is not None:
+                for shot in fixture.glob("*.png"):
+                    shutil.copy(shot, screenshots)
 
         if scenario in ("labels", "sidebar", "codex"):
             Path("artifacts").mkdir(exist_ok=True)
@@ -667,10 +677,12 @@ if __name__ == "__main__":
         isolated("sidebar")
     elif sys.argv[1:] == ["--codex"]:
         isolated("codex")
+    elif len(sys.argv) == 4 and sys.argv[1] == "--restart":
+        isolated("restart", binary=sys.argv[2], screenshots=Path(sys.argv[3]))
     elif sys.argv[1:] == ["--codex-drift"]:
         isolated("codex", drift=True)
     elif not sys.argv[1:]:
         isolated("parent_trust")
         isolated("exercise")
     else:
-        raise SystemExit("Usage: python3 desktop/native-smoke.py [--labels|--sidebar|--codex|--codex-drift]")
+        raise SystemExit("Usage: python3 desktop/native-smoke.py [--labels|--sidebar|--codex|--codex-drift|--restart BINARY SHOTS]")
