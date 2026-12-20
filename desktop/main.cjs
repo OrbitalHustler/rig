@@ -30,10 +30,16 @@ else app.whenReady().then(openWindow);
 // Like storage, admitted mutations must survive terminal Ctrl+C. execFile
 // drops detached, so spawn directly and retain ownership through close.
 function cliJob(args, timeout, input) {
+	return boundedJob("rig", args, timeout, input);
+}
+
+function boundedJob(binary, args, timeout, input, signal) {
 	const [command, action] = args;
-	const child = spawn(join(__dirname, "../target/debug/rig"), args, {
+	const child = spawn(join(__dirname, "../target/debug", binary), args, {
+		signal,
 		env: { HOME: process.env.HOME },
 		detached:
+			binary === "rig-pages" ||
 			(command === "conversation" && action === "send") ||
 			(command === "wake" && action === "submit"),
 		stdio: ["pipe", "pipe", "ignore"],
@@ -258,6 +264,25 @@ function openWindow() {
 	);
 
 	let closing = false;
+	let journal;
+	for (const channel of ["journal", "journalSource", "journalNow"]) {
+		ipcMain.handle(channel, (event, id, to) => {
+			if (!trusted(event) || !valid(id) || closing || stopping)
+				throw new Error("Journal unavailable");
+			try {
+				journal ??= require("./journal.cjs")({
+					profile: directory,
+					valid,
+					closing: () => closing || stopping,
+					run: (binary, args, input, signal) =>
+						boundedJob(binary, args, 8000, input, signal).closed,
+				});
+			} catch {
+				throw new Error("Journal unavailable in this installation.");
+			}
+			return journal[channel](id, to);
+		});
+	}
 	// Keep daemon waits outside the storage queue and its health probe.
 	const jobs = new Map();
 	let submission;
@@ -354,6 +379,7 @@ function openWindow() {
 			inspection,
 			submission,
 			core?.stop(),
+			journal?.stop(),
 			...jobs.keys(),
 		]);
 		if (drained) acknowledge?.("drained");
