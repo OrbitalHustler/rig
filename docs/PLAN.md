@@ -64,8 +64,6 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 - [ ] The [closed move](LAUNCHER.md) supports stable local paths on one filesystem, quiescent writers and retained compatibility links. Revisit when a user needs to retire the original checkout or cross filesystems. Verify a cold provider turn, fresh and surviving terminal attachments and one pending wait without the old path.
 
-- [ ] The [local launcher](LAUNCHER.md) checks layout only. Before automatic rollback in #27, verify a complete but unstartable release never gains a healthy record and manual selection survives stale results.
-
 - [ ] The Codex picker scans up to 100 pages of 100 entries within the foreground daemon budget. Revisit when a large home stalls or fails to load. Verify incremental search can find a late match while earlier pages stay usable and incomplete results are clearly marked.
 
 - [ ] Codex guidance uses the CLI path at thread creation. Revisit if moving a build or resuming a cold thread loses discovery. Verify the first command after native resume finds the current executable without editing user files.
@@ -101,6 +99,8 @@ Record shortcuts taken in working slices here. Use one checkbox per concrete lim
 Keep live Herdr App settings untouched. Keep the old chat off the desktop startup path. Retire it separately when the desktop replacement is usable.
 
 ## Local delivery and background waits
+
+- [ ] After Herdr App updates, periodically review upstream `sheet-side` changes against [Rig’s sidebar](../desktop/sidebar/README.md). Record the version checked and port useful changes selectively. Recheck live reload, terminal focus, grouping and the native restart scenario.
 
 - [x] [Stage and activate committed local main](LAUNCHER.md) with independent recovery. Check storage and renderer readiness, back up compatible data and preserve newer notes through rollback. Verify with disposable releases and keep live installation separate.
 - [x] [Recover exact assignments](WAKE.md) with the desktop closed. Save wait intent, retain uncertain claims and verify one notice after downtime. Supervision and executor reload are opt-in on Linux. Desktop switching leaves the current executor running.
@@ -144,6 +144,8 @@ Local Claude and Codex are available for personal testing. The [native checks](A
 - [ ] Add remote hosts. Keep local work usable through disconnections. Verify host changes, reconnection and identical provider IDs on different machines. Decide sharing separately.
 
 ## Review history
+
+The owned Herdr App sidebar and release workflow passed cumulative review. The private app reloaded three successive valid versions in one window and kept the last valid sidebar after a broken edit. Two disposable releases switched the sidebar with the desktop on upgrade and rollback. A failed candidate recovered the confirmed release without publishing the broken candidate.
 
 Closed profile relocation passed cumulative review after the installed launcher refused a substituted marked copy and the sidebar grouped surviving and fresh attachments by physical database. Tests using only checkout discovery and newly opened terminals had missed both cases. The integrated checkout passed 60 desktop scenarios. In a disposable profile the original executor registration survived two moves with its deadline intact and delivered once. A parallel copy could not claim it. The native test now checks both retained providers after a release switch.
 
