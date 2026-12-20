@@ -198,7 +198,12 @@ mod tests {
             },
         };
         assert!(codex_receipt(&pages.0, &b, &preview).is_err());
-        pages.change(Change::Delete { id: 1 })?;
+        pages
+            .change(Change::Delete {
+                id: 1,
+                expected: [1].into(),
+            })?
+            .unwrap();
         assert!(
             record(
                 &mut pages.0,

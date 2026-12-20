@@ -7,7 +7,8 @@ export type Move = {
 	parent: number | null;
 	before: number | null;
 };
-export type Change = Move | { kind: "delete" | "restore"; id: number };
+export type Deletion = { kind: "delete"; id: number; expected: number[] };
+export type Change = Move | Deletion | { kind: "restore"; id: number };
 export type Placement = "before" | "after" | "inside";
 export type Direction = "up" | "down" | "indent" | "outdent";
 
@@ -21,10 +22,14 @@ export function indexTree(pages: Page[], collapsed: Set<number>) {
 			parent = byId.get(parent)?.parent;
 		}
 	}
-	function* visible(parent: number | null = null): Generator<number> {
+	function* walk(
+		parent: number | null = null,
+		includeCollapsed = false,
+	): Generator<number> {
 		for (const page of children.get(parent) ?? []) {
 			yield page.id;
-			if (!collapsed.has(page.id)) yield* visible(page.id);
+			if (includeCollapsed || !collapsed.has(page.id))
+				yield* walk(page.id, includeCollapsed);
 		}
 	}
 	function adjacent(page: Page, offset: number) {
@@ -76,7 +81,18 @@ export function indexTree(pages: Page[], collapsed: Set<number>) {
 					: "after",
 		);
 	}
-	return { byId, children, visible, ancestors, drop, step };
+	function deletion(id: number): Deletion {
+		return { kind: "delete", id, expected: [id, ...walk(id, true)] };
+	}
+	return {
+		byId,
+		children,
+		visible: () => walk(),
+		deletion,
+		ancestors,
+		drop,
+		step,
+	};
 }
 
 export function nameOf(page: Page) {

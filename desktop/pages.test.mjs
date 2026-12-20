@@ -606,6 +606,143 @@ function seedTree(t, profile, database, pages) {
 	return db;
 }
 
+async function confirmDelete(win) {
+	await win
+		.getByRole("dialog", { name: "Confirm deletion" })
+		.getByRole("button", { name: "Delete", exact: true })
+		.click();
+}
+
+test("Page actions routes shortcuts to the invoking row and returns focus", async (t) => {
+	const { launch, rows, profile, database, title, body, close, shot } =
+		desktop(t);
+	const db = seedTree(t, profile, database, [
+		[1, "a", "Atlas", "Notes", null],
+		[2, "b", "Review", "", null],
+		[3, "c", "Draft", "", null],
+	]);
+	const win = await launch();
+	const middle = win.locator("#page-2");
+	await rows().last().click();
+	await rows().first().click();
+	const menu = win.getByRole("dialog", { name: "Page actions" });
+	async function shortcut(key) {
+		await middle.click({ button: "right" });
+		await expect(menu).toBeVisible();
+		await win.keyboard.press(key);
+		await expect(menu).toHaveCount(0);
+	}
+	await shortcut("Alt+ArrowDown");
+	await expect(rows()).toHaveText(["Atlas", "Draft", "Review"]);
+	await expect(middle).toBeFocused();
+	await win.keyboard.press("Alt+ArrowUp");
+	await expect(rows()).toHaveText(["Atlas", "Review", "Draft"]);
+	await shortcut("Alt+ArrowRight");
+	const parent = () =>
+		db.prepare("SELECT parent_id FROM pages WHERE id=2").get().parent_id;
+	await expect.poll(parent).toBe(1);
+	await expect(middle).toBeFocused();
+	await shortcut("Alt+ArrowLeft");
+	await expect.poll(parent).toBe(null);
+	await expect(middle).toBeFocused();
+	await shortcut("Alt+ArrowUp");
+	await expect(rows()).toHaveText(["Review", "Atlas", "Draft"]);
+	await shortcut("Delete");
+	await expect(
+		win.getByRole("heading", { name: "Delete 1 page?" }),
+	).toBeVisible();
+	await expect(win.getByRole("button", { name: "Cancel" })).toBeFocused();
+	await win.keyboard.press("Delete");
+	await shot("delete-one");
+	await win.keyboard.press("Escape");
+	await expect(middle).toBeFocused();
+	await expect(title()).toHaveValue("Atlas");
+	await expect(rows()).toHaveText(["Review", "Atlas", "Draft"]);
+	await title().press("Home");
+	await win.keyboard.press("Delete");
+	await expect(title()).toHaveValue("tlas");
+	await body().press("Control+Home");
+	await win.keyboard.press("Delete");
+	await expect(body()).toHaveText("otes");
+	await close();
+});
+
+test("collapsed deletion requires the exact confirmed pages even after refresh", async (t) => {
+	const { home, launch, rows, profile, database, title, close, shot, resize } =
+		desktop(t);
+	const name = `Research ${"notes ".repeat(12).trim()}`;
+	const db = seedTree(t, profile, database, [
+		[1, "a", "Atlas", "Notes", null],
+		[2, "b", name, "", null],
+		[3, "c", "Draft", "", 2],
+		[4, "d", "Ideas", "", 3],
+	]);
+	const win = await launch();
+	await resize(580, 420);
+	const root = win.locator("#page-2");
+	await win.getByRole("button", { name: `Collapse ${name}` }).click();
+	await root.click({ button: "right" });
+	await win.getByRole("button", { name: /Delete subtree/ }).click();
+	const heading = win.getByRole("heading");
+	await expect(heading).toHaveText("Delete 3 pages?");
+	await shot("delete-branch");
+	await win.getByRole("button", { name: "Cancel" }).click();
+	await expect(root).toBeFocused();
+	await expect(rows()).toHaveCount(2);
+	await expect(title()).toHaveValue("Atlas");
+	await expect(rows().first()).toHaveAttribute("aria-current", "page");
+	await win.keyboard.press("Delete");
+	await expect(heading).toHaveText("Delete 3 pages?");
+	fixtureRequest(home, database, { op: "create", token: "late", parent: 4 });
+	fixtureRequest(home, database, {
+		op: "create",
+		token: "sentinel",
+		parent: null,
+	});
+	await expect(win.locator("#page-6")).toHaveCount(1);
+	await expect(heading).toHaveText("Delete 3 pages?");
+	await confirmDelete(win);
+	await expect(win.getByRole("alert")).toContainText("Nothing deleted");
+	await shot("stale");
+	assert.equal(
+		db.prepare("SELECT count(*) AS n FROM pages WHERE deleted IS NULL").get().n,
+		6,
+	);
+	await expect(root).toBeFocused();
+	await win.keyboard.press("Delete");
+	await expect(heading).toHaveText("Delete 4 pages?");
+	await confirmDelete(win);
+	await expect(rows()).toHaveText(["Atlas", "Untitled"]);
+	await expect(title()).toHaveValue("Atlas");
+	await win.keyboard.press("Control+z");
+	await expect(root).toBeFocused();
+	assert.equal(
+		db.prepare("SELECT count(*) AS n FROM pages WHERE deleted IS NULL").get().n,
+		6,
+	);
+	await close();
+});
+
+test("retry cannot expand a confirmed deletion", async (t) => {
+	const { home, profile, database, launch, rows, retry, close } = desktop(t);
+	const db = seedTree(t, profile, database, [[1, "a", "Atlas", "", null]]);
+	const win = await launch();
+	await expect(rows()).toHaveCount(1);
+	db.exec(
+		"CREATE TRIGGER reject_delete BEFORE UPDATE OF deleted ON pages BEGIN SELECT RAISE(ABORT,'blocked'); END",
+	);
+	await rows().first().press("Delete");
+	await confirmDelete(win);
+	await expect(win.getByRole("alert")).toContainText("deletion");
+	db.exec("DROP TRIGGER reject_delete");
+	fixtureRequest(home, database, { op: "create", token: "late", parent: 1 });
+	await retry();
+	await expect(win.getByRole("alert")).toContainText("Nothing deleted");
+	await win.getByRole("button", { name: "Dismiss" }).click();
+	await expect(rows()).toHaveText(["Atlas", "Untitled"]);
+	await close();
+});
+
 test("keyboard moves keep the focused row within the scrolling sidebar", async (t) => {
 	const { launch, rows, resize, shot, close, profile, database } = desktop(t);
 	seedTree(t, profile, database, [
@@ -761,6 +898,7 @@ test("move, delete and recover ordered subtrees", {
 	await menu()
 		.getByRole("button", { name: /Delete subtree/ })
 		.click();
+	await confirmDelete(win);
 	await order(1, 3, 9, 10);
 	await expect(row(10)).toBeFocused();
 	await expect(title()).toHaveValue("Drafts");
@@ -774,6 +912,7 @@ test("move, delete and recover ordered subtrees", {
 	assert.deepEqual(all(), original);
 	await resize(580, 420);
 	await row(9).press("Delete");
+	await confirmDelete(win);
 	await order(1, 3, 4, 6, 10);
 	await expect(row(4)).toBeFocused();
 	await row(4).press("Control+z");
@@ -803,6 +942,7 @@ test("move, delete and recover ordered subtrees", {
 	await body().press("Control+End");
 	await win.keyboard.insertText(" pending");
 	await row(4).press("Delete");
+	await confirmDelete(win);
 	await expect(win.getByRole("alert")).toContainText("save");
 	await expect(body()).toContainText("pending");
 	await order(1, 3, 4, 6, 9, 10);
@@ -811,6 +951,7 @@ test("move, delete and recover ordered subtrees", {
 	await saved();
 	db.exec("BEGIN IMMEDIATE");
 	await row(4).press("Delete");
+	await confirmDelete(win);
 	await expect(win.getByRole("alert")).toContainText("deletion");
 	await order(1, 3, 4, 6, 9, 10);
 	db.exec("ROLLBACK");
@@ -826,11 +967,14 @@ test("move, delete and recover ordered subtrees", {
 	original[3][3] += " pending";
 	assert.deepEqual(all(), original);
 	await row(3).press("Delete");
+	await confirmDelete(win);
 	await order(1, 10);
 	await row(10).press("Delete");
+	await confirmDelete(win);
 	await order(1);
 	await expect(row(1)).toBeFocused();
 	await row(1).press("Delete");
+	await confirmDelete(win);
 	await order();
 	await expect(win.locator("#new-page")).toBeFocused();
 	await win.keyboard.press("Control+z");
@@ -895,6 +1039,7 @@ test("page menu cannot target a pending deletion", async (t) => {
 	t.after(() => db.close());
 	db.exec("BEGIN IMMEDIATE");
 	await rows().first().press("Delete");
+	await confirmDelete(win);
 	await expect(win.getByRole("navigation")).toHaveAttribute(
 		"aria-busy",
 		"true",
@@ -1013,6 +1158,7 @@ test("tabs, quick open and history track moved descendants across restart and un
 		if (i === 0) await close();
 	}
 	await row(2).press("Delete");
+	await confirmDelete(win);
 	await expect(tabs()).toHaveText(["Atlas", label, "Workbench"]);
 	await selected(4, "Planning");
 	await button("Quick open").click();
@@ -1193,6 +1339,7 @@ test("Back skips deleted entries and the page already shown as fallback", async 
 	await rows().nth(1).click();
 	await rows().nth(2).click();
 	await win.keyboard.press("Delete");
+	await confirmDelete(win);
 	await expect(body()).toHaveText("B");
 	await win.getByRole("button", { name: "Back" }).click();
 	await expect(body()).toHaveText("A");
@@ -1298,6 +1445,7 @@ test("reopening the sole tab skips redundant history without losing other visits
 	await back.click();
 	await expect(body()).toHaveText("A");
 	await rows().last().press("Delete");
+	await confirmDelete(win);
 	await expect(rows()).toHaveCount(1);
 	await expect(forward).toBeDisabled();
 	await expect(body()).toHaveText("A");
@@ -1341,6 +1489,7 @@ test("Markdown undo and redo follow the page, including closed tabs and restored
 	await win.keyboard.press("Alt+ArrowRight");
 	await check("A one");
 	await rows().first().press("Delete");
+	await confirmDelete(win);
 	await check("B two");
 	await body().press("Control+z");
 	await check("B");
@@ -2275,6 +2424,7 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 	await expect(win.getByText("Claude #4", { exact: true })).toBeVisible();
 	assert.equal(inventory()[3].cwd, child);
 	await win.locator("#page-2").press("Delete");
+	await confirmDelete(win);
 	await expect(
 		win.getByRole("button", { name: /Undo deletion/ }),
 	).toBeVisible();
@@ -3092,7 +3242,7 @@ test("external reads cannot roll back acknowledged edits or a committed deletion
 	read = Promise.withResolvers();
 	const pending = tick();
 	committed = Promise.withResolvers();
-	workspace.change({ kind: "delete", id: 1 });
+	workspace.change({ kind: "delete", id: 1, expected: [1] });
 	await committed.promise;
 	read.resolve({ pages: initial.pages, rows: [] });
 	await pending;

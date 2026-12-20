@@ -57,7 +57,7 @@ declare global {
 			}>;
 			conversation(request: Request & { page: number }): Promise<Reply>;
 			remember(layout: Layout): Promise<void>;
-			change(request: Change): Promise<Tree>;
+			change(request: Change): Promise<Tree | null>;
 			create(request: Creation): Promise<Page>;
 			save(page: Page): Promise<void>;
 			onClose(drain: () => Promise<boolean>): void;
@@ -74,6 +74,7 @@ export class Workspace {
 	private pending?: Creation | Change;
 	undo: number | null = null;
 	focusRow?: number | null;
+	staleDeletion = false;
 	private moving?: Promise<void>;
 	private closing = false;
 	private generation = 0;
@@ -185,7 +186,12 @@ export class Workspace {
 		if (active?.id !== id || this.frozen) return;
 		const page = { ...active, ...change };
 		this.pages = this.pages.map((p) => (p.id === id ? page : p));
+		this.staleDeletion = false;
 		this.drafts.edit(page);
+		this.render();
+	}
+	dismissNotice() {
+		this.staleDeletion = false;
 		this.render();
 	}
 	retry() {
@@ -284,6 +290,7 @@ export class Workspace {
 	}
 	private run(task: () => Promise<void>) {
 		this.generation++;
+		this.staleDeletion = false;
 		this.moving = task().finally(() => {
 			// Publish the new rows and focus before the next command can use them.
 			this.moving = undefined;
@@ -310,7 +317,12 @@ export class Workspace {
 					const page = await window.pages.create(target);
 					this.pages = [...this.pages, page];
 					this.navigation.visit(page.id);
-				} else this.apply(await window.pages.change(target), target);
+				} else {
+					const tree = await window.pages.change(target);
+					this.staleDeletion = tree === null;
+					if (tree) this.apply(tree, target);
+					else this.focusRow = target.id;
+				}
 				this.pending = undefined;
 			}
 		} catch {
