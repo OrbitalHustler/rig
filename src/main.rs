@@ -90,8 +90,15 @@ async fn connect(mut socket: WebSocket, mut app: App) {
     tracing::info!(connection, "close");
 }
 
+fn main() -> Result<()> {
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("conversation")) {
+        std::process::exit(rig_pages::conversation_cli());
+    }
+    legacy()
+}
+
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<()> {
+async fn legacy() -> Result<()> {
     let mut term = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let data = tempfile::Builder::new().prefix("rig-").tempdir_in(

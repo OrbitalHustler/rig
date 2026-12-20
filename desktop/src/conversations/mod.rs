@@ -1,4 +1,5 @@
 mod claude;
+pub(crate) mod cli;
 mod codex;
 mod command;
 mod herdr;
@@ -484,12 +485,17 @@ pub fn handle(pages: &mut Pages, page: i64, action: Action) -> Result<Value> {
 
 // Read-only projection for the optional desktop mod. Never open via Pages:
 // even an old profile must stay untouched until Rig itself upgrades it.
-pub fn sidebar(path: &Path) -> Result<Value> {
+fn read_only(path: &Path) -> Result<Connection> {
     let db = Connection::open_with_flags(
         path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     db.busy_timeout(std::time::Duration::ZERO)?;
+    Ok(db)
+}
+
+pub fn sidebar(path: &Path) -> Result<Value> {
+    let db = read_only(path)?;
     let mut query = db.prepare(
         "SELECT number,title,rig,nonce,pin,provider,session,root FROM conversations JOIN pages ON pages.id=page
          WHERE session IS NOT NULL AND pin IS NOT NULL AND deleted IS NULL",
