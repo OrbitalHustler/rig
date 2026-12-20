@@ -1,7 +1,5 @@
 """Run installed commands in a disposable home with real Linux peers and SQLite."""
 
-import contextlib
-import fcntl
 import json
 import os
 import signal
@@ -259,156 +257,19 @@ test "$value" != invalid
         self.assertEqual(main.read_text(), "fixed")
         self.assertIn("Active: A", self.manage("status"))
 
-    def test_first_move_and_alias_chain(self):
-        old = self.fixture.home / "checkout/.rig/desktop"
-        old.mkdir(parents=True)
-        db = old / "pages.sqlite"
-        subprocess.run([self.fixture.env["TEST_CORE"], db], check=True,
-                       stdin=subprocess.DEVNULL, env=self.fixture.env)
-        with sqlite3.connect(db) as connection:
-            connection.executescript("""
-                INSERT INTO pages(id,token,body) VALUES (42,'p','Ω');
-                INSERT INTO conversations(number,rig,page,cwd,account,root,session,nonce,pin)
-                    VALUES (7,'rig-id',42,'/external','test','/root','saved','nonce','pin');
-            """)
-        receipt = old / ".receipt"
-        receipt.write_bytes(b"claim")
-        identity = old.stat().st_ino, db.stat().st_ino, receipt.stat().st_ino
-        original = db.read_bytes()
-        self.manage("move-profile", old, self.profile)
-        self.assertFalse(self.record.exists())
-        marker = self.profile / ".rig-profile.json"
-        data = json.loads(marker.read_bytes())
-        self.assertEqual(data["aliases"], [str(old)])
-        self.assertEqual(data["inode"], str(identity[0]))
-        self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
-        backup, = self.fixture.root.glob("backup-*.sqlite")
-        with sqlite3.connect(backup) as connection:
-            self.assertEqual(connection.execute("SELECT body FROM pages").fetchall(), [("Ω",)])
-        target = self.fixture.home / "next"
-        for invalid in (b"unrelated", json.dumps(dict(data, id="00000000-0000-0000-0000-000000000000")).encode()):
-            marker.write_bytes(invalid)
-            self.manage("move-profile", self.profile, target, code=1)
-            self.assertEqual(marker.read_bytes(), invalid)
-        marker.write_text(json.dumps(data))
-        self.manage("move-profile", self.profile, target)
-        data["aliases"].append(str(self.profile))
-        self.assertEqual(json.loads(marker.read_bytes()), data)
-        self.assertEqual(old.resolve(strict=True), target)
-        self.assertEqual(identity, (target.stat().st_ino, db.stat().st_ino, receipt.stat().st_ino))
-        self.assertEqual(db.read_bytes(), original)
-        self.assertEqual(receipt.read_bytes(), b"claim")
-        copied = self.fixture.home / "copied"
-        copied.mkdir()
-        (copied / marker.name).write_bytes(marker.read_bytes())
-        (copied / marker.name).chmod(0o600)
-        (copied / db.name).write_bytes(original)
-        self.profile.unlink()
-        self.profile.symlink_to(copied)
-        self.manage("move-profile", copied, old.parent / "other", code=1)
-        self.profile.unlink()
-        self.profile.symlink_to(target)
-        old.unlink()
-        old.symlink_to(target)
-        self.manage("move-profile", target, old.parent / "other", code=1)
-
-    def test_move_refusals(self):
-        self.install("A")
+    def test_removed_command_cannot_relocate_profile(self):
+        self.profile.mkdir(parents=True)
+        subprocess.run([self.fixture.env["TEST_CORE"], self.profile / "pages.sqlite"],
+                       check=True, stdin=subprocess.DEVNULL, env=self.fixture.env)
         target = self.fixture.home / "other"
-        original = self.record.read_bytes()
-
-        def refused():
-            self.manage("move-profile", self.profile, target, code=1)
-            self.assertFalse(self.profile.is_symlink())
-            self.assertFalse((self.profile / ".rig-profile.json").exists())
-            self.assertEqual(self.record.read_bytes(), original)
-
-        refused()  # Live desktop control socket, even without SingletonLock.
-        self.assertFalse((self.profile / "closes").exists())
-        self.stop()
-        self.assertEqual((self.profile / "closes").read_text().split(), ["A"])
-        lock = self.profile / "SingletonLock"
-        lock.symlink_to("unverified")
-        refused()
-        lock.unlink()
-        with contextlib.ExitStack() as stack:
-            fd = os.open(self.profile, os.O_DIRECTORY)
-            stack.callback(os.close, fd)
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            refused()
-        git = self.profile / "nodes/42/work/.git"
-        git.parent.mkdir(parents=True)
-        git.write_text("gitdir: external")
-        refused()
-        git.unlink()
-        (git / "worktrees").mkdir(parents=True)
-        refused()
-        (git / "worktrees").rmdir()
-        target.symlink_to(target)
-        refused()
-        self.assertEqual(target.readlink(), target)
-        target.unlink()
-        target.mkdir()
-        refused()
-        target.rmdir()
-        with sqlite3.connect(self.profile / "pages.sqlite") as db:
-            db.execute("PRAGMA user_version=7")
-            refused()
-            db.execute("PRAGMA user_version=6")
-        for change in (dict(operation="upgrade", pending="B"), dict(profile=str(target))):
-            state = dict(json.loads(original), **change)
-            self.record.write_text(json.dumps(state) + "\n")
-            self.manage("move-profile", self.profile, target, code=1)
-            self.assertEqual(json.loads(self.record.read_bytes()), state)
-            self.record.write_bytes(original)
-        self.manage("move-profile", self.profile, self.profile / "nested", code=1)
-        self.manage("move-profile", self.profile, self.profile / ".." / "other", code=1)
-        self.assertFalse(target.exists())
+        result = subprocess.run([self.tool, "move-profile", self.profile, target],
+                                env=self.fixture.env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Usage:", result.stderr)
+        self.assertNotIn("move-profile", result.stderr)
         self.assertFalse(self.profile.is_symlink())
-
-    def test_move_interruption(self):
-        self.install("A")
-        self.install("B")
-        self.stop()
-        original = json.loads(self.record.read_bytes())
-        target = self.fixture.home / "destination"
-        interrupt = """
-import os, runpy, sys
-tool, point, source, target = sys.argv[1:]
-g = runpy.run_path(tool)["deploy"].__globals__
-rename = g["rename_linux"]
-def stop(*args):
-    if point == "error":
-        raise PermissionError("exchange refused")
-    if point == "after":
-        rename(*args)
-    os._exit(44)
-g["rename_linux"] = stop
-g["deploy"](["move-profile", source, target])
-"""
-        self.fixture.call("/usr/bin/python3", "-I", "-c", interrupt, self.tool,
-                          "error", self.profile, target, code=1)
         self.assertFalse(os.path.lexists(target))
-        self.assertFalse((self.profile / ".rig-profile.json").exists())
-        for point in ("before", "after"):
-            self.fixture.call("/usr/bin/python3", "-I", "-c", interrupt, self.tool,
-                              point, self.profile, target, code=44)
-            self.assertEqual(json.loads(self.record.read_bytes()), original)
-            if point == "before":
-                self.assertEqual(target.readlink(), target)
-                target.unlink()
-                target.write_text("occupied")
-                self.manage("move-profile", self.profile, target, code=1)
-                self.assertEqual(target.read_text(), "occupied")
-                target.unlink()
-        self.assertEqual(self.profile.readlink(), target)
-        for _ in range(2):
-            self.manage("move-profile", self.profile, target)
-            self.assertEqual(json.loads(self.record.read_bytes()), dict(original, profile=str(target)))
-        self.profile = target
-        self.fixture.env["RIG_PROFILE_DIR"] = str(target)
-        self.manage("rollback")
-        self.assertIn("Active: A", self.manage("status"))
+        self.assertEqual(list(self.profile.iterdir()), [self.profile / "pages.sqlite"])
 
     def test_upgrade_and_rollback(self):
         a = self.install("A")

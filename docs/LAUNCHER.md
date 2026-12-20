@@ -15,24 +15,6 @@ Use one installer at a time with stable, trusted parent directories. Retry the s
 
 For optional Linux background waits see [user supervision](WAKE.md#supervise-a-disposable-profile-on-linux). Release selection and executor reload are separate manual steps. Desktop commands work without an executor.
 
-## Move a closed profile
-
-Use the installed dispatcher with move support and a release that understands profile aliases. Before first deployment, verify the source yourself. With a managed installation it must match the recorded profile and activation must be settled. Use trusted, stable, absolute physical paths on one local Linux filesystem. Both parents must exist. The destination must be absent, even if an existing directory looks empty. Resolve nested Git worktrees first. Inspect relative symlinks that point outside the profile. They can resolve to different files after a move.
-
-Close the desktop normally, stop wait supervision and the executor, and pause all writers including CLI commands and work inside the profile. Keep them paused through recovery. An imported coordinator in an external working directory can stay connected. The command checks desktop control, SingletonLock and the executor lock. It cannot detect every writer. Leave the provider daemon running.
-
-From the physical checkout root, for a legacy profile and an absolute XDG data home or the usual default, run
-
-```sh
-~/.local/bin/rig-deploy move-profile "$(pwd -P)/.rig/desktop" "${XDG_DATA_HOME:-$HOME/.local/share}/rig"
-```
-
-The dispatcher verifies schema 6 and prints a checked SQLite backup path. It exchanges the whole directory with a compatibility link in one Linux rename and updates managed selection without rotating releases. It leaves conversation history, pins and waits intact. Keep every old path and link permanently, including the checkout parent. The private `.rig-profile.json` records the profile UUID, directory inode and up to 16 previous paths. Copies, redirected aliases and cross-filesystem moves are unsupported.
-
-After interruption, finish recovery before using Rig. The prepared marker can list the old path before it becomes a link. Keep both paths stable. If the destination is a directory and the old path links directly to it, repeat the same command to validate the move and finish selection. If the source is still a directory, repeat with the destination absent. Only if you witnessed this interrupted command and verified with `readlink` that the destination is its temporary link pointing exactly to itself, unlink that single reservation first. Stop and inspect any other obstruction. Never remove a directory or edit the marker to force recovery.
-
-After success, clear old profile overrides for default XDG or use the new physical path in every launch environment. Deploy if needed, check status, reopen and verify saved notes and links before resuming work. Restart any supervisor with the new path.
-
 ## Iterate on the Herdr App sidebar
 
 Run `rig-deploy dev herdr` from the checkout root or a worktree with a confirmed local release and an adopted sidebar. Edit [the mod](../desktop/sidebar/README.md) in that checkout. The watcher checks the saved files with `herdr-app check` and exchanges the complete directory on success. A rejected edit keeps the last working copy. Save a correction to retry. Herdr App reloads it in the running window. Check `herdr-app status` for runtime errors and inspect the result. A visible sidebar alone can be an older version.
@@ -45,7 +27,9 @@ The optional target is `~/.config/herdr-app/mods/rig-side`. First back up the wh
 
 From inside the trusted repository run `~/.local/bin/rig-deploy` without arguments. Use a desktop with the Linux control protocol and storage health support. Earlier builds can still be staged separately. Use Linux with pidfd support and Python with SQLite 3.37 or newer. Allow space for retained builds and database backups.
 
-Choose one stable profile per installation. Export `RIG_PROFILE_DIR` with the physical absolute path for an existing profile, including a legacy checkout profile. Otherwise the dispatcher uses `rig` under absolute XDG_DATA_HOME or the default `~/.local/share`. Avoid symlinks and parent traversal. Use the same environment for the KDE launcher and every switch. Managed desktop launches refuse a different profile. CLI arguments and working directories remain independent.
+Choose one stable profile per installation. Export `RIG_PROFILE_DIR` with the physical absolute path for an existing profile. Otherwise the dispatcher uses `rig` under absolute XDG_DATA_HOME or the default `~/.local/share`. Rig rejects symlinks and parent traversal. Checkout files do not influence the default. Use the same environment for the KDE launcher and every switch. Managed desktop launches refuse a different profile. CLI arguments and working directories remain independent.
+
+New profiles need no marker. For a marked profile, desktop startup and sidebar discovery require the original directory and an existing regular pages.sqlite file. The private .rig-profile.json must contain only version 1, a lowercase UUIDv4 id and the directory inode as a decimal string. Keep the marker intact. Profile relocation and copies are unsupported.
 
 The dispatcher holds a nonblocking writer lock from staging through confirmation. Retry a busy writer later. Keep paths stable and avoid launching another desktop or changing the profile during a switch. You can continue editing notes during the build. Before switching, save any unsent chat draft elsewhere and record the client ID of any uncertain send. Those live only in the current window. Check the queue and history before repeating a message.
 

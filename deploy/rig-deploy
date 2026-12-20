@@ -18,7 +18,7 @@ import sys
 import time
 import uuid
 from contextlib import closing, contextmanager, nullcontext
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
@@ -494,109 +494,6 @@ def rename_linux(source, target, flags):
         raise OSError(error, os.strerror(error), target)
 
 
-def move_path(value):
-    path = Path(value)
-    if (not value.startswith("/") or value.startswith("//") or str(path) != value
-            or ".." in path.parts or path.parent.resolve(strict=True) != path.parent
-            or path.is_relative_to(ROOT) or ROOT.is_relative_to(path)):
-        sys.exit("Use physical absolute paths outside the installation")
-    value.encode("utf-8")
-    return path
-
-
-def move_record(profile, source):
-    marker = profile / ".rig-profile.json"
-    inode = str(profile.stat().st_ino)
-    if not os.path.lexists(marker):
-        if source != profile:
-            sys.exit("Missing profile move record")
-        return dict(version=1, id=str(uuid.uuid4()), inode=inode, aliases=[str(source)])
-
-    info = marker.lstat()
-    if (marker.is_symlink() or not marker.is_file() or info.st_nlink != 1
-            or info.st_uid != os.getuid() or info.st_mode & 0o7777 != 0o600
-            or info.st_size > 65536):
-        sys.exit("Unsafe profile move record")
-    def unique_fields(pairs):
-        fields = dict(pairs)
-        if len(fields) != len(pairs):
-            sys.exit("Duplicate profile move fields")
-        return fields
-
-    data = json.loads(marker.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
-    if (not isinstance(data, dict) or data.keys() != {"version", "id", "inode", "aliases"}
-            or type(data["version"]) is not int or data["version"] != 1
-            or not isinstance(data["id"], str) or str(uuid.UUID(data["id"], version=4)) != data["id"]
-            or data["inode"] != inode or not isinstance(data["aliases"], list)
-            or not data["aliases"] or len(data["aliases"]) > 16
-            or not all(isinstance(item, str) for item in data["aliases"])):
-        sys.exit("Invalid or copied profile move record")
-
-    aliases = data["aliases"]
-    # A prepared move already lists the still physical source as the last alias.
-    if profile == source and aliases[-1] != str(source):
-        aliases.append(str(source))
-    if aliases[-1] != str(source) or len(set(aliases)) != len(aliases) or len(aliases) > 16:
-        sys.exit("Unexpected or excessive profile moves")
-    for previous, following in zip(aliases, aliases[1:]):
-        alias = move_path(previous)
-        if os.readlink(alias) != following or alias.resolve(strict=True) != profile:
-            sys.exit(f"Broken profile alias at {alias}")
-    return data
-
-
-def check_worktrees(profile):
-    def fail(error):
-        raise error
-
-    for directory, _, files in os.walk(profile, onerror=fail):
-        git = Path(directory) / ".git"
-        if ".git" in files or git.is_symlink() or os.path.lexists(git / "worktrees"):
-            sys.exit(f"Resolve nested Git worktrees before moving {git}")
-
-
-def move_profile(source, target):
-    state = selection()
-    moved = source.is_symlink()
-    profile = target if moved else source
-    if (state.pending or state.profile not in (None, str(source), str(profile))
-            or source.is_relative_to(target) or target.is_relative_to(source)
-            or (moved and os.readlink(source) != str(target))
-            or (not moved and os.path.lexists(target))
-            or profile.is_symlink() or profile.stat().st_dev != target.parent.stat().st_dev):
-        sys.exit("Expected settled selection, physical source and unused destination on one filesystem")
-
-    lock = os.open(profile, os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        close_desktop(profile, None)  # Probe only. Never request a close.
-        check_worktrees(profile)
-        data = move_record(profile, source)
-        record = json.dumps(data)
-        if len(record) + 1 > 65536:
-            sys.exit("Profile move record too large")
-        database(profile, False, backup=not moved)
-        if not moved:
-            marker = profile / ".rig-profile.json"
-            target.symlink_to(target)  # Exclusive reservation becomes the old path's alias.
-            try:
-                publish(record, marker)
-                rename_linux(source, target, 2)  # RENAME_EXCHANGE
-            except OSError:
-                target.unlink()
-                if data["aliases"] == [str(source)]:
-                    marker.unlink(missing_ok=True)
-                else:
-                    data["aliases"].pop()
-                    publish(json.dumps(data), marker)
-                raise
-        if state.profile == str(source):
-            replace(state, profile=str(target)).save()
-        print(f"Profile at {target}. Keep the link at {source}.")
-    finally:
-        os.close(lock)
-
-
 def stage(activate=False):
     with TemporaryDirectory(dir="/tmp") as scratch, TemporaryDirectory(dir=ROOT) as temp:
         source = Path(scratch)
@@ -920,10 +817,9 @@ def deploy(args):
         release(state.active)
         return
     restore_id = len(args) == 2 and args[0] == "restore"
-    move = len(args) == 3 and args[0] == "move-profile"
-    if args not in ([], ["stage"], ["rollback"], ["dev", "herdr"]) and not (restore_id or move):
+    if args not in ([], ["stage"], ["rollback"], ["dev", "herdr"]) and not restore_id:
         sys.exit("Usage: rig-deploy [dev herdr | stage | status | rollback | restore ID | "
-                 "move-profile FROM TO | supervise ABS_PROFILE]")
+                 "supervise ABS_PROFILE]")
     if RELEASES.resolve(strict=True) != RELEASES:
         sys.exit("Expected real releases directory")
     lock = os.open(RELEASES, os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -936,8 +832,6 @@ def deploy(args):
                 return
         elif args == ["stage"]:
             stage()
-        elif move:
-            move_profile(move_path(args[1]), move_path(args[2]))
         elif restore_id:
             release(args[1])
             publish(args[1])
@@ -948,11 +842,11 @@ def deploy(args):
         os.close(lock)
 
 
-def publish(name, path=ACTIVE):
-    with NamedTemporaryFile(dir=path.parent, delete=False) as output:
+def publish(name):
+    with NamedTemporaryFile(dir=ACTIVE.parent, delete=False) as output:
         output.write(f"{name}\n".encode("ascii"))
     try:
-        os.replace(output.name, path)
+        os.replace(output.name, ACTIVE)
     finally:
         Path(output.name).unlink(missing_ok=True)
 

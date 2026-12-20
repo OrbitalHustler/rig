@@ -160,7 +160,7 @@ function desktop(t, main = "desktop/main.cjs") {
 	};
 }
 
-test("move a closed notes profile and reopen it explicitly", async (t) => {
+test("desktop uses the physical default independently of checkout files", async (t) => {
 	const checkout = mkdtempSync(join(tmpdir(), "rig-checkout-"));
 	t.after(() => rmSync(checkout, { recursive: true, force: true }));
 	mkdirSync(join(checkout, "desktop"));
@@ -186,7 +186,13 @@ test("move a closed notes profile and reopen it explicitly", async (t) => {
 	writeFileSync(join(original, node, "note"), "local file");
 	const legacy = join(checkout, ".rig/desktop");
 	mkdirSync(dirname(legacy));
-	renameSync(original, legacy);
+	mkdirSync(legacy);
+	writeFileSync(join(legacy, "pages.sqlite"), "untouched");
+	await d.launch(null, data);
+	await expect(d.title()).toHaveValue("Before");
+	await d.close();
+	assert.equal(readFileSync(join(legacy, "pages.sqlite"), "utf8"), "untouched");
+	renameSync(original, d.profile);
 	function refused(env, reason) {
 		const result = spawnSync(
 			resolve("node_modules/electron/dist/electron"),
@@ -206,22 +212,17 @@ test("move a closed notes profile and reopen it explicitly", async (t) => {
 		assert.match(result.stderr, reason);
 		assert.ok(!existsSync(original));
 	}
-	symlinkSync(legacy, join(d.home, "alias"));
+	symlinkSync(d.profile, join(d.home, "alias"));
 	refused(
 		{ RIG_PROFILE_DIR: `${d.home}/alias/../profile` },
 		/without \.\. components/,
 	);
-	assert.ok(!existsSync(d.profile));
-	refused({}, /legacy profile.*RIG_PROFILE_DIR/);
+	refused({ RIG_PROFILE_DIR: join(d.home, "alias") }, /physical directory/);
 	refused({ RIG_PROFILE: legacy }, /Unset RIG_PROFILE /);
 	refused(
 		{ RIG_PROFILE: legacy, RIG_PROFILE_DIR: original },
 		/Unset RIG_PROFILE /,
 	);
-	await d.launch(legacy, data);
-	await expect(d.title()).toHaveValue("Before");
-	await d.close();
-	renameSync(legacy, d.profile);
 	await d.launch(d.profile, data);
 	await expect(d.title()).toHaveValue("Before");
 	assert.equal(
@@ -246,11 +247,25 @@ test("move a closed notes profile and reopen it explicitly", async (t) => {
 	symlinkSync(join(nested, "sub"), join(d.home, "link"));
 	const ambiguous = join(d.home, "rig");
 	symlinkSync("link/../profile", ambiguous);
+	const marker = join(second, ".rig-profile.json");
+	writeFileSync(
+		marker,
+		JSON.stringify({
+			version: 1,
+			id: crypto.randomUUID(),
+			inode: String(statSync(d.profile, { bigint: true }).ino),
+		}),
+		{ mode: 0o600 },
+	);
+	const before = readFileSync(join(second, "pages.sqlite"));
+	refused({ RIG_PROFILE_DIR: second }, /Cannot verify profile/);
+	assert.deepEqual(readFileSync(join(second, "pages.sqlite")), before);
+	rmSync(marker);
 	const snapshots = [d.profile, second].map((dir) =>
 		readFileSync(join(dir, "pages.sqlite")),
 	);
-	refused({ RIG_PROFILE_DIR: ambiguous }, /Ambiguous profile path/);
-	refused({ XDG_DATA_HOME: d.home }, /Ambiguous profile path/);
+	refused({ RIG_PROFILE_DIR: ambiguous }, /physical directory/);
+	refused({ XDG_DATA_HOME: d.home }, /physical directory/);
 	for (const [index, dir] of [d.profile, second].entries()) {
 		assert.deepEqual(readFileSync(join(dir, "pages.sqlite")), snapshots[index]);
 		await d.launch(dir);
@@ -2469,7 +2484,7 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 	);
 	for (const row of original) {
 		assert.equal(row.page, 2);
-		assert.equal(row.cwd, cwd);
+		assert.equal(row.cwd, "nodes/2");
 		assert.notEqual(row.rig, row.session);
 	}
 	await click("Refresh list");
@@ -3053,7 +3068,7 @@ test("Claude trust lookalikes, missing inventory and conflicting jobs stay uncer
 	assert.equal(inventory().length, 1);
 });
 
-test("upgrade keeps existing Claude sessions at their original locations", (t) => {
+test("upgrade retains the original Claude record but refuses an absolute managed path", (t) => {
 	const { home, profile, database } = desktop(t);
 	mkdirSync(profile);
 	const { inventory } = account(home);
@@ -3082,15 +3097,13 @@ test("upgrade keeps existing Claude sessions at their original locations", (t) =
 		result.rows.map((r) => r.cwd),
 		[external, join(profile, "nodes", "1")],
 	);
-	for (const row of result.rows)
-		assert.match(
-			run({ action: "check", key: row.key }).message,
-			/Live session found/,
-		);
-	renameSync(external, join(home, "moved"));
 	assert.match(
 		run({ action: "check", key: legacy.key }).message,
-		/Session unavailable/,
+		/Could not verify/,
+	);
+	assert.match(
+		run({ action: "check", key: result.rows[1].key }).message,
+		/Live session found/,
 	);
 	const reopened = new DatabaseSync(database);
 	assert.equal(reopened.prepare("SELECT body FROM pages").get().body, "note");
@@ -3298,7 +3311,7 @@ test("Rig sidebar selects an existing desktop profile without writes", (t) => {
 	const data = join(home, "other data");
 	mkdirSync(data);
 	symlinkSync(profile, join(data, "rig"));
-	run({ XDG_DATA_HOME: data }, true);
+	run({ XDG_DATA_HOME: data });
 	run({ XDG_DATA_HOME: home, RIG_PROFILE_DIR: profile }, true);
 	// Electron and Linux can resolve this alias to different existing directories.
 	mkdirSync(join(home, "nested/sub"), { recursive: true });
