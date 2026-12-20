@@ -12,7 +12,7 @@ use std::{
     path::Path,
 };
 
-const USAGE: &str = "rig conversation relocate RIG_UUID --from SOURCE --profile TARGET or rig conversation list|status|read|send|delegate [RIG_UUID] --profile DIR [--client-id UUID for send or delegate] or rig conversation create --profile DIR --page ID --request-id UUID [--name NAME]";
+const USAGE: &str = "rig conversation list|status|read|send|delegate [RIG_UUID] --profile DIR [--client-id UUID for send or delegate] or rig conversation create --profile DIR --page ID --request-id UUID [--name NAME]";
 const MAX_INPUT: usize = 64 * 1024;
 
 pub fn conversation_cli() -> i32 {
@@ -31,7 +31,7 @@ pub fn conversation_cli() -> i32 {
     code
 }
 
-pub(super) fn validate_ids(id: &str, thread: &str) -> Result<()> {
+fn validate_ids(id: &str, thread: &str) -> Result<()> {
     ensure!(
         valid_uuid(id) && valid_uuid(thread) && !thread.eq_ignore_ascii_case(id),
         "Invalid Codex link"
@@ -55,7 +55,7 @@ fn whoami_daemon_error(error: anyhow::Error) -> anyhow::Error {
     error.context(message)
 }
 
-pub(super) fn unique_binding(db: &Connection, root: &str, thread: &str) -> Result<String> {
+fn unique_binding(db: &Connection, root: &str, thread: &str) -> Result<String> {
     db.query_one(
         "SELECT rig FROM conversations WHERE provider='codex' AND root=? AND session=? COLLATE NOCASE",
         [root, thread], |r| r.get(0)
@@ -98,7 +98,7 @@ fn caller(explicit: Option<&Path>) -> Result<Caller> {
         let id = unique_binding(&tx, &root, &thread)?;
         let link = bound(&tx, &id)?;
         ensure!(
-            link.thread == thread && Path::new(&link.cwd).canonicalize()? == cwd,
+            link.thread == thread && Path::new(&link.cwd) == cwd,
             "Invalid Codex link"
         );
         (id, link)
@@ -164,9 +164,6 @@ fn run() -> Result<Outcome> {
             let page = page.parse::<i64>().context("Invalid page ID")?;
             ensure!(page > 0, "Invalid page ID");
             return create(Path::new(dir), page, key, name);
-        }
-        ["relocate", id, "--from", source, "--profile", target] => {
-            return codex::relocate(id, Path::new(source), Path::new(target));
         }
         ["list", "--profile", dir] => (dir, None),
         ["status", id, "--profile", dir] => (dir, Some((id, Operation::Status))),
@@ -334,23 +331,8 @@ fn bound(tx: &Connection, id: &str) -> Result<Bound> {
     })
 }
 
-// Resolve only the parent of a relative CLI alias. Keep stored launch
-// evidence and the final symlink subject to exact comparison.
 fn database_path(profile: &Path) -> Result<std::path::PathBuf> {
     ensure!(!profile.as_os_str().is_empty(), "Expected profile");
-    let profile: std::path::PathBuf = profile.components().collect();
-    if profile.is_relative() && profile.is_symlink() {
-        let path = std::path::absolute(&profile)?;
-        let parent = path.parent().context("Missing profile parent")?;
-        ensure!(
-            !parent.ancestors().any(Path::is_symlink),
-            "Redirected profile parent"
-        );
-        return Ok(parent
-            .canonicalize()?
-            .join(path.file_name().context("Invalid profile")?)
-            .join("pages.sqlite"));
-    }
     Ok(profile.join("pages.sqlite"))
 }
 
@@ -358,9 +340,9 @@ fn reader(profile: &Path) -> Result<Connection> {
     read_only(&database_path(profile)?).context("Cannot open profile")
 }
 
-pub(super) fn writer(profile: &Path) -> Result<Connection> {
+fn writer(profile: &Path) -> Result<Connection> {
     let db = Connection::open_with_flags(
-        super::profile::database(&database_path(profile)?)?,
+        crate::profile::database(&database_path(profile)?)?,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .context("Cannot open profile")?;

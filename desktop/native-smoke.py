@@ -631,62 +631,6 @@ def codex():
     print("Mixed native focus, empty recovery, daemon loss and switched thread passed")
 
 
-def moved():
-    """Surviving pins and two first attachments after moving a closed profile."""
-    import uuid
-
-    scripted_model()
-    config = ROOT / ".claude-test"
-    config.mkdir()
-    (config / ".claude.json").write_text(json.dumps({"hasCompletedOnboarding": True}))
-    output("ccam", "import", config, "--name", "beta", "-y")
-    profile = ROOT / "before"
-    profile.mkdir()
-    database = profile / "pages.sqlite"
-
-    def run(action, **params):
-        return request(database=database, op="conversation", page=1, request=dict(action=action, **params))
-
-    def show(key):
-        message = run("open", key=key)["message"]
-        assert message.startswith("Pane selected"), message
-        return read(APP, "status")["focused_pane"]
-
-    request(database=database, op="create", token="root")
-    keys = []
-    for provider in ("codex", "codex", "claude", "claude"):
-        preview = run("preview", provider=provider)["preview"]
-        assert run("start", preview=preview)["rows"][-1]["bound"]
-        keys.append(preview["key"])
-    pane = show(keys[0])
-    claude_pane = show(keys[3])
-    target = profile.rename(ROOT / "after")
-    profile.symlink_to(target)
-    database = target / "pages.sqlite"
-    marker = target / ".rig-profile.json"
-    marker.write_text(json.dumps(dict(version=1, id=str(uuid.uuid4()),
-                                      inode=str(target.stat().st_ino), aliases=[str(profile)])))
-    marker.chmod(0o600)
-    assert show(keys[0]) == pane
-    assert "Live session found" in run("check", key=keys[2])["message"]
-    panes = [show(k) for k in keys]
-    assert panes[3] == claude_pane
-    assert len(set(panes)) == 4 and [show(k) for k in keys] == panes
-    rows = read("./rig-pages", "--sidebar", database)
-    assert {row["key"] for row in rows} == set(keys)
-    assert {(r["database"], r["pageId"]) for r in rows} == {(str(database), "1")}
-    assert {r["launch"][2] for r in rows} == {str(database), str(profile / "pages.sqlite")}
-    for row in rows:
-        assert row["launch"] == read("hc", "get", row["terminal"])["argv"][-5:]
-    # Exercise an older Claude pin with only the terminal's original argv.
-    with sqlite3.connect(database) as db:
-        db.execute("UPDATE conversations SET pin=json_remove(pin, '$.binding') WHERE rig=?", (keys[3],))
-    assert run("check", key=keys[3])["message"] == "Native terminal verified."
-    assert show(keys[3]) == claude_pane
-    assert len(read(APP, "ls")["spaces"]) == 4
-    print("PASS moved profile with surviving and fresh Codex and Claude attachments")
-
-
 def isolated(scenario, drift=False, *, imported=False, binary="target/debug/rig-pages", screenshots=None):
     with tempfile.TemporaryDirectory() as directory:
         fixture = Path(directory)
@@ -698,7 +642,7 @@ def isolated(scenario, drift=False, *, imported=False, binary="target/debug/rig-
         if scenario in ("labels", "sidebar"):
             shutil.copy(Path.home() / ".local/bin/codex", tools / "codex")
         mounts = []
-        if scenario in ("codex", "restart", "restore", "moved"):
+        if scenario in ("codex", "restart", "restore"):
             package = (Path.home() / ".local/bin/codex").resolve().parents[1]
             if not (package / "codex-package.json").is_file() or not (package / "bin/codex").is_file():
                 raise SystemExit("Expected standalone Codex package")
@@ -710,7 +654,7 @@ def isolated(scenario, drift=False, *, imported=False, binary="target/debug/rig-
         if scenario in ("sidebar", "codex", "restart"):
             shutil.copytree(Path(__file__).resolve().with_name("sidebar"), fixture / "sidebar")
         shutil.copy(binary, fixture / "rig-pages")
-        if scenario in ("codex", "restart", "restore", "moved"):
+        if scenario in ("codex", "restart", "restore"):
             shutil.copy(Path(binary).with_name("rig"), fixture / "rig")
         # No fallback. The inner code is passed on stdin only inside bwrap.
         shutil.copy(__file__, fixture / "native.py")
@@ -788,8 +732,6 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--restore"]:
         isolated("restore")
         isolated("restore", imported=True)
-    elif sys.argv[1:] == ["--moved"]:
-        isolated("moved")
     elif sys.argv[1:] == ["--labels"]:
         isolated("labels")
     elif sys.argv[1:] == ["--sidebar"]:
@@ -804,4 +746,4 @@ if __name__ == "__main__":
         isolated("parent_trust")
         isolated("exercise")
     else:
-        raise SystemExit("Usage: python3 desktop/native-smoke.py [--restore|--moved|--labels|--sidebar|--codex|--codex-drift|--restart BINARY SHOTS]")
+        raise SystemExit("Usage: python3 desktop/native-smoke.py [--restore|--labels|--sidebar|--codex|--codex-drift|--restart BINARY SHOTS]")

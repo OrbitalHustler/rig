@@ -1,3 +1,4 @@
+use crate::profile::directory;
 // Listing never loads turns. A listing is a hint, not authority to bind.
 use super::{Budget, Client, ThreadKind, home, rollout_path, verify_file};
 use crate::conversations::{bind, label_control, native_selector, save_name, uuid, valid_uuid};
@@ -6,18 +7,13 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::HashSet, path::Path};
+use std::collections::HashSet;
 
 #[derive(Deserialize)]
 pub struct Selection {
     root: String,
     id: String,
     cwd: String,
-}
-
-pub(crate) fn directory(cwd: &str) -> bool {
-    let path = Path::new(cwd);
-    path.is_absolute() && path.is_dir() && path.canonicalize().is_ok_and(|p| p == path)
 }
 
 fn text(value: &Value, limit: usize) -> Option<String> {

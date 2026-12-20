@@ -62,7 +62,7 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 - [ ] A [wake](WAKE.md) can remain uncertain after a crash between exclusive claim and queue submission. Revisit when Codex offers authoritative idempotent submission. Verify recovery after both pre-add death and lost acceptance produces exactly one notice.
 
-- [ ] The [closed move](LAUNCHER.md) supports stable local paths on one filesystem, quiescent writers and retained compatibility links. Revisit when a user needs to retire the original checkout or cross filesystems. Verify a cold provider turn, fresh and surviving terminal attachments and one pending wait without the old path.
+- [ ] Managed directories are profile relative. Native sessions still have absolute working directories. Revisit a general migration tool only if another move is needed. Verify an offline turn in the new folder with the old path absent.
 
 - [ ] The Codex picker scans up to 100 pages of 100 entries within the foreground daemon budget. Revisit when a large home stalls or fails to load. Verify incremental search can find a late match while earlier pages stay usable and incomplete results are clearly marked.
 
@@ -230,7 +230,7 @@ During external refresh review a rename removed Quick open’s highlighted match
 
 Launcher review found that truncating the selection for AB to A could silently launch retained A. Restore tests always wrote complete records. The [launcher tests](../deploy/test_launcher.py) now truncate the record directly, verify status and launch refuse it and recover through restore. Both readers require the final line feed through the same parser.
 
-In the offline relocation trial, design and the first workflow run assumed distinct stored native IDs implied distinct conversations. Giving an external row the uppercase spelling of the managed UUID reproduced a pending resume despite ambiguous identity. SQLite's case-sensitive uniqueness allowed both. Relocation now shares the case-insensitive unique lookup with whoami. The [fixture](../tests/workflow/relocate.mjs) requires refusal before intent or dispatch.
+In the offline relocation trial, design and the first workflow run assumed distinct stored native IDs implied distinct conversations. Giving an external row the uppercase spelling of the managed UUID reproduced a pending resume despite ambiguous identity. SQLite's case-sensitive uniqueness allowed both. The trial was retired. Keep case-insensitive identity checks for provider operations.
 
 At 1e6f929 a second Rig release reported a live Codex attachment as unverified while the launching release still focused it. The restart check ran every reader from the same executable path. The [offline fixture](../desktop/restore.py) now checks both directions between retained releases, including refusal after a native switch and from a copied profile.
 
@@ -253,3 +253,5 @@ On dbd29ee a second terminal Ctrl+C after a veto and retry lost a fresh edit and
 During #29 verification the picker test passed alone but full-suite teardown hit ENOTEMPTY and left the simulated listener open. The fixture removed its home after requesting Electron exit while profile files could still change. Both desktop fixtures now wait for process exit before removing disposable profiles.
 
 On fca1fb5, #29 cumulative review caught the storage and chat Ctrl+C failure again in desktop watch submission. Closing during history verification missed the admitted child. With the executor paused, a terminal interrupt killed the CLI and showed Registration unknown even though the executor later saved the wait. Chat and watch now share process isolation for mutations. The [terminal scenarios](../desktop/pages.test.mjs) distinguish preflight, a confirmed receipt during shutdown and a stalled submitter. The notification test counts requests after lost replies because one saved wait can hide repeated submissions.
+
+During physical profile review a backup of an imported conversation at the original pathname focused a live terminal when the pin lacked a launch binding. Prior copy checks used a different pathname. The same helper command can match a substituted database. Focus, sidebar and recovery now require database evidence. A disposable native reproduction and the [binding test](../desktop/src/conversations/herdr.rs) cover the gap. Focused cumulative review of focus, sidebar and recovery passed.

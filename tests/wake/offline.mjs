@@ -61,7 +61,7 @@ async function create() {
 	await creator.call("thread/read", { threadId, includeTurns: true });
 	db.prepare(
 		"INSERT INTO conversations(rig,page,cwd,provider,root,session,account) VALUES(?,1,?,'codex',?,?,'')",
-	).run(id, cwd, home, threadId);
+	).run(id, "nodes/1", home, threadId);
 	return { id, threadId };
 }
 const worker = await create();
@@ -540,11 +540,11 @@ mkdirSync(`${other}/nodes/1`, { recursive: true });
 db.exec("VACUUM INTO '/fixture/other/pages.sqlite'");
 const second = new DatabaseSync(`${other}/pages.sqlite`);
 second
-	.prepare("UPDATE conversations SET cwd=?, session=? WHERE rig=?")
-	.run(`${other}/nodes/1`, key(), worker.id);
+	.prepare("UPDATE conversations SET session=? WHERE rig=?")
+	.run(key(), worker.id);
 second
-	.prepare("UPDATE conversations SET cwd=?, session=? WHERE rig=?")
-	.run(`${other}/nodes/1`, key(), coordinator.id);
+	.prepare("UPDATE conversations SET session=? WHERE rig=?")
+	.run(key(), coordinator.id);
 second.close();
 const stopOther = await supervise(other);
 await until(

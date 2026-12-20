@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     env, fs,
-    os::unix::process::CommandExt,
+    os::unix::{fs::MetadataExt, process::CommandExt},
     process::{self, Stdio},
     thread,
     time::Duration,
@@ -41,7 +41,10 @@ pub fn wait<T>(b: &Budget, mut check: impl FnMut() -> Result<T>) -> Result<T> {
 pub fn show(b: &Budget, database: &std::path::Path) -> Result<()> {
     // Only a new App inherits this profile. Never change the shared command filter.
     let mut child = command("herdr-app")?
-        .env("RIG_PROFILE_DIR", super::profile_directory(database)?)
+        .env(
+            "RIG_PROFILE_DIR",
+            database.parent().context("Missing profile")?,
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -136,6 +139,8 @@ pub struct Pin {
 #[derive(PartialEq, Serialize, Deserialize)]
 struct LaunchBinding {
     database: String,
+    db_dev: String,
+    db_ino: String,
     key: String,
     nonce: String,
     launch_exe: Option<String>,
@@ -197,9 +202,18 @@ fn check_command(info: &Value, args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn same_database(original: &str, current: &str) -> Result<bool> {
-    Ok(original == current
-        || super::profile::database(std::path::Path::new(original))?.to_str() == Some(current))
+impl LaunchBinding {
+    fn capture(args: &[String], restored: bool) -> Result<Self> {
+        let db = fs::metadata(&args[2])?;
+        Ok(Self {
+            database: args[2].clone(),
+            db_dev: db.dev().to_string(),
+            db_ino: db.ino().to_string(),
+            key: args[3].clone(),
+            nonce: args[4].clone(),
+            launch_exe: (!restored).then(|| args[0].clone()),
+        })
+    }
 }
 
 impl Pin {
@@ -207,8 +221,10 @@ impl Pin {
     // cannot distinguish the original database from an imported link copy.
     fn check_binding(&self, args: &[String]) -> Result<&LaunchBinding> {
         let binding = self.binding.as_ref().context("Missing launch binding")?;
+        let db = fs::metadata(&args[2])?;
         ensure!(
-            same_database(&binding.database, &args[2])?
+            binding.db_dev == db.dev().to_string()
+                && binding.db_ino == db.ino().to_string()
                 && args[3] == binding.key
                 && args[4] == binding.nonce,
             "Changed attachment"
@@ -258,12 +274,7 @@ impl Pin {
             ticket: None,
             restored,
             // attach already matched this helper's argv[0] to current_exe.
-            binding: Some(LaunchBinding {
-                database: args[2].clone(),
-                key: args[3].clone(),
-                nonce: args[4].clone(),
-                launch_exe: (!restored).then(|| args[0].clone()),
-            }),
+            binding: Some(LaunchBinding::capture(args, restored)?),
         })
     }
     pub(super) fn sidebar(&self, provider: &str, session: &str, root: &str) -> Result<Value> {
@@ -320,9 +331,6 @@ impl Pin {
     }
     pub(super) fn launch_args(&self, args: &[String], codex: bool) -> Result<Option<Vec<String>>> {
         ensure!(codex || !self.restored, "Only Codex can be restored");
-        if !self.restored && self.binding.is_none() {
-            return Ok(Some(args.to_vec()));
-        }
         let binding = self.check_binding(args)?;
         if self.restored {
             return Ok(None);
@@ -355,18 +363,7 @@ impl Pin {
         let codex = matches!(selector, super::Selector::Codex(_));
         let expected_args = self.launch_args(args, codex)?;
         let info = inspect(b, &self.terminal, codex)?;
-        if let Some(mut launch) = expected_args {
-            // Older Claude clients have no recorded launch binding. Require
-            // this very helper and the complete original terminal command.
-            if !codex && self.binding.is_none() {
-                let argv = info["argv"].as_array().context("Missing command")?;
-                let [.., db, _, _] = argv.as_slice() else {
-                    bail!("Missing database")
-                };
-                let old = db.as_str().context("Invalid database")?;
-                ensure!(same_database(old, &launch[2])?, "Changed profile");
-                launch[2] = old.to_owned();
-            }
+        if let Some(launch) = expected_args {
             check_command(&info, &launch)?;
         }
         ensure!(
@@ -425,20 +422,20 @@ fn only_verified_launch_executables_survive_a_release_change() -> Result<()> {
     let mut pin: Pin = serde_json::from_value(json!({
         "terminal":"t1", "created":1, "pid":2, "start":"boot:3"
     }))?;
-    let current = argv("/profile/pages.sqlite", "key", "nonce")?;
-    let original = json!({"argv":["shell", "/A/rig-pages", "--attach", "/profile/pages.sqlite", "key", "nonce"]});
-    // Legacy pins have no independent evidence for a different executable.
-    assert_eq!(pin.launch_args(&current, true)?.unwrap(), current);
-    assert!(pin.check_binding(&current).is_err());
+    let db = tempfile::NamedTempFile::new()?;
+    let current = argv(db.path().to_str().unwrap(), "key", "nonce")?;
+    let original =
+        json!({"argv":["shell", "/A/rig-pages", "--attach", current[2], "key", "nonce"]});
+    // Even the exact command can match a backup at the original pathname.
+    for codex in [false, true] {
+        assert!(pin.launch_args(&current, codex).is_err());
+    }
     pin.restored = true;
     assert!(pin.launch_args(&current, true).is_err());
     pin.restored = false;
-    pin.binding = Some(LaunchBinding {
-        database: "/profile/pages.sqlite".into(),
-        key: "key".into(),
-        nonce: "nonce".into(),
-        launch_exe: Some("/A/rig-pages".into()),
-    });
+    let mut binding = LaunchBinding::capture(&current, false)?;
+    binding.launch_exe = Some("/A/rig-pages".into());
+    pin.binding = Some(binding);
     assert_eq!(
         pin.launch_args(&current, false)?,
         pin.launch_args(&current, true)?
@@ -466,45 +463,22 @@ fn only_verified_launch_executables_survive_a_release_change() -> Result<()> {
 }
 
 #[test]
-fn moved_codex_pins_keep_original_launch_evidence() -> Result<()> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+fn launch_evidence_survives_rename_but_never_a_copy() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let root = dir.path().join("root");
-    let copy = dir.path().join("copy");
     let old = dir.path().join("old");
-    std::fs::create_dir(&root)?;
-    std::fs::create_dir(&copy)?;
-    symlink(&root, &old)?;
-    let marker = root.join(".rig-profile.json");
-    let record = json!({"version":1,"id":super::uuid()?,"aliases":[old],
-        "inode":root.metadata()?.ino().to_string()});
-    std::fs::write(&marker, record.to_string())?;
-    std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o600))?;
-    let launch =
-        |path: &std::path::Path| argv(path.join("pages.sqlite").to_str().unwrap(), "key", "nonce");
-    let original = launch(&old)?;
-    let current = launch(&root)?;
+    let new = dir.path().join("new");
+    fs::write(&old, "db")?;
+    let original = argv(old.to_str().unwrap(), "key", "nonce")?;
+    let current = argv(new.to_str().unwrap(), "key", "nonce")?;
     let mut pin: Pin =
         serde_json::from_value(json!({"terminal":"t1","created":1,"pid":2,"start":"boot:3"}))?;
-    pin.binding = Some(LaunchBinding {
-        database: original[2].clone(),
-        key: "key".into(),
-        nonce: "nonce".into(),
-        launch_exe: Some(original[0].clone()),
-    });
+    pin.binding = Some(LaunchBinding::capture(&original, false)?);
+    fs::rename(&old, &new)?;
     assert_eq!(pin.launch_args(&current, true)?.unwrap(), original);
+    fs::copy(&new, &old)?;
+    assert!(pin.launch_args(&original, true).is_err());
     pin.restored = true;
     assert!(pin.launch_args(&current, true)?.is_none());
-    for index in [3, 4] {
-        let mut wrong = current.clone();
-        wrong[index].push('x');
-        assert!(pin.launch_args(&wrong, true).is_err());
-    }
-    std::fs::copy(&marker, copy.join(".rig-profile.json"))?;
-    assert!(pin.launch_args(&launch(&copy)?, true).is_err());
-    std::fs::remove_file(&old)?;
-    symlink(&copy, &old)?;
-    assert!(pin.launch_args(&launch(&copy)?, true).is_err());
-    assert!(pin.launch_args(&current, true).is_err());
+    assert!(pin.launch_args(&original, true).is_err());
     Ok(())
 }
