@@ -76,6 +76,38 @@ exit 7
             path.chmod(0o755)
         return folder
 
+    def test_offline_npm_cache(self):
+        self.call(self.installer)
+        npm = self.bin / "npm"
+        npm.write_text("""#!/bin/sh
+set -eu
+if test "$1" = config; then
+    echo "$NPM_CONFIG_USERCONFIG/cache"
+    exit
+fi
+test "$1" = ci
+test -z "${NPM_CONFIG_USERCONFIG-}"
+echo "${npm_config_cache-${NPM_CONFIG_CACHE-}}"
+exit 42
+""")
+        npm.chmod(0o755)
+        self.env.update(PATH=f"{self.bin}:/usr/bin", NPM_CONFIG_USERCONFIG="/custom")
+        script = """
+import runpy, subprocess, sys
+from pathlib import Path
+try:
+    runpy.run_path(sys.argv[1])["build"](Path.cwd(), None)
+except subprocess.CalledProcessError as error:
+    sys.exit(error.returncode)
+"""
+        for key in (None, "NPM_CONFIG_CACHE", "npm_config_cache"):
+            if key:
+                self.env[key] = "/explicit"
+            output = self.call("/usr/bin/python3", "-I", "-c", script,
+                               self.bin / "rig-deploy", code=42)
+            self.assertEqual(output.strip(), "/explicit" if key else "/custom/cache")
+            self.env.pop(key, None)
+
     def test_stage(self):
         self.call(self.installer)
         tool = self.bin / "rig-deploy"
