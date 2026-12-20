@@ -49,6 +49,8 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 - [ ] Before relocating bound profiles, prove an explicit offline move of one idle managed Codex link with the original path absent. [Cold resume changed cwd while loaded resume kept the old path](ARCHITECTURE.md#profile-location). Refuse active clients, pins, uncertain launches and linked worktrees. Leave external imports unchanged and block affected imports. Verify the same home, ID, history and new execution directory across restart before committing the path change. Exercise interruption between provider and SQLite updates, verified whoami and fresh Herdr attachment.
 
+- [ ] The [local launcher](LAUNCHER.md) checks layout only. Before automatic rollback in #27, verify a complete but unstartable release never gains a healthy record and manual selection survives stale results.
+
 - [ ] The Codex picker scans up to 100 pages of 100 entries within the foreground daemon budget. Revisit when a large home stalls or fails to load. Verify incremental search can find a late match while earlier pages stay usable and incomplete results are clearly marked.
 
 - [ ] Codex guidance uses the CLI path at thread creation. Revisit if moving a build or resuming a cold thread loses discovery. Verify the first command after native resume finds the current executable without editing user files.
@@ -195,3 +197,5 @@ A second rig-pages process could create a child without the desktop showing it. 
 During external refresh review, reopening an unchanged CRLF note reset scroll from 2374 px to zero. LF fixtures missed the raw string comparison against CodeMirror’s normalized text. The editor now compares logical documents and the external child test checks scroll and selection after reopening a CRLF note.
 
 During external refresh review a rename removed Quick open’s highlighted match and Enter tried to open an undefined page. Query-driven filtering checks missed results changing while the query stayed fixed. Finder now tracks the highlighted ID and tests cover shifting, disappearing and empty results.
+
+Launcher review found that truncating the selection for AB to A could silently launch retained A. Restore tests always wrote complete records. The [launcher tests](../deploy/test_launcher.py) now truncate the record directly, verify status and launch refuse it and recover through restore. Both readers require the final line feed through the same parser.
