@@ -250,6 +250,32 @@ impl Client {
     }
 }
 
+// Codex thread/revert keeps the thread ID and appends a new rollout ID.
+// Only the first UUID owns the history. The timestamp just delimits the IDs.
+fn rollout_owner(name: &str) -> Option<&str> {
+    let core = name.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
+    let pattern = "YYYY-MM-DDTHH-MM-SS-";
+    let (stamp, ids) = core.split_at_checked(pattern.len())?;
+    if !stamp
+        .bytes()
+        .zip(pattern.bytes())
+        .all(|(c, mark)| match mark {
+            b'-' | b'T' => c == mark,
+            _ => c.is_ascii_digit(),
+        })
+    {
+        return None;
+    }
+    let owner = match ids.split_once('_') {
+        Some((owner, rollout)) if valid_uuid(rollout) && !owner.eq_ignore_ascii_case(rollout) => {
+            owner
+        }
+        Some(_) => return None,
+        None => ids,
+    };
+    valid_uuid(owner).then_some(owner)
+}
+
 fn rollout_path<'a>(root: &str, id: &str, t: &'a Value) -> Result<&'a Path> {
     let path = Path::new(t["path"].as_str().context("Missing rollout path")?);
     let relative = path.strip_prefix(Path::new(root).join("sessions"))?;
@@ -260,7 +286,8 @@ fn rollout_path<'a>(root: &str, id: &str, t: &'a Value) -> Result<&'a Path> {
             && path
                 .file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(&format!("-{id}.jsonl"))),
+                .and_then(rollout_owner)
+                == Some(id),
         "Unexpected rollout path"
     );
 
@@ -421,5 +448,39 @@ impl Selector {
             "Codex attachment changed"
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rollout_belongs_only_to_the_stable_thread() {
+        let a = "01234567-89ab-7def-8000-000000000001";
+        let b = "01234567-89ab-7def-8000-000000000002";
+        let prefix = "rollout-2026-01-02T03-04-05-";
+        for (ids, owner) in [
+            (a.to_owned(), a),
+            (format!("{a}_{b}"), a),
+            (format!("{b}_{a}"), b),
+        ] {
+            let name = format!("{prefix}{ids}.jsonl");
+            assert_eq!(rollout_owner(&name), Some(owner));
+        }
+        for name in [
+            format!("{prefix}{a}_zero.jsonl"),
+            format!("{prefix}{a}_.jsonl"),
+            format!("{prefix}{a}_{}.jsonl", a.to_uppercase()),
+            format!("{prefix}{a}_{b}_{a}.jsonl"),
+            format!("{prefix}{b}-{a}.jsonl"),
+            format!("{prefix}bad_{a}.jsonl"),
+            format!("{prefix}{a}_{b}.jsonl.bak"),
+            format!("rollout-2026-01-02X03-04-05-{a}.jsonl"),
+            format!("rollout-test-{a}.jsonl"),
+            format!("other-{prefix}{a}.jsonl"),
+        ] {
+            assert_eq!(rollout_owner(&name), None, "{name}");
+        }
     }
 }

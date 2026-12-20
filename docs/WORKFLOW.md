@@ -34,7 +34,7 @@ At all three checkpoints with workers present, the test checks visible names and
 
 ## Link an external coordinator
 
-The same launcher then runs the [link scenario](../tests/workflow/link.mjs). A second native client holds a turn outside nodes. A private proxy limits listing to two rows per request and injects list and identity failures. Inspect `link.png` and `link-narrow.png` for duplicate names and keyboard selection. The test compares native state and checks that Rig only listed and read metadata while linking. The coordinator runs explicit-profile discovery in the same turn, then receives a wake for a completed task. Look for `PASS linked coordinator` before the final workflow result.
+The same launcher then runs the [link scenario](../tests/workflow/link.mjs). A second native client forks a paginated thread, reverts a draft with `thread/revert` and holds a new turn outside nodes. The picker must offer the fork once. A file with the fork ID only in the rollout suffix cannot authorize linking. A private proxy limits listing to two rows per request and injects list and identity failures. Inspect `link.png` and `link-narrow.png` for duplicate names and keyboard selection. The test compares native state and checks that Rig only listed and read metadata while linking. The coordinator runs explicit-profile discovery in the same turn, then receives a message and a wake for a completed task. The test checks that a read spanning two rollout paths fails and a fresh read shows the retained and new turns without the discarded draft. Look for `PASS linked coordinator` before the final workflow result.
 
 ## Recover after daemon loss
 

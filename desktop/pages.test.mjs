@@ -1437,7 +1437,10 @@ async function sharedDaemon(t, home) {
 					const thread = {
 						id: threadId,
 						sessionId: threadId,
-						path: join(sessions, `rollout-test-${threadId}.jsonl`),
+						path: join(
+							sessions,
+							`rollout-2026-01-02T03-04-05-${threadId}.jsonl`,
+						),
 						preview: "",
 						turns: [],
 						ephemeral: false,
@@ -1795,7 +1798,7 @@ test("Codex keeps the confirmed ID when history stalls and blocks missing rollou
 	await expect(win.getByText(/Codex thread found/)).toBeVisible();
 	assert.equal(historyReads(), 3);
 	const path = thread.path;
-	thread.path = join(home, `rollout-other-${thread.id}.jsonl`);
+	thread.path = join(home, `rollout-2026-01-02T03-04-05-${thread.id}.jsonl`);
 	writeFileSync(thread.path, "outside");
 	await blocked();
 	thread.path = path;

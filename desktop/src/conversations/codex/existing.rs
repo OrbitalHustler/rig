@@ -229,7 +229,10 @@ mod tests {
         let root = dir.path().to_str().unwrap();
         std::fs::create_dir(dir.path().join("sessions"))?;
         let id = uuid()?;
-        let path = dir.path().join(format!("sessions/rollout-test-{id}.jsonl"));
+        let rollout = uuid()?;
+        let path = dir.path().join(format!(
+            "sessions/rollout-2026-01-02T03-04-05-{id}_{rollout}.jsonl"
+        ));
         let mut t = json!({"id":id,"sessionId":id,"path":path,"ephemeral":false,"cwd":root,
             "originator":"reader","preview":"  one\n two "});
         assert!(candidate(root, &t).is_none());
@@ -244,8 +247,12 @@ mod tests {
             assert!(candidate(root, &t).is_none());
             t[key] = Value::Null;
         }
+        t["source"] = json!("vscode");
         t["forkedFromId"] = json!(uuid()?);
         assert_eq!(candidate(root, &t).unwrap().id, id);
+        t["id"] = json!(rollout);
+        t["sessionId"] = json!(rollout);
+        assert!(candidate(root, &t).is_none());
         Ok(())
     }
 

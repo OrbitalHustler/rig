@@ -309,7 +309,7 @@ server.on("connection", (client) => {
 			if (fault === "redirect" && thread.turns.length)
 				thread.id = crypto.randomUUID();
 			if (fault === "missing")
-				thread.path = `${root}/sessions/rollout-missing-${session}.jsonl`;
+				thread.path = `${root}/sessions/rollout-2026-01-02T03-04-05-${session}.jsonl`;
 			if (fault === "large" && thread.turns.length)
 				thread.preview = "x".repeat(4 * 1024 * 1024);
 		}

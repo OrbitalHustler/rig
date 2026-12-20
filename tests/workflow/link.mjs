@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 
 import { once } from "node:events";
-import { mkdirSync, renameSync } from "node:fs";
+import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	renameSync,
+	unlinkSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { expect } from "@playwright/test";
@@ -30,7 +36,10 @@ async function connect(socket) {
 			client.send(JSON.stringify({ id, method, params }));
 		});
 	}
-	await call("initialize", { clientInfo: { name: "studio", version: "1" } });
+	await call("initialize", {
+		clientInfo: { name: "studio", version: "1" },
+		capabilities: { experimentalApi: true },
+	});
 	client.send(JSON.stringify({ method: "initialized" }));
 	return { client, call };
 }
@@ -64,6 +73,10 @@ async function intercept(socket) {
 				msg.result.thread.attachedToThreadId = crypto.randomUUID();
 			if (msg.result?.thread && log.fault === "fork")
 				msg.result.thread.forkedFromId = crypto.randomUUID();
+			if (msg.result?.thread && log.fault === "owner")
+				msg.result.thread.path = log.wrongOwner;
+			if (msg.result?.thread?.turns?.length && log.fault === "history")
+				msg.result.thread.path = log.original;
 			if (msg.result?.data && log.fault === "cycle")
 				msg.result.nextCursor = "repeat";
 			client.send(JSON.stringify(msg));
@@ -140,9 +153,30 @@ export async function testLink({
 			thread: { id },
 		} = parent
 			? await call("thread/fork", { threadId: parent, cwd })
-			: await call("thread/start", { cwd });
+			: await call("thread/start", { cwd, historyMode: "paginated" });
 		if (name) await call("thread/name/set", { threadId: id, name });
-		if (parent) coordinator.id = id;
+		if (parent) {
+			const { turn } = await call("turn/start", {
+				threadId: id,
+				input: [{ type: "text", text: "Discard this draft" }],
+			});
+			await expect
+				.poll(
+					async () =>
+						(await read(id)).turns.find((t) => t.id === turn.id)?.status,
+				)
+				.toBe("completed");
+			const original = await read(id);
+			assert.ok(original.path.endsWith(`-${id}.jsonl`));
+			assert.equal(original.turns.at(-1).id, turn.id);
+			await call("thread/revert", { threadId: id, beforeTurnId: turn.id });
+			const reverted = await read(id);
+			assert.match(reverted.path, new RegExp(`-${id}_[a-f0-9-]{36}[.]jsonl$`));
+			assert.equal(reverted.turns.length, 1);
+			coordinator.original = original.path;
+			coordinator.current = reverted.path;
+			coordinator.id = id;
+		}
 		await call("turn/start", {
 			threadId: id,
 			input: [{ type: "text", text: prompt }],
@@ -182,6 +216,7 @@ export async function testLink({
 	const parentBefore = await read(parentId);
 	assert.equal(parentBefore.cwd, "/fixture/work/mobile");
 	assert.notEqual(before.path, parentBefore.path);
+	assert.equal(before.path, coordinator.current);
 	assert.equal(before.turns.length, 2);
 	const proxy = await intercept(socket);
 	const { log } = proxy;
@@ -210,11 +245,15 @@ export async function testLink({
 		await expect(options).toHaveCount(1);
 		await expect(options.first()).toContainText(thread.slice(-10));
 	}
-	for (const fault of ["attached", "identity"]) {
+	// A real file with the selected ID only in the rollout slot must not bind.
+	log.wrongOwner = parentBefore.path.replace(".jsonl", `_${id}.jsonl`);
+	for (const fault of ["attached", "identity", "owner"]) {
+		if (fault === "owner") copyFileSync(parentBefore.path, log.wrongOwner);
 		log.fault = fault;
 		await search.press("Enter");
 		await expect(win.getByText(/Could not link/)).toBeVisible();
 		await expect(win.locator(".session")).toHaveCount(0);
+		if (fault === "owner") unlinkSync(log.wrongOwner);
 		log.fault = "";
 		await browse();
 		await expect(options).toHaveCount(4);
@@ -326,7 +365,18 @@ export async function testLink({
 	);
 	assert.equal(wake.delivery, "queued");
 	await finished(linked, 4);
+	// Both files belong to the same thread. A read must stay on one version.
+	assert.ok(existsSync(coordinator.original));
+	log.original = coordinator.original;
+	log.fault = "history";
+	await assert.rejects(
+		cli("read", linked.id),
+		(e) => e.code === 1 && JSON.parse(e.stdout).error === "Thread changed",
+	);
+	log.fault = "";
 	const history = await cli("read", linked.id);
+	assert.equal(history.turns.length, 4);
+	assert.ok(!JSON.stringify(history).includes("Discard this draft"));
 	assert.equal(history.threadId, id);
 	assert.deepEqual(history.turns[0].messages[0].texts, [
 		"Compare the mobile rollout dates",
