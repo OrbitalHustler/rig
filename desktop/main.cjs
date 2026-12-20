@@ -50,16 +50,41 @@ function openWindow() {
 
 	let core;
 	let stopping = false;
+	// A background read may finish ahead of a foreground request. Never
+	// queue foreground writes behind one another or consume a preview here.
+	let refreshing;
+	let foreground = false;
+	ipcMain.handle("summaries", async (event) => {
+		if (!trusted(event) || stopping || foreground || refreshing || !core)
+			return;
+		refreshing = core.request({ op: "summaries" });
+		try {
+			return await refreshing;
+		} catch {
+			// Retain the last snapshot and retry on the next tick.
+			return;
+		} finally {
+			refreshing = undefined;
+		}
+	});
 	function handle(channel, operation, present = (value) => value) {
-		ipcMain.handle(channel, (event, arg) => {
-			if (stopping || !trusted(event)) throw new Error("Unavailable");
-			if (!core) {
-				core = start(join(directory, "pages.sqlite"));
-				core.closed.then(() => {
-					core = undefined;
-				});
+		ipcMain.handle(channel, async (event, arg) => {
+			if (stopping || foreground || !trusted(event))
+				throw new Error("Unavailable");
+			foreground = true;
+			try {
+				if (refreshing) await refreshing.catch(() => {});
+				if (stopping) throw new Error("Unavailable");
+				if (!core) {
+					core = start(join(directory, "pages.sqlite"));
+					core.closed.then(() => {
+						core = undefined;
+					});
+				}
+				return present(await core.request(operation(arg)));
+			} finally {
+				foreground = false;
 			}
-			return core.request(operation(arg)).then(present);
 		});
 	}
 	handle("list", () => ({ op: "list" }));
@@ -81,7 +106,7 @@ function openWindow() {
 	let preview;
 	handle(
 		"conversation",
-		({ page, action, key, confirmed, provider }) => {
+		({ page, action, key, acknowledged, provider }) => {
 			if (!Number.isSafeInteger(page)) throw new Error("Missing page");
 			let request;
 			switch (action) {
@@ -91,7 +116,11 @@ function openWindow() {
 					request = {
 						action,
 						preview,
-						confirmed: confirmed === true,
+						acknowledged:
+							Array.isArray(acknowledged) &&
+							acknowledged.every((id) => typeof id === "string")
+								? acknowledged
+								: [],
 					};
 					break;
 				case "preview":

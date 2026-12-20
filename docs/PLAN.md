@@ -47,6 +47,8 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 ### Beta follow-ups
 
+- [ ] The desktop polls all conversation summaries every second while idle. Revisit if large profiles slow saves or consume noticeable idle CPU. Verify lower idle cost while external creations and bindings still appear during a failed save.
+
 - [ ] [CLI history](CLI.md) reads a complete Codex thread within the adapter’s 4 MiB message limit. Revisit when a working conversation exceeds it. Verify paged reads recover the requested client ID and answer across page boundaries without waking a cold thread.
 
 - [ ] Codex requires the default shared daemon and uses a thread ID terminal title to detect native switches. Revisit if this obscures tabs or an upgrade changes the title. Verify both focus and sidebar reject a switched thread while a normal client stays identifiable.
@@ -83,6 +85,7 @@ Local Claude and Codex are available for personal testing. The [native checks](A
 
 - [ ] Start a native local Claude Code background conversation from any page. Show the resolved directory and CCAM profile before launch. Verify that Review and its parent Authentication use separate stable directories under the active profile. Preserve files through tree edits and keep earlier sessions in their original locations. On each new Start ensure Claude trusts the managed nodes root for that CCAM profile.
 - [ ] Preserve multiple conversations per page across renames, moves and restarts. List them on the page. Open or focus the correct native terminal in Herdr App. Show missing attachments and uncertain launches. Verify closing Rig leaves Claude running and reopening reconnects to the same session.
+- [x] [Create multiple Codex conversations from the CLI](CLI.md) on an existing page, see them in the running desktop and message each by Rig UUID. Verify lost replies, concurrent starts and unsaved drafts offline.
 - [x] Add local Codex as a second provider. Verify [shared daemon attachment and reconnect](ARCHITECTURE.md#local-codex-conversations) with empty and populated threads in a private offline profile.
 - [ ] Explore navigating back from Herdr App.
 - [ ] Offer supported quick replies, selected Markdown, status, history and background execution based on the experiments. Distinguish queued, delivered and answered. Require explicit confirmation before replacing lost context with a new conversation.
@@ -146,3 +149,5 @@ A desktop check sampled Markdown scroll at 2345 px and restored at 2350 px. Text
 An extra Codex screenshot run timed out waiting for an independent native client to show the simulated reply after daemon replacement. Earlier runs passed and two diagnostic repetitions recovered the exact history. The cause remains unconfirmed. The offline check now distinguishes client startup from history replay and retains the fixture screen on a replay timeout. The recovery screenshot allows a full sidebar refresh before capture.
 
 The first Codex smoke test started a managed daemon from the current CLI. That missed a reboot with CLI 0.177.3 and managed daemon 0.157.1, where naming could report a rollout path before the file existed. Three Opens reproduced three shell spaces. The [native drift scenario](../desktop/native-smoke.py) checks both daemon version fields, real native resume and repeated attempts while the file is absent. The [desktop test](../desktop/pages.test.mjs) withholds the history response after binding and verifies recovery of the saved ID across restart.
+
+CLI creation review reproduced a native thread UUID becoming another conversation’s Rig key. The original check rejected that UUID only before the second creation. Sending with it afterward queued work on the wrong thread. Rust now checks both reservation and binding, including deleted pages. The [offline check](../desktop/cli/offline.mjs) tries the conflicting creation and verifies no start or queue add. A store test covers binding in the opposite order.

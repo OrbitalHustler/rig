@@ -1,4 +1,4 @@
-# Talk to an existing Codex conversation
+# Create and use Codex conversations
 
 Run `cargo build --locked` at the repository root. Use a second terminal while desktop is open. Set `profile` to the existing desktop profile directory containing `pages.sqlite`. For the ordinary development desktop this is `$PWD/.rig/desktop`. If you launched with `RIG_PROFILE`, use that directory. Each command requires an explicit profile.
 
@@ -7,6 +7,27 @@ rig=./target/debug/rig
 profile="$PWD/.rig/desktop"
 "$rig" conversation list --profile "$profile"
 ```
+
+## Create on an existing page
+
+Use the numeric page ID shown in Quick open or the tab tooltip. Run the current desktop build and the shared Codex daemon under the same home as the CLI. Save a fresh lowercase UUID for each intended conversation before invoking the command.
+
+```sh
+page=1
+request=$(cat /proc/sys/kernel/random/uuid)
+printf 'Keep this request ID %s for page %s\n' "$request" "$page"
+"$rig" conversation create --profile "$profile" --page "$page" --request-id "$request"
+```
+
+A verified creation returns `id` (the request UUID), `page` and `threadId`. The thread starts empty in `nodes/<page-id>/`. Creation sends no note or prompt and opens no terminal. The open desktop refreshes conversation rows about once a second without saving or replacing drafts. To add another conversation, repeat with a new UUID after the first binds.
+
+**Retry creation with exactly the same profile, page and request UUID.** A matching saved link is verified again without launching. A UUID identifies one conversation across the profile, including desktop creations. Another page, provider, directory or Codex home cannot take over a saved request. Separate profiles have independent keys.
+
+- Exit 2 with `creation: "uncertain"` can mean an in-flight start, a missing receipt or unverified history. Retry the same command to check. A missing native ID cannot be reconstructed safely. Inspect Codex and use desktop Check. Starting a separate conversation despite an uncertain launch requires explicit desktop confirmation.
+- Exit 1 means this invocation did not start a thread. It says nothing about earlier attempts. A busy database, unavailable daemon or another pending start may prevent creation. Resolve the problem and retry the same request.
+- Deletion before reservation prevents launch. Later deletion can hide an already admitted launch. Undo restores the page and its links. A missing CLI receipt is safe to retry with the original request, even after restart.
+
+## Use a conversation
 
 Pick the Rig UUID in `id` from the page you want. The display number and native Codex thread UUID cannot select a conversation.
 
@@ -27,7 +48,7 @@ printf '%s' 'Which tests passed?' |
 
 ## Interpret the JSON
 
-Each invocation writes one JSON object on stdout. Exit 0 means the requested snapshot or queue receipt was obtained. Exit 1 returns an `error` and no queue add was attempted. Exit 2 indicates uncertainty or output failure. **If the receipt is missing, do not resend automatically.** Codex can run the same client ID multiple times. A killed command or broken pipe can leave no usable output.
+Each invocation writes one JSON object on stdout. Exit 0 means verified creation, a requested snapshot or a queue receipt was obtained. Exit 1 returns an `error` and no queue add was attempted. Exit 2 indicates uncertainty or output failure. **If a send receipt is missing, do not resend automatically.** Codex can run the same client ID multiple times. A killed command or broken pipe can leave no usable output.
 
 - `list` reads committed local associations on active pages, including the saved title, page ID and conversation number. It works with the daemon down. It makes no claim about reachability.
 - `status` returns the verified `threadId`, native `status` and pending `queue` entries with `queueId` and `clientId`. A busy thread can accept more work. A saved `notLoaded` thread stays asleep.

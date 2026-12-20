@@ -35,10 +35,12 @@ function childOf(pid) {
 				readFileSync(`/proc/${id}/comm`, "utf8").trim() === "rig-pages",
 		);
 }
-function bytesRead(pid) {
-	return Number(
-		readFileSync(`/proc/${pid}/io`, "utf8").match(/rchar: (\d+)/)[1],
-	);
+// A summary poll also reads stdin. Wait for SQLite's lock backoff so
+// the interrupted operation is the write we intended to exercise.
+async function waitingForLock(pid) {
+	await expect
+		.poll(() => readFileSync(`/proc/${pid}/wchan`, "utf8"))
+		.toContain("nanosleep");
 }
 
 function desktop(t) {
@@ -200,10 +202,9 @@ test("local pages", { timeout: 60000 }, async (t) => {
 	await expect(body()).toContainText("東京");
 	const child = pid();
 	db.exec("BEGIN IMMEDIATE");
-	const before = bytesRead(child);
 	await body().press("Control+End");
 	await win.keyboard.insertText("v2");
-	await expect.poll(() => bytesRead(child)).toBeGreaterThan(before);
+	await waitingForLock(child);
 	await win.keyboard.insertText("!");
 	process.kill(child, "SIGKILL");
 	await expect(win.getByRole("alert")).toContainText("save");
@@ -237,9 +238,8 @@ test("local pages", { timeout: 60000 }, async (t) => {
 	await expect(body()).toContainText("v2! final");
 	db = new DatabaseSync(database);
 	db.exec("BEGIN IMMEDIATE");
-	const start = bytesRead(pid());
 	await title().fill("Ship");
-	await expect.poll(() => bytesRead(pid())).toBeGreaterThan(start);
+	await waitingForLock(pid());
 	await title().fill("Shipping");
 	await expect(win.getByRole("status")).toHaveText("Saving…");
 	db.exec("ROLLBACK");
@@ -1469,6 +1469,27 @@ async function sharedDaemon(t, home) {
 	});
 	return fixture;
 }
+
+test("close drains an edit behind a failed background read", async (t) => {
+	const { launch, create, database, pid, title, close, saved } = desktop(t);
+	const win = await launch();
+	await create();
+	await saved();
+	const db = new DatabaseSync(database);
+	t.after(() => db.close());
+	db.exec("BEGIN EXCLUSIVE");
+	const poll = win.evaluate(() => window.pages.summaries());
+	await waitingForLock(pid());
+	await title().fill("Still saving");
+	const closing = close();
+	assert.equal(await poll, undefined);
+	db.exec("ROLLBACK");
+	await closing;
+	assert.equal(
+		db.prepare("SELECT title FROM pages").get().title,
+		"Still saving",
+	);
+});
 
 test("Codex and Claude stay distinct through page changes, lost receipts and restart", {
 	timeout: 40000,

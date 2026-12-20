@@ -231,7 +231,7 @@ function App() {
 							</button>
 						</div>
 					) : workspace.working ? (
-						<output>Checking Claude…</output>
+						<output>Checking conversation…</output>
 					) : workspace.operation ? (
 						<output>{progress[workspace.operation]}</output>
 					) : (

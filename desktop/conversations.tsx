@@ -17,15 +17,18 @@ export function Conversations({
 		if (notice) message.current?.scrollIntoView({ block: "nearest" });
 	}, [notice]);
 	const rows = workspace.conversations.filter((row) => row.page === page);
-	const uncertain = rows.some((row) => !row.bound);
-	const [confirmed, setConfirmed] = useState(false);
+	const pending = rows.filter((row) => !row.bound);
+	const keys = pending.map((row) => row.key);
+	const [approval, setApproval] = useState("");
+	const identity = keys.join(",");
+	const confirmed = !pending.length || approval === identity;
 	async function preview(provider: Provider) {
 		const reply = await workspace.conversation(page, {
 			action: "preview",
 			provider,
 		});
 		if (!reply) return;
-		setConfirmed(false);
+		setApproval("");
 		setNotice("");
 		setForm({ ...reply, provider });
 	}
@@ -93,23 +96,35 @@ export function Conversations({
 						</div>
 					)}
 					{form.message && <div>{form.message}</div>}
-					{uncertain && (
+					{pending.length > 0 && (
 						<label>
 							<input
 								type="checkbox"
 								checked={confirmed}
-								onChange={(e) => setConfirmed(e.target.checked)}
+								onChange={(e) => setApproval(e.target.checked ? identity : "")}
 							/>
-							Another launch is uncertain. Start a separate conversation anyway.
+							Uncertain{" "}
+							{pending
+								.map(
+									(row) =>
+										`${row.provider === "codex" ? "Codex" : "Claude"} #${row.number}`,
+								)
+								.join(", ")}
+							. Start a separate conversation anyway.
 						</label>
 					)}
 					<div className="actions">
 						<button
 							type="button"
 							className="start"
-							disabled={!form.key || (uncertain && !confirmed)}
+							disabled={!form.key || !confirmed}
 							onClick={() =>
-								form.key && act({ action: "start", key: form.key, confirmed })
+								form.key &&
+								act({
+									action: "start",
+									key: form.key,
+									acknowledged: confirmed ? keys : [],
+								})
 							}
 						>
 							{form.provider === "claude"
