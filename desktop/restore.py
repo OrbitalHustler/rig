@@ -11,9 +11,38 @@ from pathlib import Path
 from native import APP, DB, ROOT, conversation, output, read, request, scripted_model, sp, until
 
 
-def restore():
+def link_fork(home, cwd):
+    # Seed a same-named pair outside Rig through a separate native server.
+    cwd.mkdir()
+    with sp.Popen(["codex", "app-server"], stdin=sp.PIPE, stdout=sp.PIPE, text=True) as client:
+        def call(method, **params):
+            print(json.dumps(dict(id=1, method=method, params=params)), file=client.stdin, flush=True)
+            for line in client.stdout:
+                msg = json.loads(line)
+                if msg.get("id") == 1:
+                    assert "result" in msg, msg
+                    return msg["result"]
+            raise AssertionError(method)
+
+        try:
+            call("initialize", clientInfo={"name": "fixture", "version": "1"})
+            source = call("thread/start", cwd=str(ROOT))["thread"]
+            call("thread/name/set", threadId=source["id"], name="Plan")
+            fork = call("thread/fork", threadId=source["id"], cwd=str(cwd))["thread"]
+            assert fork["forkedFromId"] == source["id"] != fork["id"]
+            call("thread/name/set", threadId=fork["id"], name="Plan")
+        finally:
+            client.kill()
+    (ROOT / "source").write_text(source["path"])
+    selection = dict(root=str(home), id=fork["id"], cwd=str(cwd))
+    linked = conversation("link", selection=selection)
+    assert linked["rows"][0]["imported"], linked
+    return linked["rows"][0]["key"], fork["id"]
+
+
+def restore(imported=False):
     phase = sys.argv[1]
-    print(phase, output("hc", "--version"), output(APP, "--version"), output("codex", "--version"), flush=True)
+    print("linked fork" if imported else "managed", phase, output("hc", "--version"), output(APP, "--version"), output("codex", "--version"), flush=True)
     home, requests = scripted_model(lambda body: "reply-switched" if b"switched" in body else "reply-" + phase)
     snapshot = ROOT / "previous"
     gate = ROOT / "blocked"
@@ -25,15 +54,25 @@ def restore():
         sp.Popen([APP], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
         until(lambda: sp.run([APP, "ls"], capture_output=True, timeout=2).returncode == 0)
 
+    cwd = ROOT / ("external project" if imported else "nodes/1")
     if phase == "launch":
         request(op="create", token="root")
-        preview = conversation("preview", provider="codex")["preview"]
-        key = preview["key"]
-        assert conversation("start", preview=preview, confirmed=False)["rows"][0]["bound"]
+        if imported:
+            key, original = link_fork(home, cwd)
+        else:
+            preview = conversation("preview", provider="codex")["preview"]
+            key = preview["key"]
+            assert conversation("start", preview=preview, confirmed=False)["rows"][0]["bound"]
     else:
         key, original, old, spaces = json.loads(snapshot.read_text())
 
     db = sqlite3.connect(DB)
+    source = Path((ROOT / "source").read_text()) if imported else None
+
+    def other_rollouts():
+        if source:
+            assert "prompt-" not in source.read_text() and "switched" not in source.read_text()
+        return [p for p in home.glob("sessions/**/*.jsonl") if p != source]
 
     def record():
         return db.execute("SELECT session,pin FROM conversations WHERE rig=?", (key,)).fetchone()
@@ -74,7 +113,7 @@ def restore():
         assert not clients() and not requests and record()[0] == original
         assert "unavailable" in conversation("open", key=key)["message"]
         assert [s["id"] for s in read(APP, "ls")["spaces"]] == spaces
-        assert len(list(home.glob("sessions/**/*.jsonl"))) == 1
+        assert len(other_rollouts()) == 1
         print("Missing original refused without launching a substitute")
         return
 
@@ -96,7 +135,7 @@ def restore():
         # Correct credentials in another real tty, including a forged address.
         copied = ["/fixture/rig-pages", "--restore-codex", str(DB), key, nonce, old["ticket"]]
         for env in ([], ["env", "HC_TERMINAL_ID=" + terminal]):
-            wrong = command("space.new", machine="", folder="/fixture/nodes/1", argv=env + copied)["terminal"]
+            wrong = command("space.new", machine="", folder=str(cwd), argv=env + copied)["terminal"]
             until(lambda: "could not verify" in output("hc", "read", wrong))
             assert record() == (original, data) and not clients()
         output("codex", "app-server", "daemon", "start")
@@ -137,6 +176,9 @@ def restore():
     show()
     thread, data = record()
     pin = json.loads(data)
+    if imported:
+        assert thread == original and pin["selector"]["thread"] == original
+    assert Path(f"/proc/{pin['pid']}/cwd").resolve(strict=True) == cwd
     terminal = pin["terminal"]
     ready = time.monotonic()
     info = read("hc", "get", terminal)
@@ -191,7 +233,7 @@ def restore():
         # Core deliberately suppresses a second recovery after rapid loss (<10 s).
         time.sleep(max(0, ready + 10.1 - time.monotonic()))
     assert "switched" not in rollout.read_text()
-    switched, = [p for p in home.glob("sessions/**/*.jsonl") if p != rollout]
+    switched, = [p for p in other_rollouts() if p != rollout]
     assert "switched" in switched.read_text() and "prompt-" not in switched.read_text()
     snapshot.write_text(json.dumps([key, thread, pin, spaces]))
     park()

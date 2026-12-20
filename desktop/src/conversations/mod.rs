@@ -489,10 +489,9 @@ impl Link {
         match &self.profile {
             Profile::Claude(p) => Ok(Selector::Claude(claude::live(b, &self.cwd, p, session)?)),
             Profile::Codex { root } => {
-                ensure!(!self.imported, "No managed attachment");
                 check_directory(db, self.page, &self.cwd, self.imported)?;
                 Ok(Selector::Codex(codex::lookup(
-                    b, root, &self.cwd, &self.key, session, reason,
+                    b, root, self, session, reason,
                 )?))
             }
         }
@@ -501,29 +500,6 @@ impl Link {
 
 fn visit(db: &Connection, b: &Budget, page: i64, key: &str, open: bool) -> Result<&'static str> {
     let row = load(db, Some(page), key)?;
-    if row.imported {
-        if open {
-            return Ok("Use the original Codex client for linked conversations.");
-        }
-        let Profile::Codex { root } = &row.profile else {
-            anyhow::bail!("Invalid import")
-        };
-        let id = row.session.as_deref().context("Missing thread")?;
-        let verified = check_directory(db, page, &row.cwd, true).and_then(|()| {
-            codex::Client::connect(b, root)?.metadata(
-                b,
-                root,
-                &row.cwd,
-                id,
-                codex::ThreadKind::Existing,
-            )
-        });
-        return Ok(if verified.is_ok() {
-            "Codex thread found. Use the original Codex client."
-        } else {
-            "Cannot verify the linked thread. Check its folder, saved history and shared daemon."
-        });
-    }
     let session = match (&row.session, &row.profile) {
         (Some(s), _) => s.clone(),
         (None, Profile::Codex { .. }) => {
@@ -686,7 +662,7 @@ pub fn handle(pages: &mut Pages, page: i64, action: Action) -> Result<Value> {
         }
         Action::Link { selection } => {
             match codex::existing::link(db, &b, page, selection) {
-                Ok(()) => "Conversation linked. Continue in your original Codex client.".into(),
+                Ok(()) => "Conversation linked. Open it in Herdr App.".into(),
                 Err(e) => codex::message(&e, "Could not link this conversation. Check its folder, history and daemon, or refresh to see if it’s already linked.").into(),
             }
         }
@@ -792,9 +768,7 @@ pub fn attach() -> Result<()> {
     let row = load(&db, None, key)?;
     let session = row.session.as_deref().context("No session")?;
     ensure!(
-        !row.imported
-            && row.nonce.as_ref() == Some(nonce)
-            && env::current_dir()? == Path::new(&row.cwd),
+        row.nonce.as_ref() == Some(nonce) && env::current_dir()? == Path::new(&row.cwd),
         "Attachment expired"
     );
     let codex = matches!(row.profile, Profile::Codex { .. });
@@ -803,7 +777,7 @@ pub fn attach() -> Result<()> {
             env::current_exe()? == Path::new(exe) && codex::home()? == *root,
             "Changed installation"
         );
-        check_directory(&db, row.page, &row.cwd, false)?;
+        check_directory(&db, row.page, &row.cwd, row.imported)?;
     }
     let previous = match (mode.as_str(), tail, row.pin.as_deref(), &row.profile) {
         ("--attach", [], None, _) => None,
@@ -834,7 +808,7 @@ pub fn attach() -> Result<()> {
     ensure!(
         current.nonce.as_ref() == Some(nonce)
             && current.session == row.session
-            && !current.imported,
+            && current.imported == row.imported,
         "Attachment expired"
     );
     let mut cmd = match (&selector, &row.profile) {

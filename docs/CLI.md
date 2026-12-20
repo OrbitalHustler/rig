@@ -16,7 +16,7 @@ Rig lists saved, unarchived conversations returned by the default shared daemon,
 
 Rig excludes existing links anywhere in this profile, even on deleted pages. Codex can omit empty or private threads. A folder or history file that cannot be verified also excludes a result. Times use the reported last update. The folder is the working directory Codex reports, which cannot prove an earlier location. Generic client tags can be ambiguous, so the picker may show Unknown source. Search covers the displayed metadata and preview excerpt, not full history.
 
-Linking leaves the native client running. Rig saves an association and a short display label from the name or preview. Later native renames do not update that label. **Check** verifies the original session. Continue in the original client. Rig cannot identify its terminal or infer whether another app will process a queue. Use the same CLI commands below for verified threads. Send and [wake](WAKE.md) require a thread available to the shared daemon.
+Linking leaves the native client running. Rig saves an association and a short display label from the name or preview. Later native renames do not update that label. Click the linked row to resume the saved thread in its original folder in Herdr App. Rig opens its own shared-daemon client and can restore it after restart. **Check** verifies the thread and any Rig attachment. Rig cannot identify an external client’s terminal or infer whether another app will process a queue. Use the same CLI commands below for verified threads. Send and [wake](WAKE.md) require a thread available to the shared daemon.
 
 No instructions are injected on link. Give the coordinator this command with both absolute paths filled in. Run it inside an active Codex turn from the original working directory.
 
@@ -55,7 +55,7 @@ A verified creation returns `id` (the request UUID), `page` and `threadId`. The 
 
 ## Watch the open page
 
-The number stays visible beside the name. For Rig launches, click the row to open the native thread or use Check to verify it. About every two seconds the visible page samples bound Codex threads. **Working** means Codex reported active, **Idle** means idle, and **Unloaded** means the shared server has no loaded copy. A standalone `--no-daemon` TUI can still be working on that history. Linking does not attach to that TUI. **Unavailable** means no current verified sample, including while waiting for the first read. An uncertain launch still shows **Uncertain**. These snapshots can miss short turns. They neither load threads nor prove a message was delivered.
+The number stays visible beside the name. Click the row to open the native thread or use Check to verify it. About every two seconds the visible page samples bound Codex threads. **Working** means Codex reported active, **Idle** means idle, and **Unloaded** means the shared server has no loaded copy. A standalone `--no-daemon` TUI can still be working on that history. Linking does not attach to that TUI. **Unavailable** means no current verified sample, including while waiting for the first read. An uncertain launch still shows **Uncertain**. These snapshots can miss short turns. They neither load threads nor prove a message was delivered.
 
 ## Use a conversation
 

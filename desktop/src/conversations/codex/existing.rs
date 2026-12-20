@@ -166,9 +166,7 @@ fn record(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conversations::{
-        Budget, Preview, Profile, codex_receipt, list, node_directory, visit,
-    };
+    use crate::conversations::{Budget, Preview, Profile, codex_receipt, list, node_directory};
     use crate::pages::{Change, Pages};
 
     #[test]
@@ -191,7 +189,6 @@ mod tests {
         assert_eq!(rows[0].name.as_deref(), Some("Coordinator"));
         assert!(rows[0].imported);
         let b = Budget::new()?;
-        assert!(visit(&pages.0, &b, 1, &key, true)?.contains("original Codex client"));
         let preview = Preview {
             key: key.clone(),
             page: 1,

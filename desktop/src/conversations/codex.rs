@@ -223,7 +223,7 @@ impl Client {
         &mut self,
         root: &str,
         cwd: &str,
-        key: &str,
+        managed_key: Option<&str>,
         id: &str,
         t: &Value,
     ) -> Result<()> {
@@ -232,6 +232,7 @@ impl Client {
         // history flushes the still-loaded thread without submitting a turn.
         // Never hydrate a saved transcript or try to reconstruct cold history.
         if !path.try_exists()? {
+            let key = managed_key.context("Missing imported history")?;
             ensure!(
                 t["status"]["type"] == "idle"
                     && t["preview"] == ""
@@ -366,11 +367,10 @@ pub enum Lookup {
     Attached,
 }
 
-pub fn lookup(
+pub(super) fn lookup(
     b: &Budget,
     root: &str,
-    cwd: &str,
-    key: &str,
+    link: &super::Link,
     id: &str,
     reason: Lookup,
 ) -> Result<Selector> {
@@ -378,13 +378,15 @@ pub fn lookup(
         Lookup::Resume => Client::interactive(b, root)?,
         Lookup::Verify | Lookup::Attached => Client::connect(b, root)?,
     };
-    let t = b.wait(client.read(ThreadKind::Managed, cwd, id, false))?;
+    let kind = ThreadKind::for_link(link.imported);
+    let t = b.wait(client.read(kind, &link.cwd, id, false))?;
     match t["status"]["type"].as_str() {
         Some("idle" | "active") => (),
         Some("notLoaded") if !matches!(reason, Lookup::Attached) => (),
         _ => bail!("Thread unavailable"),
     }
-    b.wait(client.require_rollout(root, cwd, key, id, &t))
+    let managed_key = (!link.imported).then_some(link.key.as_str());
+    b.wait(client.require_rollout(root, &link.cwd, managed_key, id, &t))
         .context(HistoryUnavailable)?;
     Ok(Selector {
         thread: id.into(),

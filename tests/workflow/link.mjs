@@ -67,6 +67,14 @@ async function intercept(socket) {
 		});
 		upstream.on("message", (bytes) => {
 			const msg = JSON.parse(bytes);
+			if (msg.result?.thread && log.fault === "missing") {
+				Object.assign(msg.result.thread, {
+					name: log.managedName,
+					status: { type: "idle" },
+					preview: "",
+					path: log.missing,
+				});
+			}
 			if (msg.result?.thread && log.fault === "identity")
 				msg.result.thread.sessionId = crypto.randomUUID();
 			if (msg.result?.thread && log.fault === "attached")
@@ -303,6 +311,35 @@ export async function testLink({
 	assert.equal(linked.name, name);
 	assert.equal(linked.page, 2);
 	assert.notEqual(linked.id, id);
+	const open = win.getByRole("button", { name: /Codex #.*Linked/ });
+	await expect(open).toHaveAttribute(
+		"title",
+		/Open in Herdr App.*work\/desktop/,
+	);
+	await win.screenshot({ path: "/screens/linked.png" });
+	renameSync(before.cwd, `${before.cwd}.held`);
+	await open.click();
+	await expect(win.getByText(/Session unavailable/)).toBeVisible();
+	renameSync(`${before.cwd}.held`, before.cwd);
+	// Even an idle, empty import named like a Rig launch must never bootstrap.
+	log.managedName = `rig-${linked.id}`;
+	log.missing = `${root}/sessions/rollout-2026-01-02T03-04-05-${id}.jsonl`;
+	log.fault = "missing";
+	const startOpen = log.calls.length;
+	await open.click();
+	await expect(win.getByText(/Codex history unavailable/)).toBeVisible();
+	const reads = log.calls
+		.slice(startOpen)
+		.filter((c) => c.method === "thread/read");
+	assert.ok(
+		reads.length &&
+			reads.every(
+				(c) => c.params.threadId === id && c.params.includeTurns === false,
+			),
+	);
+	log.fault = "";
+	await open.click();
+	await expect(win.getByText(/Herdr App unavailable/)).toBeVisible();
 	const status = await cli("status", linked.id);
 	assert.equal(status.threadId, id);
 	assert.equal(status.status.type, "active");

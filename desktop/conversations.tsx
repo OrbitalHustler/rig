@@ -270,13 +270,11 @@ export function Conversations({
 					<div className="session" key={row.key}>
 						<button
 							type="button"
-							disabled={row.imported || !row.bound || !workspace.canManage}
+							disabled={!row.bound || !workspace.canManage}
 							title={
-								row.imported
-									? `Linked · ${row.cwd} · Use the original Codex client`
-									: row.provider === "codex"
-										? `Open in Herdr App · ${row.name ? `${row.name} · ` : ""}${row.cwd}`
-										: `Open in Herdr App · ${row.cwd}. A simultaneous stop can cause native attach to restart Claude.`
+								row.provider === "codex"
+									? `Open in Herdr App · ${row.name ? `${row.name} · ` : ""}${row.cwd}`
+									: `Open in Herdr App · ${row.cwd}. A simultaneous stop can cause native attach to restart Claude.`
 							}
 							onClick={() => act({ action: "open", key: row.key })}
 						>
@@ -291,7 +289,7 @@ export function Conversations({
 									{activity?.[row.key] ?? "Unavailable"}
 								</small>
 							)}
-							{row.imported ? "Linked" : row.bound ? "↗" : "Uncertain"}
+							{row.imported ? "Linked ↗" : row.bound ? "↗" : "Uncertain"}
 						</button>
 						<button
 							type="button"

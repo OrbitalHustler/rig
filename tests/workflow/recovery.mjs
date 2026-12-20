@@ -93,7 +93,7 @@ export async function recovery({ win, root, daemon, cli, button, setModel }) {
 	});
 	const row = win.locator(".session");
 	await expect(row).toContainText("Unloaded");
-	await expect(row.getByRole("button").first()).toBeDisabled();
+	await expect(row.getByRole("button").first()).toBeEnabled();
 	const linked = (await cli("list")).conversations.at(-1);
 	const status = await cli("status", linked.id);
 	assert.equal(status.threadId, id);
@@ -118,7 +118,7 @@ export async function recovery({ win, root, daemon, cli, button, setModel }) {
 	await expect.poll(servers).toEqual([]);
 	await expect(row).toContainText("Unavailable");
 	await button("Check").click();
-	await expect(win.getByText(/Cannot verify the linked/)).toBeVisible();
+	await expect(win.getByText(/Session unavailable/)).toBeVisible();
 	assert.deepEqual(servers(), []);
 	await button("New Codex").click();
 	await expect(button("Start Codex")).toBeEnabled();

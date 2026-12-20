@@ -631,7 +631,7 @@ def codex():
     print("Mixed native focus, empty recovery, daemon loss and switched thread passed")
 
 
-def isolated(scenario, drift=False, *, binary="target/debug/rig-pages", screenshots=None):
+def isolated(scenario, drift=False, *, imported=False, binary="target/debug/rig-pages", screenshots=None):
     with tempfile.TemporaryDirectory() as directory:
         fixture = Path(directory)
         (fixture / "runtime").mkdir(mode=0o700)
@@ -666,7 +666,7 @@ from {module} import {scenario}
 Path("/tmp/.X11-unix").mkdir(mode=0o700)
 display = sp.Popen(["Xvfb", ":91", "-screen", "0", "1280x768x24", "-nolisten", "tcp"])
 until(lambda: sp.run(["xdpyinfo"], check=False, capture_output=True, timeout=2).returncode == 0)
-{scenario}()
+{scenario}({"imported=True" if imported else ""})
 """
         if screenshots is not None:
             screenshots.mkdir(mode=0o700)
@@ -704,6 +704,7 @@ until(lambda: sp.run(["xdpyinfo"], check=False, capture_output=True, timeout=2).
 if __name__ == "__main__":
     if sys.argv[1:] == ["--restore"]:
         isolated("restore")
+        isolated("restore", imported=True)
     elif sys.argv[1:] == ["--labels"]:
         isolated("labels")
     elif sys.argv[1:] == ["--sidebar"]:
