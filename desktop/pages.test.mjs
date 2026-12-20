@@ -1879,22 +1879,25 @@ test("interrupt veto keeps a rejected draft editable until retry and normal clos
 	assert.ok(db.prepare("SELECT layout FROM workspace").get());
 });
 
-for (const scenario of [
-	"during layout save",
-	"with an edit and send",
-	"with a stalled sender",
+for (const { scenario, recovery, send, stalled } of [
+	{ scenario: "during layout save" },
+	{ scenario: "after save veto and retry", recovery: true },
+	{ scenario: "with an edit and send", send: true },
+	{ scenario: "with a stalled sender", send: true, stalled: true },
 ]) {
-	const edit = scenario !== "during layout save";
-	const stalled = scenario === "with a stalled sender";
 	test(`terminal Ctrl+C drains delayed storage ${scenario}`, async (t) => {
 		const home = mkdtempSync(join(tmpdir(), "rig-terminal-"));
 		const profile = join(home, "profile");
-		// util-linux script gives the actual mise task a controlling terminal.
+		// mise terminates its task on a second Ctrl+C. Exercise recovery
+		// with the same desktop command directly in the controlling terminal.
+		const launch = recovery
+			? "node_modules/electron/dist/electron desktop/main.cjs"
+			: "mise run --skip-tools --skip-deps desktop --";
 		const terminal = spawn(
 			"script",
 			[
 				"-qefc",
-				"exec mise run --skip-tools --skip-deps desktop -- --ozone-platform=headless --disable-gpu --remote-debugging-port=0",
+				`exec ${launch} --ozone-platform=headless --disable-gpu --remote-debugging-port=0`,
 				"/dev/null",
 			],
 			{
@@ -1949,9 +1952,39 @@ for (const scenario of [
 			readFileSync(`/proc/${storage}/cmdline`, "utf8").split("\0")[1],
 			join(profile, "pages.sqlite"),
 		);
+		async function interrupt() {
+			terminal.stdin.write("\x03");
+			await expect(win.getByRole("navigation")).toHaveAttribute(
+				"aria-busy",
+				"true",
+			);
+		}
+		if (recovery) {
+			db.exec(
+				"CREATE TRIGGER reject_save BEFORE UPDATE ON pages BEGIN SELECT RAISE(ABORT, 'save failed'); END",
+			);
+			db.exec("BEGIN IMMEDIATE");
+			await title.fill("Rejected");
+			await interrupt();
+			db.exec("ROLLBACK");
+			await expect(win.getByRole("alert")).toContainText("save");
+			await expect(title).toHaveValue("Rejected");
+			await expect(title).toBeEditable();
+			assert.equal(
+				db.prepare("SELECT count(*) AS n FROM workspace").get().n,
+				0,
+			);
+			db.exec("DROP TRIGGER reject_save");
+			await win.getByRole("button", { name: "Retry", exact: true }).click();
+			await expect(win.getByRole("status")).toHaveText("Saved");
+			assert.equal(
+				db.prepare("SELECT title FROM pages").get().title,
+				"Rejected",
+			);
+		}
 		let finish;
 		const adds = [];
-		if (edit) {
+		if (send) {
 			await win.setViewportSize({ width: 1120, height: 760 });
 			const daemon = await sharedDaemon(t, home);
 			daemon.add = (params, reply) => {
@@ -1992,20 +2025,18 @@ for (const scenario of [
 			);
 			if (stalled) process.kill(sender, "SIGSTOP");
 		}
-		process.kill(storage, "SIGSTOP");
-		if (edit) await title.fill("Before interrupt");
-		terminal.stdin.write("\x03");
+		if (recovery) db.exec("BEGIN IMMEDIATE");
+		else process.kill(storage, "SIGSTOP");
+		if (send || recovery) await title.fill("Before interrupt");
 		// Hold the write until the renderer has entered the close handshake.
-		await expect(win.getByRole("navigation")).toHaveAttribute(
-			"aria-busy",
-			"true",
-		);
-		if (edit && !stalled) {
+		await interrupt();
+		if (send && !stalled) {
 			assert.ok(existsSync(`/proc/${sender}`));
 			finish();
 			await expect(win.locator(".composer")).toContainText("Queued");
 		}
-		process.kill(storage, "SIGCONT");
+		if (recovery) db.exec("ROLLBACK");
+		else process.kill(storage, "SIGCONT");
 		if (stalled) {
 			// Force the outer deadline even if the CLI has its own RPC timeout.
 			await expect.poll(() => existsSync(`/proc/${storage}`)).toBe(false);
@@ -2015,9 +2046,9 @@ for (const scenario of [
 		// mise reports a terminal interrupt as 130.
 		await expect
 			.poll(() => terminal.exitCode, { timeout: stalled ? 11000 : 6000 })
-			.toBe(130);
+			.toBe(recovery ? 0 : 130);
 		await exited;
-		if (edit) {
+		if (send) {
 			assert.equal(adds.length, 1);
 			assert.ok(!existsSync(`/proc/${sender}`));
 		}
@@ -2025,7 +2056,7 @@ for (const scenario of [
 		for (const pid of [electron, storage])
 			assert.ok(!existsSync(`/proc/${pid}`));
 		const page = db.prepare("SELECT id, title FROM pages").get();
-		if (edit) assert.equal(page.title, "Before interrupt");
+		if (send || recovery) assert.equal(page.title, "Before interrupt");
 		assert.deepEqual(
 			JSON.parse(db.prepare("SELECT layout FROM workspace").get().layout),
 			{ tabs: [page.id], selected: page.id, collapsed: [] },

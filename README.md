@@ -30,6 +30,12 @@ Click a page to open or select its tab. Middle-click a row to open in the backgr
 
 Closing the window or pressing Ctrl+C in the launch terminal saves the tab order, selected page and collapsed branches. Deleting a branch hides its tabs until you undo. On first launch after upgrading, Rig opens the first root with every branch expanded.
 
+**After a failed save under `mise run desktop`, use Retry and close the window normally.** A second Ctrl+C can force the task to exit and lose fresh edits. To keep using Ctrl+C after a veto, build first and start Electron directly with the same profile selection.
+
+```sh
+mise run desktop-build && node_modules/electron/dist/electron desktop/main.cjs
+```
+
 Switching or closing tabs keeps pending edits in memory. You can edit another page after a save fails. Use the page buttons in the error message to return to failed drafts. Restore storage access and choose **Retry** to save them. Tree changes and window close wait for drafts. If Rig cannot confirm a move, deletion or restore, the editor pauses until you retry or reopen the profile.
 
 With `script` from util-linux installed, run `mise run desktop-e2e` for real Electron checks with temporary profiles and screenshots under `artifacts/desktop-*/`.
