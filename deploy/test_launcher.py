@@ -1,9 +1,13 @@
+import hashlib
+import json
+import runpy
 import shlex
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 class Launcher(unittest.TestCase):
@@ -107,6 +111,59 @@ except subprocess.CalledProcessError as error:
                                self.bin / "rig-deploy", code=42)
             self.assertEqual(output.strip(), "/explicit" if key else "/custom/cache")
             self.env.pop(key, None)
+
+    def test_packaged_desktop(self):
+        self.call(self.installer)
+        tool = self.bin / "rig-deploy"
+        before = tool.read_bytes()
+        dispatcher = runpy.run_path(str(tool))
+        source = self.build("source")
+        desktop = source / "desktop"
+        (desktop / "sidebar").mkdir()
+        for name in dispatcher["SIDEBAR"]:
+            (desktop / "sidebar" / name).touch()
+        (desktop / "main.cjs").write_text(
+            'if (process.argv[2]) console.log(require("./journal.cjs"))'
+        )
+        (desktop / "journal.cjs").write_text('module.exports = require("./journal-keeper.cjs")')
+        (desktop / "journal-keeper.cjs").write_text('module.exports = require("./future.cjs")')
+        (desktop / "future.cjs").write_text('module.exports = "loaded"')
+        excluded = ("fixture-ccam.cjs", "journal.test.cjs", "test-helper.cjs",
+                    "journal.spec.cjs", "vite.config.cjs", "config.cjs", "secret.json")
+        for name in excluded:
+            (desktop / name).touch()
+
+        # Supply the offline inputs and stand in for the external build commands.
+        archive = self.home / "electron/cache/electron-v1-linux-x64.zip"
+        archive.parent.mkdir(parents=True)
+        archive.touch()
+        package = source / "node_modules/electron"
+        (package / "package.json").write_text('{"version":"1"}')
+        (package / "checksums.json").write_text(json.dumps({
+            archive.name: hashlib.sha256(b"").hexdigest()
+        }))
+        env = dict(self.env, XDG_CACHE_HOME=str(self.home), npm_config_cache=str(self.home))
+
+        def assemble(tree):
+            with patch.dict("os.environ", env, clear=True), patch("subprocess.run"):
+                dispatcher["build"](source, tree)
+            electron = dispatcher["PROGRAMS"]["Rig"]
+            shutil.copy(source / electron, tree / electron)
+            dispatcher["validate_tree"](tree)
+
+        tree = self.home / "release"
+        assemble(tree)
+        for name in excluded:
+            self.assertFalse((tree / "desktop" / name).exists(), name)
+        (desktop / "future.cjs").unlink()
+        (desktop / "future.cjs").symlink_to("core.cjs")
+        with self.subTest("linked module"), self.assertRaisesRegex(SystemExit, "future.cjs"):
+            assemble(self.home / "linked")
+        shutil.rmtree(source)
+        main = tree / "desktop/main.cjs"
+        self.assertEqual(self.call("node", main), "")
+        self.assertEqual(self.call("node", main, "journal"), "loaded\n")
+        self.assertEqual(tool.read_bytes(), before)
 
     def test_stage(self):
         self.call(self.installer)
