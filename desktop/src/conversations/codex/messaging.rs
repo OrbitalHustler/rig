@@ -3,9 +3,17 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod history;
+
 pub enum Operation<'a> {
     Status,
     Read,
+    Turns,
+    Range {
+        first: &'a str,
+        last: &'a str,
+        fingerprint: Option<&'a str>,
+    },
     Send {
         client: &'a str,
         text: String,
@@ -47,6 +55,29 @@ pub(crate) fn execute(
             ensure!(history["path"] == metadata["path"], "Thread changed");
             verify_file(rollout_path(root, thread, &metadata)?)?;
             output["turns"] = turns(&history).context("Invalid Codex history")?;
+        }
+        Operation::Turns | Operation::Range { .. } => {
+            let source = history::Source::open(rollout_path(root, thread, &metadata)?)?;
+            let index = daemon.index(&b, thread)?;
+            if let Operation::Range {
+                first,
+                last,
+                fingerprint,
+            } = op
+            {
+                output["turns"] = daemon.range(&b, thread, index, first, last)?;
+                let actual = history::fingerprint(&output)?;
+                ensure!(
+                    fingerprint.is_none_or(|saved| saved == actual),
+                    "Range fingerprint changed"
+                );
+                output["fingerprint"] = Value::String(actual);
+            } else {
+                output["turns"] = Value::Array(index.turns);
+            }
+            let current = daemon.metadata(&b, root, cwd, thread, kind)?;
+            ensure!(current["path"] == metadata["path"], "Thread changed");
+            source.verify(rollout_path(root, thread, &current)?)?;
         }
         Operation::Send {
             client,
@@ -152,44 +183,51 @@ pub(super) fn turns(history: &Value) -> Result<Value> {
             turn.get("itemsView").is_none_or(|v| v == "full"),
             "Partial turn"
         );
-        let mut messages = Vec::new();
-        let mut users = 0;
-        for item in turn["items"].as_array().context("Missing items")? {
-            match item["type"].as_str().context("Missing item type")? {
-                "userMessage" => {
-                    ensure!(
-                        item["clientId"].is_null() || item["clientId"].is_string(),
-                        "Invalid client ID"
-                    );
-                    users += 1;
-                    let mut texts = Vec::new();
-                    for part in item["content"].as_array().context("Missing content")? {
-                        if part["type"] == "text" {
-                            texts.push(part["text"].as_str().context("Missing text")?);
-                        }
-                    }
-                    messages.push(json!({"role":"user","clientId":item["clientId"],"texts":texts}));
-                }
-                "agentMessage" => {
-                    ensure!(
-                        item["phase"].is_null() || item["phase"].is_string(),
-                        "Invalid phase"
-                    );
-                    let text = item["text"].as_str().context("Missing agent text")?;
-                    messages.push(json!({"role":"assistant","text":text,"phase":item["phase"]}));
-                }
-                _ => {}
-            }
-        }
-        let answered = status == "completed"
-            && users == 1
-            && messages.last().is_some_and(|m| {
-                m["phase"] == "final_answer"
-                    && m["text"].as_str().is_some_and(|s| !s.trim().is_empty())
-            });
-        turns.push(json!({"id":id,"status":status,"messages":messages,"answered":answered}));
+        turns.push(project(
+            id,
+            status,
+            turn["items"].as_array().context("Missing items")?,
+        )?);
     }
-    Ok(json!(turns))
+    Ok(Value::Array(turns))
+}
+
+fn project(id: &str, status: &str, items: &[Value]) -> Result<Value> {
+    let mut messages = Vec::new();
+    let mut users = 0;
+    for item in items {
+        match item["type"].as_str().context("Missing item type")? {
+            "userMessage" => {
+                ensure!(
+                    item["clientId"].is_null() || item["clientId"].is_string(),
+                    "Invalid client ID"
+                );
+                users += 1;
+                let mut texts = Vec::new();
+                for part in item["content"].as_array().context("Missing content")? {
+                    if part["type"] == "text" {
+                        texts.push(part["text"].as_str().context("Missing text")?);
+                    }
+                }
+                messages.push(json!({"role":"user","clientId":item["clientId"],"texts":texts}));
+            }
+            "agentMessage" => {
+                ensure!(
+                    item["phase"].is_null() || item["phase"].is_string(),
+                    "Invalid phase"
+                );
+                let text = item["text"].as_str().context("Missing agent text")?;
+                messages.push(json!({"role":"assistant","text":text,"phase":item["phase"]}));
+            }
+            _ => {}
+        }
+    }
+    let answered = status == "completed"
+        && users == 1
+        && messages.last().is_some_and(|m| {
+            m["phase"] == "final_answer" && m["text"].as_str().is_some_and(|s| !s.trim().is_empty())
+        });
+    Ok(json!({"id":id,"status":status,"messages":messages,"answered":answered}))
 }
 
 #[cfg(test)]

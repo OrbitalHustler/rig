@@ -780,9 +780,7 @@ fn read_only(path: &Path) -> Result<Connection> {
     Ok(db)
 }
 
-// Read-only projection for the optional desktop mod. Never open via Pages:
-// even an old profile must stay untouched until Rig itself upgrades it.
-pub fn sidebar(path: &Path) -> Result<Value> {
+fn rollback_reader(path: &Path) -> Result<Connection> {
     // Even a read-only SQLite connection can create WAL sidecars. Rig uses
     // rollback journals. Check both format bytes before asking SQLite to read.
     use std::os::unix::fs::{FileExt, OpenOptionsExt};
@@ -801,7 +799,13 @@ pub fn sidebar(path: &Path) -> Result<Value> {
         fs::symlink_metadata(wal).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
         "Cannot rule out a write-ahead log"
     );
-    let db = read_only(path)?;
+    read_only(path)
+}
+
+// Read-only projection for the optional desktop mod. Never open via Pages:
+// even an old profile must stay untouched until Rig itself upgrades it.
+pub fn sidebar(path: &Path) -> Result<Value> {
+    let db = rollback_reader(path)?;
     let database = db.path().context("Missing database")?;
     check_schema(&db)?;
     let tx = db.unchecked_transaction()?;

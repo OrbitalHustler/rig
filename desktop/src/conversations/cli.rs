@@ -12,7 +12,7 @@ use std::{
     path::Path,
 };
 
-const USAGE: &str = "rig conversation list|status|read|send|delegate [RIG_UUID] --profile DIR [--client-id UUID for send or delegate] or rig conversation create --profile DIR --page ID --request-id UUID [--name NAME]";
+const USAGE: &str = "rig conversation list|status|read|turns|send|delegate [RIG_UUID] --profile DIR [--client-id UUID for send or delegate] or rig conversation range RIG_UUID --profile DIR --from FIRST --through LAST [--fingerprint SAVED] or rig conversation create --profile DIR --page ID --request-id UUID [--name NAME]";
 const MAX_INPUT: usize = 64 * 1024;
 
 pub fn conversation_cli() -> i32 {
@@ -167,6 +167,35 @@ fn run() -> Result<Outcome> {
         }
         ["list", "--profile", dir] => (dir, None),
         ["status", id, "--profile", dir] => (dir, Some((id, Operation::Status))),
+        ["turns", id, "--profile", dir] => (dir, Some((id, Operation::Turns))),
+        [
+            "range",
+            id,
+            "--profile",
+            dir,
+            "--from",
+            first,
+            "--through",
+            last,
+            tail @ ..,
+        ] => {
+            let fingerprint = match tail {
+                [] => None,
+                ["--fingerprint", saved] => Some(*saved),
+                _ => bail!(USAGE),
+            };
+            (
+                dir,
+                Some((
+                    id,
+                    Operation::Range {
+                        first,
+                        last,
+                        fingerprint,
+                    },
+                )),
+            )
+        }
         ["read", id, "--profile", dir] => (dir, Some((id, Operation::Read))),
         [
             action @ ("send" | "delegate"),
@@ -193,14 +222,26 @@ fn run() -> Result<Outcome> {
         _ => bail!(USAGE),
     };
     ensure!(!profile.is_empty(), USAGE);
-    let mut db = reader(Path::new(profile))?;
+    let history = matches!(
+        target,
+        Some((_, Operation::Turns | Operation::Range { .. }))
+    );
+    let mut db = if history {
+        super::rollback_reader(&database_path(Path::new(profile))?)?
+    } else {
+        reader(Path::new(profile))?
+    };
     let tx = db.transaction()?;
     check_schema(&tx)?;
     let Some((id, op)) = target else {
         return Ok(Outcome::Success(list(&tx)?));
     };
 
-    let link = bound(&tx, id)?;
+    let link = if history {
+        unique_bound(&tx, id)?
+    } else {
+        bound(&tx, id)?
+    };
     drop(tx);
     drop(db);
     codex::execute(&link.root, &link.cwd, id, &link.thread, link.kind(), op)
@@ -280,15 +321,7 @@ impl Bound {
         let mut db = reader(profile)?;
         let tx = db.transaction()?;
         check_schema(&tx)?;
-        let checked = |id: &str| -> Result<Self> {
-            let link = bound(&tx, id)?;
-            ensure!(
-                unique_binding(&tx, &link.root, &link.thread)? == id,
-                "Ambiguous binding"
-            );
-            Ok(link)
-        };
-        let pair = [checked(worker)?, checked(coordinator)?];
+        let pair = [unique_bound(&tx, worker)?, unique_bound(&tx, coordinator)?];
         ensure!(
             !pair[0].thread.eq_ignore_ascii_case(&pair[1].thread),
             "Expected two distinct Codex threads"
@@ -313,6 +346,15 @@ impl Bound {
         };
         codex::execute(&link.root, &link.cwd, id, &link.thread, link.kind(), op)
     }
+}
+
+fn unique_bound(tx: &Connection, id: &str) -> Result<Bound> {
+    let link = bound(tx, id)?;
+    ensure!(
+        unique_binding(tx, &link.root, &link.thread)? == id,
+        "Ambiguous binding"
+    );
+    Ok(link)
 }
 
 fn bound(tx: &Connection, id: &str) -> Result<Bound> {

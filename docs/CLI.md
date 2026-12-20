@@ -78,6 +78,30 @@ printf '%s' 'Which tests passed?' |
   "$rig" conversation send "$id" --profile "$profile" --client-id "$client"
 ```
 
+## Read an exact range of completed turns
+
+List native turn IDs and statuses oldest first, even when the whole transcript is too large for `read`. Choose the first and last IDs from this conversation. Use the same ID twice for a single turn.
+
+```sh
+"$rig" conversation turns "$id" --profile "$profile"
+first='paste-first-turn-id'
+last='paste-last-turn-id'
+"$rig" conversation range "$id" --profile "$profile" --from "$first" --through "$last"
+```
+
+Both commands return `id`, `threadId` and `turns`. Discovery includes only each turn's `id` and `status`. The range includes both endpoints and every intervening turn in the same text format as `read`. Every selected status must be `completed`. A completed turn can still have `answered: false`.
+
+Keep the returned `fingerprint` with those IDs to check the same range later. Rig saves nothing. The opaque fingerprint covers the Rig and thread IDs and ordered projected turns, including message boundaries, client IDs and phases. Later turns and omitted tool output are outside it.
+
+```sh
+saved='paste-fingerprint'
+"$rig" conversation range "$id" --profile "$profile" --from "$first" --through "$last" --fingerprint "$saved"
+```
+
+Missing or reverted endpoints, duplicate IDs, reversed order, incomplete history and fingerprint mismatches return an error without text. The reader checks the current history again before returning a range. Concurrent changes can fail the read. Retry with the same IDs and fingerprint. Codex provides no atomic snapshot. Rig relies on accurate pages and stable completed items within the verified rollout.
+
+These commands need Codex turn and item pagination (tested with 0.179.0). They request up to 100 pages of 100 headers per scan and 100 pages of 100 items per selected turn, with a 32 MiB total for item pages, a 4 MiB per-message limit and the adapter's 12-second budget. Exceeding a limit fails the command. Run the [isolated CLI test](../desktop/cli/range.test.mjs) with `cargo build --locked && node --test desktop/cli/range.test.mjs` after installing npm dependencies.
+
 ## Delegate on the same page
 
 From the active coordinator’s original directory, use `conversation delegate` in place of `conversation send` above with a fresh client ID. Rig verifies the coordinator with the same checks as `whoami --profile` and requires a distinct bound Codex worker on that page. The worker gets exactly the submitted text and keeps its existing permissions.
@@ -101,7 +125,7 @@ After uncertainty, check both `status` and `read` for every occurrence of the sa
 
 Linux only. Targeted operations verify the original working directory, default shared daemon under `$HOME/.codex`, exact thread ID and saved rollout. The Codex home scopes identity. Accounts within it can change. Rig releases SQLite before contacting Codex. A page deletion or thread unload can race the final send. An add accepted during unload may wait for a future native resume.
 
-The queue API is experimental. A failed queue read, over 64 pages of 50 entries, or a history response exceeding the adapter's 4 MiB message limit returns an error. Use the native client for larger histories.
+The queue API is experimental. A failed queue read, over 64 pages of 50 entries, or a history response exceeding the adapter's 4 MiB message limit returns an error. Use `turns` and `range` for larger histories or inspect them in the native client.
 
 From a checkout with installed npm dependencies, run these commands with Linux user namespaces, bubblewrap, Python 3, system Node with SQLite and the standalone Codex package behind `~/.local/bin/codex`.
 
