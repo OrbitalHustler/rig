@@ -137,16 +137,26 @@ function Composer({ id, turns }: { id: string; turns?: Turn[] }) {
 export function Chat({
 	rows,
 	row,
+	openPeer,
 	activity,
 	close,
 }: {
 	rows: Conversation[];
 	row: Conversation;
+	openPeer: (key: string) => void;
 	activity?: string;
 	close: () => void;
 }) {
 	const id = row.key;
 	const [selected, select] = useState<Assignment>();
+	const links = rows.flatMap((peer) => {
+		const outgoing = row.delegations?.[peer.key];
+		const incoming = peer.delegations?.[id];
+		return [
+			...(outgoing ? [{ peer, direction: "to", client: outgoing }] : []),
+			...(incoming ? [{ peer, direction: "from", client: incoming }] : []),
+		];
+	});
 	const [turns, setTurns] = useState<Turn[]>();
 	const [error, setError] = useState("");
 	const [loading, setLoading] = useState(true);
@@ -187,6 +197,21 @@ export function Chat({
 					<Icon name="close" />
 				</button>
 			</div>
+			{links.length > 0 && (
+				<div className="delegations">
+					{links.map(({ peer, direction, client }) => (
+						<div key={direction + peer.key}>
+							Delegated {direction}{" "}
+							<button type="button" onClick={() => openPeer(peer.key)}>
+								#{peer.number} · <bdi>{peer.name ?? "Codex"}</bdi>
+							</button>
+							<div>
+								Queued · Last saved client ID <code>{client}</code>
+							</div>
+						</div>
+					))}
+				</div>
+			)}
 			{error && (
 				<div className="chat-error">
 					{turns ? "Showing earlier history" : "History unavailable"} · {error}

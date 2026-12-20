@@ -16,4 +16,6 @@ Use the returned executable, profile, page and id as $rig, $profile, $page and $
 printf '%s' "$message" | "$rig" conversation send "$worker" --profile "$profile" --client-id "$task"
 "$rig" wake "$worker" --client-id "$task" --coordinator "$me" --profile "$profile" --timeout 1200
 
+For explicit same-page delegation, replace conversation send with conversation delegate in the original directory. This saves a desktop link on queue confirmation. A failed save after queueing must never cause a resend. A wake only requests notification.
+
 Save fresh UUIDs from /proc/sys/kernel/random/uuid before each creation and message. Retry creation with the same request. Use the returned id as $worker. Queued means accepted only. On missing or uncertain delivery check status and read for the client ID. Never resend automatically. To be notified once, start wake with the same task ID and a short yield_time_ms, then end your turn while it runs. On notice read the completed turn and collect the session with write_stdin.

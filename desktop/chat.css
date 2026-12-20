@@ -47,6 +47,22 @@
 	color: var(--accent);
 	white-space: nowrap;
 }
+.delegations {
+	max-height: 30%;
+	overflow: auto;
+	border-bottom: 1px solid var(--line);
+	font-size: 12px;
+}
+.delegations > div {
+	padding: 4px 14px;
+}
+.delegations button {
+	display: inline;
+	padding: 3px 2px;
+	white-space: normal;
+	text-align: left;
+	max-width: 100%;
+}
 .chat-error {
 	padding: 6px 14px;
 	color: #ffbe91;

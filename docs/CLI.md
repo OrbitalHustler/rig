@@ -78,6 +78,14 @@ printf '%s' 'Which tests passed?' |
   "$rig" conversation send "$id" --profile "$profile" --client-id "$client"
 ```
 
+## Delegate on the same page
+
+From the active coordinator’s original directory, use `conversation delegate` in place of `conversation send` above with a fresh client ID. Rig verifies the coordinator with the same checks as `whoami --profile` and requires a distinct bound Codex worker on that page. The worker gets exactly the submitted text and keeps its existing permissions.
+
+After queue confirmation the response includes the coordinator’s Rig UUID in `coordinator` and a `delegationSaved` flag. Open either chat in desktop and select the numbered peer to switch conversations. Rig shows the client ID of the last saved receipt in each direction. Queue acceptance alone says nothing about completion. Ordinary sends and saved watches leave this evidence unchanged. Delegating never registers a watch.
+
+**Do not resend to repair a missing link.** A failed save leaves delivery queued with a warning. Interruption between acceptance and saving can leave no link or an earlier receipt. Follow the same uncertainty checks as for send.
+
 ## Interpret the JSON
 
 Each invocation writes one JSON object on stdout. Exit 0 means verified creation, a requested snapshot or a queue receipt was obtained. Exit 1 returns an `error` and no queue add was attempted. Exit 2 indicates uncertainty or output failure. **If a send receipt is missing, do not resend automatically.** Codex can run the same client ID multiple times. A killed command or broken pipe can leave no usable output.

@@ -4215,6 +4215,132 @@ test("notify once for the selected Codex assignment", async (t) => {
 	);
 });
 
+test("explicit delegation records only confirmed same-page queue receipts", async (t) => {
+	const { home, profile, database, launch, create, resize, shot, close } =
+		desktop(t);
+	const daemon = await sharedDaemon(t, home);
+	let win = await launch();
+	const button = (name) => win.getByRole("button", { name, exact: true });
+	for (let i = 1; i <= 3; i++) {
+		if (i <= 2) await create();
+		await button("New Codex").click();
+		await button("Start Codex").click();
+		await expect(win.getByText(`Codex #${i}`, { exact: true })).toBeVisible();
+	}
+	const db = new DatabaseSync(database);
+	t.after(() => db.close());
+	db.exec(
+		"CREATE TABLE conversation_names(rig TEXT PRIMARY KEY,name TEXT NOT NULL); INSERT INTO conversation_names SELECT rig,'Reviewer' FROM conversations",
+	);
+	const [other, lead, worker] = db
+		.prepare("SELECT rig FROM conversations ORDER BY number")
+		.all()
+		.map((r) => r.rig);
+	const [, source, target] = daemon.threads.values();
+	const text = "Check this\nexactly.\n";
+	const adds = () =>
+		daemon.calls.filter((c) => c.method === "thread/queue/add");
+	async function submit(
+		code,
+		id = worker,
+		action = "delegate",
+		cwd = source.cwd,
+		session = source.id,
+	) {
+		const client = crypto.randomUUID();
+		const child = spawn(
+			resolve("target/debug/rig"),
+			["conversation", action, id, "--profile", profile, "--client-id", client],
+			{
+				cwd,
+				env: {
+					HOME: home,
+					CODEX_THREAD_ID: source.id,
+					CODEX_SESSION_ID: session,
+				},
+			},
+		);
+		child.stdin.end(text);
+		let output = "";
+		for await (const data of child.stdout) output += data;
+		if (child.exitCode === null) await once(child, "exit");
+		assert.equal(child.exitCode, code, output);
+		const result = JSON.parse(output);
+		if (code !== 1) assert.equal(result.clientId, client);
+		return result;
+	}
+	await submit(1);
+	source.status.type = "active";
+	await submit(1, lead);
+	await submit(1, other);
+	await submit(1, worker, "delegate", home);
+	await submit(1, worker, "delegate", source.cwd, target.id);
+	assert.equal(adds().length, 0);
+	const accept = (params, reply) =>
+		reply({ queuedSubmission: { ...params, id: "queued" } });
+	daemon.add = accept;
+	const ordinary = await submit(0, worker, "send");
+	assert.equal(ordinary.delegationSaved, undefined);
+	daemon.add = (_params, _reply, drop) => drop();
+	assert.equal((await submit(2)).delivery, "uncertain");
+	assert.equal(
+		db
+			.prepare("SELECT count(*) FROM sqlite_schema WHERE name='delegations'")
+			.get()["count(*)"],
+		0,
+	);
+	daemon.add = accept;
+	const first = await submit(0);
+	assert.equal(first.coordinator, lead);
+	assert.equal(first.delegationSaved, true);
+	assert.deepEqual(adds().at(-1).params, {
+		threadId: target.id,
+		clientUserMessageId: first.clientId,
+		input: [{ type: "text", text }],
+	});
+	const sessions = () => win.locator(".session-open");
+	await sessions().first().click();
+	const links = () => win.locator(".delegations");
+	await expect(links()).toContainText(first.clientId);
+	const last = await submit(0);
+	await expect(links()).toContainText(last.clientId);
+	await expect(links()).not.toContainText(first.clientId);
+	daemon.add = (params, reply) => accept({ ...params, input: [] }, reply);
+	await submit(2);
+	daemon.add = accept;
+	db.exec(
+		"CREATE TRIGGER refuse BEFORE UPDATE ON delegations BEGIN SELECT RAISE(ABORT,'fixture'); END",
+	);
+	const failed = await submit(0);
+	assert.equal(failed.delivery, "queued");
+	assert.equal(failed.delegationSaved, false);
+	assert.match(failed.warning, /Do not resend/);
+	await submit(0, worker, "send");
+	assert.equal(adds().length, 7);
+	assert.deepEqual(
+		db
+			.prepare("SELECT client FROM delegations")
+			.all()
+			.map((r) => r.client),
+		[last.clientId],
+	);
+	await close();
+	win = await launch();
+	await sessions().first().click();
+	await expect(links()).toContainText("Delegated to");
+	await expect(links()).toContainText(last.clientId);
+	await shot("delegation");
+	await links().getByRole("button", { name: "#3 · Reviewer" }).click();
+	await expect(win.locator(".chat-bar")).toContainText("Codex #3");
+	await expect(links()).toContainText("Delegated from");
+	await resize(560, 360);
+	await expect(links().locator("code")).toBeInViewport({ ratio: 1 });
+	await shot("delegation-narrow");
+	await links().getByRole("button", { name: "#2 · Reviewer" }).click();
+	await expect(win.locator(".chat-bar")).toContainText("Codex #2");
+	await close();
+});
+
 test("saved watches identify assignments without contacting workers", async (t) => {
 	const {
 		home,
@@ -4341,6 +4467,7 @@ test("saved watches identify assignments without contacting workers", async (t) 
 	assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth));
 	assert.equal(calls().length, start);
 	await watches.last().getByRole("button", { name: /#3/ }).click();
+	await expect(win.locator(".delegations")).toHaveCount(0);
 	await expect(win.locator(".chat-bar")).toContainText("Codex #3");
 	await expect(button("Refresh")).toBeEnabled();
 	assert.deepEqual(
