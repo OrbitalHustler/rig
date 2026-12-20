@@ -1,3 +1,4 @@
+mod executor;
 use anyhow::{Context, Result, bail, ensure};
 use rig_pages::{Bound, MessageOperation as Operation, Outcome, uuid, valid_uuid};
 use serde::{Deserialize, Serialize};
@@ -11,7 +12,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-const USAGE: &str = "rig wake WORKER --client-id TASK --coordinator ID --profile DIR --timeout SECONDS (1..86400) | rig wake list --profile DIR | rig wake reconcile WORKER --client-id TASK --profile DIR";
+const USAGE: &str = "rig wake serve --profile DIR | rig wake inspect WORKER --client-id TASK --profile DIR | rig wake [submit] WORKER --client-id TASK --coordinator ID --profile DIR --timeout SECONDS (1..86400) | rig wake list --profile DIR | rig wake reconcile WORKER --client-id TASK --profile DIR";
 
 pub fn run() -> i32 {
     let args: Vec<_> = env::args_os().skip(2).collect();
@@ -95,6 +96,8 @@ struct Wait {
     task: String,
     coordinator: String,
     links: [Bound; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    executor: Option<executor::Profile>,
     deadline_ms: u64,
     client_id: String,
     #[serde(flatten)]
@@ -142,7 +145,14 @@ impl<'a> Files<'a> {
     }
 }
 
+fn wait_record(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(".wait-") && name.ends_with(".json"))
+}
+
 fn load(path: &Path) -> Result<Wait> {
+    ensure!(path.symlink_metadata()?.is_file(), "Invalid wait");
     let mut w: Wait = serde_json::from_reader(fs::File::open(path)?)?;
     let files = Files::new(
         path.parent().context("Missing profile")?,
@@ -165,21 +175,45 @@ fn load(path: &Path) -> Result<Wait> {
 }
 
 fn watch(args: &[&str]) -> Result<(i32, Value)> {
-    let (worker, task, profile, start) = match *args {
+    match *args {
+        ["serve", "--profile", dir] => executor::serve(Path::new(dir)),
+        ["inspect", worker, "--client-id", task, "--profile", dir] => {
+            executor::request(Path::new(dir), worker, task, None)
+        }
+        ["submit", ref rest @ ..] => {
+            let (profile, worker, task, start) = registration(rest)?;
+            executor::request(profile, worker, task, Some(start))
+        }
         ["list", "--profile", dir] => {
             let profile = Path::new(dir);
             let mut waits = Vec::new();
             for entry in fs::read_dir(profile)? {
                 let path = entry?.path();
-                let name = path.file_name().unwrap().to_string_lossy();
-                if name.starts_with(".wait-") && name.ends_with(".json") {
+                if wait_record(&path) {
                     waits.push(load(&path)?);
                 }
             }
             waits.sort_by_key(|w| w.deadline_ms);
-            return Ok((0, json!({"waits":waits})));
+            Ok((0, json!({"waits":waits})))
         }
-        ["reconcile", worker, "--client-id", task, "--profile", dir] => (worker, task, dir, None),
+        ["reconcile", worker, "--client-id", task, "--profile", dir] => {
+            reconcile(Path::new(dir), worker, task, None)
+        }
+        _ => {
+            let (profile, worker, task, start) = registration(args)?;
+            reconcile(profile, worker, task, Some(start))
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Start {
+    coordinator: String,
+    seconds: u64,
+}
+fn registration<'a>(args: &[&'a str]) -> Result<(&'a Path, &'a str, &'a str, Start)> {
+    match *args {
         [
             worker,
             "--client-id",
@@ -190,38 +224,42 @@ fn watch(args: &[&str]) -> Result<(i32, Value)> {
             dir,
             "--timeout",
             seconds,
-        ] => {
-            ensure!(valid_uuid(dest), USAGE);
-            ensure!(!worker.eq_ignore_ascii_case(dest), "Self wake");
-            let seconds = seconds
-                .parse::<u64>()
-                .ok()
-                .filter(|s| (1..=86400).contains(s))
-                .context(USAGE)?;
-            (worker, task, dir, Some((dest, now()? + seconds * 1000)))
-        }
+        ] => Ok((
+            Path::new(dir),
+            worker,
+            task,
+            Start {
+                coordinator: dest.into(),
+                seconds: seconds.parse().context(USAGE)?,
+            },
+        )),
         _ => bail!(USAGE),
-    };
-    reconcile(Path::new(profile), worker, task, start)
+    }
 }
 
-fn reconcile(
-    profile: &Path,
+fn register(
+    files: &Files,
     worker: &str,
     task: &str,
-    start: Option<(&str, u64)>,
-) -> Result<(i32, Value)> {
-    let files = Files::new(profile, worker, task)?;
-    if let Some((dest, deadline_ms)) = start
-        && !files.wait.try_exists()?
-    {
+    start: &Start,
+    executor: Option<executor::Profile>,
+) -> Result<()> {
+    let dest = &start.coordinator;
+    ensure!(
+        valid_uuid(dest) && (1..=86400).contains(&start.seconds),
+        USAGE
+    );
+    ensure!(!worker.eq_ignore_ascii_case(dest), "Self wake");
+    if !files.wait.try_exists()? {
+        let deadline_ms = now()? + start.seconds * 1000;
         ensure!(!files.claim.try_exists()?, "claimed");
 
         let w = Wait {
             worker: worker.into(),
             task: task.into(),
-            coordinator: dest.into(),
-            links: Bound::pair(profile, worker, dest)?,
+            coordinator: dest.clone(),
+            executor,
+            links: Bound::pair(files.profile, worker, dest)?,
             deadline_ms,
             client_id: uuid()?,
             state: State::Pending {
@@ -235,32 +273,45 @@ fn reconcile(
             return Err(e);
         }
     }
+    Ok(())
+}
+
+fn key_lock(files: &Files) -> Result<fs::File> {
     ensure!(files.wait.try_exists()?, "Unknown wait");
     // Replacement changes the wait's inode. Lock a stable sibling per key.
-    let lock = fs::File::options()
+    Ok(fs::File::options()
         .write(true)
         .create(true)
         .truncate(false)
         .mode(0o600)
-        .open(files.wait.with_extension("lock"))?;
+        .open(files.wait.with_extension("lock"))?)
+}
+
+fn reconcile(
+    profile: &Path,
+    worker: &str,
+    task: &str,
+    start: Option<Start>,
+) -> Result<(i32, Value)> {
+    let files = Files::new(profile, worker, task)?;
+    if let Some(start) = &start {
+        register(&files, worker, task, start, None)?;
+    }
+    let lock = key_lock(&files)?;
     loop {
         lock.lock()?;
         if start.is_some() {
             ensure!(!files.claim.try_exists()?, "claimed");
         }
         let mut w = load(&files.wait)?;
-        if let Some((dest, _)) = start {
-            ensure!(w.coordinator == dest, "Coordinator changed");
+        if let Some(start) = &start {
+            ensure!(w.coordinator == start.coordinator, "Coordinator changed");
         }
-        let next = w.step(&files)?;
-        if next != w.state {
-            w.state = next;
-            if let Err(e) = publish(&files.wait, &w, false) {
-                if files.claim.try_exists()? {
-                    return Ok((2, json!({"delivery":"uncertain","error":e.to_string()})));
-                }
-                return Err(e);
+        if let Err(e) = w.advance(&files) {
+            if files.claim.try_exists()? {
+                return Ok((2, json!({"delivery":"uncertain","error":e.to_string()})));
             }
+            return Err(e);
         }
         match &w.state {
             State::Pending { .. } if start.is_some() => {
@@ -309,6 +360,19 @@ fn notice(w: &Wait, turn: &str) -> String {
 }
 
 impl Wait {
+    // Call with the stable key lock held, after reloading the record.
+    fn advance(&mut self, files: &Files) -> Result<()> {
+        if let Some(owner) = &self.executor {
+            owner.verify(files.profile)?;
+        }
+        let next = self.step(files)?;
+        if next != self.state {
+            self.state = next;
+            publish(&files.wait, self, false)?;
+        }
+        Ok(())
+    }
+
     fn claim(&self, turn: &str) -> Value {
         json!({"worker":self.worker,"task":self.task,"coordinator":self.coordinator,"turn":turn,"clientId":self.client_id})
     }
@@ -405,6 +469,9 @@ impl Wait {
                     "Conversation changed"
                 );
                 ensure!(!expired()?, "timeout");
+                if let Some(owner) = &self.executor {
+                    owner.verify(files.profile)?;
+                }
                 publish(&files.claim, &self.claim(&turn), true)?;
                 ensure!(!expired()?, "timeout after claim");
                 Ok(())
