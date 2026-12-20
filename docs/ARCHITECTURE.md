@@ -17,7 +17,7 @@ The chat loses history on restart. Its process ownership and Agent Client Protoc
 
 ## Desktop beta decision
 
-The [installed launcher](../deploy/rig-deploy) selects one immutable [local release](LAUNCHER.md) per invocation. The [bootstrap](../deploy/install.py) owns stable commands and the KDE menu entry. Manual selection works independently of product startup. [Launcher tests](../deploy/test_launcher.py) switch during launch and recover from a broken executable.
+The [installed launcher](../deploy/rig-deploy) selects one immutable [local release](LAUNCHER.md) per invocation. The [bootstrap](../deploy/install.py) owns stable commands and the KDE menu entry. The dispatcher serializes staging and manual selection. Stage builds one committed local main snapshot and publishes only after a disposable headless desktop save and reopen. Manual selection works independently of product startup. [Launcher tests](../deploy/test_launcher.py) switch during launch and recover from a broken executable.
 
 Use Electron for a dedicated window with a consistent Chromium editor. Keep the application logic in a separate Rust executable so page operations remain usable independently of the window. The [local outliner](PLAN.md#complete-the-daily-workflow) uses this boundary.
 

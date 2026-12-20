@@ -76,6 +76,91 @@ exit 7
             path.chmod(0o755)
         return folder
 
+    def test_stage(self):
+        self.call(self.installer)
+        tool = self.bin / "rig-deploy"
+        before = tool.read_bytes()
+        old = self.build("old")
+        self.build("other")
+        self.manage("restore", "old")
+        active = self.root / "active"
+        releases = old.parent
+        self.call("git", "init", "-b", "work")
+        self.manage("stage", code=1)
+        marker = self.home / "marker"
+
+        def commit(value):
+            marker.write_text(value)
+            self.call("git", "add", "marker")
+            self.call("git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                      "commit", "-m", value)
+            return self.call("git", "rev-parse", "HEAD").strip()
+
+        sha = commit("main")
+        self.call("git", "branch", "main")
+        commit("branch")
+        marker.write_text("dirty")
+        self.call("git", "replace", sha, "HEAD")
+        # Move main immediately after lookup. Substitute only the expensive
+        # product build and Electron, retaining the real publication protocol.
+        hook = """
+import runpy, shutil, subprocess, sys, uuid
+from pathlib import Path
+tool, mode = sys.argv[1:]
+stage = runpy.run_path(tool)["deploy"]
+g = stage.__globals__
+uuid.uuid4 = lambda: uuid.UUID(int=0)
+read = subprocess.check_output
+def git(*args, **kwargs):
+    result = read(*args, **kwargs)
+    if "refs/heads/main" in args[0]:
+        subprocess.check_call(["git", "branch", "-f", "main", "HEAD"])
+    return result
+subprocess.check_output = git
+def build(source, tree):
+    assert (source / "marker").read_text() == "main"
+    assert not (source / ".local").exists()
+    assert not tree.exists()
+    for command in (["stage"], ["restore", "other"]):
+        assert subprocess.run([tool, *command]).returncode == 1
+    shutil.copytree(g["RELEASES"] / "old", tree)
+    shutil.copy(source / "marker", tree / "desktop/main.cjs")
+    if mode == "broken":
+        (tree / "target/debug/rig-pages").unlink()
+    if mode == "linked":
+        (tree / "target/desktop/asset").symlink_to(source / "marker")
+def probe(source, tree):
+    assert (tree / "desktop/main.cjs").read_text() == "main"
+    if mode == "veto":
+        sys.exit("Probe failed")
+g.update(build=build, preflight=probe)
+stage(["stage"])
+"""
+        name = sha + "-" + "0" * 32
+        destination = releases / name
+
+        def attempt(mode, code=1):
+            self.call("git", "branch", "-f", "main", sha)
+            output = self.call("/usr/bin/python3", "-I", "-c", hook, tool, mode, code=code)
+            self.assertIn(sha, output)
+            self.assertEqual(active.read_bytes(), b"old\n")
+            self.assertEqual(tool.read_bytes(), before)
+            self.assertEqual(marker.read_text(), "dirty")
+            self.assertEqual((old / "desktop/main.cjs").read_text(), "old")
+            return output
+
+        for failure in ("broken", "linked", "veto"):
+            attempt(failure)
+            self.assertFalse(destination.exists())
+        destination.mkdir()
+        attempt("collision")
+        self.assertEqual(list(destination.iterdir()), [])
+        destination.rmdir()
+        self.assertIn("Staged " + name, attempt("pass", 0))
+        self.assertEqual((destination / "desktop/main.cjs").read_text(), "main")
+        attempt("retry")
+        self.assertIn("Active: old", self.manage("status"))
+
     def test_install(self):
         self.bin.mkdir(parents=True)
         conflict = self.bin / "rig"

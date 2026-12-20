@@ -1,11 +1,19 @@
 #!/usr/bin/python3 -I
 """Installed once. Never import or run application code to change releases."""
 
+import ctypes
+import fcntl
+import hashlib
+import json
 import os
 import re
+import shutil
+import signal
+import subprocess
 import sys
+import uuid
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1] / "opt/rig"
 ACTIVE = ROOT / "active"
@@ -17,13 +25,12 @@ PROGRAMS = {
     "Rig": "node_modules/electron/dist/electron",
 }
 MAIN = "desktop/main.cjs"
-FILES = (
+DESKTOP = (
     MAIN,
     "desktop/core.cjs",
     "desktop/preload.cjs",
     "desktop/profile.cjs",
     "desktop/rig.png",
-    "target/desktop/index.html",
 )
 
 
@@ -31,14 +38,18 @@ def release(name):
     if not ID.fullmatch(name):
         sys.exit("Invalid release ID")
     directory = RELEASES / name
-    for item in (*PROGRAMS.values(), *FILES):
+    validate(directory)
+    return directory
+
+
+def validate(directory):
+    for item in (*PROGRAMS.values(), *DESKTOP, "target/desktop/index.html"):
         path = directory / item
         if path.resolve(strict=True) != path or not path.is_file():
             sys.exit(f"Expected regular unlinked file at {path}")
         mode = os.R_OK | (os.X_OK if item in PROGRAMS.values() else 0)
         if not os.access(path, mode):
             sys.exit(f"Missing required permissions on {path}")
-    return directory
 
 
 def selected():
@@ -51,7 +62,205 @@ def selected():
     return record[:-1].decode("ascii")
 
 
+def snapshot(source):
+    def git(*args):
+        return subprocess.check_output(
+            ["git", *args],
+            env={
+                "PATH": os.environ["PATH"],
+                "GIT_NO_REPLACE_OBJECTS": "1",
+                "GIT_NO_LAZY_FETCH": "1",
+                "GIT_ALLOW_PROTOCOL": "",
+            },
+        )
+
+    sha = git("show-ref", "--verify", "--hash", "refs/heads/main").decode().strip()
+    print(f"Building main {sha}", flush=True)
+    if git("cat-file", "-t", sha) != b"commit\n":
+        sys.exit("Expected a local main commit")
+    # Raw blobs avoid checkout filters, working-tree attributes and export rules.
+    for entry in git("ls-tree", "--full-tree", "-rz", sha).split(b"\0")[:-1]:
+        meta, name = entry.split(b"\t", 1)
+        mode, kind, oid = meta.split()
+        path = source / os.fsdecode(name)
+        if (kind != b"blob" or mode not in (b"100644", b"100755")
+                or not path.is_relative_to(source) or ".." in path.parts):
+            sys.exit(f"Unsupported snapshot entry {name!r}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as output:
+            output.write(git("cat-file", "blob", oid))
+        if mode == b"100755":
+            path.chmod(0o755)
+    return sha
+
+
+def build(source, tree):
+    env = {k: os.environ[k] for k in (
+        "PATH", "HOME", "CARGO_HOME", "RUSTUP_HOME", "XDG_CACHE_HOME",
+        "npm_config_cache", "NPM_CONFIG_CACHE",
+    ) if k in os.environ}
+    env["RUSTUP_AUTO_INSTALL"] = "0"
+
+    def run(*args):
+        subprocess.run(args, cwd=source, env=env, check=True)
+
+    run("npm", "ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund",
+        "--include=dev")
+    run("cargo", "build", "--frozen")
+    run("node_modules/.bin/vite", "build", "desktop", "--config", "vite.config.ts",
+        "--base=./", "--outDir=../target/desktop", "--emptyOutDir")
+
+    # install-electron can download on cache miss even with npm offline.
+    package = source / "node_modules/electron"
+    version = json.loads((package / "package.json").read_bytes())["version"]
+    archive = f"electron-v{version}-linux-x64.zip"
+    cache = Path(env.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    matches = list((cache / "electron").glob(f"*/{archive}"))
+    if len(matches) != 1:
+        sys.exit(f"Expected one cached {archive} under {cache}/electron")
+    expected = json.loads((package / "checksums.json").read_bytes())[archive]
+    if hashlib.sha256(matches[0].read_bytes()).hexdigest() != expected:
+        sys.exit(f"Checksum mismatch for {archive}")
+    dist = tree / Path(PROGRAMS["Rig"]).parent
+    dist.mkdir(parents=True)
+    run("unzip", "-q", matches[0], "-d", dist)
+
+    for item in (*DESKTOP, PROGRAMS["rig"], PROGRAMS["rig-pages"]):
+        target = tree / item
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(source / item, target, follow_symlinks=False)
+    shutil.copytree(source / "target/desktop", tree / "target/desktop", symlinks=True)
+
+
+def validate_tree(tree):
+    for path in tree.rglob("*"):
+        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+            sys.exit(f"Unexpected release entry {path}")
+    validate(tree)
+
+
+PROBE = r"""
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { existsSync, readFileSync } from "node:fs";
+import { _electron, expect } from "@playwright/test";
+
+const [electron, main] = process.argv.slice(2);
+process.chdir(process.env.HOME);
+const note = "## Stage  \n東京 ✓";
+for (const reopen of [false, true]) {
+    const app = await _electron.launch({
+        executablePath: electron,
+        args: ["--ozone-platform=headless", "--disable-gpu", main],
+        env: process.env, chromiumSandbox: true, timeout: 10000,
+    });
+    const child = app.process();
+    try {
+        const win = await app.firstWindow({ timeout: 6000 });
+        win.setDefaultTimeout(5000);
+        let crashed = false;
+        win.on("crash", () => { crashed = true; });
+        const title = win.getByRole("textbox", { name: "Page title" });
+        const body = win.getByRole("textbox", { name: "Markdown" });
+        if (!reopen) {
+            await win.getByRole("button", { name: "New page" }).first().click();
+            await title.fill("Preflight");
+            await title.press("Enter");
+            await expect(body).toBeFocused();
+            await win.keyboard.insertText(note);
+            await expect(win.getByRole("status")).toHaveText("Saved");
+        }
+        await expect(title).toHaveValue("Preflight");
+        await expect.poll(() => body.evaluate(el =>
+            Array.from(el.querySelectorAll(".cm-line"), line => line.textContent).join("\n")
+        )).toBe(note);
+        const children = readFileSync(`/proc/${child.pid}/task/${child.pid}/children`, "utf8");
+        const core = children.trim().split(" ").find(pid => {
+            try { return readFileSync(`/proc/${pid}/comm`, "utf8").trim() === "rig-pages"; }
+            catch { return false; }
+        });
+        assert(core);
+        const exited = once(child, "exit");
+        await app.evaluate(({ BrowserWindow, ipcMain }, marker) => {
+            ipcMain.once("drained", (_, ok) => {
+                if (ok) process.getBuiltinModule("fs").writeFileSync(marker, "ok");
+            });
+            BrowserWindow.getAllWindows()[0].close();
+        }, process.env.HOME + "/closed-" + reopen);
+        assert.deepEqual(await exited, [0, null]);
+        assert(!existsSync(`/proc/${core}`));
+        assert(!crashed && existsSync("closed-" + reopen));
+    } finally {
+        if (child.exitCode === null && !child.signalCode) child.kill("SIGKILL");
+    }
+}
+console.log("Preflight passed");
+"""
+
+
+def preflight(source, tree):
+    # Playwright, Electron and storage can each start separate process groups.
+    # Adopt only this dispatcher's descendants, including on timeout.
+    if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0):  # PR_SET_CHILD_SUBREAPER
+        sys.exit("Cannot supervise preflight")
+    with TemporaryDirectory(prefix="rig-probe-", dir="/tmp") as home:
+        profile = Path(home) / "profile"
+        try:
+            result = subprocess.run(
+                ["node", "--input-type=module", "-", tree / PROGRAMS["Rig"], tree / MAIN],
+                cwd=source, input=PROBE, text=True, stdout=subprocess.PIPE,
+                env={"HOME": home, "TMPDIR": home, "RIG_PROFILE_DIR": str(profile),
+                     "PATH": "/usr/bin", "LANG": "C.UTF-8"},
+                timeout=60, check=True,
+            )
+        finally:
+            children = Path("/proc/thread-self/children")
+            while pids := children.read_text().split():
+                for pid in map(int, pids):
+                    os.kill(pid, signal.SIGKILL)
+                    os.waitpid(pid, 0)
+        if result.stdout.strip() != "Preflight passed" or not (profile / "pages.sqlite").is_file():
+            sys.exit("Missing preflight evidence")
+
+
+def stage():
+    with TemporaryDirectory(dir="/tmp") as scratch, TemporaryDirectory(dir=ROOT) as temp:
+        source = Path(scratch)
+        sha = snapshot(source)
+        name = f"{sha}-{uuid.uuid4().hex}"
+        if not ID.fullmatch(name):
+            sys.exit("Invalid release ID")
+        if os.path.lexists(ACTIVE):
+            current = selected()
+            if not ID.fullmatch(current) or current == name:
+                sys.exit("Invalid or conflicting selection")
+        tree = Path(temp) / "release"
+        build(source, tree)
+        validate_tree(tree)
+        preflight(source, tree)
+        destination = RELEASES / name
+        # Linux renameat2 with RENAME_NOREPLACE also protects empty directories.
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.renameat2(-100, os.fsencode(tree), -100, os.fsencode(destination), 1):
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error), destination)
+        print(f"Preflight passed. Staged {name}")
+
+
 def deploy(args):
+    if args == ["stage"] or (len(args) == 2 and args[0] == "restore"):
+        if RELEASES.resolve(strict=True) != RELEASES:
+            sys.exit("Expected real releases directory")
+        lock = os.open(RELEASES, os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if args == ["stage"]:
+                stage()
+            else:
+                restore(args[1])
+        finally:
+            os.close(lock)
+        return
     if args == ["status"]:
         print("Health unknown")
         names = sorted(
@@ -64,18 +273,19 @@ def deploy(args):
         if ID.fullmatch(name):
             print("Active:", name)
         release(name)
-    elif len(args) == 2 and args[0] == "restore":
-        name = args[1]
-        release(name)
-        with NamedTemporaryFile(dir=ROOT, delete=False) as output:
-            output.write(f"{name}\n".encode("ascii"))
-        try:
-            os.replace(output.name, ACTIVE)
-        finally:
-            Path(output.name).unlink(missing_ok=True)
-        print(f"Selected {name} for future launches. Health unknown.")
     else:
-        sys.exit("Usage: rig-deploy status | rig-deploy restore ID")
+        sys.exit("Usage: rig-deploy stage | rig-deploy status | rig-deploy restore ID")
+
+
+def restore(name):
+    release(name)
+    with NamedTemporaryFile(dir=ROOT, delete=False) as output:
+        output.write(f"{name}\n".encode("ascii"))
+    try:
+        os.replace(output.name, ACTIVE)
+    finally:
+        Path(output.name).unlink(missing_ok=True)
+    print(f"Selected {name} for future launches. Health unknown.")
 
 
 def main():
@@ -94,5 +304,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, UnicodeError, RuntimeError) as error:
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError) as error:
         sys.exit(f"Rig: {error}")
