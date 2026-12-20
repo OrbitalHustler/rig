@@ -674,6 +674,9 @@ await expect(state(2, restored)).toHaveText("Unavailable");
 const offline = crypto.randomUUID();
 assert.equal((await create(a, 2)).creation, "uncertain");
 assert.equal(saved(offline), undefined);
+await assert.rejects(once(connect(socket), "connect"), {
+	code: "ECONNREFUSED",
+});
 const recovered = await create(offline);
 assert.equal(saved(offline).session, recovered.threadId);
 assert.deepEqual(await create(offline), recovered);
@@ -699,5 +702,6 @@ assert.deepEqual(await create(a), firstCreated);
 assert.equal(db.prepare("SELECT count(*) AS n FROM conversations").get().n, 9);
 db.close();
 await restarted.close();
+assert.equal(daemon("stop").status, "stopped");
 console.log("PASS unloaded and unavailable daemon");
 process.exit();

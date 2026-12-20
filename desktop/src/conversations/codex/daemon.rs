@@ -1,14 +1,12 @@
 // Only recover a missing transport. A connected peer, even an incompatible
 // one, ends discovery. Never retry a handshake or a conversation operation.
-use super::{Budget, Purpose, identity};
-use crate::conversations::command::filtered;
+use super::{Budget, Purpose, command, identity};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::{self, File},
     io::ErrorKind,
     os::unix::fs::FileTypeExt,
     path::Path,
-    process::{Command, Stdio},
     time::Duration,
 };
 use tokio::net::UnixStream;
@@ -24,11 +22,10 @@ impl std::fmt::Display for Failure {
 const ACCESS: Failure = Failure(
     "Cannot reach the shared Codex socket. Check ~/.codex permissions and the running server.",
 );
-const PACKAGE: Failure = Failure(
-    "No usable Codex daemon installation found. Check ~/.codex/packages/app-server-daemon/current or start the shared server yourself.",
-);
+const CLI: Failure =
+    Failure("Cannot run Codex. Check that ~/.local/bin/codex exists and is executable.");
 const START: Failure = Failure(
-    "Could not start the installed Codex server. Check its executable and the util-linux tools flock and setsid.",
+    "Could not confirm Codex startup. Run `codex app-server daemon start` in a terminal for details.",
 );
 const READY: Failure =
     Failure("The shared Codex server did not become ready. Check its configuration and try again.");
@@ -72,23 +69,33 @@ pub(super) fn connect(b: &Budget, root: &str, purpose: Purpose) -> Result<UnixSt
     if !matches!(purpose, Purpose::Interactive) {
         return b.wait(async { Ok(UnixStream::connect(socket).await?) });
     }
+    if let Some(stream) = b.wait(probe(&socket)).context(ACCESS)? {
+        return Ok(stream);
+    }
+    match fs::metadata(&socket) {
+        Ok(m) => ensure!(m.file_type().is_socket(), ACCESS),
+        Err(e) if e.kind() == ErrorKind::NotFound => (),
+        Err(_) => anyhow::bail!(ACCESS),
+    }
+
+    // A competing start can publish its PID before its listener is ready.
+    // Leave process lifetime, concurrent starts and updates to Codex.
+    let timeout = if stopped(root).context(BUSY)? {
+        if let Some(stream) = b.wait(probe(&socket)).context(ACCESS)? {
+            return Ok(stream);
+        }
+        let mut cmd = command("codex").context(CLI)?;
+        cmd.args(["app-server", "daemon", "start"])
+            .current_dir(root)
+            .env("CODEX_HOME", root)
+            .env_remove("HC_TERMINAL_ID")
+            .env_remove("HC_TERMINAL_SOCKET");
+        b.dispatch(cmd).context(CLI)?.context(START)?;
+        READY
+    } else {
+        BUSY
+    };
     b.wait(async {
-        if let Some(stream) = probe(&socket).await? {
-            return Ok(stream);
-        }
-        let bin = root.join("packages/app-server-daemon/current/bin/");
-        let exe = bin.join("codex");
-        ensure!(exe.is_file() && which::which(&exe).is_ok(), PACKAGE);
-        match fs::metadata(&socket) {
-            Ok(m) => ensure!(m.file_type().is_socket(), ACCESS),
-            Err(e) if e.kind() == ErrorKind::NotFound => (),
-            Err(_) => anyhow::bail!(ACCESS),
-        }
-        if let Some(stream) = probe(&socket).await? {
-            return Ok(stream);
-        }
-        ensure!(stopped(root).context(BUSY)?, BUSY);
-        launch(root, &bin, &exe).await.context(START)?;
         loop {
             if let Some(stream) = probe(&socket).await? {
                 return Ok(stream);
@@ -100,33 +107,7 @@ pub(super) fn connect(b: &Budget, root: &str, purpose: Purpose) -> Result<UnixSt
         if e.is::<Failure>() {
             e
         } else {
-            e.context(READY)
+            e.context(timeout)
         }
     })
-}
-
-// "daemon start" can install a release and run an updater. Run only the
-// selected server. The detached child inherits the directory lock across
-// timeout, CLI exit and terminal helper exec. Codex arbitrates native races.
-async fn launch(root: &Path, bin: &Path, exe: &Path) -> Result<()> {
-    let mut cmd = filtered(Command::new("/usr/bin/flock"))?;
-    cmd.args(["--nonblock", "--conflict-exit-code", "75", "--no-fork"])
-        .arg(bin)
-        .args(["/usr/bin/setsid", "--fork"])
-        .arg(exe)
-        .args(["app-server", "--listen", "unix://"])
-        .current_dir(root)
-        .env("CODEX_HOME", root)
-        .env_remove("HC_TERMINAL_ID")
-        .env_remove("HC_TERMINAL_SOCKET")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let status = tokio::process::Command::from(cmd).status().await?;
-    // A competing launcher may already be waiting for the same socket.
-    ensure!(
-        status.success() || status.code() == Some(75),
-        "Launch failed"
-    );
-    Ok(())
 }

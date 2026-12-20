@@ -1487,7 +1487,7 @@ test("only a missing Codex listener authorizes picker startup", async (t) => {
 	const root = join(home, ".codex");
 	const control = join(root, "app-server-control");
 	const socket = join(control, "app-server-control.sock");
-	const bin = join(root, "packages/app-server-daemon/current/bin");
+	const bin = join(home, ".local/bin");
 	const starts = join(home, "starts");
 	mkdirSync(control, { recursive: true });
 	symlinkSync(join(home, "gone"), socket);
@@ -1497,7 +1497,7 @@ test("only a missing Codex listener authorizes picker startup", async (t) => {
 		win.getByRole("button", { name, exact: true }).click();
 	const retry = () => click("Try again");
 	await click("Link existing Codex");
-	await expect(win.getByText(/No usable Codex daemon/)).toBeVisible();
+	await expect(win.getByText(/Cannot run Codex/)).toBeVisible();
 	assert.equal(existsSync(bin), false);
 	await shot("missing-daemon");
 	mkdirSync(bin, { recursive: true });
@@ -1523,7 +1523,9 @@ test("only a missing Codex listener authorizes picker startup", async (t) => {
 		);
 	publish(bootId);
 	await retry();
-	await expect(win.getByText(/may still be running/)).toBeVisible();
+	await expect(win.getByText(/may still be running/)).toBeVisible({
+		timeout: 7000,
+	});
 	rmSync(socket);
 	writeFileSync(socket, "occupied");
 	await retry();
@@ -1534,10 +1536,20 @@ test("only a missing Codex listener authorizes picker startup", async (t) => {
 	symlinkSync(join(home, "gone"), socket);
 	publish(crypto.randomUUID());
 	await retry();
-	await expect(win.getByText(/did not become ready/)).toBeVisible({
+	await expect(win.getByText(/Could not confirm Codex startup/)).toBeVisible();
+	await expect(win.getByText(/private-error/)).toHaveCount(0);
+	assert.equal(readFileSync(starts, "utf8"), "app-server daemon start\n");
+	writeFileSync(
+		join(bin, "codex"),
+		'#!/bin/sh\necho "$@" >> "$HOME/starts"\necho $$ > "$HOME/launcher"\nexec sleep 30 >&-\n',
+	);
+	await retry();
+	await expect.poll(() => existsSync(join(home, "launcher"))).toBe(true);
+	await expect(win.getByText(/Could not confirm Codex startup/)).toBeVisible({
 		timeout: 7000,
 	});
-	await expect(win.getByText(/private-error/)).toHaveCount(0);
+	const launcher = readFileSync(join(home, "launcher"), "utf8").trim();
+	assert.equal(existsSync(`/proc/${launcher}`), false);
 	rmSync(socket);
 	const daemon = await sharedDaemon(t, home);
 	daemon.fault = "home";
@@ -1546,7 +1558,10 @@ test("only a missing Codex listener authorizes picker startup", async (t) => {
 	daemon.fault = "";
 	await retry();
 	await expect(win.getByText(/No saved Codex/)).toBeVisible();
-	assert.equal(readFileSync(starts, "utf8"), "app-server --listen unix://\n");
+	assert.equal(
+		readFileSync(starts, "utf8"),
+		"app-server daemon start\n".repeat(2),
+	);
 });
 
 test("close drains an edit behind a failed background read", async (t) => {

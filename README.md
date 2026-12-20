@@ -54,9 +54,9 @@ Open the numbered row to resume the exact thread in Herdr App. A second click fo
 
 If Rig saves an ID but cannot verify history, keep the original daemon running and choose **Check**. For a still-loaded empty thread this can let Codex persist the original history without a prompt. Open once Check confirms the thread or releases an ended attachment. If the thread is unloaded and its rollout is missing, the name and ID alone cannot restore it. Restore the original file from backup if available, then Check again. Rig leaves existing shell spaces alone.
 
-If the shared socket is missing or refuses connections, opening the picker, linking, previewing, starting or resuming can start the installed server. This includes a fresh CLI creation. Rig requires the daemon package at `~/.codex/packages/app-server-daemon/current/bin/codex` and Linux util-linux tools for recovery. It leaves installation, updates and settings to you. Check and activity only connect to an existing server.
+If the shared socket is missing or refuses connections, Rig can run `codex app-server daemon start` when you browse, link, preview, start or resume a conversation. This includes fresh CLI creation. Codex manages the daemon and may install or update it as part of normal startup. Check, activity and request replay only connect to an existing server.
 
-**Lifetime on Codex 0.177.3.** The recovered server stays available after Rig closes. Rig starts the installed binary directly because Codex’s management command can install software and launch an updater. `codex app-server daemon version` sees the server, but `daemon stop` cannot manage it. If you need to shut it down, finish all work first, identify the process listening on the resolved control socket and send SIGTERM only to that verified PID.
+Closing Rig leaves the shared daemon running. Use `codex app-server daemon version` to inspect it. When all clients have finished, you can stop it with `codex app-server daemon stop`.
 
 Exit a stale client before reattaching, even if it reconnected on its own. If the thread is missing, Rig keeps the link and reports it unavailable. An uncertain launch with no confirmed ID cannot be recovered by name. Inspect Codex before explicitly starting a separate conversation.
 

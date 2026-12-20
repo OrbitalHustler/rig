@@ -1,7 +1,7 @@
 use super::{
     Budget, Launch, Preview, Profile,
     codex::{self, Operation, Outcome},
-    codex_receipt, load, node_directory, read_only, reserved, start, valid_uuid,
+    load, node_directory, read_only, reserved, start, valid_uuid,
 };
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OpenFlags};
@@ -209,11 +209,7 @@ fn create(profile: &Path, page: i64, key: &str, name: Option<&str>) -> Result<Ou
         },
     };
     let b = Budget::new()?;
-    let result = if replay {
-        codex_receipt(&db, &b, &preview)?
-    } else {
-        start(&mut db, &b, page, &preview, super::Origin::Cli { name })?
-    };
+    let result = start(&mut db, &b, page, &preview, super::Origin::Cli { name })?;
     match result {
         Launch::Bound(thread) => Ok(Outcome::Success(
             json!({"id":key,"page":page,"threadId":thread}),

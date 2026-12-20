@@ -498,6 +498,7 @@ wire_api = "responses"
             result = conversation("start", preview=p, confirmed=False)
             assert result["rows"][-1]["bound"], result
         keys.append(p["key"])
+    empty_preview = p
     claude, first, empty = keys
     ids = [record(k)[0] for k in keys]
     assert len(set(keys + ids)) == 6
@@ -538,6 +539,9 @@ wire_api = "responses"
     os.kill(pid, signal.SIGKILL)
     until(lambda: not Path(f"/proc/{pid}").exists())
     until(lambda: first not in sidebar_keys())
+    # Replaying a saved Start through the core must leave the daemon down.
+    replay = conversation("start", preview=empty_preview, confirmed=False)
+    assert "could not verify" in replay["message"] and len(replay["rows"]) == 3, replay
     checked = conversation("check", key=first)
     assert "unavailable" in checked["message"], checked
     original, = home.glob(f"sessions/**/*{ids[2]}.jsonl")

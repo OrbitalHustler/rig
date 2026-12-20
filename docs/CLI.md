@@ -32,7 +32,7 @@ Exit 1 with an error means stop. An ordinary shell, conflicting native IDs, miss
 
 ## Create on an existing page
 
-Use the numeric page ID shown in Quick open or the tab tooltip. Use the same home for desktop and CLI. A fresh creation can [start the installed shared server](../README.md) if needed. Replaying a saved request only checks the existing association. Save a fresh lowercase UUID for each intended conversation before invoking the command.
+Use the numeric page ID shown in Quick open or the tab tooltip. Use the same home for desktop and CLI. A fresh creation can [start the shared daemon through Codex](../README.md) if needed. Replaying a saved request only checks the existing association. Save a fresh lowercase UUID for each intended conversation before invoking the command.
 
 ```sh
 page=1

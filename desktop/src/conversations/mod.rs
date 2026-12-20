@@ -306,6 +306,11 @@ fn start(
             )
         }
         Profile::Codex { root } => {
+            // A saved request only verifies its receipt. Recheck under the
+            // write transaction below in case another caller wins during setup.
+            if reserved(db, &p.key)? {
+                return codex_receipt(db, b, p);
+            }
             let mut client = match codex::Client::interactive(b, root) {
                 Ok(client) => client,
                 Err(e) => {

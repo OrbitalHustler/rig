@@ -47,8 +47,6 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 ### Beta follow-ups
 
-- [ ] On Codex 0.177.3 the on-demand shared server runs outside native PID management. Revisit when Codex supports a start-only command without installation, updates or settings changes. Verify native stop recognizes the recovered server and repeat the cold picker and resume checks.
-
 - [ ] The Codex picker scans up to 100 pages of 100 entries within the foreground daemon budget. Revisit when a large home stalls or fails to load. Verify incremental search can find a late match while earlier pages stay usable and incomplete results are clearly marked.
 
 - [ ] Codex guidance uses the CLI path at thread creation. Revisit if moving a build or resuming a cold thread loses discovery. Verify the first command after native resume finds the current executable without editing user files.
@@ -172,3 +170,7 @@ The first picker screenshot showed the reader’s client name on conversations s
 After c03cec7 the picker failed with a generic error after reboot. The workflow started the daemon before browsing, so it missed a dangling control socket without a listener. A disposable Electron reproduction showed the same failure. The shared adapter now distinguishes connection absence from protocol errors and permits startup only for import, creation and resume. The offline workflow exercises a stopped installation, repeated browse and a standalone TUI.
 
 During recovery verification the server inherited open Electron profile files and pipes. Successful picker operations missed the leak. Playwright hung on desktop exit and the private server’s file descriptors showed the profile still open. Filtered commands now mark descriptors above standard error close-on-exec. The workflow waits for desktop shutdown and verifies the server is still reachable.
+
+On 90adc17 the recovered server answered version queries but native stop refused it as unmanaged. The earlier test verified availability alone. With normal Codex updates approved, Rig now requests native startup. The offline workflow stops the recovered daemon through Codex after repeated Browse and again after desktop exit.
+
+A repeated desktop Start sent directly to the core could wake a stopped daemon for a saved request. Electron consumes previews once and the CLI already checked replay, so neither exposed it. Both callers now check for a saved receipt in the shared launch path before contacting Codex. The native smoke test replays the same preview after daemon loss.

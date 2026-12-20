@@ -24,6 +24,7 @@ subprocess.run(
         "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
         "--symlink", "usr/lib", "/lib64", "--proc", "/proc", "--dev", "/dev",
         "--tmpfs", "/tmp", "--tmpfs", "/fixture", "--ro-bind", package, "/package",
+        "--symlink", "/package/bin/codex", "/fixture/.local/bin/codex",
         "--bind", output, "/screens", *mounts,
         "--symlink", "/app/Rig tools", "/app/target/debug",
         "--chdir", "/app", "node", "tests/workflow/offline.mjs",

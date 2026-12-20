@@ -24,10 +24,7 @@ pub fn binary(name: &str) -> Result<PathBuf> {
 // Used from both Electron's child and an interactive Herdr shell. Never forward
 // shell-specific CCAM selection, API keys or the parent terminal address.
 pub fn command(name: &str) -> Result<Command> {
-    filtered(Command::new(binary(name)?))
-}
-
-pub fn filtered(mut cmd: Command) -> Result<Command> {
+    let mut cmd = Command::new(binary(name)?);
     // Electron can leave profile files and IPC pipes inheritable. Even a
     // detached server would keep those open long after the window closes.
     // SAFETY: only a Linux syscall and errno capture run between fork and exec.

@@ -569,5 +569,6 @@ await recovery({
 });
 await app.close();
 assert.equal(daemon("version").status, "running");
+assert.equal(daemon("stop").status, "stopped");
 model.close();
 console.log("PASS", claim);

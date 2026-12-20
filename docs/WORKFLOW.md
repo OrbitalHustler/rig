@@ -1,6 +1,6 @@
 # Run the two-worker Codex demo offline
 
-Use Linux with unprivileged user namespaces, bubblewrap, Python 3, util-linux (script, setsid and flock), procps, system Node (tested on 26.15), the repository Rust toolchain with cached crates and the standalone Codex package at `~/.local/bin/codex` (tested on 0.177.3). Have the locked npm dependencies and Electron 45.8.2 binary installed in this checkout. From the repository root with the default Cargo target directory, run
+Use Linux with unprivileged user namespaces, bubblewrap, Python 3, util-linux (script), procps, system Node (tested on 26.15), the repository Rust toolchain with cached crates and the standalone Codex package at `~/.local/bin/codex` (tested on 0.179.0). Have the locked npm dependencies and Electron 45.8.2 binary installed in this checkout. From the repository root with the default Cargo target directory, run
 
 ```sh
 cargo build --locked --offline
@@ -38,4 +38,4 @@ The same launcher then runs the [link scenario](../tests/workflow/link.mjs). A s
 
 ## Recover after daemon loss
 
-The [recovery scenario](../tests/workflow/recovery.mjs) stops the disposable managed daemon and restores its dangling symlink. It saves a thread in a standalone TUI, reopens it with `--no-daemon resume`, browses twice and checks the listener PID. It removes the fixture listener between Browse and Link and again before Preview and Start. Inspect `recovered.png`. Rig shows the linked thread as Unloaded while the original TUI answers another simulated turn. The runner verifies configuration, package selection and availability after desktop exit.
+The [recovery scenario](../tests/workflow/recovery.mjs) stops the disposable managed daemon and restores its dangling symlink. It saves a thread in a standalone TUI, reopens it with `--no-daemon resume`, browses twice and checks the listener PID. It uses native stop between Browse and Link, kills the fixture listener before Preview and stops it again before Start. Inspect `recovered.png`. Rig shows the linked thread as Unloaded while the original TUI answers another simulated turn. The runner verifies configuration, package selection and native version and stop after desktop exit.

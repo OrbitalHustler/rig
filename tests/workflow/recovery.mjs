@@ -1,6 +1,6 @@
 // Only called inside run.py's disposable PID, home and network namespaces.
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readFileSync, readlinkSync, symlinkSync } from "node:fs";
 import { expect } from "@playwright/test";
@@ -77,22 +77,16 @@ export async function recovery({ win, root, daemon, cli, button, setModel }) {
 	await browse();
 	const first = servers();
 	assert.equal(first.length, 1);
-	// The detached server must retain startup exclusion beyond launcher exit.
-	const lock = () =>
-		spawnSync("flock", ["-n", "-E", "75", `${current}/bin/`, "true"]).status;
-	assert.equal(lock(), 75);
+	const version = daemon("version");
+	assert.equal(version.status, "running");
+	assert.equal(version.appServerVersion, version.managedCodexVersion);
+	console.log("Recovered", version.cliVersion, version.appServerVersion);
 	await win.screenshot({ path: "/screens/recovered.png" });
 	await search.press("Escape");
 	await browse();
 	assert.deepEqual(servers(), first);
-	async function loseServer() {
-		const pids = servers();
-		assert.equal(pids.length, 1);
-		process.kill(pids[0], "SIGKILL");
-		await expect.poll(servers).toEqual([]);
-		await expect.poll(lock).toBe(0);
-	}
-	await loseServer();
+	assert.equal(daemon("stop").status, "stopped");
+	assert.deepEqual(servers(), []);
 	await search.press("Enter");
 	await expect(win.getByText(/Conversation linked/)).toBeVisible({
 		timeout: 8000,
@@ -118,14 +112,18 @@ export async function recovery({ win, root, daemon, cli, button, setModel }) {
 		0,
 	);
 
-	await loseServer();
+	const pids = servers();
+	assert.equal(pids.length, 1);
+	process.kill(pids[0], "SIGKILL");
+	await expect.poll(servers).toEqual([]);
 	await expect(row).toContainText("Unavailable");
 	await button("Check").click();
 	await expect(win.getByText(/Cannot verify the linked/)).toBeVisible();
 	assert.deepEqual(servers(), []);
 	await button("New Codex").click();
 	await expect(button("Start Codex")).toBeEnabled();
-	await loseServer();
+	assert.equal(daemon("stop").status, "stopped");
+	assert.deepEqual(servers(), []);
 	await button("Start Codex").click();
 	await expect(win.getByText(/Conversation added/)).toBeVisible({
 		timeout: 8000,
