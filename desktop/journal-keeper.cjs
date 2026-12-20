@@ -7,17 +7,26 @@ function check(ok) {
 	if (!ok) throw new Error("Keeper rejected data");
 }
 
+class ExcerptTooLarge extends Error {
+	constructor() {
+		super("Journal generation failed");
+	}
+}
+
 // Rebuild the projection. Rig read also carries assignment and queue metadata.
 function excerpt(turns) {
-	let remaining = 128 * 1024;
+	const limit = 128 * 1024;
+	let remaining = limit;
 	let count = 4096;
 	function text(value) {
-		check(typeof value === "string" && value.length <= remaining);
+		check(typeof value === "string");
+		if (value.length > remaining) throw new ExcerptTooLarge();
 		remaining -= value.length;
 		return value;
 	}
 	function list(values, project) {
-		check(Array.isArray(values) && values.length <= count);
+		check(Array.isArray(values));
+		if (values.length > count) throw new ExcerptTooLarge();
 		count -= values.length;
 		return Array.from(values, project);
 	}
@@ -36,7 +45,8 @@ function excerpt(turns) {
 		}),
 	}));
 	const json = JSON.stringify(input);
-	check(input.length && Buffer.byteLength(json) <= 128 * 1024);
+	check(input.length);
+	if (Buffer.byteLength(json) > limit) throw new ExcerptTooLarge();
 	return json;
 }
 
@@ -157,7 +167,8 @@ function launch() {
 	}
 }
 
-async function run(child, input, signal) {
+async function run(input, signal) {
+	const child = launch();
 	let failed = false;
 	function stop() {
 		failed = true;
@@ -285,14 +296,20 @@ async function run(child, input, signal) {
 	}
 }
 
-async function generate({ turns, signal }) {
+async function generate({ turns, signal }, execute = run) {
+	let input;
 	try {
 		check(!signal || (signal instanceof AbortSignal && !signal.aborted));
-		const input = excerpt(turns);
-		return await run(launch(), input, signal);
+		input = excerpt(turns);
+	} catch (error) {
+		if (error instanceof ExcerptTooLarge) throw error;
+		throw new Error("Journal generation failed");
+	}
+	try {
+		return await execute(input, signal);
 	} catch {
 		throw new Error("Journal generation failed");
 	}
 }
 
-module.exports = { generate };
+module.exports = { generate, ExcerptTooLarge };

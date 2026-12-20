@@ -49,7 +49,7 @@ function fixture() {
 		entry(0, 1, "Only the first tab stays signed in. <img src=x>"),
 		entry(1, 2, null),
 		entry(
-			2,
+			1,
 			4,
 			"Both tabs submitted the same token. The second request cleared the new session.",
 		),
@@ -74,12 +74,16 @@ function fixture() {
 		journal: async (id) => {
 			if (window.fail) throw Error();
 			return id === "a"
-				? { entries: window.entries, observed: 7, published: 7 }
+				? {
+						entries: window.entries,
+						observed: window.entries.at(-1).to,
+						published: window.entries.findLast((e) => e.body)?.to ?? 0,
+					}
 				: { entries: [], observed: 0, published: 0 };
 		},
 		journalSource: async (id, to) => {
 			window.calls.push([id, to]);
-			if (id === "a" && to === 4) return { turns: [turn(3), turn(4)] };
+			if (id === "a" && to === 4) return { turns: [turn(2), turn(3), turn(4)] };
 			throw Error();
 		},
 		journalNow: async (id) => {
@@ -148,13 +152,14 @@ test("journal in the desktop renderer", async (t) => {
 	await expect(panel.locator(".journal-entry button")).toHaveText([
 		"Turns 6–7",
 		"Turn 5",
-		"Turns 3–4",
+		"Turns 2–4",
 		"Turn 1",
 	]);
 	await expect(panel.locator("img")).toHaveCount(0);
 	await shot("timeline");
-	await click("Turns 3–4");
+	await click("Turns 2–4");
 	await expect(panel.locator(".turn:visible small")).toHaveText([
+		"Turn 2 · completed",
 		"Turn 3 · completed",
 		"Turn 4 · completed",
 	]);
@@ -162,7 +167,7 @@ test("journal in the desktop renderer", async (t) => {
 	assert.deepEqual(await calls(), [["a", 4]]);
 	await shot("source");
 	await back();
-	await expect(button("Turns 3–4")).toBeFocused();
+	await expect(button("Turns 2–4")).toBeFocused();
 	await click("Turn 1");
 	await expect(page.getByText(/Exact source unavailable/)).toBeVisible();
 	await shot("unavailable");
@@ -207,7 +212,7 @@ test("journal in the desktop renderer", async (t) => {
 	await page.evaluate(() => {
 		window.fail = false;
 		window.saved = window.entries;
-		window.entries = window.entries.slice(1, 2);
+		window.entries = [{ ...window.entries[0], body: null }];
 	});
 	await click("Refresh");
 	await expect(page.getByText(/No entries yet/)).toBeVisible();
@@ -217,12 +222,13 @@ test("journal in the desktop renderer", async (t) => {
 		const prompt = await dialog;
 		assert.match(
 			prompt.message(),
-			/Codex.*read-only excerpt.*unreviewed.*completed turns.*no actions.*usage/,
+			/Codex.*read-only excerpt.*completed turns.*since the last published entry.*from the start.*already reviewed without an entry.*no actions.*usage/,
 		);
 		if (accept) await prompt.accept();
 		else await prompt.dismiss();
 		await action;
 	};
+	await expect(page.getByText("Reviewed through turn 1")).toBeVisible();
 	await generate(false);
 	assert.equal((await calls()).includes("a"), false);
 	await page.evaluate(() => {
@@ -230,11 +236,13 @@ test("journal in the desktop renderer", async (t) => {
 		window.entries = window.saved;
 	});
 	await generate();
-	await expect(button("Turns 3–4")).toBeVisible();
+	await expect(button("Turns 2–4")).toBeVisible();
 	await expect(page.getByText("New entry published.")).toBeVisible();
 	for (const [result, notice] of [
 		["quiet", "Reviewed without a new entry."],
 		["current", "No new completed turns to review."],
+		["tooLarge", "Nothing sent. The excerpt exceeds the journal input limit."],
+		["incomplete", "Nothing sent. The journal can’t skip incomplete turns."],
 		["published", "New entry published."],
 	]) {
 		await page.evaluate((result) => {
@@ -243,6 +251,10 @@ test("journal in the desktop renderer", async (t) => {
 		}, result);
 		await generate();
 		await expect(page.getByText(notice)).toBeVisible();
+		if (result === "tooLarge" || result === "incomplete") {
+			await expect(panel.getByRole("alert")).toHaveText(notice);
+			await shot(result);
+		}
 	}
 	await expect(page.getByText(/Showing earlier entries/)).toBeVisible();
 	await page.evaluate(() => {
@@ -255,7 +267,7 @@ test("journal in the desktop renderer", async (t) => {
 			});
 	});
 	await click("Refresh");
-	await expect(button("Turns 3–4")).toBeVisible();
+	await expect(button("Turns 2–4")).toBeVisible();
 	await generate();
 	await click("Transcript");
 	await click("Journal");
@@ -273,7 +285,7 @@ test("journal in the desktop renderer", async (t) => {
 	await page.setViewportSize({ width: 1260, height: 840 });
 	assert.deepEqual(
 		(await calls()).filter((c) => typeof c === "string"),
-		["a", "a", "a", "a", "a"],
+		["a", "a", "a", "a", "a", "a", "a"],
 	);
 	await page.evaluate(() => {
 		window.entries = Array.from({ length: 7 }, (_, i) => ({

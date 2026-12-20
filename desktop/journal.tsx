@@ -88,13 +88,19 @@ function Source({
 	);
 }
 
+const alerts = {
+	tooLarge: "Nothing sent. The excerpt exceeds the journal input limit.",
+	incomplete: "Nothing sent. The journal can’t skip incomplete turns.",
+	unknown: "Generation couldn’t be confirmed. Refresh before trying again.",
+};
 const outcomes = {
 	published: "New entry published.",
 	quiet: "Reviewed without a new entry.",
 	current: "No new completed turns to review.",
-	unknown: "Generation couldn’t be confirmed. Refresh before trying again.",
+	...alerts,
 };
 type Outcome = keyof typeof outcomes;
+export type JournalResult = Exclude<Outcome, "unknown">;
 // Retain only the pending or unseen receipt across conversation switches.
 const runs = new Map<string, Promise<Outcome>>();
 async function generate(id: string): Promise<Outcome> {
@@ -170,7 +176,7 @@ export function Journal({ id }: { id: string }) {
 		if (
 			runs.has(id) ||
 			!window.confirm(
-				"Generate a journal entry? Rig sends Codex a read-only excerpt of unreviewed text from completed turns in this conversation. Codex takes no actions. This may count toward your Codex usage.",
+				"Generate a journal entry? Rig sends Codex a read-only excerpt of completed turns in this conversation since the last published entry, or from the start if there is none. This includes text already reviewed without an entry. Codex takes no actions. This may count toward your Codex usage.",
 			)
 		)
 			return;
@@ -187,7 +193,7 @@ export function Journal({ id }: { id: string }) {
 				<div className="journal-tools">
 					<div className="journal-status" aria-live="polite">
 						{outcome && (
-							<div role={outcome === "unknown" ? "alert" : "status"}>
+							<div role={outcome in alerts ? "alert" : "status"}>
 								{outcomes[outcome]}
 							</div>
 						)}

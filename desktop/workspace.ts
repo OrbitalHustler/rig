@@ -64,7 +64,7 @@ declare global {
 			): Promise<{ turns: import("./turns").Turn[] }>;
 			journalNow(
 				id: string,
-			): Promise<{ outcome: "published" | "quiet" | "current" }>;
+			): Promise<{ outcome: import("./journal").JournalResult }>;
 			readChat(
 				id: string,
 			): Promise<{ turns?: import("./turns").Turn[]; error?: string }>;
