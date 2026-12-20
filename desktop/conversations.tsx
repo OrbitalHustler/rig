@@ -415,6 +415,8 @@ export function Conversations({
 				<Chat
 					key={chat.key}
 					row={chat}
+					peers={available}
+					select={select}
 					activity={activity?.[chat.key]}
 					close={() => select(undefined)}
 				/>

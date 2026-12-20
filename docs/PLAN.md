@@ -47,6 +47,7 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 ### Beta follow-ups
 
+- [ ] [Delegation](CLI.md#delegate-on-the-same-page) shows only the last saved confirmed client ID per same-page pair and direction. Revisit if overlapping assignments need separate navigation. Verify both receipts remain independently accessible without replay.
 - [ ] Saved watch inspection reads the entire profile through wake list. A malformed record or a list exceeding three seconds or 8 MiB makes the snapshot unavailable. Revisit when retained history interferes with inspection. Verify bounded access to a late match and distinguish incomplete results from absence.
 
 - [ ] [Wait supervision](WAKE.md#supervise-a-disposable-profile-on-linux) requires manual startup and reload. Before unattended use, verify logout and crash recovery with a disposable user manager and confirm one notice after restart.
@@ -125,6 +126,7 @@ Local Claude and Codex are available for personal testing. The [native checks](A
 
 ## 4. Link conversations as needed
 
+- [x] [Delegate explicitly](CLI.md#delegate-on-the-same-page) from the CLI and open either peer from the saved queue receipt in desktop.
 - [x] Inspect saved watches from a Codex row and open a related conversation on the same page. A saved watch records an assignment notification request. It does not prove who delegated the work.
 - [x] Exercise a [scripted journal keeper](../experiments/journal/README.md) with two overlapping assignments, a newer reply, a quiet outcome and replay. The fixture owns publication.
 - [ ] Start with a one-off investigator tied to a message. Link existing conversations, inspect the relationship and share a result deliberately.

@@ -13,6 +13,7 @@ type Destination = "open" | "layout" | Creation | Change;
 export type Provider = "claude" | "codex";
 export type Activity = Record<string, "Working" | "Idle" | "Unloaded">;
 export type Conversation = {
+	delegations?: Record<string, string>;
 	name?: string;
 	provider: Provider;
 	key: string;

@@ -12,7 +12,7 @@ use std::{
     path::Path,
 };
 
-const USAGE: &str = "rig conversation relocate RIG_UUID --from SOURCE --profile TARGET or rig conversation list|status|read|send [RIG_UUID] --profile DIR [--client-id UUID for send] or rig conversation create --profile DIR --page ID --request-id UUID [--name NAME]";
+const USAGE: &str = "rig conversation relocate RIG_UUID --from SOURCE --profile TARGET or rig conversation list|status|read|send|delegate [RIG_UUID] --profile DIR [--client-id UUID for send or delegate] or rig conversation create --profile DIR --page ID --request-id UUID [--name NAME]";
 const MAX_INPUT: usize = 64 * 1024;
 
 pub fn conversation_cli() -> i32 {
@@ -62,7 +62,19 @@ pub(super) fn unique_binding(db: &Connection, root: &str, thread: &str) -> Resul
     ).context("Expected one matching Rig conversation")
 }
 
+#[derive(serde::Serialize)]
+struct Caller {
+    id: String,
+    page: i64,
+    profile: std::path::PathBuf,
+    executable: String,
+}
+
 fn whoami(explicit: Option<&Path>) -> Result<Outcome> {
+    Ok(Outcome::Success(serde_json::to_value(caller(explicit)?)?))
+}
+
+fn caller(explicit: Option<&Path>) -> Result<Caller> {
     let thread = env::var("CODEX_THREAD_ID").context("Run inside a Rig Codex thread")?;
     ensure!(
         valid_uuid(&thread) && env::var("CODEX_SESSION_ID").as_ref() == Ok(&thread),
@@ -98,9 +110,12 @@ fn whoami(explicit: Option<&Path>) -> Result<Outcome> {
         metadata["status"]["type"] == "active",
         "Expected an active Codex thread"
     );
-    Ok(Outcome::Success(
-        json!({"id":id,"page":link.page,"profile":profile,"executable":codex::executable(&env::current_exe()?)?}),
-    ))
+    Ok(Caller {
+        id,
+        page: link.page,
+        profile,
+        executable: codex::executable(&env::current_exe()?)?,
+    })
 }
 
 fn run() -> Result<Outcome> {
@@ -156,7 +171,14 @@ fn run() -> Result<Outcome> {
         ["list", "--profile", dir] => (dir, None),
         ["status", id, "--profile", dir] => (dir, Some((id, Operation::Status))),
         ["read", id, "--profile", dir] => (dir, Some((id, Operation::Read))),
-        ["send", id, "--profile", dir, "--client-id", client] if valid_uuid(client) => {
+        [
+            action @ ("send" | "delegate"),
+            id,
+            "--profile",
+            dir,
+            "--client-id",
+            client,
+        ] if valid_uuid(client) && !dir.is_empty() => {
             let mut text = String::new();
             io::stdin()
                 .take(MAX_INPUT as u64 + 1)
@@ -166,17 +188,10 @@ fn run() -> Result<Outcome> {
                 text.len() <= MAX_INPUT && !text.trim().is_empty(),
                 "Expected nonblank text up to 64 KiB"
             );
-            (
-                dir,
-                Some((
-                    id,
-                    Operation::Send {
-                        client,
-                        text,
-                        before_add: &|| Ok(()),
-                    },
-                )),
-            )
+            if *action == "delegate" {
+                return delegate(Path::new(dir), id, client, text);
+            }
+            (dir, Some((id, send(client, text))))
         }
         _ => bail!(USAGE),
     };
@@ -193,6 +208,62 @@ fn run() -> Result<Outcome> {
     drop(tx);
     drop(db);
     codex::execute(&link.root, &link.cwd, id, &link.thread, link.kind(), op)
+}
+
+fn send(client: &str, text: String) -> Operation<'_> {
+    Operation::Send {
+        client,
+        text,
+        before_add: &|| Ok(()),
+    }
+}
+
+fn delegate(profile: &Path, worker: &str, client: &str, text: String) -> Result<Outcome> {
+    let coordinator = caller(Some(profile))?;
+    let profile = &coordinator.profile;
+    let [link, source] = Bound::pair(profile, worker, &coordinator.id)?;
+    ensure!(
+        link.page == source.page && source.page == coordinator.page,
+        "Delegate within the same page"
+    );
+    let mut outcome = codex::execute(
+        &link.root,
+        &link.cwd,
+        worker,
+        &link.thread,
+        link.kind(),
+        send(client, text),
+    )?;
+    // A local write failure after acceptance must never turn into a send refusal.
+    if let Outcome::Success(receipt) = &mut outcome {
+        let saved = save_delegation(profile, &coordinator.id, worker, client);
+        receipt["coordinator"] = json!(coordinator.id);
+        receipt["delegationSaved"] = json!(saved.is_ok());
+        if saved.is_err() {
+            receipt["warning"] = json!("Queued but could not save delegation. Do not resend.");
+        }
+    }
+    Ok(outcome)
+}
+
+fn save_delegation(profile: &Path, coordinator: &str, worker: &str, client: &str) -> Result<()> {
+    let mut db = writer(profile)?;
+    let tx = db.transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS delegations (
+        coordinator TEXT NOT NULL REFERENCES conversations(rig) ON DELETE CASCADE,
+        worker TEXT NOT NULL REFERENCES conversations(rig) ON DELETE CASCADE,
+        client TEXT NOT NULL,
+        PRIMARY KEY(coordinator, worker)
+    ) STRICT;",
+    )?;
+    tx.execute(
+        "INSERT INTO delegations(coordinator,worker,client) VALUES(?,?,?)
+        ON CONFLICT(coordinator,worker) DO UPDATE SET client=excluded.client",
+        [coordinator, worker, client],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 #[derive(serde::Serialize, serde::Deserialize, PartialEq)]
@@ -224,7 +295,7 @@ impl Bound {
         let pair = [checked(worker)?, checked(coordinator)?];
         ensure!(
             !pair[0].thread.eq_ignore_ascii_case(&pair[1].thread),
-            "Self wake"
+            "Expected two distinct Codex threads"
         );
         Ok(pair)
     }

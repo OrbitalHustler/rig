@@ -13,6 +13,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::{BTreeMap, HashMap},
     env, fs,
     os::unix::{fs::DirBuilderExt, process::CommandExt},
     path::Path,
@@ -100,6 +101,8 @@ pub struct Summary {
     imported: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    delegations: BTreeMap<String, String>,
 }
 
 fn label_control(c: char) -> bool {
@@ -163,13 +166,26 @@ pub fn list(db: &Connection) -> Result<Vec<Summary>> {
     let tx = db.unchecked_transaction()?;
     let source = named_rows(&tx)?;
     let imported = imported_sql(&tx)?;
+    let mut outgoing = HashMap::<String, BTreeMap<String, String>>::new();
+    if has_table(&tx, "delegations")? {
+        let mut query = tx.prepare("SELECT coordinator,worker,client FROM delegations")?;
+        let mut records = query.query([])?;
+        while let Some(record) = records.next()? {
+            outgoing
+                .entry(record.get(0)?)
+                .or_default()
+                .insert(record.get(1)?, record.get(2)?);
+        }
+    }
     let mut query = tx.prepare(&format!(
         "SELECT number,rig,page,cwd,account,session IS NOT NULL,provider,name,{imported} FROM {source} ORDER BY number"
     ))?;
     let rows = query.query_map([], |r| {
+        let key: String = r.get(1)?;
         Ok(Summary {
+            delegations: outgoing.remove(&key).unwrap_or_default(),
             number: r.get(0)?,
-            key: r.get(1)?,
+            key,
             page: r.get(2)?,
             cwd: r.get(3)?,
             profile: r.get(4)?,
