@@ -3825,6 +3825,7 @@ test("external renames keep Quick open on a valid page", async (t) => {
 			op: "save",
 			page: { id, title, body: "" },
 		});
+	await expect(win.getByRole("button", { name: "Quick open" })).toBeEnabled();
 	await win.keyboard.press("Control+k");
 	const query = win.getByRole("textbox", { name: "Search page titles" });
 	const current = win.locator(".matches .highlight small");
