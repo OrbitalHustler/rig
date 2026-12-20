@@ -4,8 +4,8 @@ from tempfile import mkdtemp
 import subprocess
 import sys
 
-if sys.argv[1:] not in ([], ["--relocate"]):
-    raise SystemExit("Usage: run.py [--relocate]")
+if sys.argv[1:] not in ([], ["--relocate"], ["--moved"]):
+    raise SystemExit("Usage: run.py [--relocate|--moved]")
 
 repo = Path(__file__).resolve().parents[2]
 package = (Path.home() / ".local/bin/codex").resolve(strict=True).parents[1]

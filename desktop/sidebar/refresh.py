@@ -18,7 +18,7 @@ STOCK = {
     "agents.js": "dca612faf3334d2518b80dda99f6ba11706861f3f5ec5e41abed43e5374e30f4",
 }
 COPIED = ("rig.js", "associations.js", "rig.svg")
-# Exact hashes of the Claude-only and previous fixed-profile clones.
+# Exact hashes of recognized earlier Rig clones.
 LEGACY = {
     "spaces.js": {
         "d2d524208c2ad67ad5b201bad0cc10ecc2a19b336f479bf0497dd8db7ed2a195",
@@ -32,6 +32,7 @@ LEGACY = {
         "406823d4e9f839d5f4141962fe8e4ebbec7bf710dd092a487d6d5f47ac6fedae",
     },
     "associations.js": {
+        "574b4f8085f515d0957f50cd4caadf5d47dfe1fe17991b5550be52b292c58864",
         "a747353f92ea97b096d7a7988c7c1f0853d250f67f139daf7fc27f7652cf3196",
         "36cc8092bac337d979c2d2993d7d2cc64c1810cabc1596edd34ea0457953f764",
         "284a9175052501c7307074b3d7bf09edef2901a0438ca4c27d6adf7d618d5143",

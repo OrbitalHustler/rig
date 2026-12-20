@@ -330,7 +330,9 @@ impl ThreadKind {
             valid_uuid(id)
                 && t["sessionId"] == id
                 && t["ephemeral"] == false
-                && t["cwd"] == cwd
+                && t["cwd"]
+                    .as_str()
+                    .is_some_and(|observed| super::profile::matches_cwd(cwd, observed))
                 && t["parentThreadId"].is_null()
                 && t["source"].get("subAgent").is_none()
                 && t["attachedToThreadId"].is_null(),
