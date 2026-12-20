@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
+import { createServer as socketServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -1882,13 +1883,143 @@ test("interrupt veto keeps a rejected draft editable until retry and normal clos
 	assert.ok(db.prepare("SELECT layout FROM workspace").get());
 });
 
-for (const { scenario, recovery, send, stalled } of [
+function assignmentTurn(clientId, text) {
+	return {
+		id: crypto.randomUUID(),
+		status: "completed",
+		items: [
+			{ type: "userMessage", clientId, content: [{ type: "text", text }] },
+		],
+	};
+}
+
+// Register before the desktop fixture so the executor exits before profile removal.
+function executorFixture(t) {
+	let executor;
+	t.after(async () => {
+		if (executor?.kill("SIGKILL")) await once(executor, "exit");
+	});
+	return async (home, profile, worker, task) => {
+		const rig = resolve("target/debug/rig");
+		const env = { HOME: home };
+		executor = spawn(rig, ["wake", "serve", "--profile", profile], { env });
+		await expect.poll(() => inspect().error).toBe("Unknown wait");
+		function inspect() {
+			return JSON.parse(
+				spawnSync(
+					rig,
+					[
+						"wake",
+						"inspect",
+						worker,
+						"--client-id",
+						task,
+						"--profile",
+						profile,
+					],
+					{ env, encoding: "utf8" },
+				).stdout,
+			);
+		}
+		return { executor, inspect };
+	};
+}
+
+async function holdWatch(
+	t,
+	startExecutor,
+	win,
+	home,
+	profile,
+	db,
+	electron,
+	preflight,
+) {
+	await win.setViewportSize({ width: 1120, height: 760 });
+	const daemon = await sharedDaemon(t, home);
+	const button = (name) => win.getByRole("button", { name, exact: true });
+	for (let i = 1; i <= 2; i++) {
+		await button("New Codex").click();
+		await button("Start Codex").click();
+		await expect(win.getByText(`Codex #${i}`, { exact: true })).toBeVisible();
+	}
+	const [worker, recipient] = db
+		.prepare("SELECT rig FROM conversations ORDER BY number")
+		.all()
+		.map((r) => r.rig);
+	const task = crypto.randomUUID();
+	const [source] = daemon.threads.values();
+	source.turns = [{ ...assignmentTurn(task, "Review"), status: "inProgress" }];
+	await win.getByText("Codex #1", { exact: true }).click();
+	await button("Notify on completion…").click();
+	await win.getByRole("combobox").selectOption(recipient);
+
+	const { executor, inspect } = await startExecutor(
+		home,
+		profile,
+		worker,
+		task,
+	);
+	if (preflight) daemon.hold = source.id;
+	else {
+		executor.kill("SIGSTOP");
+		await expect
+			.poll(() => readFileSync(`/proc/${executor.pid}/status`, "utf8"))
+			.toContain("State:\tT");
+	}
+	await button("Notify once").click();
+	if (preflight)
+		await expect.poll(() => typeof daemon.release).toBe("function");
+	let pid;
+	await expect
+		.poll(() => {
+			try {
+				pid = childOf(electron, "rig");
+				return (
+					pid &&
+					readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").slice(1, 4)
+				);
+			} catch (error) {
+				// A preflight child may exit between enumeration and reading its argv.
+				if (error.code !== "ENOENT") throw error;
+				return undefined;
+			}
+		})
+		.toEqual(
+			preflight ? ["conversation", "read", worker] : ["wake", "submit", worker],
+		);
+	return {
+		pid,
+		async verify() {
+			const dialog = win.getByRole("dialog");
+			if (preflight) {
+				await expect(dialog).toContainText("Not submitted");
+				assert.equal(inspect().error, "Unknown wait");
+				return;
+			}
+			assert.equal(childOf(electron, "rig"), pid);
+			executor.kill("SIGCONT");
+			await expect(dialog).toContainText("Saved watch · Pending");
+			const saved = inspect();
+			assert.deepEqual(
+				[saved.worker, saved.task, saved.coordinator],
+				[worker, task, recipient],
+			);
+		},
+	};
+}
+
+for (const { scenario, recovery, send, watch, stalled } of [
 	{ scenario: "during layout save" },
+	{ scenario: "during watch preflight", watch: "preflight" },
+	{ scenario: "with an admitted watch", watch: "submit" },
+	{ scenario: "with a stalled watch", watch: "submit", stalled: true },
 	{ scenario: "after save veto and retry", recovery: true },
 	{ scenario: "with an edit and send", send: true },
 	{ scenario: "with a stalled sender", send: true, stalled: true },
 ]) {
 	test(`terminal Ctrl+C drains delayed storage ${scenario}`, async (t) => {
+		const startExecutor = executorFixture(t);
 		const home = mkdtempSync(join(tmpdir(), "rig-terminal-"));
 		const profile = join(home, "profile");
 		// mise terminates its task on a second Ctrl+C. Exercise recovery
@@ -2026,13 +2157,28 @@ for (const { scenario, recovery, send, stalled } of [
 					adds[0].clientUserMessageId,
 				],
 			);
-			if (stalled) process.kill(sender, "SIGSTOP");
 		}
+		let registration;
+		if (watch) {
+			registration = await holdWatch(
+				t,
+				startExecutor,
+				win,
+				home,
+				profile,
+				db,
+				electron,
+				watch === "preflight",
+			);
+			sender = registration.pid;
+		}
+		if (stalled) process.kill(sender, "SIGSTOP");
 		if (recovery) db.exec("BEGIN IMMEDIATE");
 		else process.kill(storage, "SIGSTOP");
 		if (send || recovery) await title.fill("Before interrupt");
 		// Hold the write until the renderer has entered the close handshake.
 		await interrupt();
+		if (watch && !stalled) await registration.verify();
 		if (send && !stalled) {
 			assert.ok(existsSync(`/proc/${sender}`));
 			finish();
@@ -2043,18 +2189,18 @@ for (const { scenario, recovery, send, stalled } of [
 		if (stalled) {
 			// Force the outer deadline even if the CLI has its own RPC timeout.
 			await expect.poll(() => existsSync(`/proc/${storage}`)).toBe(false);
-			await expect(win.locator(".composer")).toContainText("Sending");
+			if (send) await expect(win.locator(".composer")).toContainText("Sending");
 			assert.equal(childOf(electron, "rig"), sender);
 		}
 		// mise reports a terminal interrupt as 130.
 		await expect
-			.poll(() => terminal.exitCode, { timeout: stalled ? 11000 : 6000 })
+			.poll(() => terminal.exitCode, {
+				timeout: stalled && send ? 11000 : 6000,
+			})
 			.toBe(recovery ? 0 : 130);
 		await exited;
-		if (send) {
-			assert.equal(adds.length, 1);
-			assert.ok(!existsSync(`/proc/${sender}`));
-		}
+		if (send) assert.equal(adds.length, 1);
+		if (sender) assert.ok(!existsSync(`/proc/${sender}`));
 		assert.doesNotMatch(output, /Page storage stopped/);
 		for (const pid of [electron, storage])
 			assert.ok(!existsSync(`/proc/${pid}`));
@@ -4045,6 +4191,7 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 });
 
 test("notify once for the selected Codex assignment", async (t) => {
+	const startExecutor = executorFixture(t);
 	const { home, profile, database, launch, create, resize, shot, close } =
 		desktop(t);
 	const daemon = await sharedDaemon(t, home);
@@ -4069,26 +4216,19 @@ test("notify once for the selected Codex assignment", async (t) => {
 	const task = crypto.randomUUID().toUpperCase();
 	const duplicate = crypto.randomUUID();
 	const text = "Review token expiry";
-	const turn = (clientId, text) => ({
-		id: crypto.randomUUID(),
-		status: "completed",
-		items: [
-			{ type: "userMessage", clientId, content: [{ type: "text", text }] },
-		],
-	});
-	const first = turn(task, text);
+	const first = assignmentTurn(task, text);
 	first.status = "inProgress";
-	const mixed = turn(crypto.randomUUID(), "Mixed");
-	mixed.items.push(...turn(crypto.randomUUID(), "Mixed again").items);
+	const mixed = assignmentTurn(crypto.randomUUID(), "Mixed");
+	mixed.items.push(...assignmentTurn(crypto.randomUUID(), "Mixed again").items);
 	source.turns = [
 		first,
-		turn(null, crypto.randomUUID()),
-		turn("invalid", "Invalid"),
-		{ ...turn(crypto.randomUUID(), "Failed"), status: "failed" },
-		turn(duplicate, "One"),
-		turn(duplicate, "Two"),
+		assignmentTurn(null, crypto.randomUUID()),
+		assignmentTurn("invalid", "Invalid"),
+		{ ...assignmentTurn(crypto.randomUUID(), "Failed"), status: "failed" },
+		assignmentTurn(duplicate, "One"),
+		assignmentTurn(duplicate, "Two"),
 		mixed,
-		turn(crypto.randomUUID(), "Later"),
+		assignmentTurn(crypto.randomUUID(), "Later"),
 	];
 	const sessions = () => win.locator(".session-open");
 	await expect(sessions().getByText("Review")).toHaveCount(3);
@@ -4124,22 +4264,37 @@ test("notify once for the selected Codex assignment", async (t) => {
 	await expect(dialog).toContainText("Registration unknown");
 	await button("Close").click();
 	assert.deepEqual(records(), []);
-	const rig = resolve("target/debug/rig");
-	const env = { HOME: home };
-	const executor = spawn(rig, ["wake", "serve", "--profile", profile], { env });
-	t.after(async () => {
-		if (executor.kill()) await once(executor, "exit");
+	// Drop both replies. A second submit could be hidden by key deduplication.
+	const calls = [];
+	const listener = socketServer((socket) => {
+		let data = "";
+		socket.on("data", (chunk) => {
+			data += chunk;
+		});
+		socket.on("end", () => {
+			calls.push(JSON.parse(data));
+		});
 	});
-	await expect.poll(() => inspect().error).toBe("Unknown wait");
-	function inspect() {
-		return JSON.parse(
-			spawnSync(
-				rig,
-				["wake", "inspect", worker, "--client-id", task, "--profile", profile],
-				{ env, encoding: "utf8" },
-			).stdout,
+	const { dev, ino } = statSync(profile, { bigint: true });
+	listener.listen(`\0rig-wake-${dev}-${ino}`);
+	await once(listener, "listening");
+	try {
+		await select();
+		await confirm.click();
+		await expect(dialog).toContainText("Registration unknown");
+		await button("Close").click();
+		assert.deepEqual(
+			calls.map((c) => [c.worker, c.task, c.start]),
+			[
+				[worker, task, { coordinator: recipient, seconds: 1200 }],
+				[worker, task, null],
+			],
 		);
+	} finally {
+		listener.close();
+		await once(listener, "close");
 	}
+	const { inspect } = await startExecutor(home, profile, worker, task);
 	const request = {
 		worker,
 		coordinator: outside,
@@ -4170,7 +4325,7 @@ test("notify once for the selected Codex assignment", async (t) => {
 	await shot("notify");
 	const before = Date.now();
 	await confirm.click();
-	await expect(dialog).toContainText("Saved watch");
+	await expect(dialog).toContainText("Saved watch · Pending");
 	const initial = inspect();
 	assert.equal(initial.coordinator, recipient);
 	assert.ok(
@@ -4205,7 +4360,14 @@ test("notify once for the selected Codex assignment", async (t) => {
 	daemon.hold = source.id;
 	await button("Notify once").click();
 	await expect.poll(() => typeof daemon.release).toBe("function");
-	await close();
+	// Release valid history during close without a signal killing the reader.
+	const closing = close();
+	await expect(win.getByRole("navigation")).toHaveAttribute(
+		"aria-busy",
+		"true",
+	);
+	daemon.release();
+	await closing;
 	assert.deepEqual(records(), [`.wait-${worker}-${task}.json`]);
 	assert.equal(adds().length, 1);
 	assert.equal(adds()[0].threadId, target.id);

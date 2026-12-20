@@ -27,14 +27,17 @@ app.setPath("userData", directory);
 if (!app.requestSingleInstanceLock()) app.quit();
 else app.whenReady().then(openWindow);
 
-// Like storage, admitted sends must survive terminal Ctrl+C. execFile
+// Like storage, admitted mutations must survive terminal Ctrl+C. execFile
 // drops detached, so spawn directly and retain ownership through close.
-function chatJob(args, sending) {
+function cliJob(args, timeout, input) {
+	const [command, action] = args;
 	const child = spawn(join(__dirname, "../target/debug/rig"), args, {
 		env: { HOME: process.env.HOME },
-		detached: sending,
+		detached:
+			(command === "conversation" && action === "send") ||
+			(command === "wake" && action === "submit"),
 		stdio: ["pipe", "pipe", "ignore"],
-		timeout: 8000,
+		timeout,
 		killSignal: "SIGKILL",
 	});
 	const closed = new Promise((resolve) => {
@@ -62,6 +65,8 @@ function chatJob(args, sending) {
 			}),
 		);
 	});
+	// Early CLI exit can close stdin. Only the process result can prove refusal.
+	child.stdin.on("error", () => {}).end(input);
 	return { child, closed };
 }
 
@@ -307,11 +312,9 @@ function openWindow() {
 			return { error: "Request unavailable" };
 		const args = ["conversation", action, id, "--profile", directory];
 		if (sending) args.push("--client-id", client);
-		const { child, closed } = chatJob(args, sending);
+		const { child, closed } = cliJob(args, 8000, sending ? text : undefined);
 		jobs.set(closed, sending ? null : child);
 		try {
-			// Early CLI exit can close stdin. Only the process result can prove refusal.
-			child.stdin.on("error", () => {}).end(sending ? text : undefined);
 			const { code, stdout } = await closed;
 			if (code !== 0 && code !== 1) return {};
 			const reply = JSON.parse(stdout);
@@ -494,12 +497,8 @@ async function submitWatch(
 	)
 		return;
 	async function cli(...args) {
-		const { stdout } = await run(join(__dirname, "../target/debug/rig"), args, {
-			env: { HOME: process.env.HOME },
-			timeout: 3000,
-			killSignal: "SIGKILL",
-			maxBuffer: 8 * 1024 * 1024,
-		});
+		const { code, stdout } = await cliJob(args, 3000).closed;
+		if (code !== 0) throw new Error("Command failed");
 		return JSON.parse(stdout);
 	}
 	const profile = ["--profile", directory];
