@@ -47,6 +47,8 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 ### Beta follow-ups
 
+- [ ] [CLI history](CLI.md) reads a complete Codex thread within the adapter’s 4 MiB message limit. Revisit when a working conversation exceeds it. Verify paged reads recover the requested client ID and answer across page boundaries without waking a cold thread.
+
 - [ ] Codex requires the default shared daemon and uses a thread ID terminal title to detect native switches. Revisit if this obscures tabs or an upgrade changes the title. Verify both focus and sidebar reject a switched thread while a normal client stays identifiable.
 - [ ] A lost Codex creation reply can leave an unbound row. Revisit when the daemon offers a reliable creation token. Drop the reply and recover exactly one original thread without trusting its mutable name.
 

@@ -37,8 +37,15 @@ pub struct Client {
     next: u32,
 }
 
+mod messaging;
+pub(super) use messaging::{Operation, Outcome, execute};
+
 impl Client {
     pub fn connect(b: &Budget, root: &str) -> Result<Self> {
+        Self::open(b, root, false)
+    }
+
+    fn open(b: &Budget, root: &str, experimental: bool) -> Result<Self> {
         ensure!(home()? == root, "Home changed");
         b.wait(async {
             let stream = UnixStream::connect(
@@ -65,12 +72,12 @@ impl Client {
                 daemon,
                 next: 0,
             };
-            let init = client
-                .call(
-                    "initialize",
-                    json!({"clientInfo":{"name":"rig","version":env!("CARGO_PKG_VERSION")}}),
-                )
-                .await?;
+            let mut params =
+                json!({"clientInfo":{"name":"rig","version":env!("CARGO_PKG_VERSION")}});
+            if experimental {
+                params["capabilities"] = json!({"experimentalApi":true});
+            }
+            let init = client.call("initialize", params).await?;
             ensure!(init["codexHome"] == root, "Unexpected Codex home");
             client
                 .socket
@@ -133,18 +140,7 @@ impl Client {
         id: &str,
         t: &Value,
     ) -> Result<()> {
-        let path = Path::new(t["path"].as_str().context("Missing rollout path")?);
-        let relative = path.strip_prefix(Path::new(root).join("sessions"))?;
-        ensure!(
-            relative
-                .components()
-                .all(|part| matches!(part, std::path::Component::Normal(_)))
-                && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n
-                    .starts_with("rollout-")
-                    && n.ends_with(&format!("-{id}.jsonl"))),
-            "Unexpected rollout path"
-        );
-
+        let path = rollout_path(root, id, t)?;
         // 0.157.1 advertises a path before writing it. Reading the empty
         // history flushes the still-loaded thread without submitting a turn.
         // Never hydrate a saved transcript or try to reconstruct cold history.
@@ -163,13 +159,34 @@ impl Client {
                 "History changed"
             );
         }
-        let file = path.symlink_metadata()?;
-        ensure!(
-            file.is_file() && file.len() > 0 && path.canonicalize()? == path,
-            "Unavailable rollout"
-        );
-        Ok(())
+        verify_file(path)
     }
+}
+
+fn rollout_path<'a>(root: &str, id: &str, t: &'a Value) -> Result<&'a Path> {
+    let path = Path::new(t["path"].as_str().context("Missing rollout path")?);
+    let relative = path.strip_prefix(Path::new(root).join("sessions"))?;
+    ensure!(
+        relative
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+            && path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(&format!("-{id}.jsonl"))),
+        "Unexpected rollout path"
+    );
+
+    Ok(path)
+}
+
+fn verify_file(path: &Path) -> Result<()> {
+    let file = path.symlink_metadata()?;
+    ensure!(
+        file.is_file() && file.len() > 0 && path.canonicalize()? == path,
+        "Unavailable rollout"
+    );
+    Ok(())
 }
 
 fn thread<'a>(result: &'a Value, cwd: &str) -> Result<&'a str> {
