@@ -1,5 +1,5 @@
 use super::{Budget, Client, Purpose, ThreadKind, home, valid_uuid};
-use crate::conversations::{check_directory, imported_sql, read_only};
+use crate::conversations::{check_directory, imported_sql, read_only, working_directory};
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
@@ -26,7 +26,11 @@ pub(crate) fn activity(path: &Path, page: i64) -> Result<Value> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let targets: Vec<_> = targets
         .into_iter()
-        .filter(|(_, _, cwd, imported)| check_directory(&tx, page, cwd, *imported).is_ok())
+        .filter_map(|(key, thread, saved, imported)| {
+            let cwd = working_directory(&tx, page, &saved, imported).ok()?;
+            check_directory(&tx, page, &cwd, imported).ok()?;
+            Some((key, thread, cwd, imported))
+        })
         .collect();
     drop(tx);
     drop(db);

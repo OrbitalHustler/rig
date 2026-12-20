@@ -4,8 +4,7 @@ pub(crate) mod codex;
 pub(crate) use codex::activity;
 mod command;
 mod herdr;
-mod profile;
-pub use profile::profile_alias;
+use crate::profile;
 
 use crate::pages::{Pages, visible};
 use anyhow::{Context, Result, ensure};
@@ -154,12 +153,34 @@ fn imported_sql(db: &Connection) -> Result<&'static str> {
     })
 }
 
-fn check_directory(db: &Connection, page: i64, cwd: &str, imported: bool) -> Result<()> {
-    let physical = profile::directory(db, cwd)?;
+fn managed_folder(page: i64) -> String {
+    format!("nodes/{page}")
+}
+
+// A saved folder is only an assertion about the page ID. Imported links
+// instead retain the exact independently selected absolute path.
+fn working_directory(db: &Connection, page: i64, saved: &str, imported: bool) -> Result<String> {
+    if imported {
+        ensure!(Path::new(saved).is_absolute(), "Expected absolute import");
+        return Ok(saved.into());
+    }
     ensure!(
-        imported || node_directory(db, page, false)? == physical,
-        "Directory changed"
+        page > 0 && saved == managed_folder(page),
+        "Invalid managed directory"
     );
+    Ok(profile_directory(db)?
+        .join(saved)
+        .to_str()
+        .context("Invalid directory")?
+        .into())
+}
+
+fn check_directory(db: &Connection, page: i64, cwd: &str, imported: bool) -> Result<()> {
+    if imported {
+        ensure!(profile::directory(cwd), "Invalid external directory");
+    } else {
+        ensure!(node_directory(db, page, false)? == cwd, "Directory changed");
+    }
     Ok(())
 }
 
@@ -196,22 +217,27 @@ pub fn list(db: &Connection) -> Result<Vec<Summary>> {
             imported: r.get(8)?,
         })
     })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    let mut summaries = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    for row in &mut summaries {
+        // Keep damaged rows visible without granting access to their paths.
+        if let Ok(cwd) = working_directory(db, row.page, &row.cwd, row.imported) {
+            row.cwd = cwd;
+        }
+    }
+    Ok(summaries)
 }
 
-fn profile_directory(database: &Path) -> Result<std::path::PathBuf> {
-    Ok(database
+fn profile_directory(db: &Connection) -> Result<&Path> {
+    Path::new(db.path().context("Missing database")?)
         .parent()
-        .context("Missing profile")?
-        .canonicalize()?)
+        .context("Missing profile")
 }
 
 // Page IDs survive deletion and undo. Neither tree position nor title
-// participates in the filesystem layout. Existing conversations use Link.cwd.
+// participates in the filesystem layout.
 fn node_directory(db: &Connection, page: i64, create: bool) -> Result<String> {
     ensure!(page > 0 && visible(db, page)?, "Missing page");
-    let database = Path::new(db.path().context("Missing database")?);
-    let mut path = profile_directory(database)?;
+    let mut path = profile_directory(db)?.to_owned();
     for component in ["nodes", &page.to_string()] {
         path.push(component);
         if create
@@ -274,6 +300,7 @@ fn load(db: &Connection, page: Option<i64>, key: &str) -> Result<Link> {
             |r| r.get(0),
         )?;
     }
+    link.cwd = working_directory(db, link.page, &link.cwd, link.imported)?;
     Ok(link)
 }
 
@@ -378,7 +405,7 @@ fn start(
     let fresh = tx.execute(
         "INSERT INTO conversations(rig,page,cwd,account,root,provider)
          SELECT ?1,id,?3,?4,?5,?6 FROM pages WHERE id=?2 AND deleted IS NULL",
-        params![p.key, page, p.cwd, account, root, provider],
+        params![p.key, page, managed_folder(page), account, root, provider],
     )?;
     if fresh == 0 {
         return refuse("Launch already handled or page unavailable. Check the list.");
@@ -454,7 +481,7 @@ fn codex_receipt(db: &Connection, b: &Budget, p: &Preview) -> Result<Launch> {
         anyhow::bail!("Request belongs to another provider");
     };
     ensure!(
-        !link.imported && profile::directory(db, &link.cwd)? == p.cwd && root == expected,
+        !link.imported && link.cwd == p.cwd && root == expected,
         "Request belongs to another launch"
     );
     let Some(session) = &link.session else {
@@ -507,20 +534,12 @@ impl Link {
         session: &str,
         reason: Lookup,
     ) -> Result<Selector> {
+        check_directory(db, self.page, &self.cwd, self.imported)?;
         match &self.profile {
-            Profile::Claude(p) => Ok(Selector::Claude(claude::live(
-                b,
-                &profile::directory(db, &self.cwd)?,
-                &self.cwd,
-                p,
-                session,
+            Profile::Claude(p) => Ok(Selector::Claude(claude::live(b, &self.cwd, p, session)?)),
+            Profile::Codex { root } => Ok(Selector::Codex(codex::lookup(
+                b, root, self, session, reason,
             )?)),
-            Profile::Codex { root } => {
-                check_directory(db, self.page, &self.cwd, self.imported)?;
-                Ok(Selector::Codex(codex::lookup(
-                    b, root, self, session, reason,
-                )?))
-            }
         }
     }
 }
@@ -535,8 +554,8 @@ fn visit(db: &Connection, b: &Budget, page: i64, key: &str, open: bool) -> Resul
             );
         }
         (None, Profile::Claude(p)) => {
-            let Ok(s) = profile::directory(db, &row.cwd)
-                .and_then(|dir| claude::discover(b, &dir, &row.cwd, p, key, None))
+            let Ok(s) = check_directory(db, row.page, &row.cwd, row.imported)
+                .and_then(|_| claude::discover(b, &row.cwd, p, key, None))
             else {
                 return Ok(
                     "Launch still uncertain. Inspect Claude’s background sessions before starting another.",
@@ -616,7 +635,7 @@ fn visit(db: &Connection, b: &Budget, page: i64, key: &str, open: bool) -> Resul
     if nonce.is_none() && open {
         let attempt = uuid()?;
         let argv = herdr::argv(path, key, &attempt)?;
-        let physical = profile::directory(db, &row.cwd)?;
+        check_directory(db, row.page, &row.cwd, row.imported)?;
         ensure!(
             db.execute(
                 "UPDATE conversations SET nonce=? WHERE rig=? AND nonce IS NULL AND session=?",
@@ -624,7 +643,7 @@ fn visit(db: &Connection, b: &Budget, page: i64, key: &str, open: bool) -> Resul
             )? == 1,
             "Attachment pending"
         );
-        let Ok(terminal) = herdr::create(b, &physical, row.number, &row.title, &argv) else {
+        let Ok(terminal) = herdr::create(b, &row.cwd, row.number, &row.title, &argv) else {
             release(db, key, &attempt, None)?;
             return Ok("Herdr could not start the terminal command. Open again to retry.");
         };
@@ -683,7 +702,7 @@ fn visit(db: &Connection, b: &Budget, page: i64, key: &str, open: bool) -> Resul
 
 pub fn handle(pages: &mut Pages, page: i64, action: Action) -> Result<Value> {
     let db = &mut pages.0;
-    profile::database(Path::new(db.path().context("Missing database")?))?;
+    profile::validate_profile(profile_directory(db)?)?;
     let b = Budget::new()?;
     let message = match action {
         Action::Browse => {
@@ -839,16 +858,15 @@ pub fn attach() -> Result<()> {
     )?;
     let row = load(&db, None, key)?;
     let session = row.session.as_deref().context("No session")?;
-    let physical = profile::directory(&db, &row.cwd)?;
+    check_directory(&db, row.page, &row.cwd, row.imported)?;
     ensure!(
-        row.nonce.as_ref() == Some(nonce) && env::current_dir()? == Path::new(&physical),
+        row.nonce.as_ref() == Some(nonce) && env::current_dir()? == Path::new(&row.cwd),
         "Attachment expired"
     );
     ensure!(env::current_exe()? == Path::new(exe), "Changed helper");
     let codex = matches!(row.profile, Profile::Codex { .. });
     if let Profile::Codex { root } = &row.profile {
         ensure!(codex::home()? == *root, "Changed installation");
-        check_directory(&db, row.page, &row.cwd, row.imported)?;
     }
     let previous = match (mode.as_str(), tail, row.pin.as_deref(), &row.profile) {
         ("--attach", [], None, _) => None,
@@ -891,7 +909,7 @@ pub fn attach() -> Result<()> {
     let report = if codex {
         let confirmed = herdr::Pin::current(&b, &args, true, previous.as_ref())?;
         ensure!(confirmed == pin, "Terminal changed");
-        pin.report(path, key, nonce, &physical)?
+        pin.report(path, key, nonce, &row.cwd)?
     } else {
         None
     };
@@ -935,15 +953,51 @@ fn enrich_pin(
 mod tests {
     use super::*;
     #[test]
-    fn profile_follows_the_physical_database_parent() -> Result<()> {
+    fn managed_folders_follow_the_page_and_imports_keep_the_selected_path() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let alias = dir.path().join("alias");
-        let profile = dir.path().join("custom profile");
-        std::os::unix::fs::symlink(&profile, &alias)?;
-        let database = alias.join("pages.sqlite");
-        assert!(profile_directory(&database).is_err());
-        fs::create_dir(&profile)?;
-        assert_eq!(profile_directory(&database)?, profile.canonicalize()?);
+        let before = dir.path().join("before");
+        let after = dir.path().join("after");
+        fs::create_dir(&before)?;
+        let pages = Pages::open(&before.join("pages.sqlite"))?;
+        pages.create("a", None)?;
+        pages.create("b", None)?;
+        let db = &pages.0;
+        let old = node_directory(db, 1, true)?;
+        node_directory(db, 2, true)?;
+        db.execute_batch(
+            "CREATE TABLE codex_imports(rig TEXT PRIMARY KEY);
+            INSERT INTO conversations(rig,page,cwd,account,root,provider) VALUES
+            ('one',1,'nodes/1','Demo','root','claude'),('two',2,'nodes/2','Local','root','codex');
+            INSERT INTO codex_imports VALUES('external');",
+        )?;
+        db.execute("INSERT INTO conversations(rig,page,cwd,account,root,provider) VALUES('external',1,?,'Local','root','codex')",[&old])?;
+        drop(pages);
+        fs::rename(&before, &after)?;
+        let pages = Pages::open(&after.join("pages.sqlite"))?;
+        let db = &pages.0;
+        for row in list(db)? {
+            let link = load(db, None, &row.key)?;
+            assert_eq!(link.cwd, row.cwd);
+            if row.imported {
+                assert_eq!(row.cwd, old);
+                assert!(check_directory(db, row.page, &row.cwd, true).is_err());
+            } else {
+                assert_eq!(row.cwd, node_directory(db, row.page, false)?);
+            }
+        }
+        let one = after.join("nodes/1");
+        for bad in [
+            "nodes/2",
+            "nodes/../nodes/1",
+            "nodes/01",
+            one.to_str().unwrap(),
+        ] {
+            db.execute("UPDATE conversations SET cwd=? WHERE rig='one'", [bad])?;
+            assert!(load(db, None, "one").is_err());
+        }
+        fs::rename(&one, after.join("held"))?;
+        std::os::unix::fs::symlink("2", &one)?;
+        assert!(node_directory(db, 1, false).is_err());
         Ok(())
     }
 
@@ -960,7 +1014,7 @@ mod tests {
         let writer = other.transaction()?;
         writer.execute(
             "INSERT INTO conversations(rig,page,cwd,account,root,provider)
-             VALUES('first',1,'cwd','Local','root','codex')",
+             VALUES('first',1,'nodes/1','Local','root','codex')",
             [],
         )?;
         save_name(&writer, "first", "Worker")?;
@@ -982,7 +1036,7 @@ mod tests {
         let db = &pages.0;
         db.execute(
             "INSERT INTO conversations(rig,page,cwd,account,root,session,nonce,pin)
-            VALUES('rig',1,'/work','demo','root','session','current','claim')",
+            VALUES('rig',1,'nodes/1','demo','root','session','current','claim')",
             [],
         )?;
         let other = Connection::open(&path)?;
@@ -1007,12 +1061,13 @@ mod tests {
     }
     #[test]
     fn release_respects_new_attempts_and_helper_claims() -> Result<()> {
-        let pages = Pages::open(Path::new(":memory:"))?;
+        let dir = tempfile::tempdir()?;
+        let pages = Pages::open(&dir.path().join("pages.sqlite"))?;
         pages.create("a", None)?;
         let db = &pages.0;
         db.execute(
             "INSERT INTO conversations(rig,page,cwd,account,root,session,nonce)
-                    VALUES('rig',1,'/work','demo','root','session','current')",
+                    VALUES('rig',1,'nodes/1','demo','root','session','current')",
             [],
         )?;
         assert!(release(db, "rig", "prior", None).is_err());
@@ -1041,9 +1096,9 @@ mod tests {
                 pin TEXT, UNIQUE(root,session)
             ) STRICT;
             INSERT INTO conversations VALUES
-                (7,'started',1,'/work','demo','root','same','attempt',
+                (7,'started',1,'nodes/1','demo','root','same','attempt',
                 '{"terminal":"t1","created":1,"pid":2,"start":"old","selector":"aaaaaaaa"}'),
-                (9,'pending',1,'/work','demo','root',NULL,NULL,NULL);
+                (9,'pending',1,'nodes/1','demo','root',NULL,NULL,NULL);
             PRAGMA user_version=5;
         "#)?;
         drop(pages);
@@ -1060,7 +1115,7 @@ mod tests {
         assert!(matches!(pin.selector, Some(Selector::Claude(_))));
         db.execute(
             "INSERT INTO conversations(rig,page,cwd,account,root,session,provider)
-            VALUES('other',1,'/work','Local','root','same','codex')",
+            VALUES('other',1,'nodes/1','Local','root','same','codex')",
             [],
         )?;
         assert!(bind(db, "pending", "same").is_err());
@@ -1069,7 +1124,8 @@ mod tests {
 
     #[test]
     fn codex_binding_cannot_reuse_a_rig_selector() -> Result<()> {
-        let pages = Pages::open(Path::new(":memory:"))?;
+        let dir = tempfile::tempdir()?;
+        let pages = Pages::open(&dir.path().join("pages.sqlite"))?;
         pages.create("a", None)?;
         pages.create("b", None)?;
         let db = &pages.0;
@@ -1078,7 +1134,7 @@ mod tests {
         for (page, key) in [(1, &first), (2, &second)] {
             db.execute(
                 "INSERT INTO conversations(rig,page,cwd,account,root,provider)
-                 VALUES(?,?,'/work','Local','root','codex')",
+                 VALUES(?1,?2,'nodes/'||?2,'Local','root','codex')",
                 params![key, page],
             )?;
         }
@@ -1091,13 +1147,14 @@ mod tests {
 
     #[test]
     fn scope_and_page_constrain_binding() -> Result<()> {
-        let pages = Pages::open(Path::new(":memory:"))?;
+        let dir = tempfile::tempdir()?;
+        let pages = Pages::open(&dir.path().join("pages.sqlite"))?;
         pages.create("a", None)?;
         pages.create("b", None)?;
         let db = &pages.0;
         for (rig, root) in [("a", "one"), ("b", "two"), ("c", "two")] {
             db.execute(
-                "INSERT INTO conversations(rig,page,cwd,account,root) VALUES(?,1,'/work','demo',?)",
+                "INSERT INTO conversations(rig,page,cwd,account,root) VALUES(?,1,'nodes/1','demo',?)",
                 [rig, root],
             )?;
         }

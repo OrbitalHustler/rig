@@ -55,10 +55,12 @@ pub struct Pages(pub(crate) Connection);
 
 impl Pages {
     pub fn open(path: &Path) -> Result<Self> {
-        let mut db = Connection::open_with_flags(
-            path,
+        Self::initialize(Connection::open_with_flags(
+            crate::profile::database(path)?,
             rusqlite::OpenFlags::default() | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )?;
+        )?)
+    }
+    fn initialize(mut db: Connection) -> Result<Self> {
         db.busy_timeout(Duration::from_millis(1000))?;
         db.pragma_update(None, "foreign_keys", true)?;
         let tx = db.transaction()?;
@@ -337,7 +339,7 @@ fn move_pages(
 
 #[test]
 fn replay_preserves_edits_and_save_never_inserts() -> Result<()> {
-    let pages = Pages::open(Path::new(":memory:"))?;
+    let pages = Pages::initialize(Connection::open_in_memory()?)?;
     let mut first = pages.create("one", None)?;
     first.body = "text\n".into();
     pages.save(&first)?;
@@ -357,7 +359,7 @@ fn replay_preserves_edits_and_save_never_inserts() -> Result<()> {
 
 #[test]
 fn save_cannot_reparent() -> Result<()> {
-    let pages = Pages::open(Path::new(":memory:"))?;
+    let pages = Pages::initialize(Connection::open_in_memory()?)?;
     let root = pages.create("root", None)?;
     assert!(pages.create("orphan", Some(0)).is_err());
     assert!(pages.create("self", Some(root.id + 1)).is_err());
@@ -380,7 +382,7 @@ mod management {
 
     #[test]
     fn moving_changes_only_the_edge_and_order() -> Result<()> {
-        let mut db = Pages::open(Path::new(":memory:"))?;
+        let mut db = Pages::initialize(Connection::open_in_memory()?)?;
         let a = db.create("a", None)?.id;
         let b = db.create("b", None)?.id;
         let child = db.create("child", Some(a))?.id;
@@ -427,7 +429,7 @@ mod management {
 
     #[test]
     fn batch_replay_preserves_order_and_older_undo() -> Result<()> {
-        let mut db = Pages::open(Path::new(":memory:"))?;
+        let mut db = Pages::initialize(Connection::open_in_memory()?)?;
         let leaf = db.create("leaf", None)?.id;
         let a = db.create("a", None)?.id;
         let b = db.create("b", None)?.id;
@@ -499,7 +501,7 @@ mod management {
 
     #[test]
     fn stale_membership_preserves_tree_and_previous_undo() -> Result<()> {
-        let mut db = Pages::open(Path::new(":memory:"))?;
+        let mut db = Pages::initialize(Connection::open_in_memory()?)?;
         let root = db.create("root", None)?.id;
         let old = db.create("old", Some(root))?.id;
         db.change(Delete {
@@ -523,7 +525,7 @@ mod management {
 
     #[test]
     fn retry_restores_exactly_one_batch() -> Result<()> {
-        let mut db = Pages::open(Path::new(":memory:"))?;
+        let mut db = Pages::initialize(Connection::open_in_memory()?)?;
         let root = db.create("root", None)?;
         let child = db.create("child", Some(root.id))?;
         let leaf = db.create("leaf", Some(child.id))?;

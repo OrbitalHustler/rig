@@ -50,10 +50,8 @@ mod daemon;
 pub(super) mod existing;
 pub(crate) use activity::activity;
 mod messaging;
-mod relocate;
 pub(super) use messaging::execute;
 pub use messaging::{Operation, Outcome};
-pub(super) use relocate::relocate;
 
 pub(super) fn message<'a>(error: &anyhow::Error, fallback: &'a str) -> &'a str {
     error
@@ -330,9 +328,7 @@ impl ThreadKind {
             valid_uuid(id)
                 && t["sessionId"] == id
                 && t["ephemeral"] == false
-                && t["cwd"]
-                    .as_str()
-                    .is_some_and(|observed| super::profile::matches_cwd(cwd, observed))
+                && t["cwd"].as_str() == Some(cwd)
                 && t["parentThreadId"].is_null()
                 && t["source"].get("subAgent").is_none()
                 && t["attachedToThreadId"].is_null(),

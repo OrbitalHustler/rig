@@ -1,5 +1,7 @@
 mod conversations;
 mod pages;
+mod profile;
+pub use profile::validate_profile;
 
 use anyhow::{Context, Result};
 use pages::{Change, Layout, Page, Pages};
@@ -68,7 +70,7 @@ fn handle(pages: &mut Pages, operation: Operation) -> Result<Value> {
 pub use conversations::{
     cli::{Bound, conversation_cli},
     codex::{Operation as MessageOperation, Outcome},
-    profile_alias, uuid, valid_uuid,
+    uuid, valid_uuid,
 };
 
 fn sidebar_database() -> Result<PathBuf> {

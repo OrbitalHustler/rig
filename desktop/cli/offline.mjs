@@ -207,6 +207,9 @@ for (const change of [
 	"root='/wrong'",
 	"session=NULL",
 	"cwd='/wrong'",
+	"cwd='nodes/2'",
+	"cwd='nodes/../nodes/1'",
+	`cwd='${profile}/nodes/1'`,
 ]) {
 	db.exec(`UPDATE conversations SET ${change}`);
 	if (change === "provider='claude'" || change === "session=NULL") {
@@ -215,7 +218,7 @@ for (const change of [
 	await send("RIGbad", 1);
 	db.prepare(
 		"UPDATE conversations SET provider='codex',root=?,session=?,cwd=?",
-	).run(root, session, `${profile}/nodes/1`);
+	).run(root, session, "nodes/1");
 }
 db.exec("BEGIN EXCLUSIVE");
 await send("RIGlocked", 1);
@@ -487,7 +490,7 @@ for (const [{ id, threadId }, marker] of [
 	[firstCreated, "RIGone"],
 	[secondCreated, "RIGtwo"],
 ]) {
-	assert.equal(saved(id).cwd, `${profile}/nodes/1`);
+	assert.equal(saved(id).cwd, "nodes/1");
 	const inspect = (op) => cli([op, id, "--profile", profile]);
 	assert.equal((await inspect("status")).threadId, threadId);
 	assert.deepEqual((await inspect("read")).turns, []);
