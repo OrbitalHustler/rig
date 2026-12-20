@@ -6,7 +6,7 @@ In an independent shell, set the two Rig UUIDs and the profile. Save the task ID
 
 ```sh
 rig=./target/debug/rig
-profile="$PWD/.rig/desktop"
+profile="/absolute/path/to/your/open/profile"
 worker='paste-worker-rig-uuid'
 coordinator='paste-coordinator-rig-uuid'
 task=$(cat /proc/sys/kernel/random/uuid)

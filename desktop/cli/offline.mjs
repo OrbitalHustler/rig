@@ -21,7 +21,7 @@ import { _electron, expect } from "@playwright/test";
 assert.equal(process.cwd(), "/app");
 assert.equal(process.env.HOME, "/fixture");
 const profile = "/fixture/profile";
-assert.equal(process.env.RIG_PROFILE, profile);
+assert.equal(process.env.RIG_PROFILE_DIR, profile);
 const root = "/fixture/.codex";
 const socket = `${root}/app-server-control/app-server-control.sock`;
 const worker = Promise.withResolvers();

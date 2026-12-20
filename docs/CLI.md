@@ -1,10 +1,10 @@
 # Create and use Codex conversations
 
-Run `cargo build --locked` at the repository root. Use a second terminal while desktop is open. Set `profile` to the existing desktop profile directory containing `pages.sqlite`. For the ordinary development desktop this is `$PWD/.rig/desktop`. If you launched with `RIG_PROFILE`, use that directory. Conversation and wake commands take an explicit profile.
+Run `cargo build --locked` at the repository root. Use a second terminal while desktop is open. Set `profile` to the existing desktop profile directory containing `pages.sqlite`. Use the [desktop profile](../README.md#try-the-desktop) you actually opened. Conversation and wake commands take an explicit profile.
 
 ```sh
 rig=./target/debug/rig
-profile="$PWD/.rig/desktop"
+profile="/absolute/path/to/your/open/profile"
 "$rig" conversation list --profile "$profile"
 ```
 

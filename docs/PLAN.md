@@ -47,6 +47,8 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 ### Beta follow-ups
 
+- [ ] Before relocating bound profiles, prove an explicit offline move of one idle managed Codex link with the original path absent. [Cold resume changed cwd while loaded resume kept the old path](ARCHITECTURE.md#profile-location). Refuse active clients, pins, uncertain launches and linked worktrees. Leave external imports unchanged and block affected imports. Verify the same home, ID, history and new execution directory across restart before committing the path change. Exercise interruption between provider and SQLite updates, verified whoami and fresh Herdr attachment.
+
 - [ ] The Codex picker scans up to 100 pages of 100 entries within the foreground daemon budget. Revisit when a large home stalls or fails to load. Verify incremental search can find a late match while earlier pages stay usable and incomplete results are clearly marked.
 
 - [ ] Codex guidance uses the CLI path at thread creation. Revisit if moving a build or resuming a cold thread loses discovery. Verify the first command after native resume finds the current executable without editing user files.
@@ -183,3 +185,5 @@ A reverted fork appeared in the picker but failed to link on cca92f4. The previo
 A kept Codex terminal returned as a shell after Core stopped. The earlier restart fixture closed only the App window. The [cold test](../desktop/restore.py) now replaces all processes. A prototype notice printed before exec disappeared on a repeat run despite successful transcript replay. Verified Open and Check report restoration directly in Rig.
 
 On 7a73dd1, Ctrl+C in the launch terminal could kill storage during the final layout write and leave Rig open. Window close tests missed the shared foreground process group. Pausing storage across a real terminal interrupt reproduced the failed write twice. Electron now starts storage in its own session. The [desktop tests](../desktop/pages.test.mjs) interrupt the mise task with storage paused, verify the edit and layout after exit and exercise a genuine save veto and retry.
+
+Profile review found that Electron opened `p` for `link/../p` while Linux resolved the symlink into another parent. A disposable desktop launch confirmed the mismatch. Alias tests missed traversal after a link. The [selector test](../scripts/profile.test.mjs) now requires rejection before normalization for all three directory inputs. The same incident extended to a parent component inside a symlink target. Standalone Node agreed with Linux while Electron chose the other directory. The desktop regression now verifies refusal with both defaults and overrides, unchanged databases and explicit recovery of both titles.
