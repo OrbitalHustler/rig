@@ -3395,6 +3395,20 @@ test("Rig sidebar requires the current local attachment, including its selector"
 			[pane],
 		);
 	assert.equal(display(["shell", ...t.argv]).byAddress.size, 1);
+	// The same page can have both a retained and a fresh terminal. Group
+	// by current profile, but still require the exact original launch.
+	const database = "/moved/pages.sqlite";
+	const retained = { ...codex, database, pageId: "1" };
+	const fresh = { ...retained, launch: t.argv.with(2, database) };
+	const group = (r) => display(r.launch, [r]).byAddress.get("t7").group;
+	assert.equal(group(retained), group(fresh));
+	assert.equal(group({ ...fresh, database: undefined }), group(fresh));
+	assert.notEqual(
+		group(retained),
+		group({ ...retained, database: source.database }),
+	);
+	assert.notEqual(group(retained), group({ ...retained, pageId: "2" }));
+	assert.equal(display(fresh.launch, [retained]).byAddress.size, 0);
 	for (const rows of [
 		null,
 		{},

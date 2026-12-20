@@ -77,7 +77,7 @@
 -	if (mode !== "--attach") return false;
 -	if (source.database !== undefined)
 -		return binary === source.binary && database === source.database;
-@@ -22,29 +8,3 @@
+@@ -22,31 +8,3 @@
 -		/^\/.*\/rig-pages$/s.test(binary) &&
 -		/^\/.*\/pages\.sqlite$/s.test(database) &&
 -		[key, nonce].every((id) => id?.length === 36 && uuid.test(id))
@@ -96,6 +96,8 @@
 -			Number.isInteger(row.number) &&
 -			Number.isInteger(row.created) &&
 -			Number.isInteger(row.pid) &&
+-			(row.database === undefined ||
+-				(typeof row.database === "string" && row.database.startsWith("/"))) &&
 -			Array.isArray(row.launch) &&
 -			row.launch.length === 5 &&
 -			row.launch.every((part) => typeof part === "string" && part.length > 0) &&
@@ -110,31 +112,29 @@
 +		t.state === "live" &&
 +		/^t[a-z0-9]+$/i.test(t.address) &&
 +		same(t.argv?.slice(-5, -2), [source.binary, "--attach", source.database])
-@@ -63,3 +22,0 @@
+@@ -65,3 +22,0 @@
 -	// Keep descriptive saved names even if they mention a job identifier.
 -	const saved = typeof row.name === "string" && row.name.trim();
 -	const name = saved && !internal.test(saved) && saved;
-@@ -75,3 +32,3 @@
+@@ -77,3 +32,3 @@
 -	const provider = row.codex ? "Codex" : "Claude";
 -	const primary = name || topic || provider;
 -	const secondary = `${provider} #${row.number} · ${page}`;
 +	const secondary = topic
 +		? `#${row.number} · ${topic}`
 +		: `Claude #${row.number}`;
-@@ -80 +36,0 @@
+@@ -82 +36,0 @@
 -		primary,
-@@ -82,6 +38,2 @@
+@@ -84,6 +38,2 @@
 -		group:
 -			typeof row.pageId === "string" && /^[1-9]\d*$/.test(row.pageId)
--				? JSON.stringify([row.launch[2], row.pageId])
+-				? JSON.stringify([row.database ?? row.launch[2], row.pageId])
 -				: null,
 -		heading: `${primary} · #${row.number}`,
 -		tooltip: `${primary} · ${secondary}`,
 +		heading: `#${row.number} · ${page}`,
 +		tooltip: `${page} · ${secondary}`,
-@@ -89,14 +40,0 @@
--}
--
+@@ -93,14 +42,0 @@
 -function attached(row, t, a) {
 -	if (row.codex)
 -		return (
@@ -147,27 +147,27 @@
 -		t.foreground?.pid === row.pid &&
 -		same(t.foreground.argv, row.foreground)
 -	);
-@@ -130 +68 @@
+-}
+-
+@@ -132 +68 @@
 -			!attached(row, t, a) ||
 +			a.app !== "claude-code" ||
-@@ -132 +70,3 @@
+@@ -134 +70,3 @@
 -			!same(t.argv.slice(-5), row.launch)
 +			t.foreground?.pid !== row.pid ||
 +			!same(t.argv.slice(-2), [row.key, row.nonce]) ||
 +			!same(t.foreground.argv, row.foreground)
-@@ -139,5 +79 @@
+@@ -141,5 +79 @@
 -	return {
 -		byAddress,
 -		bySpace,
 -		candidates: source.database === undefined ? byAddress : terminals,
 -	};
 +	return { byAddress, bySpace, candidates: terminals };
-@@ -147,2 +83,2 @@
+@@ -149,51 +83,2 @@
 -export function pendingTitle(value, app) {
 -	return human(value) || (app === "codex" ? "Codex" : "Claude");
-+export function pendingTitle(value) {
-+	return human(value) || "Claude";
-@@ -150,49 +85,0 @@
+-}
 -
 -// Preserve Herdr's machine order and never put a disclosure inside a Git family.
 -export function spaceRows(rows, links, folded) {
@@ -216,7 +216,8 @@
 -		if (!folded.has(key)) group.visible.push(row);
 -	}
 -	return result;
--}
++export function pendingTitle(value) {
++	return human(value) || "Claude";
 --- rig.js
 +++ rig.js
 @@ -12 +12 @@

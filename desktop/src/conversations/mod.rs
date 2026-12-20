@@ -4,6 +4,8 @@ pub(crate) mod codex;
 pub(crate) use codex::activity;
 mod command;
 mod herdr;
+mod profile;
+pub use profile::profile_alias;
 
 use crate::pages::{Pages, visible};
 use anyhow::{Context, Result, ensure};
@@ -153,12 +155,11 @@ fn imported_sql(db: &Connection) -> Result<&'static str> {
 }
 
 fn check_directory(db: &Connection, page: i64, cwd: &str, imported: bool) -> Result<()> {
-    let valid = if imported {
-        codex::existing::directory(cwd)
-    } else {
-        node_directory(db, page, false)? == cwd
-    };
-    ensure!(valid, "Directory changed");
+    let physical = profile::directory(db, cwd)?;
+    ensure!(
+        imported || node_directory(db, page, false)? == physical,
+        "Directory changed"
+    );
     Ok(())
 }
 
@@ -453,7 +454,7 @@ fn codex_receipt(db: &Connection, b: &Budget, p: &Preview) -> Result<Launch> {
         anyhow::bail!("Request belongs to another provider");
     };
     ensure!(
-        !link.imported && link.cwd == p.cwd && root == expected,
+        !link.imported && profile::directory(db, &link.cwd)? == p.cwd && root == expected,
         "Request belongs to another launch"
     );
     let Some(session) = &link.session else {
@@ -507,7 +508,13 @@ impl Link {
         reason: Lookup,
     ) -> Result<Selector> {
         match &self.profile {
-            Profile::Claude(p) => Ok(Selector::Claude(claude::live(b, &self.cwd, p, session)?)),
+            Profile::Claude(p) => Ok(Selector::Claude(claude::live(
+                b,
+                &profile::directory(db, &self.cwd)?,
+                &self.cwd,
+                p,
+                session,
+            )?)),
             Profile::Codex { root } => {
                 check_directory(db, self.page, &self.cwd, self.imported)?;
                 Ok(Selector::Codex(codex::lookup(
@@ -528,7 +535,9 @@ fn visit(db: &Connection, b: &Budget, page: i64, key: &str, open: bool) -> Resul
             );
         }
         (None, Profile::Claude(p)) => {
-            let Ok(s) = claude::discover(b, &row.cwd, p, key, None) else {
+            let Ok(s) = profile::directory(db, &row.cwd)
+                .and_then(|dir| claude::discover(b, &dir, &row.cwd, p, key, None))
+            else {
                 return Ok(
                     "Launch still uncertain. Inspect Claude’s background sessions before starting another.",
                 );
@@ -607,6 +616,7 @@ fn visit(db: &Connection, b: &Budget, page: i64, key: &str, open: bool) -> Resul
     if nonce.is_none() && open {
         let attempt = uuid()?;
         let argv = herdr::argv(path, key, &attempt)?;
+        let physical = profile::directory(db, &row.cwd)?;
         ensure!(
             db.execute(
                 "UPDATE conversations SET nonce=? WHERE rig=? AND nonce IS NULL AND session=?",
@@ -614,7 +624,7 @@ fn visit(db: &Connection, b: &Budget, page: i64, key: &str, open: bool) -> Resul
             )? == 1,
             "Attachment pending"
         );
-        let Ok(terminal) = herdr::create(b, &row.cwd, row.number, &row.title, &argv) else {
+        let Ok(terminal) = herdr::create(b, &physical, row.number, &row.title, &argv) else {
             release(db, key, &attempt, None)?;
             return Ok("Herdr could not start the terminal command. Open again to retry.");
         };
@@ -673,6 +683,7 @@ fn visit(db: &Connection, b: &Budget, page: i64, key: &str, open: bool) -> Resul
 
 pub fn handle(pages: &mut Pages, page: i64, action: Action) -> Result<Value> {
     let db = &mut pages.0;
+    profile::database(Path::new(db.path().context("Missing database")?))?;
     let b = Budget::new()?;
     let message = match action {
         Action::Browse => {
@@ -743,7 +754,7 @@ fn check_schema(db: &Connection) -> Result<()> {
 
 fn read_only(path: &Path) -> Result<Connection> {
     let db = Connection::open_with_flags(
-        path,
+        profile::database(path)?,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     db.busy_timeout(std::time::Duration::ZERO)?;
@@ -772,6 +783,7 @@ pub fn sidebar(path: &Path) -> Result<Value> {
         "Cannot rule out a write-ahead log"
     );
     let db = read_only(path)?;
+    let database = db.path().context("Missing database")?;
     check_schema(&db)?;
     let tx = db.unchecked_transaction()?;
     let source = named_rows(&tx)?;
@@ -801,10 +813,11 @@ pub fn sidebar(path: &Path) -> Result<Value> {
         display["page"] = herdr::page_label(&row.get::<_, String>(1)?).into();
         let key: String = row.get(2)?;
         let nonce: String = row.get(3)?;
-        let args = herdr::argv(path.to_str().context("Database path")?, &key, &nonce)?;
+        let args = herdr::argv(database, &key, &nonce)?;
         let Ok(Some(launch)) = pin.launch_args(&args, provider == "codex") else {
             continue;
         };
+        display["database"] = database.into();
         display["launch"] = json!(launch);
         display["key"] = key.into();
         display["nonce"] = nonce.into();
@@ -821,21 +834,20 @@ pub fn attach() -> Result<()> {
         anyhow::bail!("Invalid attachment")
     };
     let db = Connection::open_with_flags(
-        Path::new(path),
+        profile::database(Path::new(path))?,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     let row = load(&db, None, key)?;
     let session = row.session.as_deref().context("No session")?;
+    let physical = profile::directory(&db, &row.cwd)?;
     ensure!(
-        row.nonce.as_ref() == Some(nonce) && env::current_dir()? == Path::new(&row.cwd),
+        row.nonce.as_ref() == Some(nonce) && env::current_dir()? == Path::new(&physical),
         "Attachment expired"
     );
+    ensure!(env::current_exe()? == Path::new(exe), "Changed helper");
     let codex = matches!(row.profile, Profile::Codex { .. });
     if let Profile::Codex { root } = &row.profile {
-        ensure!(
-            env::current_exe()? == Path::new(exe) && codex::home()? == *root,
-            "Changed installation"
-        );
+        ensure!(codex::home()? == *root, "Changed installation");
         check_directory(&db, row.page, &row.cwd, row.imported)?;
     }
     let previous = match (mode.as_str(), tail, row.pin.as_deref(), &row.profile) {
@@ -879,7 +891,7 @@ pub fn attach() -> Result<()> {
     let report = if codex {
         let confirmed = herdr::Pin::current(&b, &args, true, previous.as_ref())?;
         ensure!(confirmed == pin, "Terminal changed");
-        pin.report(path, key, nonce, &row.cwd)?
+        pin.report(path, key, nonce, &physical)?
     } else {
         None
     };

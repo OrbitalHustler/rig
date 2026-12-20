@@ -68,7 +68,7 @@ fn handle(pages: &mut Pages, operation: Operation) -> Result<Value> {
 pub use conversations::{
     cli::{Bound, conversation_cli},
     codex::{Operation as MessageOperation, Outcome},
-    uuid, valid_uuid,
+    profile_alias, uuid, valid_uuid,
 };
 
 fn sidebar_database() -> Result<PathBuf> {

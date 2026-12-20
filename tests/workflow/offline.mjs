@@ -101,7 +101,7 @@ assert.deepEqual(initial, [
 	{ id: lead.id, number: 1, page: 1, title: "Frame budget" },
 ]);
 await win.screenshot({ path: "/screens/coordinator.png" });
-if (process.argv[2] === "--relocate") {
+if (["--relocate", "--moved"].includes(process.argv[2])) {
 	const { relocation } = await import("./relocate.mjs");
 	await relocation({
 		app,

@@ -82,7 +82,7 @@ fn caller(explicit: Option<&Path>) -> Result<Caller> {
     );
     let cwd = env::current_dir()?;
     let profile = match explicit {
-        Some(path) => path.canonicalize()?,
+        Some(path) => path.to_owned(),
         None => cwd
             .parent()
             .filter(|p| p.ends_with("nodes"))
@@ -92,13 +92,13 @@ fn caller(explicit: Option<&Path>) -> Result<Caller> {
     };
     let root = codex::home()?;
     let (id, link) = {
-        let mut db = read_only(&profile.join("pages.sqlite")).context("Cannot open profile")?;
+        let mut db = reader(&profile)?;
         let tx = db.transaction()?;
         check_schema(&tx)?;
         let id = unique_binding(&tx, &root, &thread)?;
         let link = bound(&tx, &id)?;
         ensure!(
-            link.thread == thread && Path::new(&link.cwd) == cwd,
+            link.thread == thread && Path::new(&link.cwd).canonicalize()? == cwd,
             "Invalid Codex link"
         );
         (id, link)
@@ -113,7 +113,7 @@ fn caller(explicit: Option<&Path>) -> Result<Caller> {
     Ok(Caller {
         id,
         page: link.page,
-        profile,
+        profile: profile.canonicalize()?,
         executable: codex::executable(&env::current_exe()?)?,
     })
 }
@@ -196,8 +196,7 @@ fn run() -> Result<Outcome> {
         _ => bail!(USAGE),
     };
     ensure!(!profile.is_empty(), USAGE);
-    let path = Path::new(profile).join("pages.sqlite");
-    let mut db = read_only(&path).context("Cannot open profile")?;
+    let mut db = reader(Path::new(profile))?;
     let tx = db.transaction()?;
     check_schema(&tx)?;
     let Some((id, op)) = target else {
@@ -281,7 +280,7 @@ impl Bound {
     }
 
     pub fn pair(profile: &Path, worker: &str, coordinator: &str) -> Result<[Self; 2]> {
-        let mut db = read_only(&profile.join("pages.sqlite"))?;
+        let mut db = reader(profile)?;
         let tx = db.transaction()?;
         check_schema(&tx)?;
         let checked = |id: &str| -> Result<Self> {
@@ -335,9 +334,33 @@ fn bound(tx: &Connection, id: &str) -> Result<Bound> {
     })
 }
 
+// Resolve only the parent of a relative CLI alias. Keep stored launch
+// evidence and the final symlink subject to exact comparison.
+fn database_path(profile: &Path) -> Result<std::path::PathBuf> {
+    ensure!(!profile.as_os_str().is_empty(), "Expected profile");
+    let profile: std::path::PathBuf = profile.components().collect();
+    if profile.is_relative() && profile.is_symlink() {
+        let path = std::path::absolute(&profile)?;
+        let parent = path.parent().context("Missing profile parent")?;
+        ensure!(
+            !parent.ancestors().any(Path::is_symlink),
+            "Redirected profile parent"
+        );
+        return Ok(parent
+            .canonicalize()?
+            .join(path.file_name().context("Invalid profile")?)
+            .join("pages.sqlite"));
+    }
+    Ok(profile.join("pages.sqlite"))
+}
+
+fn reader(profile: &Path) -> Result<Connection> {
+    read_only(&database_path(profile)?).context("Cannot open profile")
+}
+
 pub(super) fn writer(profile: &Path) -> Result<Connection> {
     let db = Connection::open_with_flags(
-        profile.join("pages.sqlite"),
+        super::profile::database(&database_path(profile)?)?,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .context("Cannot open profile")?;

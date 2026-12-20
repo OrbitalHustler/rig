@@ -141,6 +141,7 @@ fn reconcile_launch(
         return discover(
             b,
             cwd,
+            cwd,
             profile,
             key,
             Some(std::str::from_utf8(&output.stdout)?),
@@ -173,6 +174,7 @@ fn reconcile_launch(
 pub fn discover(
     b: &Budget,
     cwd: &str,
+    saved: &str,
     profile: &Profile,
     key: &str,
     reply: Option<&str>,
@@ -182,7 +184,11 @@ pub fn discover(
     let mut candidates = agents.iter().filter(|a| a.name.as_ref() == Some(&name));
     let a = candidates.next().context("Not discovered")?;
     ensure!(
-        candidates.next().is_none() && a.kind == "background" && a.cwd.as_deref() == Some(cwd),
+        candidates.next().is_none()
+            && a.kind == "background"
+            && a.cwd
+                .as_deref()
+                .is_some_and(|observed| super::profile::matches_cwd(saved, observed)),
         "Ambiguous launch"
     );
     let full = a
@@ -204,7 +210,7 @@ pub fn discover(
 
 #[derive(PartialEq, Serialize, Deserialize)]
 pub struct Selector(String);
-pub fn live(b: &Budget, cwd: &str, profile: &Profile, full: &str) -> Result<Selector> {
+pub fn live(b: &Budget, cwd: &str, saved: &str, profile: &Profile, full: &str) -> Result<Selector> {
     let mut agents = inventory(b, cwd, profile)?;
     // The background inventory may publish an ID before its worker PID.
     for _ in 0..4 {
@@ -218,9 +224,9 @@ pub fn live(b: &Budget, cwd: &str, profile: &Profile, full: &str) -> Result<Sele
         std::thread::sleep(std::time::Duration::from_millis(100));
         agents = inventory(b, cwd, profile)?;
     }
-    select(&agents, full)
+    select(&agents, full, saved)
 }
-fn select(agents: &[Agent], full: &str) -> Result<Selector> {
+fn select(agents: &[Agent], full: &str, saved: &str) -> Result<Selector> {
     let mut found = agents
         .iter()
         .filter(|a| a.session_id.as_deref() == Some(full));
@@ -228,6 +234,9 @@ fn select(agents: &[Agent], full: &str) -> Result<Selector> {
     ensure!(
         found.next().is_none()
             && super::valid_uuid(full)
+            && a.cwd
+                .as_deref()
+                .is_some_and(|observed| super::profile::matches_cwd(saved, observed))
             && a.kind == "background"
             && a.pid.is_some_and(|p| p > 0)
             && matches!(
@@ -285,16 +294,18 @@ mod tests {
     #[test]
     fn live_selector_is_listed_not_derived_and_must_be_unique() {
         let full = "12345678-0000-4000-8000-000000000000";
-        let job = serde_json::json!({"sessionId":full,"id":"aabbccdd","kind":"background","state":"blocked","pid":42});
+        let job = serde_json::json!({"sessionId":full,"id":"aabbccdd","kind":"background","state":"blocked","pid":42,"cwd":"/test"});
         let find = |values: Vec<Value>| {
             select(
                 &serde_json::from_value::<Vec<Agent>>(Value::Array(values)).unwrap(),
                 full,
+                "/test",
             )
         };
         assert_eq!(find(vec![job.clone()]).unwrap().0, "aabbccdd");
         for (field, value) in [
             ("state", "stopped"),
+            ("cwd", "/other"),
             ("kind", "interactive"),
             ("id", "aabb"),
             ("sessionId", "unknown"),

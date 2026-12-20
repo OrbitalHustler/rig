@@ -37,6 +37,8 @@ export function sidebarRows(stdout) {
 			Number.isInteger(row.number) &&
 			Number.isInteger(row.created) &&
 			Number.isInteger(row.pid) &&
+			(row.database === undefined ||
+				(typeof row.database === "string" && row.database.startsWith("/"))) &&
 			Array.isArray(row.launch) &&
 			row.launch.length === 5 &&
 			row.launch.every((part) => typeof part === "string" && part.length > 0) &&
@@ -81,7 +83,7 @@ function description(row, a, tab) {
 		secondary,
 		group:
 			typeof row.pageId === "string" && /^[1-9]\d*$/.test(row.pageId)
-				? JSON.stringify([row.launch[2], row.pageId])
+				? JSON.stringify([row.database ?? row.launch[2], row.pageId])
 				: null,
 		heading: `${primary} · #${row.number}`,
 		tooltip: `${primary} · ${secondary}`,
