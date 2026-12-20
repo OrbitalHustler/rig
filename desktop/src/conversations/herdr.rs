@@ -126,7 +126,19 @@ pub struct Pin {
     pub(super) ticket: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) restored: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    binding: Option<CodexBinding>,
 }
+
+// Comparison only. Core owns replay of the retained helper.
+#[derive(PartialEq, Serialize, Deserialize)]
+struct CodexBinding {
+    database: String,
+    key: String,
+    nonce: String,
+    launch_exe: Option<String>,
+}
+
 pub(super) struct Identity {
     pub start: String,
     pub parent: u32,
@@ -172,16 +184,32 @@ fn inspect(b: &Budget, terminal: &str, args: Option<&[String]>, codex: bool) -> 
         "Terminal changed"
     );
     if let Some(args) = args {
-        let argv = info["argv"].as_array().context("Missing command")?;
-        ensure!(
-            argv.ends_with(json!(args).as_array().unwrap()),
-            "Terminal changed"
-        );
+        check_command(&info, args)?;
     }
     Ok(info)
 }
 
+fn check_command(info: &Value, args: &[String]) -> Result<()> {
+    let argv = info["argv"].as_array().context("Missing command")?;
+    ensure!(
+        argv.ends_with(json!(args).as_array().unwrap()),
+        "Terminal changed"
+    );
+    Ok(())
+}
+
 impl Pin {
+    // Core exposes only shell arguments after recovery. A ticket alone
+    // cannot distinguish the original database from an imported link copy.
+    fn check_binding(&self, args: &[String]) -> Result<&CodexBinding> {
+        let binding = self.binding.as_ref().context("Missing Codex binding")?;
+        ensure!(
+            args[2] == binding.database && args[3] == binding.key && args[4] == binding.nonce,
+            "Changed Codex attachment"
+        );
+        Ok(binding)
+    }
+
     pub fn current(
         b: &Budget,
         args: &[String],
@@ -202,6 +230,7 @@ impl Pin {
             );
         }
         if let Some(old) = previous {
+            old.check_binding(args)?;
             ensure!(
                 codex
                     && info["keep"] == true
@@ -219,6 +248,13 @@ impl Pin {
             selector: None,
             ticket: None,
             restored,
+            // attach already matched this helper's argv[0] to current_exe.
+            binding: codex.then(|| CodexBinding {
+                database: args[2].clone(),
+                key: args[3].clone(),
+                nonce: args[4].clone(),
+                launch_exe: (!restored).then(|| args[0].clone()),
+            }),
         })
     }
     pub(super) fn sidebar(&self, provider: &str, session: &str, root: &str) -> Result<Value> {
@@ -273,6 +309,24 @@ impl Pin {
         ensure!(panes.next().is_none(), "Multiple panes");
         Ok(pane.into())
     }
+    fn launch_args(&self, args: &[String], codex: bool) -> Result<Option<Vec<String>>> {
+        if !codex || (!self.restored && self.binding.is_none()) {
+            return Ok(Some(args.to_vec()));
+        }
+        let binding = self.check_binding(args)?;
+        if self.restored {
+            return Ok(None);
+        }
+        let mut expected = args.to_vec();
+        expected[0].clone_from(
+            binding
+                .launch_exe
+                .as_ref()
+                .context("Missing launch executable")?,
+        );
+        Ok(Some(expected))
+    }
+
     pub fn verify(
         &self,
         b: &Budget,
@@ -288,8 +342,8 @@ impl Pin {
         // Core exposes only the shell argv after recovery. The helper has
         // proven continuity against the old pin before claiming this process.
         let codex = matches!(selector, super::Selector::Codex(_));
-        let restored = self.restored && codex;
-        let info = inspect(b, &self.terminal, (!restored).then_some(args), codex)?;
+        let expected_args = self.launch_args(args, codex)?;
+        let info = inspect(b, &self.terminal, expected_args.as_deref(), codex)?;
         ensure!(
             info["state"] == "live" && info["created_ms"] == self.created,
             "Changed foreground"
@@ -339,4 +393,46 @@ fn space_labels_keep_the_number_before_untrusted_text() {
         space_name(123, &"界".repeat(1000)),
         format!("Rig #123 · {}", "界".repeat(96))
     );
+}
+
+#[test]
+fn only_the_codex_launch_executable_survives_a_release_change() -> Result<()> {
+    let mut pin: Pin = serde_json::from_value(json!({
+        "terminal":"t1", "created":1, "pid":2, "start":"boot:3"
+    }))?;
+    let current = argv("/profile/pages.sqlite", "key", "nonce")?;
+    let original = json!({"argv":["shell", "/A/rig-pages", "--attach", "/profile/pages.sqlite", "key", "nonce"]});
+    // Legacy pins have no independent evidence for a different executable.
+    assert_eq!(pin.launch_args(&current, true)?.unwrap(), current);
+    assert!(pin.check_binding(&current).is_err());
+    pin.restored = true;
+    assert!(pin.launch_args(&current, true).is_err());
+    pin.restored = false;
+    pin.binding = Some(CodexBinding {
+        database: "/profile/pages.sqlite".into(),
+        key: "key".into(),
+        nonce: "nonce".into(),
+        launch_exe: Some("/A/rig-pages".into()),
+    });
+    assert_eq!(pin.launch_args(&current, false)?.unwrap(), current);
+    let expected = pin.launch_args(&current, true)?.unwrap();
+    check_command(&original, &expected)?;
+    for index in 1..=5 {
+        let mut changed = original.clone();
+        changed["argv"][index] = json!("/other/rig-pages");
+        assert!(check_command(&changed, &expected).is_err());
+    }
+    let mut extra = original;
+    extra["argv"].as_array_mut().unwrap().push(json!("extra"));
+    assert!(check_command(&extra, &expected).is_err());
+    pin.restored = true;
+    pin.binding.as_mut().unwrap().launch_exe = None;
+    assert!(pin.launch_args(&current, true)?.is_none());
+    for index in 2..=4 {
+        let mut changed = current.clone();
+        changed[index].push('x');
+        assert!(pin.launch_args(&changed, true).is_err());
+    }
+    assert_eq!(pin.launch_args(&current, false)?.unwrap(), current);
+    Ok(())
 }
