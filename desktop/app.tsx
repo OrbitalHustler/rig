@@ -130,7 +130,7 @@ function App() {
 
 	const { active, loaded, failure, dirty, busy } = workspace;
 	return (
-		<div className="layout">
+		<div className="layout" data-pages-loaded={loaded}>
 			<aside
 				onKeyDown={(e) => {
 					if (
