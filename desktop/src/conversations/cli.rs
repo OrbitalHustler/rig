@@ -12,7 +12,7 @@ use std::{
     path::Path,
 };
 
-const USAGE: &str = "rig conversation list|status|read|send [RIG_UUID] --profile DIR [--client-id UUID for send] or rig conversation create --profile DIR --page ID --request-id UUID [--name NAME]";
+const USAGE: &str = "rig conversation relocate RIG_UUID --from SOURCE --profile TARGET or rig conversation list|status|read|send [RIG_UUID] --profile DIR [--client-id UUID for send] or rig conversation create --profile DIR --page ID --request-id UUID [--name NAME]";
 const MAX_INPUT: usize = 64 * 1024;
 
 pub fn conversation_cli() -> i32 {
@@ -31,7 +31,7 @@ pub fn conversation_cli() -> i32 {
     code
 }
 
-fn validate_ids(id: &str, thread: &str) -> Result<()> {
+pub(super) fn validate_ids(id: &str, thread: &str) -> Result<()> {
     ensure!(
         valid_uuid(id) && valid_uuid(thread) && !thread.eq_ignore_ascii_case(id),
         "Invalid Codex link"
@@ -55,6 +55,13 @@ fn whoami_daemon_error(error: anyhow::Error) -> anyhow::Error {
     error.context(message)
 }
 
+pub(super) fn unique_binding(db: &Connection, root: &str, thread: &str) -> Result<String> {
+    db.query_one(
+        "SELECT rig FROM conversations WHERE provider='codex' AND root=? AND session=? COLLATE NOCASE",
+        [root, thread], |r| r.get(0)
+    ).context("Expected one matching Rig conversation")
+}
+
 fn whoami(explicit: Option<&Path>) -> Result<Outcome> {
     let thread = env::var("CODEX_THREAD_ID").context("Run inside a Rig Codex thread")?;
     ensure!(
@@ -76,10 +83,7 @@ fn whoami(explicit: Option<&Path>) -> Result<Outcome> {
         let mut db = read_only(&profile.join("pages.sqlite")).context("Cannot open profile")?;
         let tx = db.transaction()?;
         check_schema(&tx)?;
-        let id: String = tx.query_one(
-            "SELECT rig FROM conversations WHERE provider='codex' AND root=? AND session=? COLLATE NOCASE",
-            [&root, &thread], |r| r.get(0)
-        ).context("Expected one matching Rig conversation")?;
+        let id = unique_binding(&tx, &root, &thread)?;
         let link = bound(&tx, &id)?;
         ensure!(
             link.thread == thread && Path::new(&link.cwd) == cwd,
@@ -146,6 +150,9 @@ fn run() -> Result<Outcome> {
             ensure!(page > 0, "Invalid page ID");
             return create(Path::new(dir), page, key, name);
         }
+        ["relocate", id, "--from", source, "--profile", target] => {
+            return codex::relocate(id, Path::new(source), Path::new(target));
+        }
         ["list", "--profile", dir] => (dir, None),
         ["status", id, "--profile", dir] => (dir, Some((id, Operation::Status))),
         ["read", id, "--profile", dir] => (dir, Some((id, Operation::Read))),
@@ -208,8 +215,8 @@ fn check_schema(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn create(profile: &Path, page: i64, key: &str, name: Option<&str>) -> Result<Outcome> {
-    let mut db = Connection::open_with_flags(
+pub(super) fn writer(profile: &Path) -> Result<Connection> {
+    let db = Connection::open_with_flags(
         profile.join("pages.sqlite"),
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
@@ -217,6 +224,11 @@ fn create(profile: &Path, page: i64, key: &str, name: Option<&str>) -> Result<Ou
     db.busy_timeout(std::time::Duration::from_secs(1))?;
     db.pragma_update(None, "foreign_keys", true)?;
     check_schema(&db)?;
+    Ok(db)
+}
+
+fn create(profile: &Path, page: i64, key: &str, name: Option<&str>) -> Result<Outcome> {
+    let mut db = writer(profile)?;
     let replay = reserved(&db, key)?;
     let preview = Preview {
         key: key.into(),

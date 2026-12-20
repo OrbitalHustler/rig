@@ -110,7 +110,7 @@ struct Queue {
 }
 
 impl Client {
-    async fn queue(&mut self, thread: &str) -> Result<Value> {
+    pub(super) async fn queue(&mut self, thread: &str) -> Result<Value> {
         let mut cursor = None;
         let mut entries = Vec::new();
         for _ in 0..64 {
@@ -134,7 +134,7 @@ impl Client {
     }
 }
 
-fn turns(history: &Value) -> Result<Value> {
+pub(super) fn turns(history: &Value) -> Result<Value> {
     let mut turns = Vec::new();
     for turn in history["turns"].as_array().context("Missing turns")? {
         let id = turn["id"].as_str().context("Missing turn ID")?;
