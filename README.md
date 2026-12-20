@@ -8,9 +8,9 @@ Rig is a desktop workspace for notes and coding agents. Start with a page, launc
 
 With the Linux tools below and a working Chromium sandbox, run `npm ci` once and `mise run desktop` to build and open Rig. The first build downloads the pinned Electron binary and Rust dependencies. Later launches can run offline. Rig stores notes in `pages.sqlite` under `$XDG_DATA_HOME/rig`, falling back to `$HOME/.local/share/rig` when XDG_DATA_HOME is unset, empty or relative. Keep these roots stable and outside the checkout. Use absolute paths without `..` components for the selected root or override.
 
-**Upgrading an existing desktop**. Unset `RIG_PROFILE` and set `RIG_PROFILE_DIR` to the absolute directory you previously used. For the old default, run `RIG_PROFILE_DIR="$PWD/.rig/desktop" mise run desktop` from the original checkout. Rig stops with instructions in the terminal if the old variable is present (even alongside the new one) or if this checkout has a legacy profile path and you have not explicitly selected a directory. If Electron and Linux disagree about a symlink, verify which physical directory holds your notes and select that directory directly. Another checkout cannot detect the old location. Keep selecting the same path on every launch.
+Use `RIG_PROFILE_DIR` to choose another physical directory. The desktop never searches the checkout. A managed conversation uses `nodes/<page-id>` inside that profile. Imported conversations keep their absolute working directories.
 
-Rig never moves profile data automatically. Leave profiles with conversations or linked worktrees in place. For notes alone, close Rig completely before manually moving the whole profile and selecting its new path. See [relocation limits](docs/ARCHITECTURE.md#profile-location).
+Profiles with older absolute managed paths require manual migration before upgrading. Keep a backup and avoid launching older builds against converted data. Native sessions, Git worktrees and registered waits need separate verification before changing the physical directory. See [profile location](docs/ARCHITECTURE.md#profile-location).
 
 To try a fresh profile and reopen it after closing the window, use the same directory both times.
 
