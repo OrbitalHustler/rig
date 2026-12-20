@@ -1,6 +1,5 @@
 const { join } = require("node:path");
-
-class JournalError extends Error {}
+const { generate, ExcerptTooLarge } = require("./journal-keeper.cjs");
 
 function check(ok) {
 	if (!ok) throw new Error("Journal unavailable");
@@ -38,7 +37,7 @@ module.exports = function createJournal({
 	run,
 	valid,
 	closing,
-	generate = (request) => require("./journal-keeper.cjs").generate(request),
+	execute,
 }) {
 	const controller = new AbortController();
 	const { signal } = controller;
@@ -85,13 +84,17 @@ module.exports = function createJournal({
 		);
 		return reply;
 	}
-	async function index(saved) {
+	async function headers(saved) {
 		const { turns } = await history(saved, "turns");
 		const ids = new Set();
 		for (const turn of turns) {
 			check(text(turn.id) && !ids.has(turn.id));
 			ids.add(turn.id);
 		}
+		return turns;
+	}
+	async function index(saved) {
+		const turns = await headers(saved);
 		for (const entry of saved.entries) {
 			check(
 				turns[entry.from]?.id === entry.firstTurnId &&
@@ -141,7 +144,7 @@ module.exports = function createJournal({
 			to < turns.length &&
 			(to !== turns.length - 1 || turns[to].status !== "inProgress")
 		)
-			throw new JournalError("The journal cannot skip incomplete turns.");
+			return { outcome: "incomplete" };
 		if (to === observed) return { outcome: "current" };
 		// Quiet observations suppress repeated requests but remain evidence
 		// for the next publication. Freeze the upper bound across generation.
@@ -152,17 +155,15 @@ module.exports = function createJournal({
 			lastTurnId: turns[to - 1].id,
 		};
 		const excerpt = await range(saved, turns, span);
-		if (Buffer.byteLength(JSON.stringify(excerpt.turns)) > 256 * 1024)
-			throw new JournalError(
-				"The conversation excerpt exceeds the 256 KiB journal limit.",
-			);
 		available();
-		const deadline = AbortSignal.any([signal, AbortSignal.timeout(120000)]);
-		const body = await generate({ turns: excerpt.turns, signal: deadline });
-		check(
-			!deadline.aborted &&
-				(body === null || (text(body) && Buffer.byteLength(body) <= 65536)),
-		);
+		let body;
+		try {
+			body = await generate({ turns: excerpt.turns, signal }, execute);
+		} catch (error) {
+			if (error instanceof ExcerptTooLarge) return { outcome: "tooLarge" };
+			throw error;
+		}
+		check(body === null || text(body));
 		const evidence = { ...span, fingerprint: excerpt.fingerprint };
 		await range(saved, await index(saved), evidence);
 		const receipt = await store({
@@ -187,7 +188,7 @@ module.exports = function createJournal({
 		if (action === "journalNow") return update(saved);
 		const entry = entries.find((e) => e.to === to && e.body !== null);
 		check(entry);
-		const { turns } = await range(saved, await index(saved), entry);
+		const { turns } = await range(saved, await headers(saved), entry);
 		return { turns };
 	}
 	async function dispatch(action, rig, to) {
@@ -200,8 +201,7 @@ module.exports = function createJournal({
 		if (action === "journalNow") generation = task;
 		try {
 			return await task;
-		} catch (error) {
-			if (error instanceof JournalError) throw error;
+		} catch {
 			throw new Error("Journal unavailable. Refresh and try again.");
 		} finally {
 			active.delete(task);

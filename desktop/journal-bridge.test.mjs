@@ -79,9 +79,9 @@ function fixture() {
 		valid: (id) => [rig, threadId].includes(id),
 		closing: () => f.closing,
 		run: (...args) => f.run(...args),
-		generate: (request) => {
-			f.calls.push(request.turns);
-			return f.generate(request);
+		execute: (input, signal) => {
+			f.calls.push(JSON.parse(input));
+			return f.generate({ signal });
 		},
 	});
 	return f;
@@ -131,6 +131,78 @@ test("quiet overlap, frozen upper bound, exact published source and current", as
 	assert.equal(f.calls.length, 3);
 });
 
+test("losing a published or quiet tail leaves earlier evidence readable but blocks updates", async () => {
+	for (const body of ["Second", null]) {
+		const f = fixture();
+		const { journal, journalNow, journalSource } = f.service;
+		await journalNow(rig);
+		f.turns.push(turn("b"));
+		f.generate = () => body;
+		await journalNow(rig);
+		const saved = await journal(rig);
+		assert.deepEqual(
+			saved.entries.map((e) => e.body),
+			["# Update", body],
+		);
+		f.turns.pop();
+		assert.deepEqual(await journalSource(rig, 1), { turns: [turn("a")] });
+		await assert.rejects(journalSource(rig, 2));
+		await assert.rejects(journalNow(rig));
+		f.turns.push(turn("replacement"), turn("c"));
+		await assert.rejects(journalNow(rig));
+		assert.equal(f.calls.length, 2);
+		f.turns[1] = turn("b");
+		f.generate = () => {
+			f.turns[1] = turn("replacement");
+			return "Stale";
+		};
+		await assert.rejects(journalNow(rig));
+		assert.equal(f.calls.length, 3);
+		assert.equal(f.commits.length, 2);
+		assert.deepEqual(await journal(rig), saved);
+		f.turns[0].messages[0].text = "edit";
+		await assert.rejects(journalSource(rig, 1));
+	}
+});
+
+test("keeper budgets the projected JSON before launch and ignores excluded metadata", async () => {
+	const f = fixture();
+	const message = f.turns[0].messages[0];
+	const bytes = 128 * 1024 - Buffer.byteLength(JSON.stringify(f.turns));
+	message.text += "é".repeat(Math.floor(bytes / 2)) + "x".repeat(bytes % 2);
+	const expected = structuredClone(f.turns);
+	f.turns[0].assignment = { texts: ["x".repeat(140 * 1024)] };
+	message.text += "x";
+	assert.deepEqual(await f.service.journalNow(rig), { outcome: "tooLarge" });
+	assert.equal(f.calls.length, 0);
+	assert.equal(f.commits.length, 0);
+	message.text = message.text.slice(0, -1);
+	assert.deepEqual(await f.service.journalNow(rig), { outcome: "published" });
+	assert.deepEqual(f.calls, [expected]);
+});
+
+test("incomplete gaps and oversized excerpts refuse without launch or commit", async () => {
+	for (const status of ["failed", "interrupted", "inProgress"]) {
+		const f = fixture();
+		f.turns.push(turn("b", status), turn("c"));
+		assert.deepEqual(await f.service.journalNow(rig), {
+			outcome: "incomplete",
+		});
+		assert.equal(f.calls.length, 0);
+		assert.equal(f.commits.length, 0);
+	}
+	for (const message of [
+		{ role: "user", texts: Array(4095).fill("") },
+		{ role: "assistant", phase: null, text: "x".repeat(150 * 1024) },
+	]) {
+		const f = fixture();
+		f.turns[0].messages = [message];
+		assert.deepEqual(await f.service.journalNow(rig), { outcome: "tooLarge" });
+		assert.equal(f.calls.length, 0);
+		assert.equal(f.commits.length, 0);
+	}
+});
+
 test("interior rewrite during generation fails recheck before CAS", async () => {
 	const f = fixture();
 	f.turns.push(turn("b"), turn("c"));
@@ -160,7 +232,7 @@ test("a lost commit receipt reconciles on retry without regeneration", async () 
 	assert.equal(f.saved.entries.length, 1);
 });
 
-test("reject malformed storage, gaps, duplicates, and oversized input before generation", async () => {
+test("reject malformed storage and duplicate IDs before generation", async () => {
 	for (const change of [
 		(f) => {
 			f.run = () => reply({ id: 2, value: f.saved });
@@ -173,12 +245,6 @@ test("reject malformed storage, gaps, duplicates, and oversized input before gen
 		},
 		(f) => {
 			f.turns.push(turn("a"));
-		},
-		(f) => {
-			f.turns.unshift(turn("b", "failed"));
-		},
-		(f) => {
-			f.turns[0].messages[0].text = "界".repeat(100000);
 		},
 	]) {
 		const f = fixture();
@@ -194,6 +260,9 @@ test("failed generation, invalid output and competing progress cannot publish", 
 		() => " ",
 		() => {
 			throw Error("private text");
+		},
+		() => {
+			throw Error("Journal generation failed");
 		},
 		(f) => {
 			f.saved.observed = 1;
