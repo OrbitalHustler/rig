@@ -114,6 +114,17 @@ Each role is a set of editable defaults. From **Add watcher**, pick a preset or 
 
 An implementer mentions that two tabs can refresh the same token. Right-click that message, ask whether a race is possible and keep the implementation moving. An investigator gets the selected message, authorized supporting context and a reference back to the source. Its experiments stay in a separate conversation. Return a finding with evidence, then choose whether to share it with the implementer.
 
+### Journal recovery
+
+For the first automatic journal, a timer tells Core when to check. The saved setting, the last reviewed position and the source history determine whether work is due. Recheck on startup, even if no new event arrives. Manual generation remains available on demand.
+
+- Review five new completed turns together, or review a smaller batch once the conversation has been idle for five minutes. An active turn prevents the idle trigger. If the completion time is unknown, wait for the count threshold or a manual request.
+- A quiet result advances the review position. The next published entry still covers everything since the previous publication. For example, a quiet review of turns 6 and 7 followed by five more turns produces a candidate covering turns 6 through 12.
+- Freeze the source identity and range for the attempt. Reserve the attempt before external work. The keeper can only propose an entry or a quiet result. Rig verifies the source again and commits the outcome, positions and attempt completion together.
+- During an ordinary upgrade, drain admitted work. After a crash, respect a surviving worker and read committed results before considering a retry. A missing receipt is insufficient evidence that no model call happened. Keep genuinely uncertain work visible and require explicit resolution before another paid attempt.
+
+**Codex 0.179.0 experiment (#48).** A private daemon with simulated responses finished a persistent fork after its client was killed. The completed answer survived a subsequent daemon restart. Repeating a client message ID produced two model calls. Persistent forks advertised tools even when the caller requested isolation. A fresh persistent thread rejected explicit tool isolation. The fresh ephemeral excerpt keeper had no tools. Use that keeper for automatic journals. Its draft can be lost before publication. A future fork implementation needs equivalent isolation and recoverable execution identity.
+
 ### Journal keeper
 
 Choose **Keep a journal** on a running conversation. Pick a Markdown page and ask the keeper to record decisions, discoveries, open questions and changes of direction. Skip routine edits. Link entries to the relevant turns.

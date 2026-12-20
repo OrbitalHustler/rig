@@ -143,10 +143,10 @@ Local Claude and Codex are available for personal testing. The [native checks](A
 
 The desktop can close or restart without ending accepted work. Keep intent and progress in the profile. One Rust process owns background execution per profile. Start with the existing [wait executor](WAKE.md). Keep native identity checks tied to their original caller.
 
-1. [ ] #44 Promote the wait executor to `rig-core`. Keep `rig wake` as a client. Prove ownership, status, exact notifications and recovery through release replacement.
+1. [x] #44 Promote the wait executor to `rig-core`. Keep `rig wake` as a client. Prove ownership, status, exact notifications and recovery through release replacement.
 2. [ ] #45 Extract a single headless journal review from the desktop in parallel. Reuse the manual entry path and check keeper isolation, quiet outcomes and uncertain generation.
-3. [ ] #46 Complete #40 using Core for opt-in automatic journaling. Verify catch-up with the desktop closed, pause during shutdown, restart after interruption and no duplicate provider requests on uncertain outcomes. The desktop-only scheduling prototype is held out of releases.
-4. [ ] #47 Move page and conversation operations behind Core in small steps. Retire the separate `rig-pages` executable once its callers have moved. Exercise CLI and desktop together, including editor recovery and rollback.
+3. [ ] #46 Complete #40 using Core for opt-in automatic journaling. Use the [recovery rules](CONVERSATIONS.md#journal-recovery) from #48 and the five-turn or five-minute policy in #49. Verify catch-up with the desktop closed, pause during shutdown, restart after interruption and no duplicate provider requests on uncertain outcomes. The desktop-only scheduling prototype is held out of releases.
+4. [ ] #47 Move page and conversation operations behind Core in small steps, starting with conversation listing (#50). Retire the separate `rig-pages` executable once its callers have moved. Exercise CLI and desktop together, including editor recovery and rollback.
 
 ### Further experiments
 
@@ -160,6 +160,8 @@ The desktop can close or restart without ending accepted work. Keep intent and p
 - [ ] Add remote hosts. Keep local work usable through disconnections. Verify host changes, reconnection and identical provider IDs on different machines. Decide sharing separately.
 
 ## Review history
+
+For #44 the offline wait suite exercised lost receipts and recovery. The supervisor switched between privately staged 73a6a6d and 7e71334, first upgrading, then rolling back and upgrading again. The previous process exited before the next became ready. A second service was refused on each release. The new status command identified the actual process and stopped succeeding after shutdown.
 
 Journal link review caught a failed save appearing on a different entry after dismissal. The renderer test covered a lost receipt while the picker stayed open and missed dismissal during the write and reread. The picker now keeps the initiating entry visible through both phases. The regression holds each reply separately and checks Done, Escape and the next entry.
 
