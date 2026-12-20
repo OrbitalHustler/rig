@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { _electron, expect } from "@playwright/test";
 
@@ -12,7 +13,7 @@ const profile = "/fixture/profile";
 assert.equal(process.env.RIG_PROFILE, profile);
 const root = "/fixture/.codex";
 
-const rig = "/app/target/debug/rig";
+const rig = "/app/Rig tools/rig";
 const model = createServer(async (req, res) => {
 	let body = "";
 	for await (const chunk of req) body += chunk;
@@ -37,7 +38,8 @@ await once(model, "listening");
 mkdirSync(root);
 writeFileSync(
 	`${root}/config.toml`,
-	`approval_policy = "never"
+	`developer_instructions = "Keep this fixture directive."
+approval_policy = "never"
 sandbox_mode = "danger-full-access"
 model_provider = "fixture"
 model = "gpt-5"
@@ -52,7 +54,10 @@ trust_level = "trusted"
 );
 function daemon(cmd) {
 	return JSON.parse(
-		execFileSync("codex", ["app-server", "daemon", cmd], { timeout: 12000 }),
+		execFileSync("codex", ["app-server", "daemon", cmd], {
+			timeout: 12000,
+			env: { ...process.env, RIG_PROFILE: undefined },
+		}),
 	);
 }
 daemon("start");
@@ -96,6 +101,26 @@ assert.deepEqual(initial, [
 ]);
 await win.screenshot({ path: "/screens/coordinator.png" });
 
+// A broken installation must fail before reserving another conversation.
+copyFileSync("/app/target/debug/rig-pages", "/fixture/renamed-core");
+function core(request) {
+	return JSON.parse(
+		execFileSync("/fixture/renamed-core", [`${profile}/pages.sqlite`], {
+			input: JSON.stringify({
+				id: 1,
+				op: "conversation",
+				page: lead.page,
+				request,
+			}),
+			timeout: 10000,
+		}),
+	).value;
+}
+const { preview } = core({ action: "preview", provider: "codex" });
+const refused = core({ action: "start", preview });
+assert.match(refused.message, /Check the Rig executable/);
+assert.equal(refused.rows.length, 1);
+
 function task(prompt, answer) {
 	return {
 		prompt,
@@ -121,20 +146,21 @@ const kickoff = task(
 	"Both results received. Waiting for batching.",
 );
 const ack = "Batching reduced draw calls from 420 to 105.";
-const wakeArgs = [
-	"wake",
-	batcher.id,
-	"--client-id",
-	follow.key,
-	"--coordinator",
-	lead.id,
-	"--profile",
-	profile,
-	"--timeout",
-	"30",
-];
-const watch = [rig, ...wakeArgs].join(" ");
-const command = `${rig} conversation`;
+function wakeArgs(me) {
+	return [
+		"wake",
+		batcher.id,
+		"--client-id",
+		follow.key,
+		"--coordinator",
+		me.id,
+		"--profile",
+		me.profile,
+		"--timeout",
+		"30",
+	];
+}
+let watch;
 
 function checkLink(result, link) {
 	assert.equal(result.id, link.id);
@@ -213,16 +239,56 @@ async function rows(states, screenshot) {
 	await expect(sessions.locator(".activity")).toHaveText(states);
 	await win.screenshot({ path: `/screens/${screenshot}.png` });
 }
-function send(worker, job) {
+const node = `${profile}/nodes/${lead.page}`;
+async function rejectsIdentity(thread, session = thread, cwd = node) {
+	await assert.rejects(
+		execute(rig, ["whoami"], {
+			cwd,
+			timeout: 10000,
+			env: {
+				...process.env,
+				CODEX_THREAD_ID: thread,
+				CODEX_SESSION_ID: session,
+			},
+		}),
+		(e) => {
+			assert.equal(e.code, 1);
+			const result = JSON.parse(e.stdout);
+			assert.deepEqual(Object.keys(result), ["error"]);
+			assert.ok(result.error);
+			return true;
+		},
+	);
+}
+
+// Check refusals while both workers really are active in the same directory.
+async function challengeIdentity() {
+	const thread = batcher.threadId;
+	await rejectsIdentity();
+	await rejectsIdentity(thread, workers[1].threadId);
+	await rejectsIdentity(crypto.randomUUID());
+	await rejectsIdentity(thread, thread, "/fixture");
+	const db = new DatabaseSync(`${profile}/pages.sqlite`);
+	db.prepare("UPDATE pages SET deleted=1 WHERE id=?").run(lead.page);
+	await rejectsIdentity(thread);
+	db.prepare("UPDATE pages SET deleted=NULL WHERE id=?").run(lead.page);
+	db.close();
+}
+
+function send(command, profile, worker, job) {
 	return `printf '%s' '${job.prompt}' | ${command} send ${worker.id} --profile ${profile} --client-id ${job.key}`;
 }
 
 // Strings request shell commands. The first answer suspends this script until the wake.
 async function* coordinate() {
+	const { executable, profile, page } = lead.identity;
+	const command = `"${executable}" conversation`;
+	watch = [`"${executable}"`, ...wakeArgs(lead.identity)].join(" ");
+
 	for (const worker of workers) {
 		const { id } = worker;
 		const result =
-			yield `${command} create --profile ${profile} --page ${lead.page} --request-id ${id} --name '${worker.name}'`;
+			yield `${command} create --profile ${profile} --page ${page} --request-id ${id} --name '${worker.name}'`;
 		assert.equal(result.id, id);
 		assert.equal(result.page, lead.page);
 		assert.ok(result.threadId);
@@ -234,13 +300,18 @@ async function* coordinate() {
 	);
 	checkList(yield `${command} list --profile ${profile}`);
 	for (const worker of workers)
-		queued(yield send(worker, worker.job), worker, worker.job);
+		queued(
+			yield send(command, profile, worker, worker.job),
+			worker,
+			worker.job,
+		);
 	await Promise.all(workers.map((w) => w.job.started.promise));
 	for (const worker of workers) {
 		const result = yield `${command} status ${worker.id} --profile ${profile}`;
 		checkLink(result, worker);
 		assert.equal(result.status.type, "active");
 	}
+	await challengeIdentity();
 	await rows(["Working", "Working", "Working"], "working");
 	for (const worker of workers) worker.job.release.resolve();
 	for (const worker of workers) {
@@ -251,7 +322,7 @@ async function* coordinate() {
 			worker.job,
 		);
 	}
-	queued(yield send(batcher, follow), batcher, follow);
+	queued(yield send(command, profile, batcher, follow), batcher, follow);
 	const session = yield watch;
 	assert.ok(Number.isInteger(session));
 	const notice = yield answer(kickoff.answer);
@@ -289,28 +360,67 @@ function answer(text) {
 	};
 }
 const script = coordinate();
-let call;
+
 let wakes = 0;
 let receipt;
-function tool(name, args) {
-	call = { id: `call_${crypto.randomUUID()}`, watching: args.cmd === watch };
+function tool(name, args, owner = lead) {
+	owner.call = {
+		id: `call_${crypto.randomUUID()}`,
+		watching: args.cmd === watch,
+	};
 	return {
 		type: "function_call",
 		name,
-		call_id: call.id,
+		call_id: owner.call.id,
 		id: `fc_${crypto.randomUUID()}`,
 		arguments: JSON.stringify(args),
 	};
 }
 async function respond(input, threadId) {
 	// Codex can append a developer message after a running tool result.
-	const last = input.findLast(
+	let last = input.findLast(
 		(m) => m.type === "function_call_output" || m.role === "user",
 	);
 	const prompt = input.findLast((m) => m.role === "user").content.at(-1).text;
-	if (threadId !== lead.threadId) {
-		const worker = workers.find((w) => w.threadId === threadId);
-		assert.ok(worker, threadId);
+	const worker = [lead, ...workers].find((w) => w.threadId === threadId);
+	assert.ok(worker, threadId);
+	if (!worker.identity) {
+		if (!worker.call) {
+			const instructions = input
+				.filter((m) => m.role === "developer")
+				.flatMap((m) => m.content)
+				.map((c) => c.text)
+				.join("\n");
+			assert.match(instructions, /Keep this fixture directive/);
+			for (const op of [
+				"conversation create",
+				"conversation list",
+				"conversation status",
+				"conversation read",
+				"conversation send",
+				"wake ",
+			])
+				assert.ok(instructions.includes(op), op);
+			const cmd = instructions.match(/^.+ whoami$/m)?.[0];
+			assert.ok(cmd);
+			assert.ok(!instructions.includes(worker.id));
+			return tool("exec_command", { cmd, yield_time_ms: 10000 }, worker);
+		}
+		assert.equal(last.call_id, worker.call.id);
+		assert.match(last.output, /Process exited with code 0\n/);
+		worker.identity = JSON.parse(last.output.split("Output:\n")[1]);
+		assert.deepEqual(worker.identity, {
+			id: worker.id,
+			page: lead.page,
+			profile,
+			executable: rig,
+		});
+		console.log("Verified whoami", worker.id);
+		worker.call = undefined;
+		last = input.findLast((m) => m.role === "user");
+	}
+	const call = lead.call;
+	if (worker !== lead) {
 		const job =
 			worker === batcher && prompt === follow.prompt ? follow : worker.job;
 		assert.equal(prompt, job.prompt);
@@ -340,7 +450,7 @@ async function respond(input, threadId) {
 			console.log("Tool result", JSON.stringify(result));
 		}
 	}
-	call = undefined;
+	lead.call = undefined;
 	const { value } = await script.next(result);
 	if (typeof value !== "string") return value;
 	return tool("exec_command", {
@@ -405,7 +515,7 @@ assert.deepEqual(receipt, {
 	queueId: receipt.queueId,
 });
 await assert.rejects(
-	execute(rig, wakeArgs, { timeout: 5000 }),
+	execute(rig, wakeArgs(lead.identity), { timeout: 5000 }),
 	(e) => e.code === 1 && JSON.parse(e.stdout).error === "claimed",
 );
 for (const link of [lead, ...workers])
@@ -416,6 +526,7 @@ history(await cli("read", lead.id), lead, kickoff, {
 	answer: ack,
 });
 assert.equal(wakes, 1);
+await rejectsIdentity(batcher.threadId);
 await rows(["Idle", "Idle", "Idle"], "completed");
 await app.close();
 daemon("stop");

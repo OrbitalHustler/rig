@@ -33,19 +33,64 @@ pub fn conversation_cli() -> i32 {
 
 fn validate_ids(id: &str, thread: &str) -> Result<()> {
     ensure!(
-        valid_uuid(id) && valid_uuid(thread) && thread != id,
+        valid_uuid(id) && valid_uuid(thread) && !thread.eq_ignore_ascii_case(id),
         "Invalid Codex link"
     );
     Ok(())
 }
 
+fn whoami() -> Result<Outcome> {
+    let thread = env::var("CODEX_THREAD_ID").context("Run inside a Rig Codex thread")?;
+    ensure!(
+        valid_uuid(&thread) && env::var("CODEX_SESSION_ID").as_ref() == Ok(&thread),
+        "Missing or conflicting Codex identity"
+    );
+    let cwd = env::current_dir()?;
+    let profile = cwd
+        .parent()
+        .filter(|p| p.ends_with("nodes"))
+        .and_then(Path::parent)
+        .context("Run in the original Rig page directory")?;
+    let root = codex::home()?;
+    let (id, link) = {
+        let mut db = read_only(&profile.join("pages.sqlite")).context("Cannot open profile")?;
+        let tx = db.transaction()?;
+        check_schema(&tx)?;
+        let id: String = tx.query_one(
+            "SELECT rig FROM conversations WHERE provider='codex' AND root=? AND session=? COLLATE NOCASE",
+            [&root, &thread], |r| r.get(0)
+        ).context("Expected one matching Rig conversation")?;
+        let link = bound(&tx, &id)?;
+        ensure!(
+            link.thread == thread && Path::new(&link.cwd) == cwd,
+            "Invalid Codex link"
+        );
+        (id, link)
+    };
+    let b = Budget::new()?;
+    let mut daemon = codex::Client::connect(&b, &root).context("Cannot verify Codex daemon")?;
+    let metadata = daemon.metadata(&b, &root, &link.cwd, &thread)?;
+    ensure!(
+        metadata["status"]["type"] == "active",
+        "Expected an active Codex thread"
+    );
+    Ok(Outcome::Success(
+        json!({"id":id,"page":link.page,"profile":profile,"executable":codex::executable(&env::current_exe()?)?}),
+    ))
+}
+
 fn run() -> Result<Outcome> {
     let args = env::args_os()
-        .skip(2)
+        .skip(1)
         .map(|s| s.into_string().map_err(|_| anyhow::anyhow!(USAGE)))
         .collect::<Result<Vec<_>>>()?;
     let args: Vec<_> = args.iter().map(String::as_str).collect();
-    let (profile, target) = match args.as_slice() {
+    let args = match args.as_slice() {
+        ["whoami"] => return whoami(),
+        ["conversation", args @ ..] => args,
+        _ => bail!("Usage: rig whoami"),
+    };
+    let (profile, target) = match args {
         [
             "create",
             "--profile",
@@ -106,18 +151,35 @@ fn run() -> Result<Outcome> {
         return Ok(Outcome::Success(list(&tx)?));
     };
 
-    let link = load(&tx, None, id).context("No active conversation")?;
+    let link = bound(&tx, id)?;
+    drop(tx);
+    drop(db);
+    codex::execute(&link.root, &link.cwd, id, &link.thread, op)
+}
+
+struct Bound {
+    page: i64,
+    cwd: String,
+    root: String,
+    thread: String,
+}
+
+fn bound(tx: &Connection, id: &str) -> Result<Bound> {
+    let link = load(tx, None, id).context("No active conversation")?;
     let (Profile::Codex { root }, Some(thread)) = (link.profile, link.session) else {
         bail!("Expected a bound Codex conversation");
     };
     ensure!(
-        node_directory(&tx, link.page, false)? == link.cwd,
+        node_directory(tx, link.page, false)? == link.cwd,
         "Invalid Codex link"
     );
     validate_ids(id, &thread)?;
-    drop(tx);
-    drop(db);
-    codex::execute(&root, &link.cwd, id, &thread, op)
+    Ok(Bound {
+        page: link.page,
+        cwd: link.cwd,
+        root,
+        thread,
+    })
 }
 
 fn check_schema(db: &Connection) -> Result<()> {
@@ -148,7 +210,7 @@ fn create(profile: &Path, page: i64, key: &str, name: Option<&str>) -> Result<Ou
     let result = if replay {
         codex_receipt(&db, &b, &preview)?
     } else {
-        start(&mut db, &b, page, &preview, &[], name)?
+        start(&mut db, &b, page, &preview, super::Origin::Cli { name })?
     };
     match result {
         Launch::Bound(thread) => Ok(Outcome::Success(

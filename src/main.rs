@@ -95,7 +95,10 @@ fn main() -> Result<()> {
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("wake")) {
         std::process::exit(wake::run());
     }
-    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("conversation")) {
+    if matches!(
+        env::args_os().nth(1).as_deref().and_then(|s| s.to_str()),
+        Some("conversation" | "whoami")
+    ) {
         std::process::exit(rig_pages::conversation_cli());
     }
     legacy()

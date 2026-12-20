@@ -36,7 +36,7 @@ run = "RIG_LIVE_TEST=1 node_modules/.bin/playwright test tests/live.spec.ts"
 
 [tasks.desktop-build]
 run = """
-cargo build --locked -p rig-pages
+cargo build --locked
 node_modules/.bin/vite build desktop --config vite.config.ts --base=./ --outDir=../target/desktop --emptyOutDir
 node_modules/.bin/install-electron
 """

@@ -15,6 +15,13 @@ use tokio_tungstenite::{
     tungstenite::{Message, protocol::WebSocketConfig},
 };
 
+pub(super) fn executable(path: &Path) -> Result<String> {
+    let path = which::which(path)?;
+    let path = path.to_str().context("Invalid Rig path")?;
+    ensure!(!path.chars().any(char::is_control), "Invalid Rig path");
+    Ok(path.to_owned())
+}
+
 pub fn home() -> Result<String> {
     let root = super::command::home()?.join(".codex");
     ensure!(root.is_dir(), "Missing Codex home");
@@ -122,10 +129,40 @@ impl Client {
         bail!("Daemon disconnected")
     }
 
+    pub(super) fn guidance(
+        &mut self,
+        b: &Budget,
+        cwd: &str,
+        origin: &super::Origin<'_>,
+    ) -> Result<String> {
+        let mut path = std::env::current_exe()?;
+        if matches!(origin, super::Origin::Desktop { .. }) {
+            path.set_file_name("rig");
+        }
+        let exe = executable(&path)?;
+        let rig = shlex::try_quote(&exe)?;
+        // A thread override replaces the configured directive. Preserve it.
+        let settings = b.wait(self.call("config/read", json!({"cwd":cwd})))?;
+        let existing = match settings["config"].get("developer_instructions") {
+            Some(Value::Null) => "",
+            Some(Value::String(text)) => text,
+            _ => bail!("Cannot verify Codex instructions"),
+        };
+        Ok(format!(
+            "{existing}\n\n{}",
+            include_str!("codex/guidance.md").replace("{rig}", &rig)
+        ))
+    }
+
     // Confirm identity first. Even a named thread can still be memory-only.
     // The caller commits the ID before attempting to materialize history.
-    pub async fn start(mut self, cwd: &str, key: &str) -> Result<String> {
-        let result = self.call("thread/start", json!({"cwd":cwd})).await?;
+    pub async fn start(mut self, cwd: &str, key: &str, guidance: String) -> Result<String> {
+        let result = self
+            .call(
+                "thread/start",
+                json!({"cwd":cwd,"developerInstructions":guidance}),
+            )
+            .await?;
         let id = thread(&result, cwd)?;
         ensure!(id != key, "Unexpected thread");
         let name = format!("rig-{key}");
@@ -145,7 +182,13 @@ impl Client {
     }
 
     // Observation must never bootstrap history or load turns.
-    fn metadata(&mut self, b: &Budget, root: &str, cwd: &str, thread: &str) -> Result<Value> {
+    pub(super) fn metadata(
+        &mut self,
+        b: &Budget,
+        root: &str,
+        cwd: &str,
+        thread: &str,
+    ) -> Result<Value> {
         let metadata = b
             .wait(self.read(cwd, thread, false))
             .context("Cannot verify Codex thread")?;

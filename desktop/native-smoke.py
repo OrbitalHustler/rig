@@ -629,6 +629,8 @@ def isolated(scenario, drift=False, *, binary="target/debug/rig-pages", screensh
         if scenario in ("sidebar", "codex", "restart"):
             shutil.copytree(Path(__file__).resolve().with_name("sidebar"), fixture / "sidebar")
         shutil.copy(binary, fixture / "rig-pages")
+        if scenario in ("codex", "restart"):
+            shutil.copy(Path(binary).with_name("rig"), fixture / "rig")
         # No fallback. The inner code is passed on stdin only inside bwrap.
         shutil.copy(__file__, fixture / "native.py")
         module = "sidebar.restart" if scenario == "restart" else "native"

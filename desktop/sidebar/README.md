@@ -47,7 +47,7 @@ in `~/.local/bin`, bubblewrap, Xvfb, xdpyinfo, xdotool, software GL) plus ImageM
 Supply a new screenshot directory.
 
 ```sh
-cargo build --locked -p rig-pages
+cargo build --locked
 python3 desktop/sidebar/restart.py target/debug/rig-pages sidebar-shots
 ```
 

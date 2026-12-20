@@ -14,6 +14,8 @@ The [launcher](../tests/workflow/run.py) gives each run a new home, profile, PID
 
 ## What to look for
 
+The daemon starts without `RIG_PROFILE` and the executable path contains a space. On the first request for each of the three threads the simulated model checks for the existing developer directive and all six Rig operations. It takes the `whoami` command from the instructions and runs it through Codex. Look for three distinct `Verified whoami` lines. The coordinator uses its returned executable, profile, page and UUID. The runner also checks refusal outside the node, with absent, conflicting or unknown IDs, on a hidden page and after work stops.
+
 1. Playwright starts Codex #1 on **Frame budget**. The runner sends the opening request through the [CLI](CLI.md). The scripted coordinator uses real Codex `exec_command` calls to create **Draw calls** (#2) and **Texture memory** (#3) with trailing `--name`. Its `conversation list` result must map each name to the Rig UUID returned by creation.
 2. The coordinator sends independent tasks and checks both workers with `conversation status` while their replies are held. Both must report `active`. It reads both answers (420 draw calls and 64 MiB) and asks **Draw calls** to count again after batching.
 3. The coordinator starts [rig wake](WAKE.md) for that exact follow-up with a 30-second deadline. Codex returns a running command session. The coordinator ends its turn while the watcher continues. The runner verifies the mixed activity on the page before releasing the follow-up (105 draw calls).

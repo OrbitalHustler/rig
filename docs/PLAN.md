@@ -47,6 +47,8 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 ### Beta follow-ups
 
+- [ ] Codex guidance uses the CLI path at thread creation. Revisit if moving a build or resuming a cold thread loses discovery. Verify the first command after native resume finds the current executable without editing user files.
+
 - [ ] Activity checks run in conversation order with a shared time limit. Revisit if several slow threads regularly leave later workers Unavailable. Verify healthy workers near the end update within bounded time while early reads stall and editing continues.
 
 - [ ] The desktop polls all conversation summaries every second while idle. Revisit if large profiles slow saves or consume noticeable idle CPU. Verify lower idle cost while external creations and bindings still appear during a failed save.
@@ -87,6 +89,7 @@ Local Claude and Codex are available for personal testing. The [native checks](A
 
 - [ ] Start a native local Claude Code background conversation from any page. Show the resolved directory and CCAM profile before launch. Verify that Review and its parent Authentication use separate stable directories under the active profile. Preserve files through tree edits and keep earlier sessions in their original locations. On each new Start ensure Claude trusts the managed nodes root for that CCAM profile.
 - [ ] Preserve multiple conversations per page across renames, moves and restarts. List them on the page. Open or focus the correct native terminal in Herdr App. Show missing attachments and uncertain launches. Verify closing Rig leaves Claude running and reopening reconnects to the same session.
+- [x] [Identify running Codex agents](CLI.md#identify-a-running-agent) and supply thread-specific guidance. Verify independent discovery for a coordinator and two workers on one page [offline](WORKFLOW.md).
 - [x] [Name Codex workers at creation](CLI.md) and show verified activity on the open page. Exercise simultaneous workers, stalled reads, saved edits and cold restart offline.
 - [x] [Create multiple Codex conversations from the CLI](CLI.md) on an existing page, see them in the running desktop and message each by Rig UUID. Verify lost replies, concurrent starts and unsaved drafts offline.
 - [x] Add local Codex as a second provider. Verify [shared daemon attachment and reconnect](ARCHITECTURE.md#local-codex-conversations) with empty and populated threads in a private offline profile.
@@ -156,3 +159,5 @@ The first Codex smoke test started a managed daemon from the current CLI. That m
 CLI creation review reproduced a native thread UUID becoming another conversation’s Rig key. The original check rejected that UUID only before the second creation. Sending with it afterward queued work on the wrong thread. Rust now checks both reservation and binding, including deleted pages. The [offline check](../desktop/cli/offline.mjs) tries the conflicting creation and verifies no start or queue add. A store test covers binding in the opposite order.
 
 During named worker verification the offline test saw the saved name but missed a first insertion between schema inspection and listing. A two-connection test observed the new row without its name because SQLite could answer the metadata call from cache before taking a snapshot. Both lists now read sqlite_schema through SQL in the listing transaction. The store regression commits the first named worker between those reads and checks both snapshots.
+
+During agent discovery verification a concurrent rebuild changed the running desktop core’s executable name. Inferring its role from that name refused a valid start. A standalone rerun missed the overlap. Replacing the core between Preview and Start reproduced the refusal and then succeeded with explicit desktop and CLI origins. The [workflow](../tests/workflow/offline.mjs) also runs a renamed core without its sibling CLI and verifies that it cannot advertise itself or reserve a conversation.

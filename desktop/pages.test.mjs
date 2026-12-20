@@ -1423,6 +1423,13 @@ async function sharedDaemon(t, home) {
 					return send({ codexHome: fixture.fault === "home" ? home : root });
 				case "initialized":
 					return;
+				case "config/read":
+					return send({
+						config:
+							fixture.fault === "config"
+								? {}
+								: { developer_instructions: null },
+					});
 				case "thread/start": {
 					const threadId = crypto.randomUUID();
 					const thread = {
@@ -1540,6 +1547,15 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 	await click("Start Codex");
 	await expect(win.getByText(/Nothing was launched/)).toBeVisible();
 	assert.deepEqual(rows(), []);
+	daemon.fault = "config";
+	await click("New Codex");
+	await click("Start Codex");
+	await expect(win.getByText(/Check the Rig executable/)).toBeVisible();
+	assert.deepEqual(rows(), []);
+	assert.equal(
+		daemon.calls.some((c) => c.method === "thread/start"),
+		false,
+	);
 	daemon.fault = "";
 	for (const [index, provider] of [
 		"Claude",
@@ -1637,8 +1653,11 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 		JSON.stringify(daemon.calls),
 		/Private body marker|Rendering shaders|Renderer/,
 	);
-	for (const call of daemon.calls.filter((c) => c.method === "thread/start"))
-		assert.deepEqual(call.params, { cwd });
+	for (const call of daemon.calls.filter((c) => c.method === "thread/start")) {
+		const { developerInstructions } = call.params;
+		assert.match(developerInstructions, /rig.* whoami/);
+		assert.deepEqual(call.params, { cwd, developerInstructions });
+	}
 	await close();
 });
 

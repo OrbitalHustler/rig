@@ -13,3 +13,5 @@ tempfile = "3"
 tokio = { version = "1", features = ["process", "rt", "time", "io-util", "net", "macros"] }
 futures-util = { version = "0.3", features = ["sink"] }
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+shlex = "2"
+which = "8"

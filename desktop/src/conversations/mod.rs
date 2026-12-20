@@ -229,13 +229,17 @@ fn bind(db: &Connection, key: &str, session: &str) -> Result<()> {
     Ok(())
 }
 
+enum Origin<'a> {
+    Desktop { acknowledged: &'a [String] },
+    Cli { name: Option<&'a str> },
+}
+
 fn start(
     db: &mut Connection,
     b: &Budget,
     page: i64,
     p: &Preview,
-    acknowledged: &[String],
-    name: Option<&str>,
+    origin: Origin<'_>,
 ) -> Result<Launch> {
     let refuse = |message: &str| Ok(Launch::Refused(message.into()));
     ensure!(page == p.page, "Page changed");
@@ -244,7 +248,7 @@ fn start(
     }
     enum Prepared<'a> {
         Claude(&'a claude::Profile, Box<std::process::Command>),
-        Codex(Box<codex::Client>),
+        Codex(Box<codex::Client>, String),
     }
     let (provider, account, root, prepared) = match &p.profile {
         Profile::Claude(profile) => {
@@ -262,10 +266,20 @@ fn start(
             )
         }
         Profile::Codex { root } => {
-            let Ok(client) = codex::Client::connect(b, root) else {
+            let Ok(mut client) = codex::Client::connect(b, root) else {
                 return refuse("Codex home changed or daemon unavailable. Nothing was launched.");
             };
-            ("codex", "Local", root, Prepared::Codex(Box::new(client)))
+            let Ok(guidance) = client.guidance(b, &p.cwd, &origin) else {
+                return refuse(
+                    "Check the Rig executable and Codex instructions. Nothing was launched.",
+                );
+            };
+            (
+                "codex",
+                "Local",
+                root,
+                Prepared::Codex(Box::new(client), guidance),
+            )
         }
     };
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -284,6 +298,10 @@ fn start(
     )? {
         return refuse("Request ID is already a native Codex thread ID.");
     }
+    let (acknowledged, name) = match origin {
+        Origin::Desktop { acknowledged } => (acknowledged, None),
+        Origin::Cli { name } => (&[][..], name),
+    };
     if !approved(&tx, page, acknowledged)? {
         return refuse("Check the uncertain launch before starting another conversation.");
     }
@@ -302,7 +320,7 @@ fn start(
     // Only the winner of the durable insert may cross the launch boundary.
     let outcome = match prepared {
         Prepared::Claude(profile, cmd) => claude::start(b, &p.cwd, &p.key, profile, *cmd),
-        Prepared::Codex(client) => match b.wait(client.start(&p.cwd, &p.key)) {
+        Prepared::Codex(client, guidance) => match b.wait(client.start(&p.cwd, &p.key, guidance)) {
             Ok(id) => Launch::Bound(id),
             Err(_) => Launch::Uncertain(
                 "Codex launch uncertain. Inspect Codex before starting another conversation. No automatic retry.",
@@ -576,7 +594,15 @@ pub fn handle(pages: &mut Pages, page: i64, action: Action) -> Result<Value> {
         Action::Start {
             preview,
             acknowledged,
-        } => match start(db, &b, page, &preview, &acknowledged, None)? {
+        } => match start(
+            db,
+            &b,
+            page,
+            &preview,
+            Origin::Desktop {
+                acknowledged: &acknowledged,
+            },
+        )? {
             Launch::Bound(_) => "Conversation added. Open it in Herdr App.".into(),
             Launch::Uncertain(message) => message.into(),
             Launch::Refused(message) => message,
