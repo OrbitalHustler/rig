@@ -181,18 +181,24 @@ def restart():
     app = launch()
     capture("missing", 0)
     assert not profile.exists()
-    profile.symlink_to(ROOT)
+    close()
+    os.environ["RIG_PROFILE_DIR"] = str(ROOT)
+    app = launch()
     capture("installed", 2)
-    # A copied profile has the same keys and live processes, but no matching launch.
-    copied = ROOT / "copy"
-    copied.mkdir()
-    shutil.copyfile(DB, copied / DB.name)
-    replacement = ROOT / "next"
-    replacement.symlink_to(copied)
-    replacement.replace(profile)
+    alias = ROOT / "other"
+    alias.mkdir()
+    extra = alias / DB.name
+    extra.hardlink_to(DB)
+    assert sp.run(["./rig-pages", "--sidebar", extra], capture_output=True, timeout=5).returncode != 0
+    extra.unlink()
+    assert pins() == live
+    # Copy at exactly the same name. The saved terminal argv still matches,
+    # but only the original database inode may identify the live clients.
+    parked = ROOT / "parked.sqlite"
+    DB.rename(parked)
+    shutil.copyfile(parked, DB)
     capture("foreign", 0)
-    replacement.symlink_to(ROOT)
-    replacement.replace(profile)
+    parked.replace(DB)
     capture("original", 2)
     # Clear cached matches before testing both original helper bindings under B.
     active.write_text("unknown\n")
@@ -241,7 +247,12 @@ def restart():
     (data / "rig").symlink_to(ROOT)
     os.environ["XDG_DATA_HOME"] = str(data)
     app = launch()
-    capture("xdg", 2)
+    capture("xdg-link-refused", 0)
+    close()
+    del os.environ["XDG_DATA_HOME"]
+    os.environ["RIG_PROFILE_DIR"] = str(ROOT)
+    app = launch()
+    capture("physical", 2)
     assert source.read_text() == installed
     output("hc", "keys", codex, "ctrl+d")
     until(lambda: codex not in pins().values())

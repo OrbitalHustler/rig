@@ -187,6 +187,7 @@ fn watch(args: &[&str]) -> Result<(i32, Value)> {
         }
         ["list", "--profile", dir] => {
             let profile = Path::new(dir);
+            rig_pages::validate_profile(&std::path::absolute(profile)?)?;
             let mut waits = Vec::new();
             for entry in fs::read_dir(profile)? {
                 let path = entry?.path();
@@ -294,6 +295,7 @@ fn reconcile(
     task: &str,
     start: Option<Start>,
 ) -> Result<(i32, Value)> {
+    rig_pages::validate_profile(&std::path::absolute(profile)?)?;
     let files = Files::new(profile, worker, task)?;
     if let Some(start) = &start {
         register(&files, worker, task, start, None)?;

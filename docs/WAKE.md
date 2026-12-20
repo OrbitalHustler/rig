@@ -102,6 +102,4 @@ python3 tests/wake/run.py
 
 The [fixture](../tests/wake/offline.mjs) uses a private home, network and PID namespace, a real managed daemon and a simulated Responses server. It counts queue additions, drops a receipt and checks actual history. It drops simultaneous reads, kills watchers, completes an assignment with Rig stopped, races recoveries and checks cold history. To exercise both claim directions against a trusted old build, set `RIG_OLD_BINARY` to its absolute path when running the fixture. Tested with Codex 0.179.0.
 
-## Moving a closed profile
-
-Stop the wait service and foreground watchers before moving. Use the [launcher](LAUNCHER.md) move command, retain the old path as a compatibility link and restart the service with the physical destination. Existing registrations retain their recipient, client ID, claim and deadline. Reconciliation checks the recorded alias and both filesystem identities. A copied directory or a replaced database cannot resume an executor-owned wait. Inspect before submitting anything again.
+Keep the physical profile stable during waits. A saved executor registration requires its original path, directory and database. Finish or reconcile pending work before a manual migration.

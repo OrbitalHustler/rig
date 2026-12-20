@@ -204,7 +204,8 @@ fn check_command(info: &Value, args: &[String]) -> Result<()> {
 
 impl LaunchBinding {
     fn capture(args: &[String], restored: bool) -> Result<Self> {
-        let db = fs::metadata(&args[2])?;
+        let db =
+            crate::profile::database_metadata(args[2].as_ref())?.context("Missing database")?;
         Ok(Self {
             database: args[2].clone(),
             db_dev: db.dev().to_string(),
@@ -221,7 +222,8 @@ impl Pin {
     // cannot distinguish the original database from an imported link copy.
     fn check_binding(&self, args: &[String]) -> Result<&LaunchBinding> {
         let binding = self.binding.as_ref().context("Missing launch binding")?;
-        let db = fs::metadata(&args[2])?;
+        let db =
+            crate::profile::database_metadata(args[2].as_ref())?.context("Missing database")?;
         ensure!(
             binding.db_dev == db.dev().to_string()
                 && binding.db_ino == db.ino().to_string()

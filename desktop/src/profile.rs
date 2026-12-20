@@ -17,6 +17,25 @@ struct Marker {
 // Only absence denotes an unmarked profile. An invalid record must also
 // block access to canonical external sessions that survive a database copy.
 pub fn validate_profile(root: &Path) -> Result<()> {
+    validate_root(root)?;
+    database_metadata(&root.join("pages.sqlite"))?;
+    Ok(())
+}
+
+pub(crate) fn database_metadata(path: &Path) -> Result<Option<fs::Metadata>> {
+    let meta = match path.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    ensure!(
+        meta.is_file() && meta.nlink() == 1,
+        "Expected a private database"
+    );
+    Ok(Some(meta))
+}
+
+fn validate_root(root: &Path) -> Result<()> {
     ensure!(
         root.is_dir() && root.canonicalize()?.as_os_str() == root.as_os_str(),
         "Expected physical profile"
@@ -57,7 +76,8 @@ pub fn validate_profile(root: &Path) -> Result<()> {
 // parent before opening or creating anything.
 pub(crate) fn database(path: &Path) -> Result<PathBuf> {
     let path = std::path::absolute(path)?;
-    validate_profile(path.parent().context("Missing profile directory")?)?;
+    validate_root(path.parent().context("Missing profile directory")?)?;
+    database_metadata(&path)?;
     Ok(path)
 }
 
@@ -73,6 +93,23 @@ mod tests {
     use super::*;
     use crate::pages::Pages;
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn database_must_belong_to_only_one_profile() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let other = root.join("other");
+        fs::create_dir(&other)?;
+        let db = root.join("pages.sqlite");
+        let second = other.join("pages.sqlite");
+        Pages::open(&db)?;
+        fs::hard_link(&db, &second)?;
+        assert!(Pages::open(&second).is_err());
+        assert!(validate_profile(&root).is_err());
+        fs::remove_file(&second)?;
+        Pages::open(&db)?;
+        Ok(())
+    }
 
     #[test]
     fn verify_physical_profile_before_creating_sqlite() -> Result<()> {
