@@ -4,6 +4,7 @@ pub(crate) mod codex;
 pub(crate) use codex::activity;
 mod command;
 mod herdr;
+pub(crate) mod journal;
 use crate::profile;
 
 use crate::pages::{Pages, visible};
