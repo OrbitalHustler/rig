@@ -44,7 +44,7 @@ The [store](../desktop/src/pages.rs) upgrades flat and parent-only databases in 
 
 The [tree controls](../desktop/page-tree.tsx) use [ordered rows](../desktop/tree.ts) for drag destinations, keyboard commands and the next visible selection after deletion. The [workspace](../desktop/workspace.ts) drains edits before changing the tree and publishes the committed result before accepting the next command. While a structural result is uncertain the editor stays frozen. With one writer, retrying the same absolute move or delete/restore ID is safe. Creation keeps its token and parent together for replay. [Desktop tests](../desktop/pages.test.mjs) cover upgrades, duplicate names, failed writes, undo, restart and concurrent profiles.
 
-On Linux the same main process owns [desktop control](LAUNCHER.md#linux-desktop-control) under the profile lock. Close handler registration precedes storage access. A fresh renderer task checks the loaded marker committed by React before reporting health or entering the normal close handshake. The [control scenarios](../desktop/control.test.mjs) use an independent Python client.
+On Linux the same main process owns [desktop control](LAUNCHER.md#linux-desktop-control) under the profile lock. Close handler registration precedes storage access. Each health probe first reads summaries through the existing background slot. A timeout ends the exchange while the read keeps its slot until completion. Only foreground operations restart missing storage. For both health and close a fresh renderer task checks the loaded marker committed by React before reporting health or entering the normal close handshake. The [control scenarios](../desktop/control.test.mjs) use an independent Python client.
 
 ## Profile location
 

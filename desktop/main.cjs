@@ -94,19 +94,20 @@ function openWindow() {
 	// queue foreground writes behind one another or consume a preview here.
 	let refreshing;
 	let foreground = false;
-	ipcMain.handle("summaries", async (event) => {
-		if (!trusted(event) || stopping || foreground || refreshing || !core)
-			return;
+	ipcMain.handle("summaries", (event) => {
+		if (trusted(event)) return summaries();
+	});
+	async function summaries() {
+		if (stopping || foreground || refreshing || !core) return;
 		refreshing = core.request({ op: "summaries" });
 		try {
 			return await refreshing;
 		} catch {
-			// Retain the last snapshot and retry on the next tick.
 			return;
 		} finally {
 			refreshing = undefined;
 		}
-	});
+	}
 	function handle(channel, operation, present = (value) => value) {
 		ipcMain.handle(channel, async (event, arg) => {
 			if (stopping || foreground || !trusted(event))
@@ -266,6 +267,23 @@ function openWindow() {
 		listen(async (op, current, reply) => {
 			if (!available()) return reply("unavailable");
 			const handler = registered;
+			const storage = core;
+			const valid = () =>
+				current() &&
+				available() &&
+				handler === registered &&
+				(op !== "probe" || storage === core);
+			// Probe through the editor's own read slot. Its socket can expire
+			// without cancelling the read or releasing a queued foreground save.
+			if (op === "probe") {
+				const result = await summaries();
+				if (
+					!valid() ||
+					!Array.isArray(result?.pages) ||
+					!Array.isArray(result.rows)
+				)
+					return reply("unavailable");
+			}
 			checking = true;
 			let loaded;
 			try {
@@ -278,13 +296,7 @@ function openWindow() {
 			} finally {
 				checking = false;
 			}
-			if (
-				!current() ||
-				!available() ||
-				handler !== registered ||
-				loaded !== true
-			)
-				return reply("unavailable");
+			if (!valid() || loaded !== true) return reply("unavailable");
 			if (op === "probe") reply("healthy");
 			else close(reply);
 		});

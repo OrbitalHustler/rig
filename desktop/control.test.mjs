@@ -7,6 +7,8 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readFileSync,
+	readlinkSync,
 	rmSync,
 	statSync,
 	symlinkSync,
@@ -73,7 +75,7 @@ function fixture(t) {
 			});
 			assert.deepEqual(await exited, [0, null]);
 		}
-		return { win, send, manual, exit };
+		return { win, send, manual, exit, pid: child.pid };
 	}
 	return { profile, db, launch };
 }
@@ -103,6 +105,7 @@ test("only a live matching renderer can authorize a drain", async (t) => {
 	assert.equal(old.status, "healthy");
 	assert.equal(statSync(join(profile, ".control")).mode & 0o777, 0o700);
 	await first.manual();
+	assert.equal(existsSync(join(profile, ".control/desktop.sock")), false);
 	const { win, send, exit } = await launch();
 	await expect(win.getByRole("heading")).toHaveText("Create your first page");
 	const { instance, status } = await send();
@@ -211,4 +214,86 @@ test("losing the caller during a blocked drain cannot release the close slot", a
 	db.exec("ROLLBACK");
 	assert.deepEqual(await exited, [0, null]);
 	assert.ok(db.prepare("SELECT layout FROM workspace").get());
+});
+
+function storage(pid, profile) {
+	const children = readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8");
+	return children
+		.trim()
+		.split(" ")
+		.map(Number)
+		.find((id) => {
+			if (!id) return false;
+			try {
+				return (
+					readlinkSync(`/proc/${id}/exe`) ===
+						resolve("target/debug/rig-pages") &&
+					readFileSync(`/proc/${id}/cmdline`, "utf8").split("\0")[1] ===
+						join(profile, "pages.sqlite")
+				);
+			} catch (error) {
+				if (error.code !== "ENOENT") throw error;
+				return false;
+			}
+		});
+}
+
+test("health follows the editor's storage through suspension, exit and recovery", async (t) => {
+	const { profile, db, launch } = fixture(t);
+	const { win, send, pid, exit } = await launch();
+	await win.getByRole("button", { name: "New page" }).first().click();
+	const title = win.getByRole("textbox", { name: "Page title" });
+	await expect(title).toBeEditable();
+	const { instance, status } = await send();
+	assert.equal(status, "healthy");
+	const helper = () => storage(pid, profile);
+	const child = helper();
+	assert.ok(child);
+	db.exec(
+		"CREATE TRIGGER reject_held BEFORE UPDATE ON pages BEGIN SELECT RAISE(ABORT, 'save failed'); END",
+	);
+	let closing;
+	process.kill(child, "SIGSTOP");
+	try {
+		await expect
+			.poll(() => readFileSync(`/proc/${child}/status`, "utf8"))
+			.toContain("T (stopped)");
+		const started = performance.now();
+		assert.notEqual((await send())?.status, "healthy");
+		assert.ok(performance.now() - started < 4000);
+		assert.equal((await send()).status, "unavailable");
+		await title.fill("Held draft");
+		closing = send({ op: "close", instance });
+		await expect(win.getByRole("navigation")).toHaveAttribute(
+			"aria-busy",
+			"true",
+		);
+	} finally {
+		if (helper() === child) process.kill(child, "SIGCONT");
+	}
+	assert.equal((await closing).status, "veto");
+	await expect(title).toHaveValue("Held draft");
+	await expect(title).toBeEditable();
+	db.exec("DROP TRIGGER reject_held");
+	await win.getByRole("button", { name: "Retry" }).click();
+	await expect(win.getByRole("status")).toHaveText("Saved");
+	assert.equal(db.prepare("SELECT title FROM pages").get().title, "Held draft");
+	await expect.poll(async () => (await send())?.status).toBe("healthy");
+	assert.equal(helper(), child);
+	process.kill(child, "SIGTERM");
+	await expect.poll(helper).toBeUndefined();
+	assert.equal((await send()).status, "unavailable");
+	assert.equal(helper(), undefined);
+	await title.fill("Restarted storage");
+	await expect(win.getByRole("status")).toHaveText("Saved");
+	assert.ok(helper());
+	await expect.poll(async () => (await send())?.status).toBe("healthy");
+	const exited = exit();
+	assert.equal((await send({ op: "close", instance })).status, "drained");
+	assert.deepEqual(await exited, [0, null]);
+	assert.equal(existsSync(join(profile, ".control/desktop.sock")), false);
+	assert.equal(
+		db.prepare("SELECT title FROM pages").get().title,
+		"Restarted storage",
+	);
 });
