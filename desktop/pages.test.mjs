@@ -1758,6 +1758,12 @@ async function sharedDaemon(t, home) {
 					return fixture.add(params, send, () => socket.terminate());
 				case "thread/read": {
 					const thread = { ...threads.get(params.threadId) };
+					if (
+						!activity &&
+						!params.includeTurns &&
+						fixture.onMetadata?.(thread, send)
+					)
+						return;
 					if (params.includeTurns) {
 						if (fixture.hold === thread.id) {
 							fixture.release = () => send({ thread });
@@ -4527,6 +4533,94 @@ test("explicit delegation records only confirmed same-page queue receipts", asyn
 	await shot("delegation-narrow");
 	await links().getByRole("button", { name: "#2 · Reviewer" }).click();
 	await expect(win.locator(".chat-bar")).toContainText("Codex #2");
+	await close();
+});
+
+test("Usage reads only the selected Codex snapshot and clears stale totals", async (t) => {
+	const { home, launch, create, resize, shot, close } = desktop(t);
+	const daemon = await sharedDaemon(t, home);
+	const win = await launch();
+	const button = (name) => win.getByRole("button", { name, exact: true });
+	await create();
+	for (let i = 1; i <= 2; i++) {
+		await button("New Codex").click();
+		await button("Start Codex").click();
+		await expect(win.getByText(`Codex #${i}`, { exact: true })).toBeVisible();
+	}
+	const [a, b] = [...daemon.threads.values()];
+	const report =
+		JSON.stringify({
+			type: "event_msg",
+			payload: {
+				type: "token_count",
+				info: {
+					total_token_usage: {
+						input_tokens: 100,
+						cached_input_tokens: 0,
+						output_tokens: 20,
+						reasoning_output_tokens: 5,
+						total_tokens: 120,
+					},
+					last_token_usage: { total_tokens: 3 },
+				},
+			},
+		}) + "\n";
+	const data =
+		report.repeat(2) +
+		'{"type":"response_item","payload":{"text":"private sentinel"}}\n';
+	writeFileSync(a.path, data);
+	await resize(560, 360);
+	const actions = button("Conversation actions");
+	const dialog = win.getByRole("dialog");
+	await actions.first().click();
+	const start = daemon.calls.length;
+	await button("Usage").click();
+	await expect(dialog.locator("dd")).toHaveText(["100", "0", "20", "5", "120"]);
+	await expect(dialog).toContainText("Latest saved Codex snapshot");
+	await expect(dialog).not.toContainText("private sentinel");
+	await shot("usage");
+	assert.equal(readFileSync(a.path, "utf8"), data);
+	const calls = daemon.calls
+		.slice(start)
+		.filter((c) => !c.activity && c.method.startsWith("thread/"));
+	assert.deepEqual(
+		calls.map((c) => [c.method, c.params.threadId, c.params.includeTurns]),
+		Array(2).fill(["thread/read", a.id, false]),
+	);
+	let reads = 0;
+	daemon.onMetadata = () => {
+		if (++reads === 2) {
+			renameSync(a.path, a.path + ".old");
+			writeFileSync(a.path, data);
+		}
+	};
+	await button("Usage").click();
+	await expect(dialog).toContainText("Token usage unavailable");
+	await expect(dialog.locator("dd")).toHaveCount(0);
+	let release;
+	daemon.onMetadata = (thread, send) => {
+		if (thread.id !== a.id) return false;
+		release = () => send({ thread });
+		return true;
+	};
+	await button("Usage").click();
+	await expect.poll(() => typeof release).toBe("function");
+	await win.keyboard.press("Escape");
+	await actions.last().click();
+	daemon.onMetadata = undefined;
+	release();
+	writeFileSync(b.path, report.slice(0, -1));
+	await button("Usage").click();
+	await expect(dialog).toContainText("Token usage unavailable");
+	writeFileSync(b.path, report.replace(',"reasoning_output_tokens":5', ""));
+	await button("Usage").click();
+	await expect(dialog.locator("dd")).toHaveText([
+		"100",
+		"0",
+		"20",
+		"Unavailable",
+		"120",
+	]);
 	await close();
 });
 

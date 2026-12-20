@@ -1,7 +1,7 @@
 import "./conversation-actions.css";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "./icon";
-import type { Assignment, Conversation, Watch } from "./workspace";
+import type { Assignment, Conversation, Usage, Watch } from "./workspace";
 
 const status = {
 	pending: "Pending",
@@ -154,6 +154,28 @@ export function Notify({
 	);
 }
 
+function TokenDetails({ usage }: { usage: Usage }) {
+	const count = (n: number | null) => n?.toLocaleString() ?? "Unavailable";
+	return (
+		<>
+			<dl className="token-details">
+				<dt>Input</dt>
+				<dd>{count(usage.input)}</dd>
+				<dt>Of which cached</dt>
+				<dd>{count(usage.cached)}</dd>
+				<dt>Output</dt>
+				<dd>{count(usage.output)}</dd>
+				<dt>Of which reasoning</dt>
+				<dd>{count(usage.reasoning)}</dd>
+				<dt>Total tokens</dt>
+				<dd>{count(usage.total)}</dd>
+			</dl>
+			Latest saved Codex snapshot. Rig adds no helper or fork usage. Forks may
+			inherit counts. Compaction, reverts or lost history can leave gaps.
+		</>
+	);
+}
+
 export function ConversationActions({
 	row,
 	rows,
@@ -168,6 +190,13 @@ export function ConversationActions({
 	herdr: () => void;
 }) {
 	const dialog = useDialog();
+	const [usage, setUsage] = useState<Usage | "loading" | "error">();
+	async function inspectUsage() {
+		if (usage === "loading") return;
+		setUsage("loading");
+		const result = await window.pages.usage(row.key).catch(() => undefined);
+		setUsage(result?.usage ?? "error");
+	}
 	const [snapshot, setSnapshot] = useState<Watch[] | "loading" | "error">();
 	async function inspect() {
 		if (snapshot === "loading") return;
@@ -212,12 +241,25 @@ export function ConversationActions({
 					>
 						{snapshot ? "Refresh watches" : "Saved watches"}
 					</button>
+					<button
+						type="button"
+						onClick={inspectUsage}
+						aria-disabled={usage === "loading"}
+						title="Read latest saved token usage"
+					>
+						Usage
+					</button>
 					<button type="button" onClick={() => read(row.key)}>
 						Read in Rig
 					</button>
 					<button type="button" onClick={herdr}>
 						Open in Herdr ↗
 					</button>
+				</div>
+				<div aria-live="polite">
+					{usage === "loading" && "Reading token usage…"}
+					{usage === "error" && "Token usage unavailable."}
+					{typeof usage === "object" && <TokenDetails usage={usage} />}
 				</div>
 				<div aria-live="polite">
 					{snapshot === "loading" && "Reading saved watches…"}

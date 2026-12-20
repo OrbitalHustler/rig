@@ -22,6 +22,10 @@ impl Source {
         Ok(Self(file))
     }
 
+    pub(super) fn usage(&self) -> Result<Value> {
+        super::usage::snapshot(&self.0).context("Token usage unavailable")
+    }
+
     pub(super) fn verify(self, path: &Path) -> Result<()> {
         let before = self.0.metadata()?;
         let after = path.symlink_metadata()?;
