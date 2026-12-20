@@ -1,0 +1,140 @@
+.document {
+	position: relative;
+	--chat-width: min(40vw, 520px);
+}
+.document:has(.chat) {
+	padding-right: var(--chat-width);
+}
+.session-open[aria-expanded="true"] {
+	background: #769cff1c;
+}
+.chat {
+	position: absolute;
+	inset: 0 0 0 auto;
+	width: var(--chat-width);
+	display: flex;
+	flex-direction: column;
+	overflow-wrap: anywhere;
+	background: #15181e;
+	border-left: 1px solid var(--line);
+	color: var(--muted);
+}
+.chat-bar,
+.composer > div {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 12px;
+}
+.chat-bar {
+	padding: 12px 14px;
+	border-bottom: 1px solid var(--line);
+}
+.chat-bar > div,
+.composer span {
+	flex: 1;
+	min-width: 0;
+}
+.chat-bar strong {
+	color: var(--ink);
+	font-size: 15px;
+	display: block;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.chat button {
+	color: var(--accent);
+	white-space: nowrap;
+}
+.chat-error {
+	padding: 6px 14px;
+	color: #ffbe91;
+}
+.history {
+	flex: 1;
+	overflow: auto;
+	padding: 0 18px;
+}
+.turn {
+	padding: 16px 0;
+}
+.turn + .turn {
+	border-top: 1px solid var(--line);
+}
+.turn small {
+	float: right;
+}
+.turn b {
+	font-size: 12px;
+	color: #80d6bf;
+}
+.turn .user b {
+	color: var(--accent);
+}
+.turn > div + div {
+	margin-top: 12px;
+}
+.turn > div > div {
+	margin-top: 4px;
+	white-space: pre-wrap;
+	unicode-bidi: plaintext;
+	color: var(--ink);
+	line-height: 1.55;
+}
+.composer {
+	border: 1px solid #ffffff24;
+	border-radius: 10px;
+	margin: 12px;
+	padding: 10px;
+	background: #20242c;
+}
+.composer:focus-within {
+	border-color: var(--accent);
+}
+.composer textarea {
+	font: inherit;
+	width: 100%;
+	resize: none;
+	background: transparent;
+	color: var(--ink);
+	border: none;
+	outline: none;
+}
+.composer button {
+	background: #97baff22;
+	font-weight: 600;
+}
+@media (max-width: 950px) {
+	.document:has(.chat) {
+		padding-right: 0;
+		--chat-width: 100%;
+	}
+	.document:has(.chat) > :not(.chat) {
+		visibility: hidden;
+	}
+}
+@media (max-height: 480px) {
+	.chat-bar {
+		padding: 5px 10px;
+	}
+	.composer {
+		margin: 6px;
+		padding: 6px;
+	}
+	.composer textarea {
+		height: 44px;
+	}
+	.composer span,
+	.chat-error {
+		max-height: 66px;
+		overflow: auto;
+	}
+}
+.chat button:disabled {
+	opacity: 0.55;
+	cursor: default;
+}
+.chat button:enabled:hover {
+	background: #ffffff10;
+}

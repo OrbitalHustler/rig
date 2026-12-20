@@ -49,6 +49,8 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 - [ ] The [wait executor](WAKE.md) scans retained waits and checks pending work serially. Revisit if slow reads or profile growth delay short waits. Verify a healthy assignment still gets its notice before deadline during a stalled read on another worker.
 
+- [ ] Desktop Codex drafts and uncertain receipts live only in the current window. Revisit before supporting restart recovery. Verify that reopening restores the exact text and client ID without sending anything.
+
 - [ ] A [wake](WAKE.md) can remain uncertain after a crash between exclusive claim and queue submission. Revisit when Codex offers authoritative idempotent submission. Verify recovery after both pre-add death and lost acceptance produces exactly one notice.
 
 - [ ] Before moving personal bound profiles, prove fresh Herdr attachment and recovery without carrying stale pins. The [offline trial](WORKFLOW.md#relocate-one-disposable-codex-conversation) covers one exclusively held managed Codex link, provider interruption, cold history before commit and actual execution afterward. Standalone activity and copied profiles cannot be excluded from shared daemon evidence alone. Keep them unsupported until exclusive ownership can be verified. See [profile location](ARCHITECTURE.md#profile-location).

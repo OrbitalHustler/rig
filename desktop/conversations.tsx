@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Chat } from "./chat";
 import { Finder } from "./finder";
 import { Icon } from "./icon";
 import type { Activity, Provider, Reply, Workspace } from "./workspace";
@@ -82,6 +83,10 @@ export function Conversations({
 		page,
 		!form && rows.some((row) => row.bound && row.provider === "codex"),
 	);
+	const [selected, select] = useState<string>();
+	const chat = rows.find(
+		(row) => row.key === selected && row.bound && row.provider === "codex",
+	);
 	const pending = rows.filter((row) => !row.bound);
 	const keys = pending.map((row) => row.key);
 	const [approval, setApproval] = useState("");
@@ -114,7 +119,7 @@ export function Conversations({
 				: "",
 		);
 	}
-	return (
+	const list = (
 		<div className="conversations">
 			{!form && (
 				<div className="new-conversation">
@@ -268,23 +273,31 @@ export function Conversations({
 			{!form &&
 				rows.map((row) => {
 					const identity = `${row.provider === "claude" ? "Claude" : "Codex"} #${row.number}`;
+					const codex = row.provider === "codex";
 					const details = `conversation-${row.key}`;
 					return (
 						<div className="session" key={row.key}>
 							<button
 								type="button"
 								className="session-open"
+								aria-expanded={codex ? row.key === selected : undefined}
 								disabled={!row.bound || !workspace.canManage}
 								title={
 									row.provider === "codex"
-										? `Open in Herdr App · ${row.name ? `${row.name} · ` : ""}${row.cwd}`
+										? `Read in Rig · ${row.name ? `${row.name} · ` : ""}${row.cwd}`
 										: `Open in Herdr App · ${row.cwd}. A simultaneous stop can cause native attach to restart Claude.`
 								}
-								onClick={() => act({ action: "open", key: row.key })}
+								onClick={() =>
+									codex
+										? select(row.key)
+										: act({ action: "open", key: row.key })
+								}
 							>
-								<span className="open-label">
-									Open <span aria-hidden="true">↗</span>
-								</span>
+								{!codex && (
+									<span className="open-label">
+										Open <span aria-hidden="true">↗</span>
+									</span>
+								)}
 								<span id={details} className="session-details">
 									<strong>{row.name ?? identity}</strong>
 									<span className="session-meta">
@@ -316,6 +329,17 @@ export function Conversations({
 									data-name={row.name}
 								/>
 							)}
+							{codex && (
+								<button
+									type="button"
+									title={`Open in Herdr App · ${row.name ? `${row.name} · ` : ""}${row.cwd}`}
+									aria-describedby={details}
+									disabled={!row.bound || !workspace.canManage}
+									onClick={() => act({ action: "open", key: row.key })}
+								>
+									Herdr ↗
+								</button>
+							)}
 							<button
 								type="button"
 								aria-describedby={details}
@@ -336,5 +360,18 @@ export function Conversations({
 				</div>
 			)}
 		</div>
+	);
+	return (
+		<>
+			{list}
+			{chat && (
+				<Chat
+					key={chat.key}
+					row={chat}
+					activity={activity?.[chat.key]}
+					close={() => select(undefined)}
+				/>
+			)}
+		</>
 	);
 }

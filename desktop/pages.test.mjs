@@ -130,6 +130,20 @@ function desktop(t, main = "desktop/main.cjs") {
 		close,
 		pid,
 		requestClose,
+		probe: () =>
+			JSON.parse(
+				execFileSync(
+					"/usr/bin/python3",
+					[
+						"-I",
+						"desktop/control.py",
+						profile,
+						String(app.process().pid),
+						JSON.stringify({ op: "probe", profile, release: process.cwd() }),
+					],
+					{ encoding: "utf8" },
+				),
+			),
 		interrupt: () => app.process().kill("SIGINT"),
 		title,
 		body,
@@ -1719,9 +1733,15 @@ async function sharedDaemon(t, home) {
 					threads.get(params.threadId).name = params.name;
 					if (fixture.fault === "lost-name") return socket.terminate();
 					return send({});
+				case "thread/queue/add":
+					return fixture.add(params, send, () => socket.terminate());
 				case "thread/read": {
 					const thread = { ...threads.get(params.threadId) };
 					if (params.includeTurns) {
+						if (fixture.hold === thread.id) {
+							fixture.release = () => send({ thread });
+							return;
+						}
 						if (fixture.fault === "stall-history") return;
 						if (fixture.fault !== "missing")
 							writeFileSync(thread.path, JSON.stringify({ id: thread.id }));
@@ -2010,8 +2030,9 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 		"INSERT INTO conversation_names SELECT rig,? FROM conversations WHERE number=3",
 	).run(name);
 	const rows = win.locator(".session");
-	const open = win.getByRole("button", { name: /^Open .*Codex #3.*Linked/ });
-	await expect(open).toHaveAttribute(
+	const open = win.getByRole("button", { name: /Codex #3.*Linked/ });
+	const herdr = rows.nth(2).getByTitle(/^Open in Herdr App/);
+	await expect(herdr).toHaveAttribute(
 		"title",
 		`Open in Herdr App · ${name} · ${threads[2].cwd}`,
 	);
@@ -2045,6 +2066,8 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 	const check = rows.nth(2).getByRole("button", { name: "Check", exact: true });
 	await expect(check).toHaveAccessibleDescription(/Review-.*Codex #3.*Linked/);
 	await win.keyboard.press("Tab");
+	await expect(herdr).toBeFocused();
+	await win.keyboard.press("Tab");
 	await expect(check).toBeFocused();
 	await expect(hint).toBeHidden();
 	assert.deepEqual(await open.boundingBox(), focusedBounds);
@@ -2060,9 +2083,12 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 		}
 		const meta = await open.locator(".session-meta").boundingBox();
 		const status = await open.locator(".activity").boundingBox();
-		assert.ok(meta.x + meta.width <= status.x);
+		assert.ok(
+			meta.x + meta.width <= status.x || meta.y + meta.height <= status.y,
+		);
 	};
 	await assertFits();
+	await win.keyboard.press("Shift+Tab");
 	await win.keyboard.press("Shift+Tab");
 	await expect(open).toBeFocused();
 	const reads = () =>
@@ -2089,12 +2115,15 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 	await second.focus();
 	await win.keyboard.press("Tab");
 	await expect(open).toBeFocused();
-	await open.click({ position: { x: 10, y: focusedBounds.height - 6 } });
+	await herdr.click();
 	await expect(win.getByText(/#3 · Session unavailable/)).toBeVisible();
 	await second.press("Enter");
 	await expect(win.getByText(/#2 · Session unavailable/)).toBeVisible();
 	await click("Refresh list");
-	await rows.nth(1).getByText("Session tests").click();
+	await rows
+		.nth(1)
+		.getByTitle(/^Open in Herdr App/)
+		.click();
 	await expect(win.getByText(/#2 · Session unavailable/)).toBeVisible();
 	assert.deepEqual(reads().slice(before), [
 		threads[2].id,
@@ -2301,7 +2330,7 @@ test("Codex keeps the confirmed ID when history stalls and blocks missing rollou
 	const blocked = async () => {
 		if (await win.getByRole("button", { name: "Refresh list" }).count())
 			await click("Refresh list");
-		await win.getByText("Codex #1", { exact: true }).click();
+		await win.getByTitle(/^Open in Herdr App/).click();
 		await expect(win.getByText(/Codex history unavailable/)).toBeVisible();
 		assert.deepEqual(rows(), original);
 		assert.equal(existsSync(marker), false);
@@ -3626,4 +3655,172 @@ test("a waiting external child cannot outlive a deleted parent", async (t) => {
 		db.prepare("SELECT count(*) AS n FROM pages WHERE deleted IS NULL").get().n,
 		0,
 	);
+});
+
+test("Codex panel keeps drafts and receipts with their original conversation", async (t) => {
+	const {
+		home,
+		probe,
+		launch,
+		database,
+		create,
+		title,
+		body,
+		saved,
+		resize,
+		shot,
+		close,
+		rows,
+	} = desktop(t);
+	const daemon = await sharedDaemon(t, home);
+	const win = await launch();
+	const button = (name) => win.getByRole("button", { name, exact: true });
+	await create();
+	await title().fill("Notes");
+	await create();
+	await title().fill("Authentication");
+	for (let i = 1; i <= 2; i++) {
+		await button("New Codex").click();
+		await button("Start Codex").click();
+		await expect(win.getByText(`Codex #${i}`, { exact: true })).toBeVisible();
+	}
+	const db = new DatabaseSync(database);
+	t.after(() => db.close());
+	db.exec(
+		"CREATE TABLE conversation_names(rig TEXT PRIMARY KEY,name TEXT NOT NULL); INSERT INTO conversation_names SELECT rig,'Session tests' FROM conversations",
+	);
+	const sessions = win.locator(".session");
+	await expect(sessions.getByText("Session tests")).toHaveCount(2);
+	const open = (i) => sessions.nth(i).getByText("Session tests").click();
+	const [a, b] = daemon.threads.values();
+	function turn(text, answer, clientId = crypto.randomUUID()) {
+		return {
+			id: crypto.randomUUID(),
+			status: "completed",
+			items: [
+				{ type: "userMessage", clientId, content: [{ type: "text", text }] },
+				{ type: "agentMessage", phase: "final_answer", text: answer },
+			],
+		};
+	}
+	const text = "Check the refresh path.\nInclude both tabs.";
+	a.turns = [turn(text, "Earlier result <img src=x>")];
+	b.turns = [turn("Which tests passed?", "Both tabs stayed signed in.")];
+	const draft = win.getByRole("textbox", { name: "Reply to Codex" });
+	const panel = win.getByRole("region", { name: "Codex conversation" });
+	const history = panel.locator(".history");
+	const send = button("Send");
+	const refresh = button("Refresh");
+	const adds = () =>
+		daemon.calls
+			.filter((c) => c.method === "thread/queue/add")
+			.map((c) => c.params);
+	await open(0);
+	await expect(history).toContainText("<img src=x>");
+	await expect(history.locator("img")).toHaveCount(0);
+	await draft.fill(text);
+	daemon.hold = a.id;
+	await refresh.click();
+	await expect.poll(() => typeof daemon.release).toBe("function");
+	await open(1);
+	await expect(history).toContainText("Both tabs");
+	await draft.fill("Keep this draft");
+	daemon.hold = null;
+	a.turns = [...a.turns, turn("Try again", "Updated result")];
+	await open(0);
+	await expect(history).toContainText("Updated result");
+	daemon.release();
+	await expect(history).toContainText("Updated result");
+	await expect(draft).toHaveValue(text);
+	a.status.type = "notLoaded";
+	await send.click();
+	await expect(panel).toContainText("Not sent");
+	await expect(draft).toHaveValue(text);
+	assert.equal(adds().length, 0);
+	a.status.type = "idle";
+	let finish;
+	daemon.add = (params, reply) => {
+		finish = () => reply({ queuedSubmission: { ...params, id: "accepted" } });
+	};
+	await send.dblclick();
+	await expect.poll(() => adds().length).toBe(1);
+	assert.equal(adds()[0].threadId, a.id);
+	assert.deepEqual(adds()[0].input, [{ type: "text", text }]);
+	await open(1);
+	await expect(draft).toHaveValue("Keep this draft");
+	await body().click();
+	await win.keyboard.insertText("Check token rotation");
+	await saved();
+	assert.equal(probe().status, "healthy");
+	await rows().getByText("Notes").click();
+	await expect(panel).toHaveCount(0);
+	await rows().getByText("Authentication").click();
+	await open(0);
+	await expect(draft).not.toBeEditable();
+	await expect(panel).toContainText("Sending");
+	await open(1);
+	finish();
+	await expect(draft).toHaveValue("Keep this draft");
+	await open(0);
+	await expect(panel).toContainText("Queued");
+	await expect(draft).toHaveValue("");
+	await expect(history).toContainText("Updated result");
+	daemon.fault = "id";
+	await refresh.click();
+	await expect(panel).toContainText("Showing earlier history");
+	await expect(panel).toContainText("Queued");
+	daemon.fault = "";
+	a.turns.push(
+		turn(
+			text,
+			"Only one request rotated the token. Both tabs received the updated session.",
+			adds()[0].clientUserMessageId,
+		),
+	);
+	await refresh.click();
+	await expect(panel).toContainText("In history");
+	await expect(history).toContainText("Only one request");
+	await draft.fill("What about expired sessions?");
+	await shot("chat");
+	await resize(560, 520);
+	await shot("chat-compact");
+	await resize(1120, 760);
+	daemon.add = (_params, _reply, drop) => drop();
+	await draft.fill(text);
+	await send.click();
+	await expect(panel).toContainText("Receipt unknown");
+	const client = adds()[1].clientUserMessageId;
+	assert.notEqual(client, adds()[0].clientUserMessageId);
+	await button("Close conversation").click();
+	await open(1);
+	await expect(draft).toHaveValue("Keep this draft");
+	await open(0);
+	await expect(panel).toContainText(client);
+	await expect(draft).toHaveValue(text);
+	await expect(draft).not.toBeEditable();
+	await expect(refresh).toBeEnabled();
+	await expect(panel).toContainText("Receipt unknown");
+	a.turns.push(turn(text, "x".repeat(500), client));
+	await refresh.click();
+	await expect(panel).toContainText("Found in history");
+	await resize(560, 360);
+	await refresh.click();
+	await expect(refresh).toBeEnabled();
+	await expect(button("Discard draft")).toBeInViewport({ ratio: 1 });
+	await expect(refresh).toBeInViewport({ ratio: 1 });
+	assert.ok(
+		await history.evaluate(
+			(el) => el.clientHeight > 0 && el.scrollWidth <= el.clientWidth,
+		),
+	);
+	await shot("chat-narrow");
+	await button("Close conversation").click();
+	await expect(body()).toHaveText("Check token rotation");
+	assert.equal(adds().length, 2);
+	daemon.hold = b.id;
+	daemon.release = undefined;
+	await open(1);
+	await expect.poll(() => typeof daemon.release).toBe("function");
+	assert.equal(probe().status, "healthy");
+	await close();
 });
