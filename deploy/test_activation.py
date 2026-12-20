@@ -4,8 +4,10 @@ import contextlib
 import fcntl
 import json
 import os
+import signal
 import sqlite3
 import subprocess
+import time
 import unittest
 from pathlib import Path
 
@@ -20,6 +22,13 @@ g = runpy.run_path(tool)["deploy"].__globals__
 g["stage"] = lambda activate: name
 g["STARTUP"] = 1
 g["DRAIN"] = 1
+if name == "unconfirmed":
+    save = g["Selection"].save
+    def fail(selection):
+        if not selection.pending:
+            raise OSError("confirmation failed")
+        save(selection)
+    g["Selection"].save = fail
 if name == "interrupt":
     g["subprocess"].Popen = lambda *a, **kw: os._exit(44)
 g["deploy"]([] if name != "interrupt" else ["rollback"])
@@ -124,11 +133,131 @@ class Activation(unittest.TestCase):
 
     def install(self, name, mode="ok", code=0):
         tree = self.fixture.build(name)
+        self.write_sidebar(tree / "desktop/sidebar", name)
         (tree / "schema").write_text("6\n")
         (tree / "mode").write_text(mode)
         (tree / "node_modules/electron/dist/electron").write_text(PEER)
         self.fixture.call("/usr/bin/python3", "-I", "-c", SWITCH, self.tool, name, code=code)
         return tree
+
+    def adopt_sidebar(self):
+        f = self.fixture
+        f.env["PATH"] = f"{f.bin}:/usr/bin"
+        checker = f.bin / "herdr-app"
+        checker.write_text("""#!/bin/sh
+set -eu
+test "$1" = check
+test "$2" != "$HOME/.config/herdr-app/mods/rig-side"
+touch "$2/gpui-kit.d.ts" "$2/jsconfig.json"
+value=$(cat "$2/main.js")
+touch "$HOME/checked-$value"
+while test -e "$HOME/hold-$value"; do sleep 0.01; done
+test "$value" != invalid
+""")
+        checker.chmod(0o755)
+        self.clone = f.home / ".config/herdr-app/mods/rig-side"
+        self.write_sidebar(self.clone, "original")
+        (self.clone / ".rig-managed").touch()
+        (self.clone / "source.js").touch()
+        return self.clone / "main.js"
+
+    def write_sidebar(self, path, value):
+        path.mkdir(parents=True)
+        for item in ("main.js", "spaces.js", "agents.js", "menus.js", "sidebar.js",
+                     "rig.js", "rig.svg", "associations.js"):
+            (path / item).write_text(value)
+        (path / "mod.json").write_text("{}")
+
+    def test_sidebar_activation(self):
+        main = self.adopt_sidebar()
+        a = self.install("A")
+        self.assertEqual(main.read_text(), "A")
+        self.assertEqual((self.clone / "source.js").read_text(),
+                         f'export const source = {{"binary": "{self.fixture.bin}/rig-pages"}};\n')
+        self.install("invalid", code=1)
+        self.assertFalse((self.profile / "closes").exists())
+        self.install("B")
+        self.assertEqual(main.read_text(), "B")
+        main.write_text("preview")
+        (a / "mode").write_text("exit")
+        self.manage("rollback", code=1)
+        self.assertEqual(main.read_text(), "preview")
+        (a / "mode").write_text("ok")
+        self.manage("rollback")
+        self.assertEqual(main.read_text(), "A")
+        self.install("unconfirmed", code=1)
+        self.assertEqual(main.read_text(), "A")
+        self.assertIn("Pending: unconfirmed", self.manage("status", code=1))
+        self.stop()
+        self.manage("rollback")
+        self.assertEqual(main.read_text(), "A")
+
+    def test_sidebar_adoption(self):
+        main = self.adopt_sidebar()
+        marker = self.clone / ".rig-managed"
+        marker.unlink()
+        self.install("unmarked", code=1)
+        marker.touch()
+        extra = self.clone / "notes"
+        extra.write_text("mine")
+        self.install("extra", code=1)
+        self.assertEqual(extra.read_text(), "mine")
+        extra.unlink()
+        sentinel = self.clone.parent / "other"
+        sentinel.write_text("other")
+        (self.clone / "jsconfig.json").symlink_to(sentinel)
+        self.install("linked", code=1)
+        self.assertEqual(sentinel.read_text(), "other")
+        self.assertEqual(main.read_text(), "original")
+        self.assertFalse(self.record.exists())
+
+    def test_sidebar_dev(self):
+        main = self.adopt_sidebar()
+        self.install("A")
+        f = self.fixture
+        source = f.checkout / "desktop/sidebar"
+        self.write_sidebar(source, "initial")
+        hold = f.home / "hold-slow"
+        hold.touch()
+
+        def save(value):
+            temp = source / "temp"
+            temp.write_text(value)
+            temp.replace(source / "main.js")
+
+        def until(check):
+            deadline = time.monotonic() + 4
+            while not check():
+                self.assertIsNone(watcher.poll())
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.01)
+
+        log = f.home / "watcher.log"
+        with log.open("wb") as out, subprocess.Popen(
+            [self.tool, "dev", "herdr"], cwd=f.checkout, env=f.env,
+            stdout=out, stderr=subprocess.STDOUT,
+        ) as watcher:
+            try:
+                until(lambda: main.read_text() == "initial")
+                save("slow")
+                until((f.home / "checked-slow").exists)
+                self.manage("restore", "A", code=1)
+                save("invalid")
+                hold.unlink()
+                until((f.home / "checked-invalid").exists)
+                save("fixed")
+                until((f.home / "checked-fixed").exists)
+                until(lambda: log.read_bytes().count(b"Published ") >= 2)
+            finally:
+                watcher.send_signal(signal.SIGINT)
+                watcher.wait(timeout=4)
+        output = log.read_bytes()
+        self.assertEqual(watcher.returncode, 0, output)
+        self.assertEqual(output.count(b"Published "), 2, output)
+        self.assertIn(b"Sidebar update failed", output)
+        self.install("failed", "exit", code=1)
+        self.assertEqual(main.read_text(), "fixed")
+        self.assertIn("Active: A", self.manage("status"))
 
     def test_first_move_and_alias_chain(self):
         old = self.fixture.home / "checkout/.rig/desktop"
