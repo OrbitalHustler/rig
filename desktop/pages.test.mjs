@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
 	chmodSync,
@@ -20,7 +20,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { _electron, expect } from "@playwright/test";
+import { _electron, chromium, expect } from "@playwright/test";
 import { associations, pendingTitle } from "./sidebar/associations.js";
 
 function childOf(pid) {
@@ -119,6 +119,7 @@ function desktop(t) {
 		close,
 		pid,
 		requestClose,
+		interrupt: () => app.process().kill("SIGINT"),
 		title,
 		body,
 		rows,
@@ -1566,6 +1567,124 @@ test("only a missing Codex listener authorizes picker startup", async (t) => {
 		"app-server daemon start\n".repeat(2),
 	);
 });
+
+test("interrupt veto keeps a rejected draft editable until retry and normal close", async (t) => {
+	const { launch, create, title, interrupt, database, retry, saved, close } =
+		desktop(t);
+	const win = await launch();
+	await create();
+	const db = new DatabaseSync(database);
+	t.after(() => db.close());
+	db.exec(
+		"CREATE TRIGGER reject_save BEFORE UPDATE ON pages BEGIN SELECT RAISE(ABORT, 'save failed'); END",
+	);
+	db.exec("BEGIN IMMEDIATE");
+	await title().fill("Before interrupt");
+	interrupt();
+	await expect(win.getByRole("navigation")).toHaveAttribute(
+		"aria-busy",
+		"true",
+	);
+	db.exec("ROLLBACK");
+	await expect(win.getByRole("alert")).toContainText("save");
+	await expect(title()).toHaveValue("Before interrupt");
+	assert.equal(db.prepare("SELECT count(*) AS n FROM workspace").get().n, 0);
+	db.exec("DROP TRIGGER reject_save");
+	await title().fill("Recovered");
+	await retry();
+	await saved();
+	await close();
+	assert.equal(db.prepare("SELECT title FROM pages").get().title, "Recovered");
+	assert.ok(db.prepare("SELECT layout FROM workspace").get());
+});
+
+for (const edit of [false, true]) {
+	test(`terminal Ctrl+C drains delayed storage ${edit ? "with an edit" : "during layout save"}`, async (t) => {
+		const home = mkdtempSync(join(tmpdir(), "rig-terminal-"));
+		const profile = join(home, "profile");
+		// util-linux script gives the actual mise task a controlling terminal.
+		const terminal = spawn(
+			"script",
+			[
+				"-qefc",
+				"exec mise run --skip-tools --skip-deps desktop -- --ozone-platform=headless --disable-gpu --remote-debugging-port=0",
+				"/dev/null",
+			],
+			{
+				env: {
+					HOME: home,
+					PATH: process.env.PATH,
+					SHELL: "/bin/sh",
+					MISE_CEILING_PATHS: resolve(".."),
+					MISE_TRUSTED_CONFIG_PATHS: process.cwd(),
+					MISE_OFFLINE: "true",
+					RIG_PROFILE: profile,
+				},
+			},
+		);
+		const exited = once(terminal, "close");
+		let output = "";
+		for (const stream of [terminal.stdout, terminal.stderr])
+			stream.on("data", (chunk) => {
+				output += chunk;
+			});
+		let storage, electron, db;
+		t.after(async () => {
+			db?.close();
+			for (const pid of [storage, electron]) {
+				if (pid && existsSync(`/proc/${pid}`)) process.kill(pid, "SIGKILL");
+			}
+			terminal.kill();
+			await exited;
+			rmSync(home, { recursive: true, force: true });
+		});
+		const endpoint = () =>
+			output.match(/DevTools listening on (ws:\/\/127\.0\.0\.1:\d+\/\S+)/)?.[1];
+		await expect.poll(endpoint).toBeTruthy();
+		const browser = await chromium.connectOverCDP(endpoint(), {
+			timeout: 5000,
+		});
+		const session = await browser.newBrowserCDPSession();
+		const { processInfo } = await session.send("SystemInfo.getProcessInfo");
+		electron = processInfo.find((p) => p.type === "browser").id;
+		const context = browser.contexts()[0];
+		const win =
+			context.pages()[0] ??
+			(await context.waitForEvent("page", { timeout: 5000 }));
+		win.setDefaultTimeout(5000);
+		await win.getByRole("button", { name: "New page" }).first().click();
+		const title = win.getByRole("textbox", { name: "Page title" });
+		await expect(title).toBeEditable();
+		db = new DatabaseSync(join(profile, "pages.sqlite"));
+		storage = childOf(electron);
+		assert.ok(storage);
+		assert.equal(
+			readFileSync(`/proc/${storage}/cmdline`, "utf8").split("\0")[1],
+			join(profile, "pages.sqlite"),
+		);
+		process.kill(storage, "SIGSTOP");
+		if (edit) await title.fill("Before interrupt");
+		terminal.stdin.write("\x03");
+		// Hold the write until the renderer has entered the close handshake.
+		await expect(win.getByRole("navigation")).toHaveAttribute(
+			"aria-busy",
+			"true",
+		);
+		process.kill(storage, "SIGCONT");
+		// mise reports a terminal interrupt as 130.
+		await expect.poll(() => terminal.exitCode, { timeout: 6000 }).toBe(130);
+		await exited;
+		assert.doesNotMatch(output, /Page storage stopped/);
+		for (const pid of [electron, storage])
+			assert.ok(!existsSync(`/proc/${pid}`));
+		const page = db.prepare("SELECT id, title FROM pages").get();
+		if (edit) assert.equal(page.title, "Before interrupt");
+		assert.deepEqual(
+			JSON.parse(db.prepare("SELECT layout FROM workspace").get().layout),
+			{ tabs: [page.id], selected: page.id, collapsed: [] },
+		);
+	});
+}
 
 test("close drains an edit behind a failed background read", async (t) => {
 	const { launch, create, database, pid, title, close, saved } = desktop(t);

@@ -22,11 +22,11 @@ Delete on a focused row removes the subtree. If the open page was removed, Rig s
 
 Click a page to open or select its tab. Middle-click a row to open in the background. The **+** after the tabs creates a sibling. Use the wheel to scroll tabs, Ctrl+W or the × to close one. Back and Forward follow page visits across tabs for this session. Alt+Left/Right navigate outside tree rows, where those keys still move pages. **Quick open** (Ctrl+K or Ctrl+P) finds titles even inside collapsed branches. Use the arrow keys and Enter to choose a result.
 
-A normal close saves the tab order, selected page and collapsed branches. Deleting a branch hides its tabs until you undo. On first launch after upgrading, Rig opens the first root with every branch expanded.
+Closing the window or pressing Ctrl+C in the launch terminal saves the tab order, selected page and collapsed branches. Deleting a branch hides its tabs until you undo. On first launch after upgrading, Rig opens the first root with every branch expanded.
 
 Switching or closing tabs keeps pending edits in memory. You can edit another page after a save fails. Use the page buttons in the error message to return to failed drafts. Restore storage access and choose **Retry** to save them. Tree changes and window close wait for drafts. If Rig cannot confirm a move, deletion or restore, the editor pauses until you retry or reopen the profile.
 
-Run `mise run desktop-e2e` for real Electron checks with temporary profiles and screenshots under `artifacts/desktop-*/`.
+With `script` from util-linux installed, run `mise run desktop-e2e` for real Electron checks with temporary profiles and screenshots under `artifacts/desktop-*/`.
 
 ### Start a local Claude conversation
 

@@ -24,6 +24,9 @@ function start(database) {
 					"DBUS_SESSION_BUS_ADDRESS",
 				].map((key) => [key, process.env[key]]),
 			),
+			// Terminal Ctrl+C belongs to Electron. Keep storage alive through
+			// the final writes, then close stdin and wait for exit in stop().
+			detached: true,
 			stdio: ["pipe", "pipe", "inherit"],
 		},
 	);
