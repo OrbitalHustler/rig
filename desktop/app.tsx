@@ -54,6 +54,10 @@ function Editor({ page, sessions }: { page: Page; sessions: EditorSessions }) {
 	useLayoutEffect(() => {
 		if (!host.current) return;
 		const page = initial.current;
+		// An external save may have replaced the note since this view closed.
+		const cached = sessions.get(page.id);
+		if (cached && !cached.state.doc.eq(cached.state.toText(page.body)))
+			sessions.delete(page.id);
 		const editor = new EditorView({
 			parent: host.current,
 			...(sessions.get(page.id) ?? initialDocument(page)),

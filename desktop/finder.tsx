@@ -1,9 +1,6 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "./icon";
 
-function revealMatch(node: HTMLButtonElement | null) {
-	node?.scrollIntoView({ block: "nearest" });
-}
 export function Finder<T extends { id: number | string }>({
 	title,
 	search,
@@ -29,7 +26,8 @@ export function Finder<T extends { id: number | string }>({
 }) {
 	const dialog = useRef<HTMLDialogElement>(null);
 	const [query, setQuery] = useState("");
-	const [cursor, setCursor] = useState(0);
+	const [selected, setSelected] = useState<T["id"]>();
+	const results = useRef<HTMLDivElement>(null);
 	const needle = query.trim().toLowerCase();
 	const matches = items.filter((item) => filter(item, needle));
 	useLayoutEffect(() => {
@@ -37,6 +35,16 @@ export function Finder<T extends { id: number | string }>({
 		node?.showModal();
 		return () => node?.close();
 	}, []);
+	// Live results can shift or disappear without a query change.
+	const cursor = Math.max(
+		0,
+		matches.findIndex((item) => item.id === selected),
+	);
+	const current = matches[cursor]?.id;
+	useLayoutEffect(() => {
+		if (selected !== current) setSelected(current);
+		results.current?.children[cursor]?.scrollIntoView({ block: "nearest" });
+	}, [current, cursor, selected]);
 	function select(item: T) {
 		close();
 		choose(item);
@@ -60,7 +68,7 @@ export function Finder<T extends { id: number | string }>({
 					value={query}
 					onChange={(e) => {
 						setQuery(e.target.value);
-						setCursor(0);
+						setSelected(undefined);
 					}}
 					onKeyDown={(e) => {
 						if (e.nativeEvent.isComposing || !matches.length) return;
@@ -70,10 +78,10 @@ export function Finder<T extends { id: number | string }>({
 						}
 						if (e.key === "ArrowUp" || e.key === "ArrowDown") {
 							e.preventDefault();
-							setCursor(
+							const next =
 								(cursor + (e.key === "ArrowUp" ? -1 : 1) + matches.length) %
-									matches.length,
-							);
+								matches.length;
+							setSelected(matches[next].id);
 						}
 					}}
 				/>
@@ -81,13 +89,12 @@ export function Finder<T extends { id: number | string }>({
 					Esc
 				</button>
 			</div>
-			<div key={query} className="matches">
+			<div ref={results} key={query} className="matches">
 				{matches.length ? (
 					matches.map((item, i) => (
 						<button
 							type="button"
 							key={item.id}
-							ref={cursor === i ? revealMatch : null}
 							className={cursor === i ? "highlight" : ""}
 							onClick={() => select(item)}
 						>

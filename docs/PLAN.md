@@ -55,7 +55,7 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 - [ ] Activity checks run in conversation order with a shared time limit. Revisit if several slow threads regularly leave later workers Unavailable. Verify healthy workers near the end update within bounded time while early reads stall and editing continues.
 
-- [ ] The desktop polls all conversation summaries every second while idle. Revisit if large profiles slow saves or consume noticeable idle CPU. Verify lower idle cost while external creations and bindings still appear during a failed save.
+- [ ] The desktop polls full pages and all conversation summaries every second while idle. Revisit if large profiles slow saves or consume noticeable idle CPU. Verify lower idle cost while external creations and bindings still appear during a failed save.
 
 - [ ] [CLI history](CLI.md) reads a complete Codex thread within the adapter’s 4 MiB message limit. Revisit when a working conversation exceeds it. Verify paged reads recover the requested client ID and answer across page boundaries without waking a cold thread.
 
@@ -189,3 +189,9 @@ On 7a73dd1, Ctrl+C in the launch terminal could kill storage during the final la
 Sandboxed workers stopped when `whoami` reported the same error for a denied socket and an offline daemon. The offline workflow checked refusal without distinguishing the cause. A disposable listening socket with mode 000 reproduced the ambiguity. The [CLI test](../desktop/src/conversations/cli.rs) checks both permission codes against missing and refused sockets and a wrapped denial. Only the direct denial matches the one-time approval guidance.
 
 Profile review found that Electron opened `p` for `link/../p` while Linux resolved the symlink into another parent. A disposable desktop launch confirmed the mismatch. Alias tests missed traversal after a link. The [selector test](../scripts/profile.test.mjs) now requires rejection before normalization for all three directory inputs. The same incident extended to a parent component inside a symlink target. Standalone Node agreed with Linux while Electron chose the other directory. The desktop regression now verifies refusal with both defaults and overrides, unchanged databases and explicit recovery of both titles.
+
+A second rig-pages process could create a child without the desktop showing it. Startup and local tree checks missed external writes. During refresh design review a sibling move after an external save also showed the new title over old Markdown. The desktop regression checks live insertion and keeps both active fields together across tree snapshots until the editor closes.
+
+During external refresh review, reopening an unchanged CRLF note reset scroll from 2374 px to zero. LF fixtures missed the raw string comparison against CodeMirror’s normalized text. The editor now compares logical documents and the external child test checks scroll and selection after reopening a CRLF note.
+
+During external refresh review a rename removed Quick open’s highlighted match and Enter tried to open an undefined page. Query-driven filtering checks missed results changing while the query stayed fixed. Finder now tracks the highlighted ID and tests cover shifting, disappearing and empty results.

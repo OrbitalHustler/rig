@@ -2910,3 +2910,232 @@ test("Rig sidebar requires the current local attachment, including its selector"
 	assert.equal(two.byAddress.size, 2);
 	assert.equal(two.bySpace.get("s"), null);
 });
+
+test("external children refresh in order without disturbing the editor or preview", async (t) => {
+	const { home, database, profile, launch, rows, body, close, shot } =
+		desktop(t);
+	const { flag } = account(home);
+	seedTree(t, profile, database, [
+		[1, "a", "Root", `${"Paragraph\r\n".repeat(120)}End`, null],
+	]);
+	const win = await launch();
+	const click = (name) =>
+		win.getByRole("button", { name, exact: true }).click();
+	const add = (title, parent = 1) => {
+		const page = fixtureRequest(home, database, {
+			op: "create",
+			token: title,
+			parent,
+		});
+		fixtureRequest(home, database, {
+			op: "save",
+			page: { ...page, title, body: `${title} note` },
+		});
+	};
+	await body().press("Control+End");
+	await win.keyboard.press("Shift+Home");
+	const offset = () =>
+		win.locator(".cm-scroller").evaluate((el) => el.scrollTop);
+	await expect.poll(offset).toBeGreaterThan(1000);
+	await win.evaluate(() => new Promise(requestAnimationFrame));
+	const bottom = await offset();
+	add("Zulu");
+	add("Alpha");
+	await expect(rows()).toHaveText(["Root", "Zulu", "Alpha"]);
+	await expect(body()).toBeFocused();
+	assert.equal(await offset(), bottom);
+	assert.equal(await win.evaluate(() => getSelection().toString()), "End");
+	await expect(win.getByRole("tab")).toHaveText(["Root"]);
+	// CodeMirror normalizes CRLF. Reopening the unchanged note must retain its session.
+	await rows().last().click();
+	await rows().first().click();
+	await expect.poll(offset).toBe(bottom);
+	await body().focus();
+	await expect
+		.poll(() => win.evaluate(() => getSelection().toString()))
+		.toBe("End");
+	await rows().last().press("Alt+ArrowUp");
+	await expect(rows()).toHaveText(["Root", "Alpha", "Zulu"]);
+	flag("lost");
+	flag("hidden");
+	await click("New Claude");
+	await click("Start in background");
+	await expect(win.getByText(/Launch uncertain/)).toBeVisible();
+	await click("New Claude");
+	const approval = win.getByRole("checkbox");
+	await approval.check();
+	add("Third");
+	await expect(rows()).toHaveText(["Root", "Alpha", "Zulu", "Third"]);
+	await expect(approval).toBeChecked();
+	await expect(approval).toBeFocused();
+	await shot("external-children");
+	await click("Cancel");
+	await click("Collapse Root");
+	add("Fourth");
+	add("Other", null);
+	await expect(rows()).toHaveText(["Root", "Other"]);
+	await click("Expand Root");
+	await expect(rows()).toHaveText([
+		"Root",
+		"Alpha",
+		"Zulu",
+		"Third",
+		"Fourth",
+		"Other",
+	]);
+	await rows().nth(4).click();
+	await expect(body()).toHaveText("Fourth note");
+	await close();
+});
+
+test("external saves refresh inactive notes without reviving stale history or replacing failed drafts", async (t) => {
+	const {
+		home,
+		database,
+		profile,
+		launch,
+		rows,
+		title,
+		body,
+		saved,
+		retry,
+		close,
+	} = desktop(t);
+	const db = seedTree(t, profile, database, [
+		[1, "a", "First", "Before", null],
+		[2, "b", "Second", "", null],
+	]);
+	const win = await launch();
+	await body().press("Control+End");
+	await win.keyboard.insertText(" edit");
+	await saved();
+	fixtureRequest(home, database, {
+		op: "save",
+		page: { id: 1, title: "Changed", body: "After" },
+	});
+	await rows().last().press("Alt+ArrowUp");
+	await expect(rows()).toHaveText(["Second", "First"]);
+	await expect(title()).toHaveValue("First");
+	await expect(body()).toHaveText("Before edit");
+	await rows().first().click();
+	await expect(rows()).toHaveText(["Second", "Changed"]);
+	await rows().last().click();
+	await expect(body()).toHaveText("After");
+	await body().press("Control+z");
+	await expect(body()).toHaveText("After");
+	db.exec(
+		"CREATE TRIGGER reject_save BEFORE UPDATE ON pages WHEN OLD.id=1 BEGIN SELECT RAISE(ABORT, 'save failed'); END",
+	);
+	await title().fill("Unsaved");
+	await body().press("Control+End");
+	await win.keyboard.insertText(" draft");
+	await expect(win.getByRole("alert")).toContainText("save");
+	await rows().first().click();
+	fixtureRequest(home, database, { op: "create", token: "more", parent: 1 });
+	await expect(rows()).toHaveText(["Second", "Unsaved", "Untitled"]);
+	await rows().nth(1).click();
+	await expect(body()).toHaveText("After draft");
+	db.exec("DROP TRIGGER reject_save");
+	await retry();
+	await saved();
+	await close();
+	assert.equal(
+		db.prepare("SELECT body FROM pages WHERE id=1").get().body,
+		"After draft",
+	);
+});
+
+test("external reads cannot roll back acknowledged edits or a committed deletion", async (t) => {
+	const { runnerImport } = await import("vite");
+	const {
+		module: { Workspace },
+	} = await runnerImport("./desktop/workspace.ts");
+	const first = { id: 1, parent: null, title: "Initial", body: "" };
+	const second = { ...first, id: 2 };
+	const initial = { pages: [first, second], undo: null };
+	let tick, read;
+	let committed = Promise.withResolvers();
+	globalThis.window = {
+		setInterval(fn) {
+			tick = fn;
+		},
+		setTimeout,
+		pages: {
+			onClose() {},
+			list: async () => ({ tree: initial, rows: [], layout: null }),
+			summaries: () => read.promise,
+			save: async () => {},
+			change: async () => ({ pages: [second], undo: 1 }),
+		},
+	};
+	t.after(() => {
+		delete globalThis.window;
+	});
+	const workspace = new Workspace((mode) => {
+		if (mode === "commit") committed.resolve();
+	});
+	await committed.promise;
+	for (const dirty of [false, true]) {
+		workspace.select(1);
+		const old = workspace.active;
+		const edit = () => workspace.edit(1, { title: `Revision ${dirty}` });
+		if (dirty) edit();
+		read = Promise.withResolvers();
+		const pending = tick();
+		if (!dirty) edit();
+		workspace.select(2);
+		await workspace.drafts.flush();
+		read.resolve({ pages: [old, second], rows: [] });
+		await pending;
+		assert.equal(workspace.pages[0].title, `Revision ${dirty}`);
+	}
+	read = Promise.withResolvers();
+	const pending = tick();
+	committed = Promise.withResolvers();
+	workspace.change({ kind: "delete", id: 1 });
+	await committed.promise;
+	read.resolve({ pages: initial.pages, rows: [] });
+	await pending;
+	assert.deepEqual(workspace.pages, [second]);
+});
+
+test("external renames keep Quick open on a valid page", async (t) => {
+	const { home, profile, database, launch, title, close } = desktop(t);
+	seedTree(t, profile, database, [
+		[1, "a", "Root", "", null],
+		[2, "b", "Target A", "", null],
+		[3, "c", "Target B", "", null],
+		[4, "d", "Target C", "", null],
+	]);
+	const win = await launch();
+	const errors = [];
+	win.on("pageerror", (error) => errors.push(error));
+	const rename = (id, title) =>
+		fixtureRequest(home, database, {
+			op: "save",
+			page: { id, title, body: "" },
+		});
+	await win.keyboard.press("Control+k");
+	const query = win.getByRole("textbox", { name: "Search page titles" });
+	const current = win.locator(".matches .highlight small");
+	await query.fill("Target");
+	await query.press("ArrowDown");
+	await expect(current).toHaveText("#3");
+	rename(2, "Other");
+	await expect(win.locator(".matches button")).toHaveCount(2);
+	await expect(current).toHaveText("#3");
+	rename(3, "Renamed");
+	await expect(current).toHaveText("#4");
+	await expect(query).toBeFocused();
+	await win.keyboard.press("Enter");
+	await expect(title()).toHaveValue("Target C");
+	await win.keyboard.press("Control+k");
+	await query.fill("Renamed");
+	await expect(current).toHaveText("#3");
+	rename(3, "Gone");
+	await expect(win.getByText("No matching pages")).toBeVisible();
+	await win.keyboard.press("Enter");
+	await expect(query).toBeFocused();
+	assert.deepEqual(errors, []);
+	await close();
+});
