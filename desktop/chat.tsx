@@ -6,14 +6,20 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { Notify } from "./conversation-actions";
 import { Icon } from "./icon";
-import type { Conversation } from "./workspace";
+import type { Assignment, Conversation } from "./workspace";
 import "./chat.css";
 
 type Message =
 	| { role: "user"; texts: string[]; clientId: string | null }
 	| { role: "assistant"; text: string; phase: string | null };
-export type Turn = { id: string; status: string; messages: Message[] };
+export type Turn = {
+	assignment?: Assignment;
+	id: string;
+	status: string;
+	messages: Message[];
+};
 type Draft = { text: string } & (
 	| { state: "editing"; error?: string }
 	| { state: "sending" | "uncertain" | "queued"; client: string }
@@ -129,15 +135,18 @@ function Composer({ id, turns }: { id: string; turns?: Turn[] }) {
 }
 
 export function Chat({
+	rows,
 	row,
 	activity,
 	close,
 }: {
+	rows: Conversation[];
 	row: Conversation;
 	activity?: string;
 	close: () => void;
 }) {
 	const id = row.key;
+	const [selected, select] = useState<Assignment>();
 	const [turns, setTurns] = useState<Turn[]>();
 	const [error, setError] = useState("");
 	const [loading, setLoading] = useState(true);
@@ -199,6 +208,15 @@ export function Chat({
 											? "Codex · Update"
 											: "Codex"}
 								</b>
+								{m.role === "user" && turn.assignment && (
+									<button
+										type="button"
+										disabled={loading || !!error}
+										onClick={() => select(turn.assignment)}
+									>
+										Notify on completion…
+									</button>
+								)}
 								<div>
 									{(m.role === "user" ? m.texts.join("\n") : m.text) ||
 										"No text"}
@@ -208,6 +226,14 @@ export function Chat({
 					</div>
 				))}
 			</div>
+			{selected && (
+				<Notify
+					row={row}
+					rows={rows}
+					assignment={selected}
+					close={() => select(undefined)}
+				/>
+			)}
 			<Composer id={id} turns={turns} />
 		</section>
 	);

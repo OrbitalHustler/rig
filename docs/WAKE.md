@@ -41,6 +41,8 @@ On Linux, run one executor in an independent shell with an existing disposable p
 "$rig" wake serve --profile "$profile"
 ```
 
+In desktop chat, choose **Notify on completion** on an active or completed user assignment. It needs one user input with text and a unique client UUID in history. Choose another bound Codex conversation on the same page and confirm **Notify once**. The first registration sets a 20 minute deadline. A repeat keeps the original recipient and deadline. To inspect a saved result even with the service offline, close chat, right-click the conversation and choose **Saved watches**. If registration is unknown, inspect before acting. The service can finish registering after a lost reply.
+
 From another shell with the same variables, submit a new wait for an assignment you already sent. Use this in place of starting a foreground observer.
 
 ```sh

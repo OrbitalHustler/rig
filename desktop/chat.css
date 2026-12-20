@@ -131,6 +131,12 @@
 		overflow: auto;
 	}
 }
+.turn .user button {
+	display: inline-flex;
+	font-size: 12px;
+	margin-left: 6px;
+	padding-block: 2px;
+}
 .chat button:disabled {
 	opacity: 0.55;
 	cursor: default;

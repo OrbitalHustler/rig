@@ -3,7 +3,7 @@ const { app, BrowserWindow, Menu, ipcMain } = require("electron");
 const fs = require("node:fs");
 const { randomUUID } = require("node:crypto");
 const { createServer } = require("node:net");
-const { promisify } = require("node:util");
+const { promisify, isDeepStrictEqual } = require("node:util");
 const run = promisify(require("node:child_process").execFile);
 const { mkdirSync, realpathSync } = fs;
 const { join, dirname } = require("node:path");
@@ -255,8 +255,16 @@ function openWindow() {
 	let closing = false;
 	// Keep daemon waits outside the storage queue and its health probe.
 	const jobs = new Map();
-	const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-	const valid = (value) => typeof value === "string" && uuid.test(value);
+	let submission;
+	ipcMain.handle("notify", async (event, request) => {
+		if (!trusted(event) || stopping || closing || submission) return;
+		try {
+			submission = submitWatch(request, () => stopping || closing);
+			return await submission;
+		} finally {
+			submission = undefined;
+		}
+	});
 	let inspection;
 	ipcMain.handle("watches", async (event) => {
 		if (!trusted(event) || stopping || closing || inspection) return;
@@ -274,20 +282,7 @@ function openWindow() {
 			const { stdout } = await inspection;
 			const { waits } = JSON.parse(stdout);
 			if (!Array.isArray(waits)) return;
-			const result = [];
-			for (const { worker, coordinator, task, state } of waits) {
-				if (
-					!valid(worker) ||
-					!valid(coordinator) ||
-					!valid(task) ||
-					!["pending", "stopped", "uncertain", "queued", "observed"].includes(
-						state,
-					)
-				)
-					return;
-				result.push({ worker, coordinator, task, state });
-			}
-			return result;
+			return waits.map(savedWatch);
 		} catch {
 			return;
 		} finally {
@@ -326,7 +321,7 @@ function openWindow() {
 					: {};
 			if (reply.id === id && valid(reply.threadId)) {
 				if (!sending && Array.isArray(reply.turns))
-					return { turns: reply.turns };
+					return { turns: assignments(reply.turns) };
 				if (
 					sending &&
 					reply.clientId === client &&
@@ -351,7 +346,13 @@ function openWindow() {
 		probe?.child.kill("SIGKILL");
 		inspection?.child.kill("SIGKILL");
 		for (const reader of jobs.values()) reader?.kill("SIGKILL");
-		await Promise.allSettled([probe, inspection, core?.stop(), ...jobs.keys()]);
+		await Promise.allSettled([
+			probe,
+			inspection,
+			submission,
+			core?.stop(),
+			...jobs.keys(),
+		]);
 		if (drained) acknowledge?.("drained");
 		if (!win.isDestroyed()) win.destroy();
 		app.quit();
@@ -438,6 +439,110 @@ function openWindow() {
 			else close(reply);
 		});
 	}
+}
+
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const valid = (value) => typeof value === "string" && uuid.test(value);
+
+function savedWatch({ worker, coordinator, task, state, deadlineMs }) {
+	if (
+		![worker, coordinator, task].every(valid) ||
+		!["pending", "stopped", "uncertain", "queued", "observed"].includes(
+			state,
+		) ||
+		!Number.isSafeInteger(deadlineMs) ||
+		deadlineMs < 0 ||
+		deadlineMs > 8640000000000000
+	)
+		throw new Error("Invalid watch");
+	return { worker, coordinator, task, state, deadlineMs };
+}
+
+// Match the executor's exact client ID semantics across the entire snapshot.
+function assignments(turns) {
+	const counts = new Map();
+	for (const { messages } of turns)
+		for (const { role, clientId } of messages)
+			if (role === "user")
+				counts.set(clientId, (counts.get(clientId) ?? 0) + 1);
+	return turns.map(({ id, status, messages }) => {
+		const users = messages.filter((m) => m.role === "user");
+		const user = users[0];
+		const eligible =
+			valid(id) &&
+			["inProgress", "completed"].includes(status) &&
+			users.length === 1 &&
+			valid(user.clientId) &&
+			counts.get(user.clientId) === 1 &&
+			user.texts.some((text) => text.trim());
+		const assignment = eligible
+			? { task: user.clientId, turn: id, texts: user.texts }
+			: undefined;
+		return { id, status, messages, assignment };
+	});
+}
+
+async function submitWatch(
+	{ worker, coordinator, task, turn, texts, page },
+	closing,
+) {
+	if (
+		![worker, coordinator, task, turn].every(valid) ||
+		worker.toLowerCase() === coordinator.toLowerCase() ||
+		!Number.isSafeInteger(page) ||
+		page < 1
+	)
+		return;
+	async function cli(...args) {
+		const { stdout } = await run(join(__dirname, "../target/debug/rig"), args, {
+			env: { HOME: process.env.HOME },
+			timeout: 3000,
+			killSignal: "SIGKILL",
+			maxBuffer: 8 * 1024 * 1024,
+		});
+		return JSON.parse(stdout);
+	}
+	const profile = ["--profile", directory];
+	try {
+		const history = await cli("conversation", "read", worker, ...profile);
+		if (closing() || history.id !== worker || !valid(history.threadId)) return;
+		if (
+			!assignments(history.turns).some((t) =>
+				isDeepStrictEqual(t.assignment, { task, turn, texts }),
+			)
+		)
+			return;
+		const { conversations } = await cli("conversation", "list", ...profile);
+		if (
+			closing() ||
+			![worker, coordinator].every((key) =>
+				conversations.some((c) => c.id === key && c.page === page),
+			)
+		)
+			return;
+	} catch {
+		return;
+	}
+	const key = [worker, "--client-id", task];
+	for (const action of ["submit", "inspect"]) {
+		if (closing()) break;
+		try {
+			const args =
+				action === "submit"
+					? ["--coordinator", coordinator, ...profile, "--timeout", "1200"]
+					: profile;
+			const wait = savedWatch(await cli("wake", action, ...key, ...args));
+			if (
+				wait.worker === worker &&
+				wait.task === task &&
+				(action === "inspect" || wait.coordinator === coordinator)
+			)
+				return wait;
+		} catch {
+			// A lost reply can hide a committed registration. Only inspect.
+		}
+	}
+	return "unknown";
 }
 
 // Only the profile lock holder reaches here. Keep the socket private even

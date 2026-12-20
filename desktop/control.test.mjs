@@ -20,6 +20,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { promisify } from "node:util";
 import { _electron, expect } from "@playwright/test";
+import { exitFixture } from "./fixture-exit.mjs";
 
 function fixture(t) {
 	const home = mkdtempSync(join(tmpdir(), "rig-control-"));
@@ -30,8 +31,7 @@ function fixture(t) {
 	const db = new DatabaseSync(join(profile, "pages.sqlite"));
 	let app;
 	t.after(async () => {
-		if (app?.process().exitCode === null)
-			await app.evaluate(({ app }) => app.exit()).catch(() => {});
+		await exitFixture(app);
 		db.close();
 		rmSync(home, { recursive: true, force: true });
 	});

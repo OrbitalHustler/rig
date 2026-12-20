@@ -47,6 +47,8 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 ### Beta follow-ups
 
+- [ ] Desktop notification confirmation rechecks full history and the profile conversation list with a three second, 8 MiB limit per read. Revisit if large histories or profiles prevent registration. Verify the exact assignment and both bindings still match under load before submitting.
+
 - [ ] Saved watch inspection reads the entire profile through wake list. A malformed record or a list exceeding three seconds or 8 MiB makes the snapshot unavailable. Revisit when retained history interferes with inspection. Verify bounded access to a late match and distinguish incomplete results from absence.
 
 - [ ] [Wait supervision](WAKE.md#supervise-a-disposable-profile-on-linux) requires manual startup and reload. Before unattended use, verify logout and crash recovery with a disposable user manager and confirm one notice after restart.
@@ -237,3 +239,5 @@ During sidebar grouping review, folding a Rig agent changed an ordinary split pe
 On 270352f the storage Ctrl+C failure recurred in desktop chat. The terminal test paused storage without an admitted send. With an offline queue receipt held, a real terminal interrupt ended the sender and showed Receipt unknown. Electron now isolates each sender and waits through child close. The [terminal test](../desktop/pages.test.mjs) checks one matching addition, Queued during the save, and bounded shutdown with a stalled sender after storage exits. Focused cumulative review of storage, chat and activity shutdown passed.
 
 On dbd29ee a second terminal Ctrl+C after a veto and retry lost a fresh edit and layout. The veto test closed the window normally after retry. Electron 45.8.2 no longer caught SIGINT after the first interrupt. Main now routes each interrupt to window close. The [direct terminal regression](../desktop/pages.test.mjs) checks both close handshakes and committed data. Separately, mise 2026.12.13 exited 130 on the second interrupt. A disposable task recorded SIGTERM from mise followed by SIGHUP from the terminal. With Electron under mise, Chromium reported a fatal GPU process failure during the delayed save.
+
+During #29 verification the picker test passed alone but full-suite teardown hit ENOTEMPTY and left the simulated listener open. The fixture removed its home after requesting Electron exit while profile files could still change. Both desktop fixtures now wait for process exit before removing disposable profiles.
