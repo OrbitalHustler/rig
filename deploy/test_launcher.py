@@ -248,17 +248,19 @@ import runpy, subprocess, sys
 from pathlib import Path
 sys.argv.pop(0)
 main = runpy.run_path(sys.argv[0])["main"]
-read = main.__globals__["selected"]
+read = main.__globals__["selection"]
 def switch():
-    name = read()
+    state = read()
     subprocess.check_call([Path(sys.argv[0]).with_name("rig-deploy"), "restore", "second"])
-    return name
-main.__globals__["selected"] = switch
+    print("Switched after selection", flush=True)
+    return state
+main.__globals__["selection"] = switch
 main()
 """
         output = self.call(
             "/usr/bin/python3", "-I", "-c", hook, self.bin / "Rig", code=7
         )
+        self.assertIn("Switched after selection", output.splitlines())
         self.assertIn(
             str(first / "node_modules/electron/dist/electron"), output.splitlines()
         )

@@ -1,0 +1,285 @@
+"""Run installed commands in a disposable home with real Linux peers and SQLite."""
+
+import json
+import sqlite3
+import unittest
+from pathlib import Path
+
+import test_launcher
+
+
+# Replace only the expensive build. Keep selection, process control and storage.
+SWITCH = """
+import os, runpy, sys
+tool, name = sys.argv[1:]
+g = runpy.run_path(tool)["deploy"].__globals__
+g["stage"] = lambda activate: name
+g["STARTUP"] = 1
+g["DRAIN"] = 1
+if name == "interrupt":
+    g["subprocess"].Popen = lambda *a, **kw: os._exit(44)
+g["deploy"]([] if name != "interrupt" else ["rollback"])
+"""
+
+PEER = r'''#!/usr/bin/python3 -I
+import json, os, socket, sqlite3, subprocess, sys, uuid, time
+from pathlib import Path
+
+p = Path(os.environ["RIG_PROFILE_DIR"])
+tree = Path(sys.argv[1]).parent.parent
+mode = (tree / "mode").read_text()
+with (p / "starts").open("a") as log:
+    print(tree.name, file=log)
+if mode == "peer" and os.fork():
+    os.wait()
+    sys.exit()
+database = p / "pages.sqlite"
+subprocess.run([os.environ["TEST_CORE"], database], stdin=subprocess.DEVNULL, check=True)
+db = sqlite3.connect(database)
+db.execute("PRAGMA journal_mode=WAL")
+if mode == "exit":
+    sys.exit(3)
+folder = p / ".control"
+folder.mkdir(mode=0o700, exist_ok=True)
+os.chdir(folder)
+server = socket.socket(socket.AF_UNIX)
+Path("desktop.sock").unlink(missing_ok=True)
+server.bind("desktop.sock")
+server.listen()
+server.settimeout(10)
+instance = str(uuid.uuid4())
+first = True
+while True:
+    conn, _ = server.accept()
+    with conn:
+        data = conn.makefile("rb").read()
+        if not data:
+            continue
+        req = json.loads(data)
+        assert req["profile"] == str(p) and req["release"] == str(tree)
+        status = "healthy"
+        if req["op"] == "close":
+            assert req["instance"] == instance
+            with (p / "closes").open("a") as log:
+                print(tree.name, file=log)
+            if (p / "veto").exists():
+                status = "veto"
+            else:
+                db.execute("INSERT INTO pages(id,token,title,body) VALUES (42,'test','Title','Dirty Ω') "
+                           "ON CONFLICT(id) DO UPDATE SET body=excluded.body")
+                db.commit()
+                status = "drained"
+        elif (mode == "timeout" and not (p / "allow").exists()) or first:
+            status = "unavailable"
+        if (p / "allow").exists():
+            status = "healthy" if req["op"] == "probe" else status
+        first = False
+        if mode == "crash":
+            conn.close()
+            time.sleep(0.25)  # Socket loss precedes process exit.
+            break
+        reply = dict(req, instance=instance, pid=os.getpid(), status=status)
+        if mode in ("profile", "release", "nonce", "pid") and not (p / "allow").exists():
+            reply[mode] = 1 if mode == "pid" else "wrong"
+            reply["status"] = "healthy"
+        conn.sendall(json.dumps(reply).encode())
+    if status == "drained" and not (p / "linger").exists():
+        break
+'''
+
+
+class Activation(unittest.TestCase):
+    def setUp(self):
+        self.fixture = f = test_launcher.Launcher()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        f.call(f.installer)
+        self.manage = f.manage
+        self.profile = f.home / "data/rig"
+        del f.env["RIG_PROFILE_DIR"]
+        core = Path(__file__).resolve().parents[1] / "target/debug/rig-pages"
+        self.assertTrue(core.is_file(), "Run cargo build --frozen -p rig-pages first")
+        f.env["TEST_CORE"] = str(core)
+        self.tool = f.bin / "rig-deploy"
+        self.record = f.root / "active"
+        self.addCleanup(self.stop)
+
+    def stop(self):
+        (self.profile / "linger").unlink(missing_ok=True)
+        (self.profile / "veto").unlink(missing_ok=True)
+        if self.profile.is_dir():
+            (self.profile / "allow").touch()
+        if self.record.exists():
+            state = json.loads(self.record.read_bytes())
+            name = state["pending"] or state["active"]
+            self.fixture.call("/usr/bin/python3", "-I", "-c",
+                              'import runpy,sys; from pathlib import Path; '
+                              'runpy.run_path(sys.argv[1])["close_desktop"](Path(sys.argv[2]),sys.argv[3])',
+                              self.tool, self.profile, name)
+
+    def install(self, name, mode="ok", code=0):
+        tree = self.fixture.build(name)
+        (tree / "schema").write_text("6\n")
+        (tree / "mode").write_text(mode)
+        (tree / "node_modules/electron/dist/electron").write_text(PEER)
+        self.fixture.call("/usr/bin/python3", "-I", "-c", SWITCH, self.tool, name, code=code)
+        return tree
+
+    def test_upgrade_and_rollback(self):
+        a = self.install("A")
+        database = self.profile / "pages.sqlite"
+        with sqlite3.connect(database) as db:
+            db.executescript("""
+                INSERT INTO pages(id, token, body) VALUES (42, 'test', 'Original');
+                INSERT INTO conversations(number,rig,page,cwd,account,root,session)
+                    VALUES (7,'rig-id',42,'/work','test','/root','saved-session');
+                CREATE TABLE extension(value TEXT);
+                INSERT INTO extension VALUES ('unchanged');
+            """)
+
+        def preserved(path):
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute("SELECT number,rig,session FROM conversations").fetchall(),
+                                 [(7, "rig-id", "saved-session")])
+                self.assertEqual(db.execute("SELECT id,body FROM pages").fetchall(), [(42, "Dirty Ω")])
+                self.assertEqual(db.execute("SELECT * FROM extension").fetchall(), [("unchanged",)])
+
+        (self.profile / "veto").touch()
+        self.install("veto", code=1)
+        self.assertIn("Active: A", self.manage("status"))
+        (self.profile / "veto").unlink()
+        self.fixture.env["RIG_PROFILE_DIR"] = str(self.profile)
+        b = self.install("B")
+        self.assertIn("Previous: A", self.manage("status"))
+        backup, = self.fixture.root.glob("backup-*.sqlite")
+        preserved(backup)
+        preserved(database)
+        self.stop()
+        (b / "target/debug/rig").unlink()
+        self.assertIn("Previous: A", self.manage("status", code=1))
+        self.fixture.call("/usr/bin/python3", "-I", "-c", SWITCH, self.tool, "interrupt", code=44)
+        self.assertIn("Pending: A rollback", self.manage("status", code=1))
+        self.fixture.call(self.fixture.bin / "Rig", code=1)
+        self.manage("rollback")
+        self.assertIn("Active: A", self.manage("status"))
+        self.assertTrue(a.exists())
+        preserved(database)
+
+    def test_failed_rollback(self):
+        a = self.install("A")
+        b = self.install("B")
+        (a / "mode").write_text("exit")
+        self.manage("rollback", code=1)
+        self.assertIn("Active: B", self.manage("status"))
+        (b / "mode").write_text("exit")
+        self.manage("rollback", code=1)
+        self.assertIn("Pending: B recovery", self.manage("status", code=1))
+        self.assertEqual((self.profile / "starts").read_text().split(), list("ABABAB"))
+
+    def test_broken_candidate(self):
+        self.install("A")
+        self.install("bad", "exit", code=1)
+        self.assertIn("Active: A", self.manage("status"))
+        self.assertEqual((self.profile / "starts").read_text().split(), ["A", "bad", "A"])
+
+    def test_wrong_response(self):
+        for mode in ("nonce", "release", "pid", "profile", "peer"):
+            with self.subTest(mode=mode):
+                self.install(mode, mode, code=1)
+                self.assertIn("Pending: " + mode, self.manage("status", code=1))
+                self.stop()
+                self.record.unlink()
+                (self.profile / "allow").unlink()
+
+    def test_missing_fallback(self):
+        self.install("A")
+        b = self.install("B")
+        self.stop()
+        (b / "target/debug/rig").unlink()
+        self.install("C", "crash", code=1)
+        self.assertIn("Active: A", self.manage("status"))
+        self.assertEqual((self.profile / "starts").read_text().split(), list("ABCA"))
+
+    def test_interrupted_upgrade_with_missing_active(self):
+        self.install("A")
+        b = self.install("B")
+        self.stop()
+        (b / "target/debug/rig").unlink()
+        state = json.loads(self.record.read_bytes())
+        state.update(operation="upgrade", pending="C")
+        self.record.write_text(json.dumps(state) + "\n")
+        self.manage("rollback")
+        self.assertIn("Active: A", self.manage("status"))
+        self.assertEqual((self.profile / "starts").read_text().split(), list("ABA"))
+
+    def test_incompatible_layout_before_close(self):
+        self.install("A")
+        self.install("B")
+        original = self.record.read_bytes()
+        backups = set(self.fixture.root.glob("backup-*.sqlite"))
+        changes = [
+            ("ALTER TABLE pages ADD COLUMN required TEXT NOT NULL",
+             "ALTER TABLE pages DROP COLUMN required"),
+            ("ALTER TABLE conversations ADD COLUMN required TEXT NOT NULL",
+             "ALTER TABLE conversations DROP COLUMN required"),
+            ("ALTER TABLE workspace ADD COLUMN extra TEXT",
+             "ALTER TABLE workspace DROP COLUMN extra"),
+            ("ALTER TABLE pages RENAME COLUMN parent_id TO other",
+             "ALTER TABLE pages RENAME COLUMN other TO parent_id"),
+            ("CREATE UNIQUE INDEX wrong ON pages(title)", "DROP INDEX wrong"),
+        ]
+        with sqlite3.connect(self.profile / "pages.sqlite") as db:
+            db.execute("DELETE FROM pages")
+            db.commit()
+            for i, (change, undo) in enumerate(changes):
+                with self.subTest(change=change):
+                    db.execute(change)
+                    try:
+                        self.manage("rollback", code=1)
+                        self.install(f"C{i}", code=1)
+                        self.assertEqual(self.record.read_bytes(), original)
+                        self.assertEqual(set(self.fixture.root.glob("backup-*.sqlite")), backups)
+                        self.assertEqual((self.profile / "closes").read_text().split(), ["A"])
+                        self.assertEqual((self.profile / "starts").read_text().split(), ["A", "B"])
+                    finally:
+                        db.execute(undo)
+
+    def test_no_exit(self):
+        self.install("A")
+        (self.profile / "linger").touch()
+        self.install("B", code=1)
+        self.assertIn("Active: A", self.manage("status"))
+        self.assertEqual((self.profile / "starts").read_text().split(), ["A"])
+
+    def test_timeout(self):
+        self.install("A")
+        self.install("late", "timeout", code=1)
+        self.assertIn("Pending: late", self.manage("status", code=1))
+        self.manage("rollback", code=1)
+        self.assertEqual((self.profile / "starts").read_text().split(), ["A", "late"])
+        self.stop()
+        self.manage("rollback")
+        self.assertIn("Active: A", self.manage("status"))
+
+    def test_schema_and_profile(self):
+        self.install("A")
+        self.stop()
+        with sqlite3.connect(self.profile / "pages.sqlite") as db:
+            db.execute("PRAGMA user_version=7")
+            self.install("B", code=1)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (7,))
+            db.execute("PRAGMA user_version=6")
+        alias = self.fixture.home / "alias"
+        alias.symlink_to(self.profile)
+        for value in (alias, alias / "../rig", self.fixture.home / "other"):
+            self.fixture.env["RIG_PROFILE_DIR"] = str(value)
+            self.fixture.call(self.fixture.bin / "Rig", code=1)
+        self.assertEqual((self.profile / "starts").read_text().split(), ["A"])
+        original = self.record.read_bytes()
+        self.record.write_bytes(original[:-1])
+        self.manage("status", code=1)
+        self.record.write_bytes(original)
+
+
+if __name__ == "__main__":
+    unittest.main()

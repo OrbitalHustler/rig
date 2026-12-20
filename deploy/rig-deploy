@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Installed once. Never import or run application code to change releases."""
+"""Installed once. Independent release selection and desktop supervision."""
 
 import ctypes
 import fcntl
@@ -7,11 +7,18 @@ import hashlib
 import json
 import os
 import re
+import select
 import shutil
 import signal
+import socket
+import sqlite3
+import struct
 import subprocess
 import sys
+import time
 import uuid
+from contextlib import closing
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
@@ -52,14 +59,154 @@ def validate(directory):
             sys.exit(f"Missing required permissions on {path}")
 
 
-def selected():
+@dataclass(frozen=True)
+class Selection:
+    active: str | None = None
+    previous: str | None = None
+    profile: str | None = None
+    pending: str | None = None
+    operation: str | None = None
+
+    def save(self):
+        publish(json.dumps(asdict(self)))
+
+
+def selection():
+    if not os.path.lexists(ACTIVE):
+        return Selection()
     if ACTIVE.is_symlink() or not ACTIVE.is_file():
         sys.exit(f"Expected a regular selection file at {ACTIVE}")
     with ACTIVE.open("rb") as source:
-        record = source.read(130)
-    if not record.endswith(b"\n"):
+        record = source.read(65537)
+    if len(record) > 65536 or not record.endswith(b"\n"):
         sys.exit("Incomplete release selection")
-    return record[:-1].decode("ascii")
+    line = record[:-1].decode("ascii")
+    if ID.fullmatch(line):
+        return Selection(active=line)
+    data = json.loads(line)
+    if not isinstance(data, dict) or data.keys() != Selection.__annotations__.keys():
+        sys.exit("Invalid release state")
+    state = Selection(**data)
+    for name in (state.active, state.previous, state.pending):
+        if name is not None and (not isinstance(name, str) or not ID.fullmatch(name)):
+            sys.exit("Invalid release ID")
+    if (not isinstance(state.profile, str) or not state.profile.startswith("/")
+            or state.operation not in (None, "upgrade", "rollback", "recovery")
+            or bool(state.pending) != bool(state.operation)
+            or not (state.active or state.pending)):
+        sys.exit("Invalid activation state")
+    return state
+
+
+def selected():
+    name = selection().active
+    if not name:
+        sys.exit("No active release")
+    return name
+
+
+def profile_for(state):
+    env = os.environ
+    if "RIG_PROFILE" in env:
+        sys.exit("Unset RIG_PROFILE")
+    value = env.get("RIG_PROFILE_DIR")
+    if value is None:
+        data = env.get("XDG_DATA_HOME", "")
+        root = Path(data) if data.startswith("/") else Path(env["HOME"]) / ".local/share"
+        value = str(root / "rig")
+    path = Path(value)
+    if (not path.is_absolute() or ".." in path.parts or path.resolve() != path
+            or path.is_relative_to(ROOT) or (state.profile and str(path) != state.profile)):
+        sys.exit("Set RIG_PROFILE_DIR to the original physical absolute profile directory")
+    return path
+
+
+# Schema 6 as created by Pages::open. Ordered columns (name, type, not-null,
+# default SQL, primary key position, hidden) and unique keys on each core table.
+# Optional tables are independent of this layout.
+SCHEMA = {
+    "pages": ([
+        ('id', 'INTEGER', 0, None, 1, 0),
+        ('token', 'TEXT', 1, None, 0, 0),
+        ('title', 'TEXT', 1, "''", 0, 0),
+        ('body', 'TEXT', 1, "''", 0, 0),
+        ('parent_id', 'INTEGER', 0, None, 0, 0),
+        ('position', 'INTEGER', 1, '0', 0, 0),
+        ('deleted', 'INTEGER', 0, None, 0, 0),
+    ], [('token',)]),
+    "conversations": ([
+        ('number', 'INTEGER', 0, None, 1, 0),
+        ('rig', 'TEXT', 1, None, 0, 0),
+        ('page', 'INTEGER', 1, None, 0, 0),
+        ('cwd', 'TEXT', 1, None, 0, 0),
+        ('account', 'TEXT', 1, None, 0, 0),
+        ('root', 'TEXT', 1, None, 0, 0),
+        ('session', 'TEXT', 0, None, 0, 0),
+        ('nonce', 'TEXT', 0, None, 0, 0),
+        ('pin', 'TEXT', 0, None, 0, 0),
+        ('provider', 'TEXT', 1, "'claude'", 0, 0),
+    ], [('nonce',), ('provider', 'root', 'session'), ('rig',)]),
+    "workspace": ([
+        ('id', 'INTEGER', 0, None, 1, 0),
+        ('layout', 'TEXT', 1, None, 0, 0),
+    ], []),
+}
+
+
+def layout(db, table):
+    flags = db.execute(
+        "SELECT type, wr, strict FROM pragma_table_list WHERE schema='main' AND name=?",
+        (table,),
+    ).fetchone()
+    if flags != ("table", 0, 1):
+        return None
+    columns = db.execute(
+        'SELECT name, type, "notnull", dflt_value, pk, hidden '
+        'FROM pragma_table_xinfo(?) ORDER BY cid', (table,)
+    ).fetchall()
+    keys = []
+    for name, partial in db.execute(
+        'SELECT name, partial FROM pragma_index_list(?) WHERE "unique"', (table,)
+    ):
+        if partial:
+            return None
+        key = tuple(row[0] for row in db.execute(
+            "SELECT name FROM pragma_index_info(?) ORDER BY seqno", (name,)
+        ))
+        if None in key:
+            return None
+        keys.append(key)
+    return columns, sorted(keys)
+
+
+def check_schema(db):
+    if db.execute("PRAGMA user_version").fetchone() != (6,):
+        sys.exit("Expected Rig schema 6. Refusing migration.")
+    for table, expected in SCHEMA.items():
+        if layout(db, table) != expected:
+            sys.exit(f"Unsupported schema 6 layout for {table}")
+
+
+def database(profile, fresh, backup=False):
+    path = profile / "pages.sqlite"
+    if fresh and not os.path.lexists(path):
+        if any(profile.iterdir()):
+            sys.exit("Missing database in nonempty profile")
+        return
+    if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
+        sys.exit(f"Expected regular database at {path}")
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+        db.execute("BEGIN")
+        check_schema(db)
+        if not backup:
+            return
+        with NamedTemporaryFile(dir=ROOT, prefix="backup-", suffix=".sqlite", delete=False) as out:
+            with closing(sqlite3.connect(out.name)) as copy:
+                db.backup(copy)
+                check_schema(copy)
+                if copy.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                    sys.exit("Backup failed integrity check")
+        print("Backup:", out.name, flush=True)
 
 
 def snapshot(source):
@@ -139,13 +286,106 @@ def validate_tree(tree):
     validate(tree)
 
 
+def remaining(deadline):
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise TimeoutError("Desktop deadline exceeded")
+    return seconds
+
+
+def exchange(profile, tree, deadline, pid=None, instance=None):
+    folder = profile / ".control"
+    with socket.socket(socket.AF_UNIX) as client:
+        try:
+            fd = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                info = os.fstat(fd)
+                if info.st_uid != os.getuid() or info.st_mode & 0o777 != 0o700:
+                    raise RuntimeError("Unsafe desktop control directory")
+                client.settimeout(remaining(deadline))
+                client.connect(f"/proc/self/fd/{fd}/desktop.sock")
+            finally:
+                os.close(fd)
+        except (FileNotFoundError, ConnectionRefusedError):
+            return None
+        peer, uid, _ = struct.unpack("3i", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        if uid != os.getuid() or peer <= 0 or (pid is not None and peer != pid):
+            raise RuntimeError("Unexpected desktop peer")
+        request = dict(profile=str(profile), release=str(tree), nonce=uuid.uuid4().hex, op="probe")
+        if instance:
+            request.update(op="close", instance=instance)
+        client.settimeout(remaining(deadline))
+        client.sendall(json.dumps(request).encode())
+        client.shutdown(socket.SHUT_WR)
+        data = bytearray()
+        while len(data) <= 65536:
+            client.settimeout(remaining(deadline))
+            part = client.recv(65537 - len(data))
+            if not part:
+                break
+            data.extend(part)
+        if len(data) > 65536:
+            raise RuntimeError("Oversized desktop response")
+        reply = json.loads(data.decode())
+        if (not isinstance(reply, dict) or not request.items() <= reply.items()
+                or type(reply.get("pid")) is not int or reply["pid"] != peer
+                or not isinstance(reply.get("instance"), str)
+                or str(uuid.UUID(reply["instance"])) != reply["instance"]):
+            raise RuntimeError("Wrong desktop response")
+        remaining(deadline)
+        return reply
+
+
+DRAIN = 20
+
+
+def close_desktop(profile, active):
+    tree = RELEASES / (active or "")
+    reply = exchange(profile, tree, time.monotonic() + 3)
+    lock = profile / "SingletonLock"
+    if not reply:
+        if os.path.lexists(lock):
+            sys.exit("Desktop lock without control. Close Rig normally and check status.")
+        return
+    if not active or reply.get("status") != "healthy":
+        sys.exit("Cannot verify active desktop")
+    pid = reply["pid"]
+    fd = os.pidfd_open(pid)
+    try:
+        deadline = time.monotonic() + DRAIN
+        result = exchange(profile, tree, deadline, pid, reply["instance"])
+        if not result or result.get("status") != "drained":
+            sys.exit("Desktop veto or uncertain drain. Check the window.")
+        if not select.select([fd], [], [], remaining(deadline))[0]:
+            sys.exit("Desktop did not exit")
+    finally:
+        os.close(fd)
+    print("Desktop drained and exited", flush=True)
+    if os.path.lexists(lock):
+        sys.exit("Desktop still locked")
+
+
+STARTUP = 15
+
+
+def ready(profile, tree, pid, exited, deadline):
+    while not exited():
+        reply = exchange(profile, tree, deadline, pid)
+        if reply and reply.get("status") == "healthy" and not exited():
+            remaining(deadline)
+            return
+        time.sleep(min(0.1, remaining(deadline)))
+    raise RuntimeError("Desktop exited before readiness")
+
+
 PROBE = r"""
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
 import { _electron, expect } from "@playwright/test";
 
-const [electron, main] = process.argv.slice(2);
+const [electron, main, dispatcher] = process.argv.slice(2);
 process.chdir(process.env.HOME);
 const note = "## Stage  \n東京 ✓";
 for (const reopen of [false, true]) {
@@ -174,6 +414,14 @@ for (const reopen of [false, true]) {
         await expect.poll(() => body.evaluate(el =>
             Array.from(el.querySelectorAll(".cm-line"), line => line.textContent).join("\n")
         )).toBe(note);
+        if (dispatcher) execFileSync("/usr/bin/python3", ["-I", "-c", `
+import os, runpy, sys, time
+from pathlib import Path
+tool, main, pid = sys.argv[1:]
+g = runpy.run_path(tool)
+g["ready"](Path(os.environ["RIG_PROFILE_DIR"]), Path(main).parent.parent,
+           int(pid), lambda: False, time.monotonic() + g["STARTUP"])
+`, dispatcher, main, String(child.pid)], {timeout: 18000});
         const children = readFileSync(`/proc/${child.pid}/task/${child.pid}/children`, "utf8");
         const core = children.trim().split(" ").find(pid => {
             try { return readFileSync(`/proc/${pid}/comm`, "utf8").trim() === "rig-pages"; }
@@ -198,7 +446,7 @@ console.log("Preflight passed");
 """
 
 
-def preflight(source, tree):
+def preflight(source, tree, activate=False):
     # Playwright, Electron and storage can each start separate process groups.
     # Adopt only this dispatcher's descendants, including on timeout.
     if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0):  # PR_SET_CHILD_SUBREAPER
@@ -207,7 +455,8 @@ def preflight(source, tree):
         profile = Path(home) / "profile"
         try:
             result = subprocess.run(
-                ["node", "--input-type=module", "-", tree / PROGRAMS["Rig"], tree / MAIN],
+                ["node", "--input-type=module", "-", tree / PROGRAMS["Rig"], tree / MAIN,
+                 str(Path(__file__).resolve()) if activate else ""],
                 cwd=source, input=PROBE, text=True, stdout=subprocess.PIPE,
                 env={"HOME": home, "TMPDIR": home, "RIG_PROFILE_DIR": str(profile),
                      "PATH": "/usr/bin", "LANG": "C.UTF-8"},
@@ -221,9 +470,12 @@ def preflight(source, tree):
                     os.waitpid(pid, 0)
         if result.stdout.strip() != "Preflight passed" or not (profile / "pages.sqlite").is_file():
             sys.exit("Missing preflight evidence")
+        if activate:
+            database(profile, False)
+            (tree / "schema").write_bytes(b"6\n")
 
 
-def stage():
+def stage(activate=False):
     with TemporaryDirectory(dir="/tmp") as scratch, TemporaryDirectory(dir=ROOT) as temp:
         source = Path(scratch)
         sha = snapshot(source)
@@ -237,55 +489,165 @@ def stage():
         tree = Path(temp) / "release"
         build(source, tree)
         validate_tree(tree)
-        preflight(source, tree)
+        if activate:
+            preflight(source, tree, True)
+        else:
+            preflight(source, tree)
         destination = RELEASES / name
         # Linux renameat2 with RENAME_NOREPLACE also protects empty directories.
         libc = ctypes.CDLL(None, use_errno=True)
         if libc.renameat2(-100, os.fsencode(tree), -100, os.fsencode(destination), 1):
             error = ctypes.get_errno()
             raise OSError(error, os.strerror(error), destination)
-        print(f"Preflight passed. Staged {name}")
+        print(f"Preflight passed. Staged {name}", flush=True)
+        return name
+
+
+def compatible(name):
+    tree = release(name)
+    marker = tree / "schema"
+    if marker.is_symlink() or marker.read_bytes() != b"6\n":
+        sys.exit("Release lacks compatible preflight evidence")
+    return tree
+
+
+def attempt(state, profile, name, operation):
+    tree = compatible(name)
+    # Only managed records carry verified history.
+    active = state.active if state.profile else None
+    pending = Selection(active, state.previous, str(profile), name, operation)
+    pending.save()
+    print(f"Starting {operation} {name} on {profile}", flush=True)
+    try:
+        child = subprocess.Popen(
+            [tree / PROGRAMS["Rig"], tree / MAIN], cwd=profile,
+            env=dict(os.environ, RIG_PROFILE_DIR=str(profile)), start_new_session=True,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    except OSError as error:
+        print(f"Launch failed: {error}", file=sys.stderr)
+        return False
+    deadline = time.monotonic() + STARTUP
+    try:
+        ready(profile, tree, child.pid, lambda: child.poll() is not None, deadline)
+        database(profile, False)
+        remaining(deadline)
+        if child.poll() is not None:
+            raise RuntimeError("Desktop exited before confirmation")
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f"Startup failed: {error}", file=sys.stderr)
+        # The socket can close before Electron finishes handling a renderer crash.
+        try:
+            child.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            sys.exit(f"Uncertain startup, PID {child.pid}. Close normally before rollback.")
+        return False
+    if selection() != pending:
+        sys.exit("Activation changed or desktop exited. Check status.")
+    previous = state.previous if name == active else active
+    Selection(name, previous, str(profile)).save()
+    print("Confirmed:", name)
+    return True
+
+
+def recovery_target(state, failed):
+    # Choose before spawning. Never launch a second fallback.
+    if state.active and state.active != failed:
+        try:
+            compatible(state.active)
+            return state.active
+        except (OSError, RuntimeError, SystemExit) as error:
+            print(f"Active release unusable: {error}", file=sys.stderr)
+    if state.previous and state.previous != failed:
+        return state.previous
+    sys.exit("No compatible recovery release. Check status.")
+
+
+def switch(rollback):
+    state = selection()
+    profile = profile_for(state)
+    if rollback:
+        if state.pending:
+            if state.operation == "rollback" or not state.active:
+                name = state.pending
+            elif state.operation == "recovery" and state.previous:
+                name = state.previous
+            else:
+                name = recovery_target(state, state.pending if state.operation == "upgrade" else None)
+        else:
+            name = state.previous
+        if not name:
+            sys.exit("No verified previous release")
+        operation = "recovery" if name == state.active else "rollback"
+    else:
+        if state.pending:
+            sys.exit("Interrupted activation. Check status and use rollback.")
+        name = stage(activate=True)
+        operation = "upgrade"
+    compatible(name)
+    if not state.active:
+        profile.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fresh = not state.active and not state.previous
+    database(profile, fresh)
+    close_desktop(profile, None if state.pending else state.active)
+    database(profile, fresh, backup=True)
+    if attempt(state, profile, name, operation):
+        return
+    if state.active and state.profile and state.active != name and not state.pending:
+        fallback = recovery_target(state, name)
+        print("Attempting one recovery of", fallback, flush=True)
+        compatible(fallback)
+        close_desktop(profile, None)
+        database(profile, False, backup=True)
+        if attempt(state, profile, fallback, "recovery"):
+            sys.exit("Switch failed. Recovered a confirmed release.")
+    sys.exit("Activation failed. Check pending state before manual recovery.")
 
 
 def deploy(args):
-    if args == ["stage"] or (len(args) == 2 and args[0] == "restore"):
-        if RELEASES.resolve(strict=True) != RELEASES:
-            sys.exit("Expected real releases directory")
-        lock = os.open(RELEASES, os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            if args == ["stage"]:
-                stage()
-            else:
-                restore(args[1])
-        finally:
-            os.close(lock)
-        return
     if args == ["status"]:
-        print("Health unknown")
         names = sorted(
-            p.name
-            for p in RELEASES.iterdir()
+            p.name for p in RELEASES.iterdir()
             if ID.fullmatch(p.name) and not p.is_symlink() and p.is_dir()
         )
         print("Releases:", *names)
-        name = selected()
-        if ID.fullmatch(name):
-            print("Active:", name)
-        release(name)
-    else:
-        sys.exit("Usage: rig-deploy stage | rig-deploy status | rig-deploy restore ID")
+        state = selection()
+        print("Active:", state.active or "-")
+        print("Previous:", state.previous or "-")
+        print("Pending:", state.pending or "-", state.operation or "")
+        print("Profile:", state.profile or "-")
+        print("Last confirmed" if state.active and state.profile else "Health unknown")
+        if state.pending or not state.active:
+            sys.exit(1)
+        release(state.active)
+        return
+    restore_id = len(args) == 2 and args[0] == "restore"
+    if args not in ([], ["stage"], ["rollback"]) and not restore_id:
+        sys.exit("Usage: rig-deploy [stage | status | rollback | restore ID]")
+    if RELEASES.resolve(strict=True) != RELEASES:
+        sys.exit("Expected real releases directory")
+    lock = os.open(RELEASES, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args == ["stage"]:
+            stage()
+        elif restore_id:
+            release(args[1])
+            publish(args[1])
+            print("Manual selection. Managed history cleared. Health unknown.")
+        else:
+            switch(args == ["rollback"])
+    finally:
+        os.close(lock)
 
 
-def restore(name):
-    release(name)
+def publish(name):
     with NamedTemporaryFile(dir=ROOT, delete=False) as output:
         output.write(f"{name}\n".encode("ascii"))
     try:
         os.replace(output.name, ACTIVE)
     finally:
         Path(output.name).unlink(missing_ok=True)
-    print(f"Selected {name} for future launches. Health unknown.")
 
 
 def main():
@@ -294,7 +656,17 @@ def main():
     if command == "rig-deploy":
         deploy(args)
         return
-    directory = release(selected())
+    if command == "Rig":
+        state = selection()
+        if state.pending or not state.active:
+            sys.exit("No settled release. Check rig-deploy status.")
+        if state.profile:
+            profile = profile_for(state)
+            database(profile, False)
+            os.environ["RIG_PROFILE_DIR"] = str(profile)
+        directory = release(state.active)
+    else:
+        directory = release(selected())
     program = directory / PROGRAMS[command]
     if command == "Rig":
         args.insert(0, directory / MAIN)
@@ -304,5 +676,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError) as error:
+    except (OSError, RuntimeError, sqlite3.Error, subprocess.SubprocessError, ValueError, KeyError) as error:
         sys.exit(f"Rig: {error}")
