@@ -11,15 +11,9 @@ import { Icon } from "./icon";
 import type { Assignment, Conversation } from "./workspace";
 import "./chat.css";
 
-type Message =
-	| { role: "user"; texts: string[]; clientId: string | null }
-	| { role: "assistant"; text: string; phase: string | null };
-export type Turn = {
-	assignment?: Assignment;
-	id: string;
-	status: string;
-	messages: Message[];
-};
+import { Journal } from "./journal";
+import { type Turn, Turns } from "./turns";
+
 type Draft = { text: string } & (
 	| { state: "editing"; error?: string }
 	| { state: "sending" | "uncertain" | "queued"; client: string }
@@ -160,6 +154,8 @@ export function Chat({
 	const [turns, setTurns] = useState<Turn[]>();
 	const [error, setError] = useState("");
 	const [loading, setLoading] = useState(true);
+	const [journal, showJournal] = useState(false);
+	const displayed = useRef<Turn[]>(undefined);
 	const history = useRef<HTMLDivElement>(null);
 	const reading = useRef(false);
 	const refresh = useCallback(async () => {
@@ -178,9 +174,11 @@ export function Chat({
 		void refresh();
 	}, [refresh]);
 	useLayoutEffect(() => {
-		if (turns && history.current)
+		if (!journal && turns && displayed.current !== turns && history.current) {
+			displayed.current = turns;
 			history.current.scrollTop = history.current.scrollHeight;
-	}, [turns]);
+		}
+	}, [turns, journal]);
 	return (
 		<section aria-label="Codex conversation" className="chat">
 			<div className="chat-bar">
@@ -190,76 +188,73 @@ export function Chat({
 						Codex #{row.number} · {activity ?? "Unavailable"}
 					</span>
 				</div>
-				<button type="button" disabled={loading} onClick={refresh}>
-					{loading ? "Reading…" : "Refresh"}
-				</button>
 				<button type="button" aria-label="Close conversation" onClick={close}>
 					<Icon name="close" />
 				</button>
 			</div>
-			{links.length > 0 && (
-				<div className="delegations">
-					{links.map(({ peer, direction, client }) => (
-						<div key={direction + peer.key}>
-							Delegated {direction}{" "}
-							<button type="button" onClick={() => openPeer(peer.key)}>
-								#{peer.number} · <bdi>{peer.name ?? "Codex"}</bdi>
-							</button>
-							<div>
-								Queued · Last saved client ID <code>{client}</code>
-							</div>
-						</div>
-					))}
-				</div>
-			)}
-			{error && (
-				<div className="chat-error">
-					{turns ? "Showing earlier history" : "History unavailable"} · {error}
-				</div>
-			)}
-			<div className="history" ref={history}>
-				{turns?.length === 0 && "No messages yet"}
-				{turns?.map((turn) => (
-					<div className="turn" key={turn.id}>
-						<small>{turn.status}</small>
-						{turn.messages.length === 0 && "No text messages"}
-						{Array.from(turn.messages.entries(), ([ordinal, m]) => (
-							// Messages have only their ordinal in a read-only turn snapshot.
-							<div className={m.role} key={`${turn.id}-${ordinal}`}>
-								<b>
-									{m.role === "user"
-										? "User"
-										: m.phase === "commentary"
-											? "Codex · Update"
-											: "Codex"}
-								</b>
-								{m.role === "user" && turn.assignment && (
-									<button
-										type="button"
-										disabled={loading || !!error}
-										onClick={() => select(turn.assignment)}
-									>
-										Notify on completion…
-									</button>
-								)}
+			<div className="chat-views">
+				<button
+					type="button"
+					aria-pressed={journal}
+					onClick={() => showJournal(true)}
+				>
+					<Icon name="page" />
+					Journal
+				</button>
+				<button
+					type="button"
+					aria-pressed={!journal}
+					onClick={() => showJournal(false)}
+				>
+					Transcript
+				</button>
+				{!journal && (
+					<button type="button" disabled={loading} onClick={refresh}>
+						{loading ? "Reading…" : "Refresh"}
+					</button>
+				)}
+			</div>
+			{journal && <Journal id={id} />}
+			<div className="transcript" hidden={journal}>
+				{links.length > 0 && (
+					<div className="delegations">
+						{links.map(({ peer, direction, client }) => (
+							<div key={direction + peer.key}>
+								Delegated {direction}{" "}
+								<button type="button" onClick={() => openPeer(peer.key)}>
+									#{peer.number} · <bdi>{peer.name ?? "Codex"}</bdi>
+								</button>
 								<div>
-									{(m.role === "user" ? m.texts.join("\n") : m.text) ||
-										"No text"}
+									Queued · Last saved client ID <code>{client}</code>
 								</div>
 							</div>
 						))}
 					</div>
-				))}
+				)}
+				{error && (
+					<div className="chat-error">
+						{turns ? "Showing earlier history" : "History unavailable"} ·{" "}
+						{error}
+					</div>
+				)}
+				<div className="history" ref={history}>
+					{turns?.length === 0 && "No messages yet"}
+					<Turns
+						turns={turns ?? []}
+						notify={select}
+						disabled={loading || !!error}
+					/>
+				</div>
+				{selected && (
+					<Notify
+						row={row}
+						rows={rows}
+						assignment={selected}
+						close={() => select(undefined)}
+					/>
+				)}
+				<Composer id={id} turns={turns} />
 			</div>
-			{selected && (
-				<Notify
-					row={row}
-					rows={rows}
-					assignment={selected}
-					close={() => select(undefined)}
-				/>
-			)}
-			<Composer id={id} turns={turns} />
 		</section>
 	);
 }

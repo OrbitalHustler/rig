@@ -139,7 +139,13 @@
 		padding: 6px;
 	}
 	.composer textarea {
-		height: 44px;
+		height: 24px;
+	}
+	.delegations > div {
+		padding-block: 1px;
+	}
+	.delegations button {
+		padding-block: 1px;
 	}
 	.composer span,
 	.chat-error {
@@ -159,4 +165,42 @@
 }
 .chat button:enabled:hover {
 	background: #ffffff10;
+}
+.transcript:not([hidden]) {
+	display: contents;
+}
+.journal:not([hidden]) {
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+	flex: 1;
+}
+.chat-views {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 0 14px;
+	border-bottom: 1px solid var(--line);
+}
+.chat-views button[aria-pressed] {
+	color: var(--muted);
+	padding: 9px 2px;
+	border-radius: 0;
+	border-bottom: 2px solid transparent;
+}
+.chat-views button[aria-pressed="true"] {
+	color: var(--ink);
+	border-color: var(--accent);
+}
+.chat-views button[aria-pressed="true"] svg {
+	color: var(--accent);
+}
+.chat-views button:last-child:not([aria-pressed]) {
+	margin-left: auto;
+	font-size: 12px;
+}
+@media (max-height: 480px) {
+	.chat-views button[aria-pressed] {
+		padding-block: 4px;
+	}
 }

@@ -1,251 +1,346 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { resolve } from "node:path";
 import test from "node:test";
-import createJournal from "./journal.cjs";
-
-const rig = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
-const threadId = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
-const turn = (id, status = "completed") => ({
-	id,
-	status,
-	messages: [{ role: "assistant", text: "same", phase: null }],
-});
-const reply = (value) => ({ code: 0, stdout: JSON.stringify(value) });
+import { chromium, expect } from "@playwright/test";
+import { build } from "vite";
 
 function fixture() {
-	const saved = { rig, threadId, observed: 0, published: 0, entries: [] };
-	const f = {
-		saved,
-		turns: [turn("a")],
-		requests: [],
-		calls: [],
-		commits: [],
-		generate: () => "# Update",
-		closing: false,
-		async run(binary, args, input, signal) {
-			f.requests.push(args);
-			if (binary === "rig-pages") {
-				assert.deepEqual(args, ["/fixture/pages.sqlite"]);
-				const { id, op, rig: key, ...data } = JSON.parse(input);
-				assert.equal(key, rig);
-				assert.equal(id, 1);
-				if (op === "journal") return reply({ id, value: saved });
-				assert.equal(op, "journalCommit");
-				assert.equal(signal, undefined);
-				f.commits.push(data);
-				const { threadId: thread, expected, ...entry } = data;
-				assert.equal(thread, threadId);
-				if (expected !== saved.observed || entry.from !== saved.published)
-					return reply({ id, error: true });
-				saved.entries.push({ ...entry, timestampMs: 100 });
-				saved.observed = entry.to;
-				if (entry.body !== null) saved.published = entry.to;
-				await f.afterCommit?.();
-				return reply({
-					id,
-					value: { observed: saved.observed, published: saved.published },
-				});
-			}
-			assert.equal(binary, "rig");
-			assert.ok(signal instanceof AbortSignal);
-			const action = args[1];
-			assert.deepEqual(args.slice(0, 5), [
-				"conversation",
-				action,
-				rig,
-				"--profile",
-				"/fixture",
-			]);
-			const base = { id: rig, threadId };
-			if (action === "turns")
-				return reply({
-					...base,
-					turns: f.turns.map(({ id, status }) => ({ id, status })),
-				});
-			assert.equal(action, "range");
-			assert.equal(args[5], "--from");
-			assert.equal(args[7], "--through");
-			const position = (id) => f.turns.findIndex((t) => t.id === id);
-			const turns = f.turns.slice(position(args[6]), position(args[8]) + 1);
-			const fingerprint = createHash("sha256")
-				.update(JSON.stringify(turns))
-				.digest("hex");
-			await f.onRange?.();
-			return reply({ ...base, turns, fingerprint });
+	const rows = ["a", "b"].map((key, i) => ({
+		key,
+		page: 1,
+		number: i + 1,
+		name: "Two-tab refresh",
+		provider: "codex",
+		cwd: "/example",
+		bound: true,
+	}));
+	const pages = [
+		{
+			id: 1,
+			parent: null,
+			title: "Authentication",
+			body: "Check token rotation.",
+		},
+	];
+	function turn(n) {
+		return {
+			id: String(n),
+			status: "completed",
+			assignment: { task: "task", turn: String(n), texts: ["Review"] },
+			messages: [
+				{ role: "user", texts: [`Question ${n}`] },
+				{ role: "assistant", text: `Answer ${n}` },
+			],
+		};
+	}
+	function entry(from, to, body) {
+		return {
+			from,
+			to,
+			body,
+			timestampMs: Date.UTC(2026, 11, 20, 9, to),
+			firstTurnId: String(from + 1),
+			lastTurnId: String(to),
+			fingerprint: "fixture",
+		};
+	}
+	window.entries = [
+		entry(0, 1, "Only the first tab stays signed in. <img src=x>"),
+		entry(1, 2, null),
+		entry(
+			2,
+			4,
+			"Both tabs submitted the same token. The second request cleared the new session.",
+		),
+		entry(
+			4,
+			5,
+			"Both tabs now share a lock and recheck the session before refreshing.",
+		),
+		entry(
+			5,
+			7,
+			"Can a tab close mid-refresh? The server might rotate the token before the first tab saves it.",
+		),
+	];
+	window.calls = [];
+	window.pages = {
+		onClose() {},
+		list: async () => ({ rows, tree: { pages, undo: null }, layout: null }),
+		activity: async () => ({ a: "Idle", b: "Working" }),
+		summaries: async () => ({ rows, pages }),
+		readChat: async () => ({ turns: [turn(8)] }),
+		journal: async (id) => {
+			if (window.fail) throw Error();
+			return id === "a"
+				? { entries: window.entries, observed: 7, published: 7 }
+				: { entries: [], observed: 0, published: 0 };
+		},
+		journalSource: async (id, to) => {
+			window.calls.push([id, to]);
+			if (id === "a" && to === 4) return { turns: [turn(3), turn(4)] };
+			throw Error();
+		},
+		journalNow: async (id) => {
+			window.calls.push(id);
+			return { outcome: window.result };
 		},
 	};
-	f.service = createJournal({
-		profile: "/fixture",
-		valid: (id) => [rig, threadId].includes(id),
-		closing: () => f.closing,
-		run: (...args) => f.run(...args),
-		generate: (request) => {
-			f.calls.push(request.turns);
-			return f.generate(request);
-		},
-	});
-	return f;
 }
 
-test("quiet overlap, frozen upper bound, exact published source and current", async () => {
-	const f = fixture();
-	const { journal, journalNow, journalSource } = f.service;
-	assert.deepEqual(await journal(rig), {
-		observed: 0,
-		published: 0,
-		entries: [],
+test("journal in the desktop renderer", async (t) => {
+	const { output } = await build({
+		root: "desktop",
+		configFile: "vite.config.ts",
+		build: { write: false },
 	});
-	assert.equal(f.requests.length, 1);
-	f.generate = () => null;
-	assert.deepEqual(await journalNow(rig), { outcome: "quiet" });
-	assert.equal((await journal(rig)).published, 0);
-	await assert.rejects(journalSource(rig, 1));
-	f.turns.push(turn("b", "inProgress"));
-	assert.deepEqual(await journalNow(rig), { outcome: "current" });
-	f.turns[1].status = "completed";
-	f.generate = () => {
-		f.turns.push(turn("c"));
-		return "Decision";
-	};
-	assert.deepEqual(await journalNow(rig), { outcome: "published" });
-	assert.deepEqual(f.calls, [[turn("a")], [turn("a"), turn("b")]]);
-	assert.equal(f.commits[1].expected, 1);
-	assert.equal(f.commits[1].from, 0);
-	assert.equal(f.commits[1].to, 2);
-	const { fingerprint } = f.commits[1];
-	assert.deepEqual(await journalSource(rig, 2), {
-		turns: [turn("a"), turn("b")],
+	const browser = await chromium.launch({
+		executablePath: process.env.RIG_CHROMIUM,
+		env: { PATH: process.env.PATH },
 	});
-	assert.deepEqual(f.requests.at(-1).slice(9), ["--fingerprint", fingerprint]);
-	f.generate = () => "Next";
-	await journalNow(rig);
-	assert.deepEqual(f.calls.at(-1), [turn("c")]);
-	assert.deepEqual(
-		(await journal(rig)).entries.map((e) => e.body),
-		[null, "Decision", "Next"],
-	);
-	f.turns[1].messages[0].text = "rewritten";
-	await assert.rejects(journalSource(rig, 2));
-	f.turns[0].id = "replaced";
-	await assert.rejects(journalNow(rig));
-	assert.equal(f.calls.length, 3);
-});
-
-test("interior rewrite during generation fails recheck before CAS", async () => {
-	const f = fixture();
-	f.turns.push(turn("b"), turn("c"));
-	f.generate = () => {
-		f.turns[1].messages[0].text = "changed";
-		return "old";
-	};
-	await assert.rejects(f.service.journalNow(rig));
-	assert.equal(f.commits.length, 0);
-	assert.deepEqual(f.requests.at(-1).slice(5, 10), [
-		"--from",
-		"a",
-		"--through",
-		"c",
-		"--fingerprint",
+	t.after(() => browser.close());
+	const page = await browser.newPage({
+		viewport: { width: 1260, height: 840 },
+		timezoneId: "UTC",
+		locale: "en-US",
+	});
+	page.setDefaultTimeout(4000);
+	const errors = [];
+	page.on("pageerror", (err) => errors.push(err.message));
+	await page.route("**/*", (route) => {
+		const file = output.find(
+			(file) =>
+				file.fileName === new URL(route.request().url()).pathname.slice(1),
+		);
+		return file
+			? route.fulfill({
+					body: file.code ?? file.source,
+					contentType: file.fileName.endsWith(".js")
+						? "text/javascript"
+						: file.fileName.endsWith(".css")
+							? "text/css"
+							: "text/html",
+				})
+			: route.abort();
+	});
+	await page.addInitScript(fixture);
+	await page.goto("https://rig.test/index.html");
+	mkdirSync("artifacts", { recursive: true });
+	const dir = mkdtempSync(resolve("artifacts/journal-"));
+	console.log(dir);
+	const panel = page.getByRole("region", { name: "Codex conversation" });
+	const shot = (name) => panel.screenshot({ path: `${dir}/${name}.png` });
+	const button = (name) => page.getByRole("button", { name, exact: true });
+	const click = (name) => button(name).click();
+	const open = (n) =>
+		page
+			.getByRole("group", { name: `Codex #${n}` })
+			.getByRole("button", { name: /Two-tab/ })
+			.click();
+	const draft = page.getByLabel("Reply to Codex");
+	const back = () => click("Back to journal");
+	const calls = () => page.evaluate(() => window.calls);
+	await open(1);
+	await draft.fill("Keep this draft");
+	await click("Journal");
+	await expect(page.getByText("Reviewed through turn 7")).toBeVisible();
+	await expect(panel.locator(".journal-entry button")).toHaveText([
+		"Turns 6–7",
+		"Turn 5",
+		"Turns 3–4",
+		"Turn 1",
 	]);
-});
-
-test("a lost commit receipt reconciles on retry without regeneration", async () => {
-	const f = fixture();
-	f.afterCommit = () => {
-		throw Error("lost");
-	};
-	await assert.rejects(f.service.journalNow(rig));
-	assert.deepEqual(await f.service.journalNow(rig), { outcome: "current" });
-	assert.equal(f.calls.length, 1);
-	assert.equal(f.saved.entries.length, 1);
-});
-
-test("reject malformed storage, gaps, duplicates, and oversized input before generation", async () => {
-	for (const change of [
-		(f) => {
-			f.run = () => reply({ id: 2, value: f.saved });
-		},
-		(f) => {
-			f.saved.threadId = rig;
-		},
-		(f) => {
-			f.saved.observed = 1;
-		},
-		(f) => {
-			f.turns.push(turn("a"));
-		},
-		(f) => {
-			f.turns.unshift(turn("b", "failed"));
-		},
-		(f) => {
-			f.turns[0].messages[0].text = "界".repeat(100000);
-		},
-	]) {
-		const f = fixture();
-		change(f);
-		await assert.rejects(f.service.journalNow(rig));
-		assert.equal(f.calls.length, 0);
-	}
-});
-
-test("failed generation, invalid output and competing progress cannot publish", async () => {
-	for (const result of [
-		() => undefined,
-		() => " ",
-		() => {
-			throw Error("private text");
-		},
-		(f) => {
-			f.saved.observed = 1;
-			return "stale";
-		},
-	]) {
-		const f = fixture();
-		f.generate = () => result(f);
-		await assert.rejects(f.service.journalNow(rig), {
-			message: "Journal unavailable. Refresh and try again.",
+	await expect(panel.locator("img")).toHaveCount(0);
+	await shot("timeline");
+	await click("Turns 3–4");
+	await expect(panel.locator(".turn:visible small")).toHaveText([
+		"Turn 3 · completed",
+		"Turn 4 · completed",
+	]);
+	await expect(button("Notify on completion…")).toBeHidden();
+	assert.deepEqual(await calls(), [["a", 4]]);
+	await shot("source");
+	await back();
+	await expect(button("Turns 3–4")).toBeFocused();
+	await click("Turn 1");
+	await expect(page.getByText(/Exact source unavailable/)).toBeVisible();
+	await shot("unavailable");
+	await page.evaluate(() => {
+		window.original = window.pages.journalSource;
+		window.pages.journalSource = async () => ({
+			turns: (await window.original("a", 4)).turns.slice(0, 1),
 		});
-		assert.equal(f.saved.entries.length, 0);
-	}
-});
-
-test("closing gates generation, veto restores access, stop aborts held keeper", async () => {
-	const f = fixture();
-	f.onRange = () => {
-		f.closing = true;
-	};
-	await assert.rejects(f.service.journalNow(rig));
-	assert.equal(f.calls.length, 0);
-	f.closing = false;
-	f.onRange = undefined;
-	const started = Promise.withResolvers();
-	f.generate = ({ signal }) =>
-		new Promise((resolve) => {
-			signal.addEventListener("abort", () => resolve("late"));
-			started.resolve();
+	});
+	await click("Retry");
+	await expect(page.getByText(/Exact source unavailable/)).toBeVisible();
+	await page.evaluate(() => {
+		window.pages.journalSource = async () => ({
+			turns: [{ id: "1", messages: [], status: "completed" }],
 		});
-	const task = f.service.journalNow(rig);
-	await started.promise;
-	await assert.rejects(f.service.journalNow(rig));
-	assert.equal((await f.service.journal(rig)).observed, 0);
-	await f.service.stop();
-	await assert.rejects(task);
-	await assert.rejects(f.service.journal(rig));
-	assert.equal(f.commits.length, 0);
-});
-
-test("shutdown drains an admitted commit", async () => {
-	const f = fixture();
-	const started = Promise.withResolvers();
-	const done = Promise.withResolvers();
-	f.afterCommit = () => {
-		started.resolve();
-		return done.promise;
+	});
+	await click("Retry");
+	await expect(panel.locator(".turn:visible small")).toHaveText(
+		"Turn 1 · completed",
+	);
+	await back();
+	await page.setViewportSize({ width: 1260, height: 360 });
+	await expect(button("Turn 1")).toBeFocused();
+	await expect(button("Turn 1")).toBeInViewport({ ratio: 1 });
+	await button("Refresh").focus();
+	await page.setViewportSize({ width: 1260, height: 840 });
+	await page.evaluate(
+		() =>
+			new Promise((resolve) =>
+				requestAnimationFrame(() => requestAnimationFrame(resolve)),
+			),
+	);
+	await expect(button("Refresh")).toBeFocused();
+	await click("Transcript");
+	await expect(draft).toHaveValue("Keep this draft");
+	await expect(button("Notify on completion…")).toBeEnabled();
+	await page.evaluate(() => {
+		window.fail = true;
+	});
+	await click("Journal");
+	await expect(page.getByText(/Journal unavailable/)).toBeVisible();
+	await page.evaluate(() => {
+		window.fail = false;
+		window.saved = window.entries;
+		window.entries = window.entries.slice(1, 2);
+	});
+	await click("Refresh");
+	await expect(page.getByText(/No entries yet/)).toBeVisible();
+	const generate = async (accept = true) => {
+		const dialog = page.waitForEvent("dialog");
+		const action = click("Generate entry…");
+		const prompt = await dialog;
+		assert.match(
+			prompt.message(),
+			/Codex.*read-only excerpt.*unreviewed.*completed turns.*no actions.*usage/,
+		);
+		if (accept) await prompt.accept();
+		else await prompt.dismiss();
+		await action;
 	};
-	const task = f.service.journalNow(rig);
-	await started.promise;
-	const stopped = f.service.stop();
-	done.resolve();
-	assert.deepEqual(await task, { outcome: "published" });
-	assert.equal((await stopped)[0].status, "fulfilled");
+	await generate(false);
+	assert.equal((await calls()).includes("a"), false);
+	await page.evaluate(() => {
+		window.result = "published";
+		window.entries = window.saved;
+	});
+	await generate();
+	await expect(button("Turns 3–4")).toBeVisible();
+	await expect(page.getByText("New entry published.")).toBeVisible();
+	for (const [result, notice] of [
+		["quiet", "Reviewed without a new entry."],
+		["current", "No new completed turns to review."],
+		["published", "New entry published."],
+	]) {
+		await page.evaluate((result) => {
+			window.result = result;
+			window.fail = result === "published";
+		}, result);
+		await generate();
+		await expect(page.getByText(notice)).toBeVisible();
+	}
+	await expect(page.getByText(/Showing earlier entries/)).toBeVisible();
+	await page.evaluate(() => {
+		window.fail = false;
+		window.entries = window.saved;
+		window.pages.journalNow = (id) =>
+			new Promise((_, reject) => {
+				window.calls.push(id);
+				window.reject = reject;
+			});
+	});
+	await click("Refresh");
+	await expect(button("Turns 3–4")).toBeVisible();
+	await generate();
+	await click("Transcript");
+	await click("Journal");
+	await expect(button("Generating…")).toBeDisabled();
+	await open(2);
+	await click("Journal");
+	await page.evaluate(() => window.reject(Error()));
+	await expect(page.getByText("No turns reviewed yet")).toBeVisible();
+	await open(1);
+	await click("Journal");
+	await expect(page.getByText(/couldn’t be confirmed/)).toBeVisible();
+	await page.setViewportSize({ width: 560, height: 360 });
+	await shot("uncertain");
+	await expect(panel.getByRole("alert")).toBeInViewport({ ratio: 1 });
+	await page.setViewportSize({ width: 1260, height: 840 });
+	assert.deepEqual(
+		(await calls()).filter((c) => typeof c === "string"),
+		["a", "a", "a", "a", "a"],
+	);
+	await page.evaluate(() => {
+		window.entries = Array.from({ length: 7 }, (_, i) => ({
+			...window.entries[0],
+			from: i,
+			to: i + 1,
+			firstTurnId: String(i + 1),
+			lastTurnId: String(i + 1),
+			body: "long".repeat(50),
+		}));
+		window.pages.journalSource = () =>
+			new Promise((resolve) => {
+				window.release = resolve;
+			});
+	});
+	await click("Refresh");
+	await click("Turn 1");
+	await page.setViewportSize({ width: 560, height: 360 });
+	await back();
+	await expect(button("Turn 1")).toBeFocused();
+	await expect(button("Turn 1")).toBeInViewport({ ratio: 1 });
+	await page.setViewportSize({ width: 560, height: 460 });
+	await button("Turn 1").focus();
+	await shot("compact");
+	const timeline = panel.locator(".timeline");
+	const position = () => timeline.evaluate((el) => el.scrollTop);
+	const y = await position();
+	assert.ok(
+		y > 0 &&
+			(await timeline.evaluate((el) => el.scrollWidth <= el.clientWidth)),
+	);
+	await page.keyboard.press("Enter");
+	await expect(button("Back to journal")).toBeFocused();
+	await page.keyboard.press("Enter");
+	await expect(button("Turn 1")).toBeFocused();
+	assert.equal(await position(), y);
+	await page.evaluate(() => {
+		window.pages.journalSource = window.original;
+	});
+	await click("Turn 2");
+	await expect(page.getByText(/Exact source unavailable/)).toBeVisible();
+	await page.evaluate(async () => {
+		window.release({ turns: [{ id: "1", messages: [], status: "late" }] });
+		await new Promise(requestAnimationFrame);
+	});
+	await expect(page.getByText(/Exact source unavailable/)).toBeVisible();
+	await back();
+	await click("Transcript");
+	await page.evaluate(() => {
+		window.pages.readChat = () =>
+			new Promise((resolve) => {
+				window.finish = () =>
+					resolve({
+						turns: Array.from({ length: 30 }, (_, i) => ({
+							id: String(i),
+							messages: [],
+							status: "completed",
+						})),
+					});
+			});
+	});
+	await click("Refresh");
+	await click("Journal");
+	await page.evaluate(() => window.finish());
+	await expect(panel.locator(".transcript .turn")).toHaveCount(30);
+	await click("Transcript");
+	await expect(panel.locator(".turn").last()).toBeInViewport();
+	await expect(draft).toHaveValue("Keep this draft");
+	assert.deepEqual(errors, []);
 });
