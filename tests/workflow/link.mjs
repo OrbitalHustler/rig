@@ -60,6 +60,10 @@ async function intercept(socket) {
 			const msg = JSON.parse(bytes);
 			if (msg.result?.thread && log.fault === "identity")
 				msg.result.thread.sessionId = crypto.randomUUID();
+			if (msg.result?.thread && log.fault === "attached")
+				msg.result.thread.attachedToThreadId = crypto.randomUUID();
+			if (msg.result?.thread && log.fault === "fork")
+				msg.result.thread.forkedFromId = crypto.randomUUID();
 			if (msg.result?.data && log.fault === "cycle")
 				msg.result.nextCursor = "repeat";
 			client.send(JSON.stringify(msg));
@@ -129,19 +133,21 @@ export async function testLink({
 	});
 	const read = async (id) =>
 		(await call("thread/read", { threadId: id, includeTurns: true })).thread;
-	async function seed(folder, name, prompt, active = false) {
+	async function seed(folder, name, prompt, parent) {
 		const cwd = `/fixture/work/${folder}`;
 		mkdirSync(cwd, { recursive: true });
 		const {
 			thread: { id },
-		} = await call("thread/start", { cwd });
+		} = parent
+			? await call("thread/fork", { threadId: parent, cwd })
+			: await call("thread/start", { cwd });
 		if (name) await call("thread/name/set", { threadId: id, name });
-		if (active) coordinator.id = id;
+		if (parent) coordinator.id = id;
 		await call("turn/start", {
 			threadId: id,
 			input: [{ type: "text", text: prompt }],
 		});
-		if (active) await held.promise;
+		if (parent) await held.promise;
 		else
 			await expect
 				.poll(async () => (await read(id)).turns[0]?.status)
@@ -155,9 +161,28 @@ export async function testLink({
 	);
 	await seed("rendering", null, "Review the render pipeline");
 	const name = "Release planning";
-	const other = await seed("mobile", name, "Compare the mobile rollout dates");
-	const id = await seed("desktop", name, "Coordinate desktop releases", true);
+	const parentId = await seed(
+		"mobile",
+		name,
+		"Compare the mobile rollout dates",
+	);
+	const id = await seed(
+		"desktop",
+		name,
+		"Coordinate desktop releases",
+		parentId,
+	);
 	const before = await read(id);
+	assert.notEqual(id, parentId);
+	assert.equal(before.forkedFromId, parentId);
+	assert.equal(before.sessionId, id);
+	assert.equal(before.parentThreadId, null);
+	assert.equal(before.attachedToThreadId ?? null, null);
+	assert.equal(before.cwd, "/fixture/work/desktop");
+	const parentBefore = await read(parentId);
+	assert.equal(parentBefore.cwd, "/fixture/work/mobile");
+	assert.notEqual(before.path, parentBefore.path);
+	assert.equal(before.turns.length, 2);
 	const proxy = await intercept(socket);
 	const { log } = proxy;
 	log.fault = "list";
@@ -176,7 +201,8 @@ export async function testLink({
 	await search.fill("missing");
 	await expect(win.getByText("No matching conversations")).toBeVisible();
 	for (const [q, thread] of [
-		["MOBILE rollout", other],
+		["terrain SHADOWS", early],
+		[parentId, parentId],
 		["/work/graphics", early],
 		[id, id],
 	]) {
@@ -184,14 +210,16 @@ export async function testLink({
 		await expect(options).toHaveCount(1);
 		await expect(options.first()).toContainText(thread.slice(-10));
 	}
-	log.fault = "identity";
-	await search.press("Enter");
-	await expect(win.getByText(/Could not link/)).toBeVisible();
-	await expect(win.locator(".session")).toHaveCount(0);
-	log.fault = "";
-	await browse();
-	await expect(options).toHaveCount(4);
-	await search.fill(id);
+	for (const fault of ["attached", "identity"]) {
+		log.fault = fault;
+		await search.press("Enter");
+		await expect(win.getByText(/Could not link/)).toBeVisible();
+		await expect(win.locator(".session")).toHaveCount(0);
+		log.fault = "";
+		await browse();
+		await expect(options).toHaveCount(4);
+		await search.fill(id);
+	}
 	renameSync(before.path, `${before.path}.held`);
 	await options.first().click();
 	await expect(win.getByText(/Could not link/)).toBeVisible();
@@ -207,6 +235,8 @@ export async function testLink({
 	await search.fill(name);
 	await expect(options).toHaveCount(2);
 	await expect(options.first()).toBeInViewport({ ratio: 1 });
+	await expect(options.first()).toContainText(id.slice(-10));
+	await expect(options.last()).toContainText(parentId.slice(-10));
 	await win.screenshot({ path: "/screens/link-narrow.png" });
 	await search.press("Enter");
 	await expect(win.getByText(/Conversation linked/)).toBeVisible();
@@ -234,10 +264,12 @@ export async function testLink({
 	assert.equal(linked.name, name);
 	assert.equal(linked.page, 2);
 	assert.notEqual(linked.id, id);
-	assert.equal((await cli("status", linked.id)).threadId, id);
+	const status = await cli("status", linked.id);
+	assert.equal(status.threadId, id);
+	assert.equal(status.status.type, "active");
 	const env = { ...process.env, CODEX_THREAD_ID: id, CODEX_SESSION_ID: id };
 	for (const [cwd, session, dir] of [
-		[before.cwd, other, profile],
+		[before.cwd, parentId, profile],
 		["/fixture", id, profile],
 		[before.cwd, id, "/fixture"],
 	]) {
@@ -250,13 +282,32 @@ export async function testLink({
 		);
 	}
 	release.resolve();
-	await finished(linked, 1);
+	await finished(linked, 2);
 	assert.deepEqual(identity, {
 		id: linked.id,
 		page: 2,
 		profile,
 		executable: rig,
 	});
+	const clientId = crypto.randomUUID();
+	const send = execute(
+		rig,
+		[
+			"conversation",
+			"send",
+			linked.id,
+			"--profile",
+			profile,
+			"--client-id",
+			clientId,
+		],
+		{ timeout: 10000 },
+	);
+	send.child.stdin.end("Review the desktop schedule");
+	const sent = JSON.parse((await send).stdout);
+	assert.equal(sent.threadId, id);
+	assert.equal(sent.delivery, "queued");
+	await finished(linked, 3);
 	const wake = JSON.parse(
 		(
 			await execute(rig, [
@@ -274,11 +325,24 @@ export async function testLink({
 		).stdout,
 	);
 	assert.equal(wake.delivery, "queued");
-	await finished(linked, 2);
-	assert.equal(
-		(await cli("read", linked.id)).turns[1].messages[0].clientId,
-		wake.clientId,
+	await finished(linked, 4);
+	const history = await cli("read", linked.id);
+	assert.equal(history.threadId, id);
+	assert.deepEqual(history.turns[0].messages[0].texts, [
+		"Compare the mobile rollout dates",
+	]);
+	assert.deepEqual(history.turns[1].messages[0].texts, [
+		"Coordinate desktop releases",
+	]);
+	assert.equal(history.turns[2].messages[0].clientId, clientId);
+	assert.equal(history.turns[3].messages[0].clientId, wake.clientId);
+	assert.deepEqual(
+		log.calls
+			.filter((c) => c.method === "thread/queue/add")
+			.map((c) => c.params.threadId),
+		[id, id],
 	);
+	assert.deepEqual((await read(parentId)).turns, parentBefore.turns);
 	// Managed launch and a linked conversation can coexist even when
 	// the managed directory subsequently goes missing.
 	await button("New Codex").click();
@@ -293,10 +357,24 @@ export async function testLink({
 	await button("New page").click();
 	await browse();
 	await expect(options).toHaveCount(3);
+	await search.fill(parentId);
+	await expect(options).toHaveCount(1);
 	await search.fill(id);
 	await expect(win.getByText("No matching conversations")).toBeVisible();
 	await search.press("Escape");
+	// A managed start must reject fork ancestry before naming the thread.
+	log.fault = "fork";
+	const start = log.calls.length;
+	await button("New Codex").click();
+	await button("Start Codex").click();
+	await expect(win.getByText(/Codex launch uncertain/)).toBeVisible();
+	const methods = log.calls.slice(start).map((c) => c.method);
+	assert.ok(methods.includes("thread/start"));
+	assert.ok(!methods.includes("thread/name/set"));
 	proxy.close();
 	client.close();
+	// Leave the uncertain launch on its own page before testing recovery.
+	await button("New page").click();
+	await expect(win.locator(".session")).toHaveCount(0);
 	console.log("PASS linked coordinator", linked.id);
 }

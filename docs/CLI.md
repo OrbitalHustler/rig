@@ -12,7 +12,9 @@ profile="$PWD/.rig/desktop"
 
 On the destination page choose **Link existing Codex**. Search by name, short preview, folder or native UUID. Use the arrow keys and Enter, or click a result. Compare folders and ID endings when names repeat. Hover the title for the full ID. Escape cancels. Reopen to refresh.
 
-Rig lists saved, unarchived root conversations returned by the default shared daemon. It excludes existing links anywhere in this profile, even on deleted pages. Codex can omit empty or private threads. A folder or history file that cannot be verified also excludes a result. Times use the reported last update. The folder is the working directory Codex reports, which cannot prove an earlier location. Generic client tags can be ambiguous, so the picker may show Unknown source. Search covers the displayed metadata and preview excerpt, not full history.
+Rig lists saved, unarchived conversations returned by the default shared daemon, including independent forks with their own session ID. Subagents and attached threads are excluded. A fork can share its source’s name and preview. Select the fork’s UUID to direct messages and wakes to it.
+
+Rig excludes existing links anywhere in this profile, even on deleted pages. Codex can omit empty or private threads. A folder or history file that cannot be verified also excludes a result. Times use the reported last update. The folder is the working directory Codex reports, which cannot prove an earlier location. Generic client tags can be ambiguous, so the picker may show Unknown source. Search covers the displayed metadata and preview excerpt, not full history.
 
 Linking leaves the native client running. Rig saves an association and a short display label from the name or preview. Later native renames do not update that label. **Check** verifies the original session. Continue in the original client. Rig cannot identify its terminal or infer whether another app will process a queue. Use the same CLI commands below for verified threads. Send and [wake](WAKE.md) require a thread available to the shared daemon.
 
@@ -87,7 +89,7 @@ After uncertainty, check both `status` and `read` for every occurrence of the sa
 
 ## Limits and offline verification
 
-Linux only. Targeted operations verify the managed page directory, default shared daemon under `$HOME/.codex`, original root thread and saved rollout. The Codex home scopes identity. Accounts within it can change. Rig releases SQLite before contacting Codex. A page deletion or thread unload can race the final send. An add accepted during unload may wait for a future native resume.
+Linux only. Targeted operations verify the original working directory, default shared daemon under `$HOME/.codex`, exact thread ID and saved rollout. The Codex home scopes identity. Accounts within it can change. Rig releases SQLite before contacting Codex. A page deletion or thread unload can race the final send. An add accepted during unload may wait for a future native resume.
 
 The queue API is experimental. A failed queue read, over 64 pages of 50 entries, or a history response exceeding the adapter's 4 MiB message limit returns an error. Use the native client for larger histories.
 

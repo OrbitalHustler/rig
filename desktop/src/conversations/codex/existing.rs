@@ -1,5 +1,5 @@
 // Listing never loads turns. A listing is a hint, not authority to bind.
-use super::{Budget, Client, home, rollout_path, verify_file};
+use super::{Budget, Client, ThreadKind, home, rollout_path, verify_file};
 use crate::conversations::{bind, label_control, native_selector, save_name, uuid, valid_uuid};
 use crate::pages::visible;
 use anyhow::{Context, Result, ensure};
@@ -42,8 +42,8 @@ struct Candidate {
 
 fn candidate(root: &str, t: &Value) -> Option<Candidate> {
     let cwd = t["cwd"].as_str()?;
-    let id = super::root_thread(t, cwd).ok()?;
-    if !t["attachedToThreadId"].is_null() || !directory(cwd) {
+    let id = ThreadKind::Existing.validate(t, cwd).ok()?;
+    if !directory(cwd) {
         return None;
     }
     verify_file(rollout_path(root, id, t).ok()?).ok()?;
@@ -114,7 +114,8 @@ pub(crate) fn browse(db: &Connection, b: &Budget, page: i64) -> Result<Value> {
 pub(crate) fn link(db: &mut Connection, b: &Budget, page: i64, selection: Selection) -> Result<()> {
     let Selection { root, id, cwd } = selection;
     ensure!(valid_uuid(&id) && directory(&cwd), "Invalid selection");
-    let metadata = Client::interactive(b, &root)?.metadata(b, &root, &cwd, &id)?;
+    let metadata =
+        Client::interactive(b, &root)?.metadata(b, &root, &cwd, &id, ThreadKind::Existing)?;
     let label = text(&metadata["name"], 96).or_else(|| text(&metadata["preview"], 96));
     record(db, page, &root, &id, &cwd, label.as_deref())
 }
@@ -238,10 +239,44 @@ mod tests {
         for key in ["name", "updated", "source"] {
             assert!(item[key].is_null());
         }
-        for key in ["attachedToThreadId", "parentThreadId", "forkedFromId"] {
+        for key in ["attachedToThreadId", "parentThreadId"] {
             t[key] = json!(uuid()?);
             assert!(candidate(root, &t).is_none());
             t[key] = Value::Null;
+        }
+        t["forkedFromId"] = json!(uuid()?);
+        assert_eq!(candidate(root, &t).unwrap().id, id);
+        Ok(())
+    }
+
+    #[test]
+    fn only_independent_imports_may_have_fork_ancestry() -> Result<()> {
+        let id = "01234567-89ab-7def-8000-000000000001";
+        let source = "01234567-89ab-7def-8000-000000000002";
+        let mut t = json!({"id":id,"sessionId":id,"ephemeral":false,"cwd":"/work"});
+        for kind in [ThreadKind::Managed, ThreadKind::Existing] {
+            assert_eq!(kind.validate(&t, "/work")?, id);
+        }
+        t["forkedFromId"] = json!(source);
+        assert!(ThreadKind::Managed.validate(&t, "/work").is_err());
+        assert_eq!(ThreadKind::Existing.validate(&t, "/work")?, id);
+        assert!(ThreadKind::Existing.validate(&t, "/other").is_err());
+        for (key, value) in [
+            ("parentThreadId", json!(source)),
+            ("attachedToThreadId", json!(source)),
+            ("source", json!({"subAgent":"review"})),
+            ("sessionId", json!(source)),
+            ("ephemeral", json!(true)),
+            ("forkedFromId", json!(id.to_uppercase())),
+            ("forkedFromId", json!("invalid")),
+            ("forkedFromId", json!(false)),
+        ] {
+            let mut invalid = t.clone();
+            invalid[key] = value;
+            assert!(
+                ThreadKind::Existing.validate(&invalid, "/work").is_err(),
+                "{key}"
+            );
         }
         Ok(())
     }

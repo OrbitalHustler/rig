@@ -174,3 +174,5 @@ During recovery verification the server inherited open Electron profile files an
 On 90adc17 the recovered server answered version queries but native stop refused it as unmanaged. The earlier test verified availability alone. With normal Codex updates approved, Rig now requests native startup. The offline workflow stops the recovered daemon through Codex after repeated Browse and again after desktop exit.
 
 A repeated desktop Start sent directly to the core could wake a stopped daemon for a saved request. Electron consumes previews once and the CLI already checked replay, so neither exposed it. Both callers now check for a saved receipt in the shared launch path before contacting Codex. The native smoke test replays the same preview after daemon loss.
+
+A running Codex coordinator appeared in the picker but failed to link in the 0.179.0 offline reproduction. The original fixture started only fresh threads, missing a check that rejected all fork ancestry. The [link scenario](../tests/workflow/link.mjs) now forks a same-named coordinator, checks discovery and verifies that a send and wake reach only the fork. Managed creation still rejects forks.

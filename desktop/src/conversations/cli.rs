@@ -1,6 +1,6 @@
 use super::{
     Budget, Launch, Preview, Profile,
-    codex::{self, Operation, Outcome},
+    codex::{self, Operation, Outcome, ThreadKind},
     load, node_directory, read_only, reserved, start, valid_uuid,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -73,7 +73,7 @@ fn whoami(explicit: Option<&Path>) -> Result<Outcome> {
     };
     let b = Budget::new()?;
     let mut daemon = codex::Client::connect(&b, &root).context("Cannot verify Codex daemon")?;
-    let metadata = daemon.metadata(&b, &root, &link.cwd, &thread)?;
+    let metadata = daemon.metadata(&b, &root, &link.cwd, &thread, link.kind)?;
     ensure!(
         metadata["status"]["type"] == "active",
         "Expected an active Codex thread"
@@ -159,7 +159,7 @@ fn run() -> Result<Outcome> {
     let link = bound(&tx, id)?;
     drop(tx);
     drop(db);
-    codex::execute(&link.root, &link.cwd, id, &link.thread, op)
+    codex::execute(&link.root, &link.cwd, id, &link.thread, link.kind, op)
 }
 
 struct Bound {
@@ -167,6 +167,7 @@ struct Bound {
     cwd: String,
     root: String,
     thread: String,
+    kind: ThreadKind,
 }
 
 fn bound(tx: &Connection, id: &str) -> Result<Bound> {
@@ -181,6 +182,7 @@ fn bound(tx: &Connection, id: &str) -> Result<Bound> {
         cwd: link.cwd,
         root,
         thread,
+        kind: ThreadKind::for_link(link.imported),
     })
 }
 

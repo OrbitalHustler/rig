@@ -1,4 +1,4 @@
-use super::{Budget, Client, Purpose, home, valid_uuid};
+use super::{Budget, Client, Purpose, ThreadKind, home, valid_uuid};
 use crate::conversations::{check_directory, imported_sql, read_only};
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -35,7 +35,7 @@ pub(crate) fn activity(path: &Path, page: i64) -> Result<Value> {
     let b = Budget::with_limits(Duration::from_millis(1200), Duration::from_millis(350))?;
     let mut states = json!({});
     let mut connection = None;
-    for (key, thread, cwd, _) in targets {
+    for (key, thread, cwd, imported) in targets {
         if b.remaining().is_zero() {
             break;
         }
@@ -50,7 +50,8 @@ pub(crate) fn activity(path: &Path, page: i64) -> Result<Value> {
             },
         };
         // A late reply on a timed-out socket must not reach the next row.
-        let Ok(t) = client.metadata(&b, &root, &cwd, &thread) else {
+        let Ok(t) = client.metadata(&b, &root, &cwd, &thread, ThreadKind::for_link(imported))
+        else {
             continue;
         };
         connection = Some(client);

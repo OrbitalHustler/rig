@@ -508,8 +508,15 @@ fn visit(db: &Connection, b: &Budget, page: i64, key: &str, open: bool) -> Resul
             anyhow::bail!("Invalid import")
         };
         let id = row.session.as_deref().context("Missing thread")?;
-        let verified = check_directory(db, page, &row.cwd, true)
-            .and_then(|()| codex::Client::connect(b, root)?.metadata(b, root, &row.cwd, id));
+        let verified = check_directory(db, page, &row.cwd, true).and_then(|()| {
+            codex::Client::connect(b, root)?.metadata(
+                b,
+                root,
+                &row.cwd,
+                id,
+                codex::ThreadKind::Existing,
+            )
+        });
         return Ok(if verified.is_ok() {
             "Codex thread found. Use the original Codex client."
         } else {

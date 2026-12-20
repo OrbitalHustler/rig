@@ -181,21 +181,24 @@ impl Client {
                 json!({"cwd":cwd,"developerInstructions":guidance}),
             )
             .await?;
-        let id = thread(&result, cwd)?;
+        let id = ThreadKind::Managed.validate(&result["thread"], cwd)?;
         ensure!(id != key, "Unexpected thread");
         let name = format!("rig-{key}");
         self.call("thread/name/set", json!({"threadId":id,"name":name}))
             .await?;
-        let saved = self.read(cwd, id, false).await?;
+        let saved = self.read(ThreadKind::Managed, cwd, id, false).await?;
         ensure!(saved["name"] == name, "Name unconfirmed");
         Ok(id.into())
     }
 
-    async fn read(&mut self, cwd: &str, id: &str, turns: bool) -> Result<Value> {
+    async fn read(&mut self, kind: ThreadKind, cwd: &str, id: &str, turns: bool) -> Result<Value> {
         let mut result = self
             .call("thread/read", json!({"threadId":id,"includeTurns":turns}))
             .await?;
-        ensure!(thread(&result, cwd)? == id, "Unexpected thread");
+        ensure!(
+            kind.validate(&result["thread"], cwd)? == id,
+            "Unexpected thread"
+        );
         Ok(result["thread"].take())
     }
 
@@ -206,13 +209,13 @@ impl Client {
         root: &str,
         cwd: &str,
         thread: &str,
+        kind: ThreadKind,
     ) -> Result<Value> {
         let metadata = b
-            .wait(self.read(cwd, thread, false))
+            .wait(self.read(kind, cwd, thread, false))
             .context("Cannot verify Codex thread")?;
         let path = rollout_path(root, thread, &metadata)?;
         verify_file(path).context("Missing saved history")?;
-        ensure!(metadata["attachedToThreadId"].is_null(), "Attached thread");
         Ok(metadata)
     }
 
@@ -235,7 +238,7 @@ impl Client {
                     && t["name"] == format!("rig-{key}"),
                 "Missing saved history"
             );
-            let saved = self.read(cwd, id, true).await?;
+            let saved = self.read(ThreadKind::Managed, cwd, id, true).await?;
             ensure!(
                 saved["path"] == t["path"]
                     && saved["name"] == t["name"]
@@ -273,22 +276,46 @@ fn verify_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn thread<'a>(result: &'a Value, cwd: &str) -> Result<&'a str> {
-    root_thread(&result["thread"], cwd)
+// Only an imported conversation can have fork ancestry. Its own ID is
+// always the routing target, even if the listing omitted the source ID.
+#[derive(Clone, Copy)]
+pub(super) enum ThreadKind {
+    Managed,
+    Existing,
 }
 
-fn root_thread<'a>(t: &'a Value, cwd: &str) -> Result<&'a str> {
-    let id = t["id"].as_str().context("Missing thread ID")?;
-    ensure!(
-        valid_uuid(id)
-            && t["sessionId"] == id
-            && t["ephemeral"] == false
-            && t["cwd"] == cwd
-            && t["parentThreadId"].is_null()
-            && t["forkedFromId"].is_null(),
-        "Unexpected thread"
-    );
-    Ok(id)
+impl ThreadKind {
+    pub(super) fn for_link(imported: bool) -> Self {
+        if imported {
+            Self::Existing
+        } else {
+            Self::Managed
+        }
+    }
+
+    fn validate<'a>(self, t: &'a Value, cwd: &str) -> Result<&'a str> {
+        let id = t["id"].as_str().context("Missing thread ID")?;
+        ensure!(
+            valid_uuid(id)
+                && t["sessionId"] == id
+                && t["ephemeral"] == false
+                && t["cwd"] == cwd
+                && t["parentThreadId"].is_null()
+                && t["source"].get("subAgent").is_none()
+                && t["attachedToThreadId"].is_null(),
+            "Unexpected thread"
+        );
+        if !t["forkedFromId"].is_null() {
+            ensure!(
+                matches!(self, Self::Existing)
+                    && t["forkedFromId"].as_str().is_some_and(
+                        |source| valid_uuid(source) && !source.eq_ignore_ascii_case(id)
+                    ),
+                "Unexpected fork"
+            );
+        }
+        Ok(id)
+    }
 }
 
 #[derive(PartialEq, Serialize, Deserialize)]
@@ -324,7 +351,7 @@ pub fn lookup(
         Lookup::Resume => Client::interactive(b, root)?,
         Lookup::Verify | Lookup::Attached => Client::connect(b, root)?,
     };
-    let t = b.wait(client.read(cwd, id, false))?;
+    let t = b.wait(client.read(ThreadKind::Managed, cwd, id, false))?;
     match t["status"]["type"].as_str() {
         Some("idle" | "active") => (),
         Some("notLoaded") if !matches!(reason, Lookup::Attached) => (),
