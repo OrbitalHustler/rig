@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[1] / "opt/rig"
 ACTIVE = ROOT / "active"
 RELEASES = ROOT / "releases"
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+CORE = "target/debug/rig-core"
 PROGRAMS = {
     "rig": "target/debug/rig",
     "rig-pages": "target/debug/rig-pages",
@@ -55,12 +56,16 @@ def release(name):
     return directory
 
 
-def validate(directory):
-    for item in (*PROGRAMS.values(), *DESKTOP, "target/desktop/index.html"):
+def validate(directory, *, staging=False):
+    # Retained releases predate the split. Every new build must include core.
+    programs = list(PROGRAMS.values())
+    if staging or os.path.lexists(directory / CORE):
+        programs.append(CORE)
+    for item in (*programs, *DESKTOP, "target/desktop/index.html"):
         path = directory / item
         if path.resolve(strict=True) != path or not path.is_file():
             sys.exit(f"Expected regular unlinked file at {path}")
-        mode = os.R_OK | (os.X_OK if item in PROGRAMS.values() else 0)
+        mode = os.R_OK | (os.X_OK if item in programs else 0)
         if not os.access(path, mode):
             sys.exit(f"Missing required permissions on {path}")
 
@@ -293,7 +298,7 @@ def build(source, tree):
     run("unzip", "-q", matches[0], "-d", dist)
 
     for item in (*modules, "desktop/rig.png", *(f"desktop/sidebar/{name}" for name in SIDEBAR),
-                 PROGRAMS["rig"], PROGRAMS["rig-pages"]):
+                 PROGRAMS["rig"], PROGRAMS["rig-pages"], CORE):
         target = tree / item
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(source / item, target, follow_symlinks=False)
@@ -304,7 +309,7 @@ def validate_tree(tree):
     for path in tree.rglob("*"):
         if path.is_symlink() or not (path.is_file() or path.is_dir()):
             sys.exit(f"Unexpected release entry {path}")
-    validate(tree)
+    validate(tree, staging=True)
 
 
 def remaining(deadline):
@@ -734,8 +739,9 @@ def start_executor(tree, profile, stopping):
     control, peer = socket.socketpair()
     try:
         with peer:
+            command = [tree / CORE] if (tree / CORE).exists() else [tree / PROGRAMS["rig"], "wake"]
             child = subprocess.Popen(
-                [tree / PROGRAMS["rig"], "wake", "supervised", "--profile", profile],
+                [*command, "supervised", "--profile", profile],
                 stdin=peer, stdout=subprocess.DEVNULL, start_new_session=True,
             )
         try:
