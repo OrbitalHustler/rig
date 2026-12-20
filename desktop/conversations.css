@@ -1,0 +1,96 @@
+.conversations {
+	margin: 0 24px 12px;
+	max-height: 40%;
+	overflow: auto;
+	flex: none;
+	color: var(--muted);
+	font-size: 12px;
+	overflow-wrap: anywhere;
+}
+.conversations button {
+	color: var(--accent);
+	flex: none;
+}
+.actions button {
+	background: #ffffff08;
+}
+.new-conversation {
+	display: flex;
+	gap: 10px;
+	flex-wrap: wrap;
+}
+.new-conversation button {
+	padding-left: 2px;
+}
+.session,
+.actions,
+.conversation-notice {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+.session {
+	border-top: 1px solid var(--line);
+}
+.session button:first-child {
+	flex: 1;
+	min-width: 0;
+	padding-left: 3px;
+}
+.conversation-notice,
+.trust-path,
+.folder-path {
+	white-space: break-spaces;
+}
+.session span {
+	flex: 1;
+	white-space: pre;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	text-align: left;
+	color: var(--muted);
+}
+.session b {
+	white-space: nowrap;
+}
+.launch {
+	display: grid;
+	gap: 6px;
+	background: #ffffff05;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	padding: 12px;
+	color: var(--ink);
+}
+.launch span,
+.launch label {
+	color: var(--muted);
+}
+.launch label {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.launch input {
+	margin: 0;
+	padding: 0;
+	flex: none;
+	accent-color: var(--accent);
+}
+.actions {
+	flex-wrap: wrap;
+}
+.actions .start {
+	background: #769cff26;
+}
+.conversation-notice {
+	justify-content: space-between;
+	flex-wrap: wrap;
+}
+.conversations button:disabled {
+	opacity: 0.6;
+	cursor: default;
+}
+.conversations button:enabled:hover {
+	background: #ffffff0d;
+}

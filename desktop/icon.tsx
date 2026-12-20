@@ -1,0 +1,20 @@
+const paths = {
+	search: "M16 16l5 5M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0",
+	close: "m6 6 12 12M6 18 18 6",
+	back: "M20 12H4m7-7-7 7 7 7",
+	forward: "M4 12h16m-7-7 7 7-7 7",
+	rig: "M3 20V4h11a5 5 0 0 1 0 10H9m5 0 6 6M9 9h5",
+	page: "M6 2h8l5 5v15H5V2h1m8 0v6h5M9 12h6m-6 4h4",
+	chevron: "m9 6 6 6-6 6",
+	sibling: "M4 5h16M4 11h7m6 0v10m-5-5h10",
+	child: "M5 4v11h6m6-5v10m-5-5h10",
+	plus: "M5 12h14M12 5v14",
+	saved: "m5 12 4 4L19 6",
+};
+export function Icon({ name }: { name: keyof typeof paths }) {
+	return (
+		<svg aria-hidden="true" viewBox="0 0 24 24">
+			<path d={paths[name]} />
+		</svg>
+	);
+}

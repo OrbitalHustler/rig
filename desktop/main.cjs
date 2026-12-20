@@ -1,0 +1,152 @@
+const { app, BrowserWindow, Menu, ipcMain } = require("electron");
+const { mkdirSync, realpathSync } = require("node:fs");
+const { resolve, join, dirname } = require("node:path");
+const { pathToFileURL } = require("node:url");
+const start = require("./core.cjs");
+
+const profile = resolve(
+	process.env.RIG_PROFILE || join(__dirname, "../.rig/desktop"),
+);
+mkdirSync(profile, { recursive: true, mode: 0o700 });
+const directory = realpathSync(profile);
+app.setName("Rig");
+app.setDesktopName("dev.rig.Rig.desktop");
+app.setPath("userData", directory);
+if (!app.requestSingleInstanceLock()) app.quit();
+else app.whenReady().then(openWindow);
+
+function openWindow() {
+	Menu.setApplicationMenu(null);
+	const win = new BrowserWindow({
+		title: "Rig",
+		icon: join(__dirname, "rig.png"),
+		width: 1120,
+		height: 760,
+		minWidth: 560,
+		minHeight: 360,
+		backgroundColor: "#181b21",
+		webPreferences: {
+			preload: join(__dirname, "preload.cjs"),
+			sandbox: true,
+			contextIsolation: true,
+			nodeIntegration: false,
+			spellcheck: false,
+		},
+	});
+	const contents = win.webContents;
+	const file = join(__dirname, "../target/desktop/index.html");
+	contents.setWindowOpenHandler(() => ({ action: "deny" }));
+	contents.on("will-navigate", (event) => event.preventDefault());
+	contents.session.setPermissionRequestHandler(
+		(_contents, _permission, callback) => callback(false),
+	);
+	function trusted(event) {
+		return (
+			event.sender === contents &&
+			event.senderFrame === contents.mainFrame &&
+			event.senderFrame.url === pathToFileURL(file).href
+		);
+	}
+
+	let core;
+	let stopping = false;
+	function handle(channel, operation, present = (value) => value) {
+		ipcMain.handle(channel, (event, arg) => {
+			if (stopping || !trusted(event)) throw new Error("Unavailable");
+			if (!core) {
+				core = start(join(directory, "pages.sqlite"));
+				core.closed.then(() => {
+					core = undefined;
+				});
+			}
+			return core.request(operation(arg)).then(present);
+		});
+	}
+	handle("list", () => ({ op: "list" }));
+	handle("remember", ({ tabs, selected, collapsed }) => ({
+		op: "remember",
+		layout: { tabs, selected, collapsed },
+	}));
+	handle("change", ({ kind, id, parent, before }) => ({
+		op: "change",
+		change: { kind, id, parent, before },
+	}));
+	handle("create", ({ token, parent }) => ({ op: "create", token, parent }));
+	handle("save", ({ id, title, body }) => ({
+		op: "save",
+		page: { id, title, body },
+	}));
+
+	// Only main may supply a path or the frozen profile to the Rust child.
+	let preview;
+	handle(
+		"conversation",
+		({ page, action, key, confirmed, provider }) => {
+			if (!Number.isSafeInteger(page)) throw new Error("Missing page");
+			let request;
+			switch (action) {
+				case "start":
+					if (!preview || preview.page !== page || preview.key !== key)
+						throw new Error("Expired preview");
+					request = {
+						action,
+						preview,
+						confirmed: confirmed === true,
+					};
+					break;
+				case "preview":
+					if (provider !== "claude" && provider !== "codex")
+						throw new Error("Unknown provider");
+					request = { action, provider };
+					break;
+				case "list":
+					request = { action };
+					break;
+				case "open":
+				case "check":
+					if (typeof key !== "string") throw new Error("Missing conversation");
+					request = { action, key };
+					break;
+				default:
+					throw new Error("Unavailable");
+			}
+			preview = undefined;
+			return { op: "conversation", page, request };
+		},
+		(result) => {
+			if (!result.preview) return result;
+			preview = result.preview;
+			const { key, cwd, profile } = preview;
+			return profile.provider === "codex"
+				? { key, cwd, profile: profile.root }
+				: { key, cwd, nodes: dirname(cwd), profile: profile.name };
+		},
+	);
+
+	let closing = false;
+	let ready = false;
+	async function stop() {
+		if (stopping) return;
+		stopping = true;
+		await core?.stop();
+		if (!win.isDestroyed()) win.destroy();
+		app.quit();
+	}
+	ipcMain.on("ready", (event) => {
+		if (trusted(event)) ready = true;
+	});
+	ipcMain.on("drained", (event, ok) => {
+		if (!closing || !trusted(event)) return;
+		if (ok) void stop();
+		else closing = false;
+	});
+	win.on("close", (event) => {
+		event.preventDefault();
+		if (closing) return;
+		closing = true;
+		if (ready) contents.send("close");
+		else void stop();
+	});
+	contents.on("render-process-gone", () => void stop());
+	win.loadFile(file).catch(() => void stop());
+}

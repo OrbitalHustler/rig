@@ -1,0 +1,2415 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import {
+	chmodSync,
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { _electron, expect } from "@playwright/test";
+import { associations, pendingTitle } from "./sidebar/associations.js";
+
+function childOf(pid) {
+	return readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8")
+		.trim()
+		.split(" ")
+		.map(Number)
+		.find(
+			(id) =>
+				id &&
+				existsSync(`/proc/${id}/comm`) &&
+				readFileSync(`/proc/${id}/comm`, "utf8").trim() === "rig-pages",
+		);
+}
+function bytesRead(pid) {
+	return Number(
+		readFileSync(`/proc/${pid}/io`, "utf8").match(/rchar: (\d+)/)[1],
+	);
+}
+
+function desktop(t) {
+	const home = mkdtempSync(join(tmpdir(), "rig-pages-"));
+	const profile = join(home, "profile");
+	const database = join(profile, "pages.sqlite");
+	mkdirSync("artifacts", { recursive: true });
+	const artifacts = mkdtempSync(resolve("artifacts/desktop-"));
+	console.log(artifacts);
+	let app, win;
+	t.after(async () => {
+		if (app && app.process().exitCode === null) {
+			await win
+				?.screenshot({ path: join(artifacts, "failure.png"), timeout: 2000 })
+				.catch(() => {});
+			await app.evaluate(({ app }) => app.exit()).catch(() => {});
+		}
+		rmSync(home, { recursive: true, force: true });
+	});
+	async function launch(dir = profile) {
+		app = await _electron.launch({
+			executablePath: resolve("node_modules/electron/dist/electron"),
+			args: ["--ozone-platform=headless", "--disable-gpu", "desktop/main.cjs"],
+			env: { HOME: home, PATH: process.env.PATH, RIG_PROFILE: dir },
+			chromiumSandbox: true,
+			timeout: 10000,
+		});
+		win = await app.firstWindow({ timeout: 5000 });
+		win.setDefaultTimeout(4000);
+		await resize(1120, 760);
+		win.on("pageerror", console.error);
+		return win;
+	}
+	const pid = () => childOf(app.process().pid);
+	const requestClose = () =>
+		app.evaluate(({ BrowserWindow }) => {
+			BrowserWindow.getAllWindows()[0].close();
+		});
+	async function close(quit = false, childExited = false) {
+		const child = pid();
+		if (childExited) assert.equal(child, undefined);
+		else assert.ok(child);
+		const exited = once(app.process(), "exit", {
+			signal: AbortSignal.timeout(6000),
+		});
+		if (quit) await app.evaluate(({ app }) => app.quit());
+		else await requestClose();
+		assert.deepEqual(await exited, [0, null]);
+		if (child) assert.ok(!existsSync(`/proc/${child}`));
+		app = undefined;
+	}
+	const title = () => win.getByRole("textbox", { name: "Page title" });
+	const body = () => win.getByRole("textbox", { name: "Markdown" });
+	const rows = () => win.getByRole("navigation").locator("button.page");
+	const create = () =>
+		win.getByRole("button", { name: "New page" }).first().click();
+	const saved = () => expect(win.getByRole("status")).toHaveText("Saved");
+	const retry = () => win.getByRole("button", { name: "Retry" }).click();
+	const shot = (name) =>
+		win.screenshot({ path: join(artifacts, `${name}.png`) });
+	async function resize(width, height) {
+		await app.evaluate(
+			({ BrowserWindow }, size) =>
+				BrowserWindow.getAllWindows()[0].setSize(...size),
+			[width, height],
+		);
+		await expect
+			.poll(() => win.evaluate(() => [innerWidth, innerHeight]))
+			.toEqual([width, height]);
+	}
+	return {
+		home,
+		database,
+		profile,
+		launch,
+		close,
+		pid,
+		requestClose,
+		title,
+		body,
+		rows,
+		create,
+		saved,
+		retry,
+		shot,
+		resize,
+	};
+}
+
+test("local pages", { timeout: 60000 }, async (t) => {
+	const {
+		home,
+		database,
+		launch,
+		close,
+		pid,
+		requestClose,
+		title,
+		body,
+		rows,
+		create,
+		saved,
+		retry,
+		shot,
+		resize,
+	} = desktop(t);
+	let db;
+	t.after(() => db?.close());
+	let win = await launch();
+	await expect(win.getByRole("heading")).toHaveText("Create your first page");
+	assert.equal(await win.evaluate(() => typeof window.require), "undefined");
+	await shot("empty");
+	await create();
+	await expect(title()).toBeFocused();
+	await win.keyboard.type("Refresh tokens");
+	await title().press("Enter");
+	await expect(body()).toBeFocused();
+	const note =
+		"## Token rotation\n\nKeep both tabs signed in when they refresh at the same time.\nOnly one request should rotate the token.\n\n## Checklist\n\n- [x] Reproduce with two tabs\n- [ ] Share the pending refresh promise\n- [ ] Retry the original request once\n\n## Open question\n\nShould a failed refresh sign out every tab?";
+	await win.keyboard.insertText(note);
+	await saved();
+	db = new DatabaseSync(database);
+	const stored = () =>
+		db
+			.prepare("SELECT title, body FROM pages ORDER BY id")
+			.all()
+			.map((row) => [row.title, row.body]);
+	assert.deepEqual(stored(), [["Refresh tokens", note]]);
+	await create();
+	await title().fill("Release notes");
+	await title().press("Enter");
+	await win.keyboard.insertText("東京 • 42  \n");
+	await rows().first().click();
+	await expect(title()).toHaveValue("Refresh tokens");
+	await shot("workspace");
+	await resize(580, 480);
+	await shot("narrow");
+
+	db.exec("BEGIN IMMEDIATE");
+	await title().fill("Release notes");
+	await rows().last().click();
+	await requestClose();
+	await requestClose();
+	await expect(win.getByRole("alert")).toContainText("save");
+	await expect(title()).toHaveValue("Release notes");
+	await expect(body()).toContainText("東京");
+	await rows().first().click();
+	await expect(body()).toContainText("Token rotation");
+	await shot("failed");
+	assert.equal(stored()[0][0], "Refresh tokens");
+	await body().press("Control+End");
+	await win.keyboard.insertText(" ✓");
+	db.exec("ROLLBACK");
+	await retry();
+	await saved();
+	assert.equal(stored()[0][1], `${note} ✓`);
+
+	await rows().last().click();
+	await expect(body()).toContainText("東京");
+	const child = pid();
+	db.exec("BEGIN IMMEDIATE");
+	const before = bytesRead(child);
+	await body().press("Control+End");
+	await win.keyboard.insertText("v2");
+	await expect.poll(() => bytesRead(child)).toBeGreaterThan(before);
+	await win.keyboard.insertText("!");
+	process.kill(child, "SIGKILL");
+	await expect(win.getByRole("alert")).toContainText("save");
+	await expect(body()).toContainText("v2!");
+	await expect(body()).toHaveCSS("opacity", "1");
+	db.exec("ROLLBACK");
+	await retry();
+	await saved();
+	await body().press("Control+End");
+	await win.keyboard.insertText(" final");
+	await close();
+	const expected = [
+		["Release notes", `${note} ✓`],
+		["Release notes", "東京 • 42  \nv2! final"],
+	];
+	assert.deepEqual(stored(), expected);
+	db.close();
+	db = undefined;
+	renameSync(database, `${database}.bak`);
+	mkdirSync(database);
+	win = await launch();
+	await expect(win.getByRole("alert")).toContainText("open");
+	rmSync(database, { recursive: true });
+	renameSync(`${database}.bak`, database);
+	await retry();
+	await expect(rows()).toHaveText(["Release notes", "Release notes"]);
+	await expect(body()).toContainText("v2! final");
+	await rows().first().click();
+	await expect(body()).toContainText("✓");
+	await rows().last().click();
+	await expect(body()).toContainText("v2! final");
+	db = new DatabaseSync(database);
+	db.exec("BEGIN IMMEDIATE");
+	const start = bytesRead(pid());
+	await title().fill("Ship");
+	await expect.poll(() => bytesRead(pid())).toBeGreaterThan(start);
+	await title().fill("Shipping");
+	await expect(win.getByRole("status")).toHaveText("Saving…");
+	db.exec("ROLLBACK");
+	await saved();
+	assert.equal(stored()[1][0], "Shipping");
+	await title().fill("Shipping now");
+	await close(true);
+	win = await launch();
+	await expect(rows()).toHaveText(["Release notes", "Shipping now"]);
+	db.exec("BEGIN IMMEDIATE");
+	await create();
+	await expect(win.getByRole("alert")).toContainText("create");
+	db.exec("ROLLBACK");
+	await retry();
+	await expect(title()).toBeFocused();
+	await title().fill("Rendering");
+	await title().press("Enter");
+	await win.keyboard.type("Shadow passes");
+	await rows().first().click();
+	await expect(title()).toHaveValue("Release notes");
+	await rows().last().click();
+	const lines = () => body().locator(".cm-line");
+	await expect(lines()).toHaveText(["Shadow passes"]);
+	await close();
+	assert.deepEqual(stored().slice(2), [["Rendering", "Shadow passes"]]);
+	db.close();
+	db = undefined;
+	win = await launch();
+	await rows().last().click();
+	await expect(title()).toHaveValue("Rendering");
+	await expect(lines()).toHaveText(["Shadow passes"]);
+	await close();
+	win = await launch(join(home, "other"));
+	await expect(win.getByRole("heading")).toHaveText("Create your first page");
+	await resize(560, 360);
+	for (let count = 1; count <= 12; count++) {
+		await create();
+		await expect(rows()).toHaveCount(count);
+	}
+	await expect(win.locator('[aria-current="page"]')).toBeInViewport({
+		ratio: 1,
+	});
+	await close();
+});
+
+test("upgrade flat pages atomically and reopen", {
+	timeout: 30000,
+}, async (t) => {
+	const { profile, database, launch, rows, close, retry, body } = desktop(t);
+	mkdirSync(profile);
+	const db = new DatabaseSync(database);
+	t.after(() => db.close());
+	db.exec(`CREATE TABLE pages (
+ id INTEGER PRIMARY KEY, token TEXT UNIQUE NOT NULL,
+ title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT ''
+ ) STRICT`);
+	const original = [
+		[3, "a", "Design", "  α\n\n## Plan\n"],
+		[9, "b", "Design", "東京  "],
+	];
+	for (const row of original)
+		db.prepare("INSERT INTO pages VALUES (?,?,?,?)").run(...row);
+	const data = () =>
+		db.prepare("SELECT * FROM pages ORDER BY id").all().map(Object.values);
+	const version = () => db.prepare("PRAGMA user_version").get().user_version;
+	db.exec("BEGIN IMMEDIATE");
+	const win = await launch();
+	await expect(win.getByRole("alert")).toContainText("open");
+	db.exec("ROLLBACK");
+	assert.equal(version(), 0);
+	assert.deepEqual(data(), original);
+	await retry();
+	for (let i = 0; i < 2; i++) {
+		if (i) await launch();
+		await expect(rows()).toHaveText(["Design", "Design"]);
+		assert.equal(version(), 6);
+		assert.deepEqual(
+			data(),
+			original.map((row) => [...row, null, row[0], null]),
+		);
+		await rows().last().click();
+		await expect(body()).toContainText("東京");
+		await close();
+	}
+});
+
+test("nested editing, retries and independent profiles", {
+	timeout: 60000,
+}, async (t) => {
+	const first = desktop(t);
+	const other = desktop(t);
+	const {
+		launch,
+		create,
+		rows,
+		title,
+		body,
+		saved,
+		retry,
+		shot,
+		resize,
+		close,
+	} = first;
+	let win = await launch();
+	const button = (name) => win.getByRole("button", { name, exact: true });
+	const add = async (page, kind = "child") => {
+		await button(page).hover();
+		await button(`Add ${kind} to ${page}`).click();
+	};
+	const write = async (name, text) => {
+		await expect(title()).toBeFocused();
+		await title().fill(name);
+		await title().press("Enter");
+		await expect(body()).toBeFocused();
+		await win.keyboard.insertText(text);
+	};
+	await create();
+	await write("Atlas", "Project notes");
+	await create();
+	await write("Workbench", "Release planning");
+	await add("Atlas");
+	await write("Authentication", "Sign in");
+	await add("Authentication");
+	const note =
+		"## Token rotation\n\nKeep both tabs signed in when they refresh at the same time.\nOnly one request should rotate the token.\n\n## Checklist\n\n- [x] Reproduce with two tabs\n- [ ] Share the pending refresh promise\n- [ ] Retry the original request once";
+	await write("Implementation", note);
+	await add("Implementation", "sibling");
+	await write("Review", "Check retries");
+	await button("Collapse Authentication").click();
+	await expect(title()).toHaveValue("Authentication");
+	await expect(button("Review")).toHaveCount(0);
+	await expect(button("Expand Authentication")).toBeFocused();
+	await shot("collapsed");
+	await button("Expand Authentication").press("Enter");
+	await expect(button("Review")).toBeVisible();
+	await add("Workbench");
+	await write("Implementation", "Build packages");
+	await saved();
+	const names = [
+		"Atlas",
+		"Authentication",
+		"Implementation",
+		"Review",
+		"Workbench",
+		"Implementation",
+	];
+	await expect(rows()).toHaveText(names);
+	const same = () => button("Implementation");
+	await same().first().click();
+	await expect(body()).toContainText("Token rotation");
+	await win.mouse.move(520, 50);
+	await button("Workbench").focus();
+	await win.keyboard.press("Tab");
+	await expect(button("Add sibling to Workbench")).toBeFocused();
+	await button("Review").hover();
+	await expect(same().first()).toHaveAttribute("aria-current", "page");
+	await shot("states");
+	await body().focus();
+	await win.mouse.move(520, 50);
+	await shot("tree");
+	await resize(580, 480);
+	await shot("tree-narrow");
+
+	const db = new DatabaseSync(first.database);
+	t.after(() => db.close());
+	const data = () =>
+		db
+			.prepare("SELECT id,parent_id,title,body FROM pages ORDER BY id")
+			.all()
+			.map(Object.values);
+	const second = await other.launch();
+	await expect(second.getByRole("heading")).toHaveText(
+		"Create your first page",
+	);
+	assert.notEqual(first.pid(), other.pid());
+	db.exec("BEGIN IMMEDIATE");
+	await body().press("Control+End");
+	await win.keyboard.insertText(" locked");
+	await button("Collapse Atlas").click();
+	await expect(win.getByRole("alert")).toContainText("save");
+	await expect(button("Atlas")).toHaveAttribute("aria-current", "page");
+	await button("Expand Atlas").click();
+	await same().first().click();
+	await expect(same().first()).toHaveAttribute("aria-current", "page");
+	await expect(body()).toContainText("locked");
+	await shot("tree-failed");
+	assert.equal(data()[3][3], note);
+	await other.create();
+	await other.title().fill("Atlas");
+	await other.title().press("Enter");
+	await second.keyboard.insertText("Unrelated profile");
+	await other.saved();
+	db.exec("ROLLBACK");
+	await retry();
+	await saved();
+	await other.close();
+	await other.launch();
+	await expect(other.rows()).toHaveText(["Atlas"]);
+	await expect(other.body()).toHaveText("Unrelated profile");
+	await other.close();
+
+	// Switch editors before the previous draft has drained.
+	async function append(row, text) {
+		await row.click();
+		await expect(row).toHaveAttribute("aria-current", "page");
+		await body().press("Control+End");
+		await expect(body()).toBeFocused();
+		await win.keyboard.insertText(text);
+	}
+	for (let i = 0; i < 3; i++) {
+		await append(same().last(), "B");
+		await append(same().first(), "A");
+	}
+	await close();
+	const expected = [
+		[1, null, "Atlas", "Project notes"],
+		[2, null, "Workbench", "Release planning"],
+		[3, 1, "Authentication", "Sign in"],
+		[4, 3, "Implementation", `${note} lockedAAA`],
+		[5, 3, "Review", "Check retries"],
+		[6, 2, "Implementation", "Build packagesBBB"],
+	];
+	assert.deepEqual(data(), expected);
+	win = await launch();
+	await expect(rows()).toHaveText(names);
+	await same().last().click();
+	await expect(body()).toHaveText("Build packagesBBB");
+	await same().first().click();
+	await expect(body()).toContainText("lockedAAA");
+	await button("Collapse Workbench").click();
+	await expect(same()).toHaveCount(1);
+	db.exec("BEGIN IMMEDIATE");
+	await add("Workbench");
+	await expect(win.getByRole("alert")).toContainText("create");
+	await title().fill("Revised");
+	await expect(win.getByRole("alert")).toContainText("save");
+	db.exec("ROLLBACK");
+	await retry();
+	await expect(win.getByRole("alert")).toContainText("create");
+	await retry();
+	await write("Release notes", "Publish");
+	await close();
+	expected[3][2] = "Revised";
+	assert.deepEqual(data(), [...expected, [7, 2, "Release notes", "Publish"]]);
+});
+
+function seedTree(t, profile, database, pages) {
+	mkdirSync(profile);
+	const db = new DatabaseSync(database);
+	t.after(() => db.close());
+	db.exec(`CREATE TABLE pages (
+ id INTEGER PRIMARY KEY, token TEXT UNIQUE NOT NULL,
+ title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '',
+ parent_id INTEGER REFERENCES pages(id) CHECK (parent_id IS NULL OR parent_id != id)
+ ) STRICT;
+ PRAGMA user_version=1;`);
+	for (const row of pages)
+		db.prepare("INSERT INTO pages VALUES (?,?,?,?,?)").run(...row);
+	return db;
+}
+
+test("keyboard moves keep the focused row within the scrolling sidebar", async (t) => {
+	const { launch, rows, resize, shot, close, profile, database } = desktop(t);
+	seedTree(t, profile, database, [
+		[1, "a", "Atlas", "", null],
+		[2, "b", "Workbench", "", null],
+		...Array.from({ length: 34 }, (_, i) => [
+			i + 3,
+			String(i),
+			`Note ${i + 1}`,
+			"",
+			2,
+		]),
+	]);
+	const win = await launch();
+	await resize(1150, 740);
+	const atlas = win.locator("#page-1");
+	await expect(rows()).toHaveCount(36);
+	await atlas.click();
+	async function move(direction, position) {
+		// Send to the actual focus target. Locator actions could scroll it into view.
+		await win.keyboard.press(`Alt+Arrow${direction}`);
+		await expect(position).toHaveAttribute("id", "page-1");
+		await expect(atlas).toBeFocused();
+		await expect(atlas).toHaveAttribute("aria-current", "page");
+		await shot(`move-${direction.toLowerCase()}`);
+		const bounds = await atlas.evaluate((button) => {
+			const row = button.closest(".row").getBoundingClientRect();
+			const nav = button.closest("nav").getBoundingClientRect();
+			return {
+				top: row.top,
+				bottom: row.bottom,
+				start: nav.top,
+				end: nav.bottom,
+			};
+		});
+		assert.ok(
+			bounds.top >= bounds.start && bounds.bottom <= bounds.end,
+			JSON.stringify(bounds),
+		);
+	}
+	await move("Down", rows().last());
+	await move("Up", rows().first());
+	await close();
+});
+
+test("move, delete and recover ordered subtrees", {
+	timeout: 60000,
+}, async (t) => {
+	const {
+		profile,
+		database,
+		launch,
+		close,
+		shot,
+		rows,
+		title,
+		body,
+		create,
+		saved,
+		retry,
+		requestClose,
+		resize,
+	} = desktop(t);
+	const original = [
+		[1, "a", "Atlas", "Overview", null],
+		[3, "b", "Workbench", "Projects", null],
+		[4, "c", "Review", "Original", 1],
+		[6, "d", "Notes", "Initial", 4],
+		[9, "e", "Review", "Other", 3],
+		[10, "f", "Drafts", "Ideas", null],
+	];
+	const db = seedTree(t, profile, database, original);
+	const all = () =>
+		db
+			.prepare("SELECT id,token,title,body,parent_id FROM pages ORDER BY id")
+			.all()
+			.map(Object.values);
+	let win = await launch();
+	const row = (id) => win.locator(`#page-${id}`);
+	const order = async (...ids) =>
+		expect
+			.poll(() =>
+				rows().evaluateAll((nodes) => nodes.map((n) => Number(n.id.slice(5)))),
+			)
+			.toEqual(ids);
+	const drag = async (from, to, y = 14) =>
+		row(from).dragTo(row(to), { targetPosition: { x: 12, y } });
+	const undo = () => win.getByRole("button", { name: /Undo deletion/ });
+	await order(1, 4, 6, 3, 9, 10);
+	assert.deepEqual(all(), original);
+	await row(6).click();
+	await expect(body()).toHaveText("Initial");
+	await body().press("Control+End");
+	await win.keyboard.insertText(" edits");
+	await row(4).hover();
+	await win.mouse.down();
+	const target = await row(3).boundingBox();
+	await win.mouse.move(target.x + 14, target.y + 14, { steps: 8 });
+	await win.mouse.move(target.x + 16, target.y + 14);
+	await expect(win.locator('[data-drop="inside"]')).toHaveAttribute(
+		"data-id",
+		"3",
+	);
+	await shot("drag");
+	await win.mouse.up();
+	await order(1, 3, 9, 4, 6, 10);
+	await expect(row(4)).toBeFocused();
+	await expect(row(6)).toHaveAttribute("aria-current", "page");
+	original[2][4] = 3;
+	original[3][3] = "Initial edits";
+	assert.deepEqual(all(), original);
+	await drag(3, 6);
+	await drag(4, 6, 2);
+	await order(1, 3, 9, 4, 6, 10);
+	await drag(4, 9, 2);
+	await order(1, 3, 4, 6, 9, 10);
+	await drag(4, 1, 26);
+	await order(1, 4, 6, 3, 9, 10);
+	await row(4).press("Alt+ArrowDown");
+	await order(1, 3, 9, 4, 6, 10);
+	await row(4).press("Alt+ArrowRight");
+	await expect.poll(() => all()[2][4]).toBe(3);
+	await expect(
+		win.locator("li:has(> .row > #page-3) > ul > li > .row > #page-4"),
+	).toBeVisible();
+	await expect(win.getByRole("navigation")).toHaveAttribute(
+		"aria-busy",
+		"false",
+	);
+	await row(4).press("Alt+ArrowUp");
+	await order(1, 3, 4, 6, 9, 10);
+	await row(4).press("Alt+ArrowLeft");
+	await order(1, 3, 9, 4, 6, 10);
+	await row(4).click({ button: "right" });
+	const menu = () => win.getByRole("dialog");
+	await expect(menu()).toBeVisible();
+	await shot("menu");
+	await resize(560, 360);
+	await expect(menu()).toBeInViewport({ ratio: 1 });
+	await resize(1120, 760);
+	await menu()
+		.getByRole("button", { name: /Indent/ })
+		.click();
+	await expect.poll(() => all()[2][4]).toBe(3);
+	await close();
+	win = await launch();
+	await order(1, 3, 9, 4, 6, 10);
+	assert.deepEqual(all(), original);
+	await row(6).click();
+	await expect(body()).toHaveText("Initial edits");
+	await shot("moved");
+	await row(4).press("Shift+F10");
+	await menu()
+		.getByRole("button", { name: /Delete subtree/ })
+		.click();
+	await order(1, 3, 9, 10);
+	await expect(row(10)).toBeFocused();
+	await expect(title()).toHaveValue("Drafts");
+	await shot("undo");
+	await close();
+	win = await launch();
+	await order(1, 3, 9, 10);
+	await undo().click();
+	await order(1, 3, 9, 4, 6, 10);
+	await expect(row(4)).toBeFocused();
+	assert.deepEqual(all(), original);
+	await resize(580, 420);
+	await row(9).press("Delete");
+	await order(1, 3, 4, 6, 10);
+	await expect(row(4)).toBeFocused();
+	await row(4).press("Control+z");
+	await order(1, 3, 9, 4, 6, 10);
+	await expect(row(9)).toBeFocused();
+	await row(9).click({ button: "right" });
+	await shot("menu-narrow");
+	await win.keyboard.press("Escape");
+	await expect(menu()).toHaveCount(0);
+
+	db.exec("BEGIN IMMEDIATE");
+	await row(9).press("Alt+ArrowDown");
+	await expect(win.getByRole("navigation")).toHaveAttribute(
+		"aria-busy",
+		"true",
+	);
+	await requestClose();
+	await expect(win.getByRole("alert")).toContainText("move");
+	await order(1, 3, 9, 4, 6, 10);
+	await shot("failed-move");
+	db.exec("ROLLBACK");
+	await retry();
+	await order(1, 3, 4, 6, 9, 10);
+	await row(6).click();
+	await expect(body()).toHaveText("Initial edits");
+	db.exec("BEGIN IMMEDIATE");
+	await body().press("Control+End");
+	await win.keyboard.insertText(" pending");
+	await row(4).press("Delete");
+	await expect(win.getByRole("alert")).toContainText("save");
+	await expect(body()).toContainText("pending");
+	await order(1, 3, 4, 6, 9, 10);
+	db.exec("ROLLBACK");
+	await retry();
+	await saved();
+	db.exec("BEGIN IMMEDIATE");
+	await row(4).press("Delete");
+	await expect(win.getByRole("alert")).toContainText("deletion");
+	await order(1, 3, 4, 6, 9, 10);
+	db.exec("ROLLBACK");
+	await retry();
+	await order(1, 3, 9, 10);
+	db.exec("BEGIN IMMEDIATE");
+	await undo().click();
+	await expect(win.getByRole("alert")).toContainText("restore");
+	await order(1, 3, 9, 10);
+	db.exec("ROLLBACK");
+	await retry();
+	await order(1, 3, 4, 6, 9, 10);
+	original[3][3] += " pending";
+	assert.deepEqual(all(), original);
+	await row(3).press("Delete");
+	await order(1, 10);
+	await row(10).press("Delete");
+	await order(1);
+	await expect(row(1)).toBeFocused();
+	await row(1).press("Delete");
+	await order();
+	await expect(win.locator("#new-page")).toBeFocused();
+	await win.keyboard.press("Control+z");
+	await order(1);
+	await create();
+	await expect(title()).toBeFocused();
+	await undo().click();
+	await order(1, 10, 11);
+	await undo().click();
+	await order(1, 3, 4, 6, 9, 10, 11);
+	await close();
+});
+
+test("only the space below the tree accepts a root-end drop", async (t) => {
+	const { launch, create, title, rows, close, resize } = desktop(t);
+	let win = await launch();
+	await resize(580, 360);
+	await create();
+	await title().fill("Atlas");
+	const nav = () => win.getByRole("navigation");
+	const root = () => win.locator("#page-1");
+	await root().hover();
+	await win.getByRole("button", { name: "Add child to Atlas" }).click();
+	await expect(title()).toHaveValue("");
+	await title().fill("Child");
+	for (let i = 0; i < 10; i++) {
+		await create();
+		await expect(rows()).toHaveCount(i + 3);
+	}
+	await nav().evaluate((el) => {
+		el.scrollTop = 0;
+	});
+	const child = win.locator("#page-2");
+	const y = (await child.boundingBox()).y - (await nav().boundingBox()).y + 14;
+	await root().hover();
+	await win.mouse.down();
+	const box = await nav().boundingBox();
+	await win.mouse.move(box.x + 3, box.y + y, { steps: 8 });
+	await win.mouse.move(box.x + 4, box.y + y);
+	await expect(nav()).not.toHaveAttribute("data-end", "true");
+	await win.mouse.up();
+	await close();
+	win = await launch();
+	await expect(rows().first()).toHaveText("Atlas");
+
+	await root().dragTo(nav(), { targetPosition: { x: 50, y: 440 } });
+	await expect(rows().last()).toHaveText("Child");
+	await expect(rows().nth(10)).toHaveText("Atlas");
+	await close();
+});
+
+test("page menu cannot target a pending deletion", async (t) => {
+	const { launch, create, title, saved, rows, database, close } = desktop(t);
+	const win = await launch();
+	for (const name of ["A", "B"]) {
+		await create();
+		await expect(title()).toBeFocused();
+		await title().fill(name);
+		await saved();
+	}
+	const db = new DatabaseSync(database);
+	t.after(() => db.close());
+	db.exec("BEGIN IMMEDIATE");
+	await rows().first().press("Delete");
+	await expect(win.getByRole("navigation")).toHaveAttribute(
+		"aria-busy",
+		"true",
+	);
+	await expect(rows().first()).toBeFocused();
+	await win.keyboard.press("Shift+F10");
+	await expect(win.getByRole("dialog")).toHaveCount(0);
+	await rows().first().click({ button: "right" });
+	db.exec("ROLLBACK");
+	await expect(rows()).toHaveText(["B"]);
+	await expect(win.getByRole("dialog")).toHaveCount(0);
+	await expect(rows().first()).toBeFocused();
+	const editor = win.getByRole("textbox", { name: "Markdown" });
+	await editor.focus();
+	await win.keyboard.insertText("Temporary");
+	await expect(editor).toHaveText("Temporary");
+	await editor.press("Control+z");
+	await expect(editor.locator(".cm-placeholder")).toBeVisible();
+	await expect(rows()).toHaveText(["B"]);
+	await win.getByRole("button", { name: /Undo deletion/ }).click();
+	await expect(rows()).toHaveText(["A", "B"]);
+	await close();
+});
+
+test("tabs, quick open and history track moved descendants across restart and undo", async (t) => {
+	const { launch, profile, database, title, body, resize, shot, close } =
+		desktop(t);
+	const label = "Implementation and verification";
+	const db = seedTree(t, profile, database, [
+		[1, "a", "Atlas", "overview", null],
+		[2, "b", label, "Tokens", 1],
+		[3, "c", "Session audit", "Race", 2],
+		[4, "d", "Workbench", "Planning", null],
+		[5, "e", label, "Packaging", 4],
+		[6, "f", "Personal", "Independent", null],
+		[7, "g", "Reading list", "Links", 6],
+	]);
+	let win = await launch();
+	const tabs = () => win.getByRole("tab");
+	const row = (id) => win.locator(`#page-${id}`);
+	const button = (name) => win.getByRole("button", { name, exact: true });
+	const selected = async (id, text) => {
+		await expect(row(id)).toHaveAttribute("aria-current", "page");
+		await expect(body()).toHaveText(text);
+		await expect(win.getByRole("tab", { selected: true })).toHaveAttribute(
+			"title",
+			new RegExp(`#${id}$`),
+		);
+		await expect(win.locator(".tab.current")).toBeInViewport({ ratio: 1 });
+	};
+	await row(3).click({ button: "middle" });
+	await row(3).click({ button: "middle" });
+	await expect(tabs()).toHaveText(["Atlas", "Session audit"]);
+	await selected(1, "overview");
+	await button("Collapse Personal").click();
+	await button("Collapse Workbench").click();
+	await body().focus();
+	await win.keyboard.press("Control+k");
+	const input = () => win.getByRole("textbox", { name: "Search page titles" });
+	await expect(input()).toBeFocused();
+	await input().fill("IMPLE");
+	const results = () => win.getByRole("dialog").locator(".matches button");
+	await expect(results()).toHaveCount(2);
+	await expect(results().last()).toContainText("Workbench");
+	await win.keyboard.press("ArrowDown");
+	await shot("quick-open");
+	await win.keyboard.press("Enter");
+	await selected(5, "Packaging");
+	await row(2).click();
+	await button("Back").click();
+	await selected(5, "Packaging");
+	await button("Back").click();
+	await selected(1, "overview");
+	await button("Forward").click();
+	await selected(5, "Packaging");
+	await button("Forward").click();
+	await selected(2, "Tokens");
+	await button("Back").click();
+	await tabs().nth(1).click();
+	await selected(3, "Race");
+	await expect(button("Forward")).toBeDisabled();
+	await title().fill("Session reliability");
+	await row(2).press("Alt+ArrowLeft");
+	await expect(win.locator(".crumb")).not.toContainText("Atlas");
+	await selected(3, "Race");
+	await expect(tabs()).toHaveText([
+		"Atlas",
+		"Session reliability",
+		label,
+		label,
+	]);
+	await shot("tabs");
+	await resize(560, 360);
+	await tabs().last().click();
+	await selected(2, "Tokens");
+	await shot("tabs-narrow");
+	await row(3).click();
+	await button("Quick open").click();
+	await input().fill("reading");
+	await expect(results()).toHaveCount(1);
+	await shot("search-narrow");
+	await win.keyboard.press("Escape");
+	await close();
+	for (let i = 0; i < 2; i++) {
+		win = await launch();
+		await selected(3, "Race");
+		await expect(title()).toHaveValue("Session reliability");
+		await expect(tabs()).toHaveText([
+			"Atlas",
+			"Session reliability",
+			label,
+			label,
+		]);
+		await expect(button("Expand Personal")).toBeVisible();
+		await expect(row(7)).toHaveCount(0);
+		if (i === 0) await close();
+	}
+	await row(2).press("Delete");
+	await expect(tabs()).toHaveText(["Atlas", label, "Workbench"]);
+	await selected(4, "Planning");
+	await button("Quick open").click();
+	await input().fill("Session reliability");
+	await expect(results()).toHaveCount(0);
+	await win.keyboard.press("Escape");
+	await close();
+	win = await launch();
+	await expect(tabs()).toHaveText(["Atlas", label, "Workbench"]);
+	await win.getByRole("button", { name: /Undo deletion/ }).click();
+	await selected(2, "Tokens");
+	await expect(tabs()).toHaveText([
+		"Atlas",
+		"Session reliability",
+		label,
+		label,
+		"Workbench",
+	]);
+	await tabs().nth(1).click();
+	await selected(3, "Race");
+	await tabs().nth(2).click();
+	await selected(5, "Packaging");
+	await win.keyboard.press("Control+w");
+	await selected(2, "Tokens");
+	await close();
+	assert.equal(
+		db.prepare("SELECT parent_id FROM pages WHERE id=2").get().parent_id,
+		null,
+	);
+});
+
+test("failed drafts survive switching, closing tabs and partial retry", async (t) => {
+	const {
+		launch,
+		profile,
+		database,
+		rows,
+		title,
+		body,
+		resize,
+		shot,
+		close,
+		retry,
+		requestClose,
+		saved,
+	} = desktop(t);
+	const db = seedTree(t, profile, database, [
+		[1, "a", "Notes", "First", null],
+		[2, "b", "Notes", "Second", null],
+	]);
+	let win = await launch();
+	const alert = () => win.getByRole("alert");
+	const data = () =>
+		db
+			.prepare("SELECT title,body FROM pages ORDER BY id")
+			.all()
+			.map(Object.values);
+	await resize(560, 360);
+	await expect(rows()).toHaveCount(2);
+	db.exec("BEGIN IMMEDIATE");
+	await title().fill("Release notes");
+	await rows().last().click();
+	await expect(body()).toHaveText("Second");
+	await expect(alert()).toContainText("save");
+	await title().fill("Release notes");
+	await body().press("Control+End");
+	await win.keyboard.insertText(" B");
+	await expect(alert().locator(".failed-page")).toHaveCount(2);
+	await rows().first().click();
+	await body().press("Control+End");
+	await win.keyboard.insertText(" A");
+	await shot("drafts");
+	await win.keyboard.press("Control+w");
+	await expect(body()).toHaveText("Second B");
+	await requestClose();
+	await expect(alert().getByRole("button", { name: "Retry" })).toBeEnabled();
+	assert.deepEqual(data(), [
+		["Notes", "First"],
+		["Notes", "Second"],
+	]);
+	db.exec(
+		`ROLLBACK; CREATE TRIGGER fail_first BEFORE UPDATE ON pages WHEN OLD.id=1 BEGIN SELECT RAISE(ABORT,'first locked'); END;`,
+	);
+	await retry();
+	await expect.poll(data).toEqual([
+		["Notes", "First"],
+		["Release notes", "Second B"],
+	]);
+	await expect(alert().locator(".failed-page")).toHaveCount(1);
+	await title().fill("Second saved");
+	await expect.poll(() => data()[1]).toEqual(["Second saved", "Second B"]);
+	await expect(alert().locator(".failed-page")).toHaveCount(1);
+	await alert().locator(".failed-page").click();
+	await expect(body()).toHaveText("First A");
+	await title().fill("Release notes A");
+	db.exec("DROP TRIGGER fail_first");
+	await retry();
+	await saved();
+	await close();
+	win = await launch();
+	await expect(body()).toHaveText("First A");
+	await expect(title()).toHaveValue("Release notes A");
+	await rows().last().click();
+	await expect(body()).toHaveText("Second B");
+	await close();
+	assert.deepEqual(data(), [
+		["Release notes A", "First A"],
+		["Second saved", "Second B"],
+	]);
+});
+
+test("layout upgrade, close veto and failed startup preserve prior session", async (t) => {
+	const { launch, profile, database, rows, body, close, requestClose, retry } =
+		desktop(t);
+	mkdirSync(profile);
+	const db = new DatabaseSync(database);
+	db.exec(`CREATE TABLE pages (
+ id INTEGER PRIMARY KEY, token TEXT UNIQUE NOT NULL,
+ title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '',
+ parent_id INTEGER REFERENCES pages(id) CHECK (parent_id IS NULL OR parent_id != id),
+ position INTEGER NOT NULL DEFAULT 0,deleted INTEGER
+ ) STRICT;
+ CREATE INDEX siblings ON pages(parent_id,position);
+ INSERT INTO pages VALUES(8,'a','Atlas','Original',NULL,1,NULL),(1,'b','Plan','Later',NULL,2,NULL),(4,'c','Child','Draft',8,1,NULL),(3,'d','Lost','Undo',8,2,1);
+ PRAGMA user_version=2;`);
+	const data = () => db.prepare("SELECT * FROM pages ORDER BY id").all();
+	const before = data();
+	let win = await launch();
+	await expect(body()).toHaveText("Original");
+	assert.equal(db.prepare("PRAGMA user_version").get().user_version, 6);
+	await rows().nth(1).click();
+	db.exec("BEGIN IMMEDIATE");
+	await requestClose();
+	await expect(win.getByRole("alert")).toContainText("layout");
+	await rows().last().click();
+	db.exec("ROLLBACK");
+	await retry();
+	await expect(win.getByRole("alert")).toHaveCount(0);
+	assert.deepEqual(
+		JSON.parse(db.prepare("SELECT layout FROM workspace").get().layout),
+		{ tabs: [8, 4, 1], selected: 1, collapsed: [] },
+	);
+	await close();
+	assert.deepEqual(data(), before);
+	db.close();
+	renameSync(database, `${database}.bak`);
+	mkdirSync(database);
+	win = await launch();
+	await expect(win.getByRole("alert")).toContainText("open");
+	rmSync(database, { recursive: true });
+	renameSync(`${database}.bak`, database);
+	await close(false, true);
+	win = await launch();
+	await expect(win.getByRole("tab")).toHaveText(["Atlas", "Child", "Plan"]);
+	await expect(body()).toHaveText("Later");
+	await win.getByRole("button", { name: /Undo deletion/ }).click();
+	await expect(body()).toHaveText("Undo");
+	for (let i = 3; i >= 0; i--) {
+		await win.keyboard.press("Control+w");
+		await expect(win.getByRole("tab")).toHaveCount(i);
+	}
+	await close();
+	win = await launch();
+	await expect(win.getByRole("heading")).toHaveText("No open tabs");
+	await rows().first().click({ button: "middle" });
+	await expect(body()).toHaveText("Original");
+	await close();
+});
+
+test("Back skips deleted entries and the page already shown as fallback", async (t) => {
+	const { launch, profile, database, rows, body, close } = desktop(t);
+	seedTree(t, profile, database, [
+		[1, "a", "Atlas", "A", null],
+		[2, "b", "Build", "B", null],
+		[3, "c", "Check", "C", null],
+	]);
+	const win = await launch();
+	await rows().nth(1).click();
+	await rows().nth(2).click();
+	await win.keyboard.press("Delete");
+	await expect(body()).toHaveText("B");
+	await win.getByRole("button", { name: "Back" }).click();
+	await expect(body()).toHaveText("A");
+	await win.getByRole("button", { name: "Forward" }).click();
+	await expect(body()).toHaveText("B");
+	await expect(win.getByRole("button", { name: "Forward" })).toBeDisabled();
+	await close();
+});
+
+test("history shortcuts override caret movement only for plain Alt arrows", async (t) => {
+	const { launch, profile, database, rows, body, close } = desktop(t);
+	seedTree(t, profile, database, [
+		[1, "a", "One", "First body", null],
+		[2, "b", "Two", "Second body", null],
+	]);
+	const win = await launch();
+	await rows().last().click();
+	await body().press("Control+End");
+	await win.keyboard.press("Alt+Shift+ArrowLeft");
+	assert.ok(
+		await win.evaluate(() => window.getSelection().toString().length > 0),
+	);
+	await expect(body()).toHaveText("Second body");
+	await body().press("Control+End");
+	await win.keyboard.press("Alt+ArrowLeft");
+	await expect(body()).toHaveText("First body");
+	await body().press("Control+Home");
+	await win.keyboard.press("Alt+ArrowRight");
+	await expect(body()).toHaveText("Second body");
+	await rows().last().press("Alt+ArrowRight");
+	await expect(win.getByRole("button", { name: "Collapse One" })).toBeVisible();
+	await rows().last().press("Alt+ArrowLeft");
+	await expect(win.getByRole("button", { name: "Collapse One" })).toHaveCount(
+		0,
+	);
+	await expect(body()).toHaveText("Second body");
+	await close();
+});
+
+test("filtering scrolled results reveals the target and distinguishes long duplicate paths", async (t) => {
+	const { launch, profile, database, title, resize, close, shot } = desktop(t);
+	seedTree(t, profile, database, [
+		[1, "a", "Documentation for the product beta", "", null],
+		[2, "b", "Daily implementation and verification milestones", "", 1],
+		...Array.from({ length: 48 }, (_, i) => [
+			i + 3,
+			String(i),
+			i % 2 ? "Todo" : "Note",
+			"",
+			2,
+		]),
+	]);
+	const win = await launch();
+	await resize(560, 360);
+	await win.getByRole("button", { name: "Quick open" }).click();
+	const matches = win.locator(".matches");
+	const current = matches.locator(".highlight");
+	await win.keyboard.type("No");
+	await matches.hover();
+	await win.mouse.wheel(0, 700);
+	await expect(current).not.toBeInViewport();
+	await win.keyboard.type("te");
+	await expect(current).toBeInViewport({ ratio: 1 });
+	const ids = matches.locator("small");
+	await expect(ids.first()).toHaveText("#3");
+	await expect(ids.nth(1)).toHaveText("#5");
+	await expect(ids.first()).toBeInViewport({ ratio: 1 });
+	await expect(ids.nth(1)).toBeInViewport({ ratio: 1 });
+	await shot("duplicates");
+	await win.keyboard.press("Enter");
+	await expect(title()).toHaveValue("Note");
+	await expect(win.locator("#page-3")).toHaveAttribute("aria-current", "page");
+	await close();
+});
+
+test("reopening the sole tab skips redundant history without losing other visits", async (t) => {
+	const { launch, profile, database, rows, body, close } = desktop(t);
+	seedTree(t, profile, database, [
+		[1, "a", "One", "A", null],
+		[2, "b", "Two", "B", null],
+	]);
+	const win = await launch();
+	const back = win.getByRole("button", { name: "Back" }),
+		forward = win.getByRole("button", { name: "Forward" });
+	await expect(body()).toHaveText("A");
+	for (let i = 0; i < 2; i++) {
+		await win.keyboard.press("Control+w");
+		await expect(back).toBeEnabled();
+		await rows().first().click();
+		await expect(body()).toHaveText("A");
+		await expect(back).toBeDisabled();
+		await expect(forward).toBeDisabled();
+	}
+	await win.keyboard.press("Control+w");
+	await back.click();
+	await expect(body()).toHaveText("A");
+	await win.keyboard.press("Control+w");
+	await rows().last().click();
+	await back.click();
+	await expect(body()).toHaveText("A");
+	await forward.click();
+	await expect(body()).toHaveText("B");
+	await back.click();
+	await expect(body()).toHaveText("A");
+	await rows().last().press("Delete");
+	await expect(rows()).toHaveCount(1);
+	await expect(forward).toBeDisabled();
+	await expect(body()).toHaveText("A");
+	await close();
+});
+
+test("Markdown undo and redo follow the page, including closed tabs and restored branches", async (t) => {
+	const { launch, profile, database, rows, body, close, saved } = desktop(t);
+	const db = seedTree(t, profile, database, [
+		[1, "a", "Project", "Parent", null],
+		[2, "b", "Notes", "A", 1],
+		[3, "c", "Notes", "B", null],
+	]);
+	let win = await launch();
+	const tab = (i) => win.getByRole("tab").nth(i);
+	const check = async (text) => expect(body()).toHaveText(text);
+	async function append(text) {
+		await body().press("Control+End");
+		await win.keyboard.insertText(text);
+	}
+	await rows().nth(1).click();
+	await append(" one");
+	await rows().last().click();
+	await append(" two");
+	await tab(1).click();
+	await check("A one");
+	await body().press("Control+z");
+	await check("A");
+	await win.keyboard.press("Control+w");
+	await check("B two");
+	await body().press("Control+z");
+	await check("B");
+	await rows().nth(1).click();
+	await check("A");
+	await body().press("Control+Shift+Z");
+	await check("A one");
+	await win.keyboard.press("Alt+ArrowLeft");
+	await check("B");
+	await body().press("Control+Shift+Z");
+	await check("B two");
+	await win.keyboard.press("Alt+ArrowRight");
+	await check("A one");
+	await rows().first().press("Delete");
+	await check("B two");
+	await body().press("Control+z");
+	await check("B");
+	await body().press("Control+z");
+	await check("B");
+	await expect(rows()).toHaveText(["Notes"]);
+	await win.getByRole("button", { name: /Undo deletion/ }).click();
+	await rows().nth(1).click();
+	await check("A one");
+	await body().press("Control+z");
+	await check("A");
+	await append(" changed");
+	await check("A changed");
+	await body().press("Control+Shift+Z");
+	await check("A changed");
+	await rows().last().click();
+	await body().press("Control+Shift+Z");
+	await check("B two");
+	await saved();
+	await close();
+	assert.deepEqual(
+		db
+			.prepare("SELECT body FROM pages ORDER BY id")
+			.all()
+			.map((p) => p.body),
+		["Parent", "A changed", "B two"],
+	);
+	win = await launch();
+	await check("B two");
+	await body().press("Control+z");
+	await check("B two");
+	await rows().nth(1).click();
+	await body().press("Control+z");
+	await check("A changed");
+	await close();
+});
+
+test("Markdown scroll, selection and cursor return with their page", async (t) => {
+	const { launch, profile, database, rows, body, shot, close } = desktop(t);
+	const lines = Array.from(
+		{ length: 120 },
+		(_, i) => `Paragraph ${i + 1}`,
+	).join("\n");
+	seedTree(t, profile, database, [
+		[1, "a", "Notes", lines, null],
+		[2, "b", "Notes", "abcdefgh", null],
+	]);
+	const win = await launch();
+
+	const offset = () =>
+		win.locator(".cm-scroller").evaluate((node) => node.scrollTop);
+	await body().press("Control+End");
+	await win.keyboard.press("Shift+Home");
+	await expect.poll(offset).toBeGreaterThan(1000);
+	const bottom = await offset();
+	await rows().last().click();
+	await body().press("Control+Home");
+	await win.keyboard.press("ArrowRight");
+	await win.keyboard.press("ArrowRight");
+	await win.keyboard.press("Alt+ArrowLeft");
+	await expect.poll(offset).toBe(bottom);
+	await body().focus();
+	await expect
+		.poll(() => win.evaluate(() => window.getSelection().toString()))
+		.toBe("Paragraph 120");
+	await shot("restored-selection");
+	await win.keyboard.insertText("Last line");
+	await expect(body().locator(".cm-line").last()).toHaveText("Last line");
+	// CodeMirror scrolls the edited caret into view on its next measure.
+	await win.evaluate(() => new Promise(requestAnimationFrame));
+	const postEdit = await offset();
+	await win.keyboard.press("Alt+ArrowRight");
+	await expect(body()).toHaveText("abcdefgh");
+	await body().focus();
+	await win.keyboard.insertText("!");
+	await expect(body()).toHaveText("ab!cdefgh");
+	await rows().first().click();
+	await expect.poll(offset).toBe(postEdit);
+	await win.locator(".cm-scroller").hover();
+	await win.mouse.wheel(0, -800);
+	await expect.poll(offset).toBeLessThan(bottom - 500);
+	const middle = await offset();
+	await win.keyboard.press("Control+w");
+	await expect(body()).toHaveText("ab!cdefgh");
+	// Revisit and leave again in the same frame, before an asynchronous
+	// CodeMirror measure could finish restoring the original scroll offset.
+	await win.evaluate(() => {
+		document.getElementById("page-1").click();
+		document.getElementById("page-2").click();
+	});
+	await rows().first().click();
+	await expect.poll(offset).toBe(middle);
+	await close();
+});
+
+test("Markdown history respects visit boundaries, failed saves and a cold start", async (t) => {
+	const { launch, profile, database, rows, body, title, close, retry, saved } =
+		desktop(t);
+	const db = seedTree(t, profile, database, [
+		[1, "a", "One", "start", null],
+		[2, "b", "Two", "start", null],
+	]);
+	let win = await launch();
+	await body().press("Control+End");
+	await win.keyboard.type("1");
+	await rows().last().click();
+	await rows().first().click();
+	await body().focus();
+	await win.keyboard.type("2");
+	await expect(body()).toHaveText("start12");
+	await saved();
+	db.exec("BEGIN IMMEDIATE");
+	await body().press("Control+z");
+	await expect(body()).toHaveText("start1");
+	await expect(win.getByRole("alert")).toContainText("save");
+	await rows().last().click();
+	await expect(body()).toHaveText("start");
+	await rows().first().click();
+	await body().press("Control+z");
+	await expect(body()).toHaveText("start");
+	await body().press("Control+y");
+	await expect(body()).toHaveText("start1");
+	db.exec("ROLLBACK");
+	await retry();
+	await saved();
+	await title().fill("Two");
+	await rows().last().click();
+	await body().press("Control+y");
+	await expect(body()).toHaveText("start");
+	await rows().first().click();
+	await body().press("Control+y");
+	await expect(body()).toHaveText("start12");
+	await body().press("Control+z");
+	await expect(body()).toHaveText("start1");
+	await close();
+	win = await launch();
+	await expect(rows()).toHaveText(["Two", "Two"]);
+	await expect(body()).toHaveText("start1");
+	await body().press("Control+y");
+	await expect(body()).toHaveText("start1");
+	await body().press("Control+z");
+	await expect(body()).toHaveText("start1");
+	await close();
+});
+
+function account(home) {
+	const bin = join(home, ".local/bin");
+	mkdirSync(bin, { recursive: true });
+	const exe = join(bin, "ccam");
+	copyFileSync("desktop/fixture-ccam.cjs", exe);
+	chmodSync(exe, 0o700);
+	for (const name of ["personal", "other"]) mkdirSync(join(home, name));
+	const inventory = () =>
+		JSON.parse(readFileSync(join(home, "inventory.json"), "utf8"));
+	const flag = (name, on = true) =>
+		on ? writeFileSync(join(home, name), "") : rmSync(join(home, name));
+	return { inventory, flag };
+}
+
+// Use the pinned Playwright bundle's ws server over a private Unix socket.
+async function sharedDaemon(t, home) {
+	const root = join(home, ".codex");
+	const control = join(root, "app-server-control");
+	const sessions = join(root, "sessions");
+	mkdirSync(sessions, { recursive: true });
+	mkdirSync(control, { recursive: true });
+	const http = createServer();
+	const { wsServer: Server } = createRequire(import.meta.url)(
+		"playwright-core/lib/utilsBundle",
+	);
+	const server = new Server({ server: http });
+	const threads = new Map();
+	const calls = [];
+	const fixture = { threads, calls, fault: "" };
+	server.on("connection", (socket) => {
+		socket.on("message", (bytes) => {
+			const { id, method, params } = JSON.parse(bytes);
+			calls.push({ method, params });
+			const send = (result) => socket.send(JSON.stringify({ id, result }));
+			switch (method) {
+				case "initialize":
+					return send({ codexHome: fixture.fault === "home" ? home : root });
+				case "initialized":
+					return;
+				case "thread/start": {
+					const threadId = crypto.randomUUID();
+					const thread = {
+						id: threadId,
+						sessionId: threadId,
+						path: join(sessions, `rollout-test-${threadId}.jsonl`),
+						preview: "",
+						turns: [],
+						ephemeral: false,
+						cwd: params.cwd,
+						status: { type: "idle" },
+					};
+					threads.set(threadId, thread);
+					if (fixture.fault === "lost") return socket.terminate();
+					if (fixture.fault === "stall") return;
+					socket.send(
+						JSON.stringify({ method: "thread/started", params: { thread } }),
+					);
+					return send({ thread });
+				}
+				case "thread/name/set":
+					threads.get(params.threadId).name = params.name;
+					if (fixture.fault === "lost-name") return socket.terminate();
+					return send({});
+				case "thread/read": {
+					const thread = { ...threads.get(params.threadId) };
+					if (params.includeTurns) {
+						if (fixture.fault === "stall-history") return;
+						if (fixture.fault !== "missing")
+							writeFileSync(thread.path, JSON.stringify({ id: thread.id }));
+					}
+					if (fixture.fault === "id")
+						thread.id = thread.sessionId = crypto.randomUUID();
+					return send({ thread });
+				}
+				default:
+					assert.fail(method);
+			}
+		});
+	});
+	http.listen(join(control, "app-server-control.sock"));
+	await once(http, "listening");
+	t.after(() => {
+		for (const client of server.clients) client.terminate();
+		server.close();
+		http.close();
+	});
+	return fixture;
+}
+
+test("Codex and Claude stay distinct through page changes, lost receipts and restart", {
+	timeout: 40000,
+}, async (t) => {
+	const {
+		home,
+		profile,
+		database,
+		launch,
+		close,
+		create,
+		title,
+		body,
+		resize,
+		shot,
+	} = desktop(t);
+	const { inventory } = account(home);
+	let win = await launch();
+	const click = (name) =>
+		win.getByRole("button", { name, exact: true }).click();
+	await create();
+	await title().fill("Authentication");
+	await click("New Codex");
+	await expect(win.getByText(/Start the local Codex/)).toBeVisible();
+	await click("Cancel");
+	const daemon = await sharedDaemon(t, home);
+	await win.locator("#page-1").hover();
+	await click("Add child to Authentication");
+	await title().fill("Rendering shaders");
+	await body().fill("Private body marker");
+	const cwd = join(profile, "nodes", "2");
+	const db = new DatabaseSync(database);
+	t.after(() => db.close());
+	const rows = () =>
+		db
+			.prepare(
+				"SELECT rig,provider,session,cwd,page FROM conversations ORDER BY number",
+			)
+			.all();
+	await click("New Codex");
+	await expect(win.locator(".folder-path")).toHaveText(cwd);
+	await expect(win.locator(".trust-path")).toHaveCount(0);
+	await shot("codex-preview");
+	daemon.fault = "home";
+	await click("Start Codex");
+	await expect(win.getByText(/Nothing was launched/)).toBeVisible();
+	assert.deepEqual(rows(), []);
+	daemon.fault = "";
+	for (const [index, provider] of [
+		"Claude",
+		"Codex",
+		"Claude",
+		"Codex",
+	].entries()) {
+		await click(`New ${provider}`);
+		await click(provider === "Claude" ? "Start in background" : "Start Codex");
+		await expect(
+			win.getByText(`${provider} #${index + 1}`, { exact: true }),
+		).toBeVisible();
+	}
+	const original = rows();
+	assert.deepEqual(
+		original.map((r) => r.session),
+		[
+			inventory()[0].sessionId,
+			[...daemon.threads.keys()][0],
+			inventory()[1].sessionId,
+			[...daemon.threads.keys()][1],
+		],
+	);
+	for (const row of original) {
+		assert.equal(row.page, 2);
+		assert.equal(row.cwd, cwd);
+		assert.notEqual(row.rig, row.session);
+	}
+	await click("Refresh list");
+	await shot("codex-list");
+	await resize(560, 360);
+	await shot("codex-narrow");
+	await resize(1120, 760);
+	await title().fill("Renderer");
+	await win.locator("#page-2").press("Alt+ArrowLeft");
+	await expect(win.locator("nav > ul > li > .row > #page-2")).toBeVisible();
+	await click("New Codex");
+	daemon.fault = "lost";
+	await click("Start Codex");
+	await expect(win.getByText(/Codex launch uncertain/)).toBeVisible();
+	await close();
+	win = await launch();
+	await expect(title()).toHaveValue("Renderer");
+	await expect(body()).toHaveText("Private body marker");
+	assert.deepEqual(rows().slice(0, 4), original);
+	assert.equal(rows()[4].session, null);
+	await expect(win.getByRole("button", { name: /Codex #5/ })).toBeDisabled();
+	const check = (i) =>
+		win.getByRole("button", { name: "Check", exact: true }).nth(i).click();
+	await check(4);
+	await expect(win.getByText(/still uncertain/)).toBeVisible();
+	await click("New Codex");
+	await expect(win.getByRole("button", { name: "Start Codex" })).toBeDisabled();
+	await click("Cancel");
+	assert.equal(daemon.threads.size, 3);
+	daemon.fault = "id";
+	await check(1);
+	await expect(win.getByText(/Session unavailable/)).toBeVisible();
+	daemon.fault = "";
+	await check(3);
+	await expect(win.getByText(/Codex thread found/)).toBeVisible();
+	assert.equal(daemon.calls.at(-1).params.threadId, original[3].session);
+	await win.locator("#page-1").click();
+	await expect(win.locator(".session")).toHaveCount(0);
+	await win.locator("#page-2").click();
+	await click("New Codex");
+	await win.getByRole("checkbox").check();
+	daemon.fault = "stall";
+	await click("Start Codex");
+	await expect(win.getByText(/Codex launch uncertain/)).toBeVisible({
+		timeout: 8000,
+	});
+	await check(0);
+	await expect(win.getByText(/Live session found/)).toBeVisible();
+	assert.equal(daemon.threads.size, 4);
+	await click("New Codex");
+	await win.getByRole("checkbox").check();
+	daemon.fault = "lost-name";
+	await click("Start Codex");
+	await expect(win.getByText(/Codex launch uncertain/)).toBeVisible();
+	await close();
+	win = await launch();
+	assert.equal(rows()[6].session, null);
+	assert.equal(
+		[...daemon.threads.values()].at(-1).name,
+		`rig-${rows()[6].rig}`,
+	);
+	await check(6);
+	await expect(win.getByText(/still uncertain/)).toBeVisible();
+	assert.equal(daemon.threads.size, 5);
+	assert.doesNotMatch(
+		JSON.stringify(daemon.calls),
+		/Private body marker|Rendering shaders|Renderer/,
+	);
+	for (const call of daemon.calls.filter((c) => c.method === "thread/start"))
+		assert.deepEqual(call.params, { cwd });
+	await close();
+});
+
+test("Codex keeps the confirmed ID when history stalls and blocks missing rollouts before Herdr", async (t) => {
+	const { home, database, launch, create, close, shot } = desktop(t);
+	account(home);
+	const marker = join(home, "herdr-called");
+	writeFileSync(
+		join(home, ".local/bin/herdr-app"),
+		'#!/bin/sh\necho called > "$HOME/herdr-called"\n',
+		{ mode: 0o700 },
+	);
+	const daemon = await sharedDaemon(t, home);
+	daemon.fault = "stall-history";
+	let win = await launch();
+	const click = (name) =>
+		win.getByRole("button", { name, exact: true }).click();
+	await create();
+	await click("New Codex");
+	await click("Start Codex");
+	await expect(win.getByText(/Codex ID saved/)).toBeVisible({ timeout: 8000 });
+	const db = new DatabaseSync(database);
+	t.after(() => db.close());
+	const rows = () =>
+		db.prepare("SELECT rig,session,nonce,pin FROM conversations").all();
+	const original = rows();
+	const [thread] = daemon.threads.values();
+	assert.equal(original[0].session, thread.id);
+	assert.equal(original[0].nonce, null);
+	assert.equal(original[0].pin, null);
+	await close();
+	win = await launch();
+	const historyReads = () =>
+		daemon.calls.filter((c) => c.params?.includeTurns).length;
+	const blocked = async () => {
+		if (await win.getByRole("button", { name: "Refresh list" }).count())
+			await click("Refresh list");
+		await win.getByText("Codex #1", { exact: true }).click();
+		await expect(win.getByText(/Codex history unavailable/)).toBeVisible();
+		assert.deepEqual(rows(), original);
+		assert.equal(existsSync(marker), false);
+	};
+	daemon.fault = "missing";
+	await blocked();
+	await shot("codex-history");
+	assert.equal(historyReads(), 2);
+	daemon.fault = "";
+	await click("Check");
+	await expect(win.getByText(/Codex thread found/)).toBeVisible();
+	assert.equal(historyReads(), 3);
+	const path = thread.path;
+	thread.path = join(home, `rollout-other-${thread.id}.jsonl`);
+	writeFileSync(thread.path, "outside");
+	await blocked();
+	thread.path = path;
+	const held = join(home, "held");
+	renameSync(path, held);
+	thread.preview = "Prior message";
+	await blocked();
+	thread.preview = "";
+	thread.status.type = "notLoaded";
+	await blocked();
+	renameSync(held, path);
+	await click("Check");
+	await expect(win.getByText(/Codex thread found/)).toBeVisible();
+	assert.equal(historyReads(), 3);
+	assert.equal(daemon.threads.size, 1);
+	assert.deepEqual(rows(), original);
+	await close();
+});
+
+test("Claude launches stay on their page and uncertain replies never relaunch", {
+	timeout: 40000,
+}, async (t) => {
+	const {
+		home,
+		launch,
+		profile,
+		create,
+		title,
+		shot,
+		resize,
+		close,
+		database,
+	} = desktop(t);
+	const folder = join(profile, "nodes", "1"),
+		child = join(profile, "nodes", "2");
+	const { inventory, flag } = account(home);
+	let win = await launch();
+	const click = (name) =>
+		win.getByRole("button", { name, exact: true }).click();
+	await create();
+	await title().fill("Authentication");
+	await click("New Claude");
+	await expect(win.locator(".folder-path")).toHaveText(folder);
+	await expect(win.locator(".folder-path")).toHaveCSS(
+		"white-space",
+		"break-spaces",
+	);
+	await shot("claude-preview");
+	await click("Start in background");
+	await expect(win.getByText("Claude #1", { exact: true })).toBeVisible();
+	await win.locator("#page-1").hover();
+	await click("Add child to Authentication");
+	await title().fill("Authentication");
+	await click("New Claude");
+	await expect(win.locator(".folder-path")).toHaveText(child);
+	await click("Start in background");
+	await expect(win.getByText("Claude #2", { exact: true })).toBeVisible();
+	flag("lost");
+	flag("hidden");
+	await click("New Claude");
+	await click("Start in background");
+	await expect(win.getByText(/Launch uncertain/)).toBeVisible();
+	await shot("claude-uncertain");
+	await click("New Claude");
+	await expect(
+		win.getByRole("button", { name: "Start in background" }),
+	).toBeDisabled();
+	await click("Cancel");
+	assert.deepEqual(
+		inventory().map((r) => r.cwd),
+		[folder, child, child],
+	);
+	writeFileSync(join(child, "draft"), "safe");
+	await title().fill("Security review");
+	await win.locator("#page-2").press("Alt+ArrowLeft");
+	await expect(win.locator("nav > ul > li > .row > #page-2")).toBeVisible();
+	await close();
+	flag("hidden", false);
+	flag("lost", false);
+	win = await launch();
+	await expect(title()).toHaveValue("Security review");
+	const jobs = inventory();
+	const last = jobs.at(-1);
+	for (const conflicting of [
+		[...jobs, { ...last, sessionId: crypto.randomUUID() }],
+		[...jobs.slice(0, -1), { ...last, cwd: home }],
+	]) {
+		writeFileSync(join(home, "inventory.json"), JSON.stringify(conflicting));
+		await win.getByRole("button", { name: "Check" }).last().click();
+		await expect(win.getByText(/Launch still uncertain/)).toBeVisible();
+		await expect(win.getByRole("button", { name: /Claude #3/ })).toBeDisabled();
+		assert.deepEqual(inventory(), conflicting);
+		await click("Refresh list");
+		await expect(win.getByText(/Launch still uncertain/)).toHaveCount(0);
+	}
+	writeFileSync(join(home, "inventory.json"), JSON.stringify(jobs));
+	await win.getByRole("button", { name: "Check" }).last().click();
+	await expect(win.getByText(/Live session found/)).toBeVisible();
+	await click("Refresh list");
+	await shot("claude-list");
+	await resize(560, 360);
+	await shot("claude-narrow");
+	flag("remap");
+	await win.getByText("Claude #2", { exact: true }).click();
+	await expect(win.getByText(/Session unavailable/)).toBeVisible();
+	flag("remap", false);
+	await win.getByText("Claude #2", { exact: true }).click();
+	await expect(win.getByText(/Herdr App unavailable/)).toBeVisible();
+	await click("New Claude");
+	await expect(win.locator(".folder-path")).toHaveText(child);
+	await click("Start in background");
+	await expect(win.getByText("Claude #4", { exact: true })).toBeVisible();
+	assert.equal(inventory()[3].cwd, child);
+	await win.locator("#page-2").press("Delete");
+	await expect(
+		win.getByRole("button", { name: /Undo deletion/ }),
+	).toBeVisible();
+	assert.equal(readFileSync(join(child, "draft"), "utf8"), "safe");
+	await win.getByRole("button", { name: /Undo deletion/ }).click();
+	await expect(win.locator("#page-2")).toBeVisible();
+	assert.equal(readFileSync(join(child, "draft"), "utf8"), "safe");
+	const db = new DatabaseSync(database);
+	const data = db
+		.prepare(
+			"SELECT page,rig,session,account FROM conversations ORDER BY number",
+		)
+		.all();
+	db.close();
+	assert.deepEqual(
+		data.map((r) => r.page),
+		[1, 2, 2, 2],
+	);
+	assert.equal(inventory().length, 4);
+	for (const [i, row] of data.entries()) {
+		assert.equal(row.account, "personal");
+		assert.equal(row.session, inventory()[i].sessionId);
+		assert.equal(`rig-${row.rig}`, inventory()[i].name);
+		assert.notEqual(row.rig, row.session);
+	}
+	await close();
+});
+
+test("changed CCAM selection and timeouts release the editor without launching", async (t) => {
+	const { home, launch, create, title, close } = desktop(t);
+	const { flag } = account(home);
+	const win = await launch();
+	await create();
+	const click = (name) =>
+		win.getByRole("button", { name, exact: true }).click();
+	await click("New Claude");
+	await expect(win.getByText("personal", { exact: true })).toBeVisible();
+	flag("switch");
+	await click("Start in background");
+	await expect(win.getByText(/account changed/)).toBeVisible();
+	flag("stall");
+	await click("New Claude");
+	await expect(win.getByText(/CCAM installation/)).toBeVisible({
+		timeout: 8000,
+	});
+	await click("Cancel");
+	await title().fill("Still editable");
+	await close();
+	assert.ok(!existsSync(join(home, "inventory.json")));
+});
+
+test("uncertain terminal creation survives a second core without a second space", async (t) => {
+	const { home, database, launch, create, close, title } = desktop(t);
+	const { inventory } = account(home);
+	const appPath = join(home, ".local/bin/herdr-app");
+	writeFileSync(
+		appPath,
+		`#!/bin/sh
+case "$1 $2" in
+"ls ") echo '{"spaces":[]}' ;;
+"do space.new") printf '%s\\n' "$3" >> "$HOME/creates"; exit 1 ;;
+esac
+`,
+		{ mode: 0o700 },
+	);
+	let win = await launch();
+	await create();
+	for (const number of [1, 2]) {
+		for (const name of ["New Claude", "Start in background"])
+			await win.getByRole("button", { name, exact: true }).click();
+		await expect(
+			win.getByText(`Claude #${number}`, { exact: true }),
+		).toBeVisible();
+	}
+	const name = String.raw`Renderer "alpha" $x \path`;
+	await title().fill(name);
+	const open = () => win.getByText("Claude #2", { exact: true }).click();
+	await open();
+	await expect.poll(() => existsSync(join(home, "creates"))).toBe(true);
+	const db = new DatabaseSync(database);
+	const pending = () =>
+		db
+			.prepare("SELECT rig,session,nonce,pin FROM conversations WHERE number=2")
+			.get();
+	const original = pending();
+	assert.ok(original.nonce);
+	assert.equal(original.pin, null);
+	const second = execFileSync(resolve("target/debug/rig-pages"), [database], {
+		input: JSON.stringify({
+			id: 1,
+			op: "conversation",
+			page: 1,
+			request: { action: "open", key: original.rig },
+		}),
+		env: { HOME: home },
+		timeout: 8000,
+	});
+	assert.match(JSON.parse(second).value.message, /unverified/);
+	await expect(win.getByText(/Attachment unverified/)).toBeVisible();
+	await close();
+	win = await launch();
+	await open();
+	await expect(win.getByText(/Attachment unverified/)).toBeVisible();
+	assert.deepEqual(pending(), original);
+	const creations = readFileSync(join(home, "creates"), "utf8")
+		.trim()
+		.split("\n");
+	assert.equal(creations.length, 1);
+	assert.equal(JSON.parse(creations[0]).name, `Rig #2 · ${name}`);
+	assert.deepEqual(JSON.parse(creations[0]).argv.slice(-2), [
+		original.rig,
+		original.nonce,
+	]);
+	assert.equal(inventory().length, 2);
+	db.close();
+	await close();
+});
+
+test("explicit profile refusal leaves no launch and allows a fresh start", async (t) => {
+	const { home, launch, create, close, database } = desktop(t);
+	const { flag, inventory } = account(home);
+	const win = await launch();
+	await create();
+	const click = (name) =>
+		win.getByRole("button", { name, exact: true }).click();
+	flag("refuse");
+	await click("New Claude");
+	await click("Start in background");
+	await expect(win.getByText(/Nothing was launched/)).toBeVisible();
+	const db = new DatabaseSync(database);
+	assert.equal(
+		db.prepare("SELECT count(*) AS n FROM conversations").get().n,
+		0,
+	);
+	assert.ok(!existsSync(join(home, "inventory.json")));
+	db.close();
+	flag("refuse", false);
+	await click("New Claude");
+	await click("Start in background");
+	await expect(win.getByText("Claude #1", { exact: true })).toBeVisible();
+	assert.equal(inventory().length, 1);
+	await close();
+});
+
+test("Open retries a proven Herdr spawn refusal only on request", async (t) => {
+	const { home, database, launch, create, close } = desktop(t);
+	const { inventory } = account(home);
+	const app = join(home, ".local/bin/herdr-app");
+	const log = join(home, "creates");
+	writeFileSync(
+		app,
+		`#!/bin/sh
+case "$1 $2" in
+"ls ")
+    if [ ! -e "$HOME/restored" ]; then /usr/bin/mv "$0" "$0.hidden" || exit 1; fi
+    echo '{"spaces":[]}' ;;
+"do space.new") echo "$3" >> "$HOME/creates"; echo '{"terminal":"t1"}' ;;
+esac
+`,
+		{ mode: 0o700 },
+	);
+	let win = await launch();
+	await create();
+	for (const name of ["New Claude", "Start in background"])
+		await win.getByRole("button", { name, exact: true }).click();
+	const open = () => win.getByText("Claude #1", { exact: true }).click();
+	await open();
+	await expect(win.getByText(/Open again to retry/)).toBeVisible();
+	const db = new DatabaseSync(database);
+	t.after(() => db.close());
+	const link = () =>
+		db.prepare("SELECT rig,session,nonce,pin FROM conversations").get();
+	const original = link();
+	assert.equal(original.nonce, null);
+	assert.equal(original.pin, null);
+	assert.equal(original.session, inventory()[0].sessionId);
+	await close();
+	writeFileSync(join(home, "restored"), "");
+	renameSync(`${app}.hidden`, app);
+	win = await launch();
+	await win.getByRole("button", { name: "Check", exact: true }).click();
+	await expect(win.getByText(/Live session found/)).toBeVisible();
+	assert.ok(!existsSync(log));
+	await open();
+	// The client started, but this fixture supplies no helper. Keep that attempt.
+	await expect(win.getByText(/Attachment unverified/)).toBeVisible();
+	const pending = link();
+	assert.ok(pending.nonce);
+	assert.deepEqual(pending, Object.assign(original, { nonce: pending.nonce }));
+	const requests = readFileSync(log, "utf8").trim().split("\n");
+	assert.equal(requests.length, 1);
+	assert.equal(JSON.parse(requests[0]).name, "Rig #1 · Untitled");
+	assert.deepEqual(JSON.parse(requests[0]).argv.slice(-2), [
+		pending.rig,
+		pending.nonce,
+	]);
+	assert.equal(inventory().length, 1);
+	await close();
+});
+
+test("managed directories isolate duplicate siblings and profiles and explain Claude trust", async (t) => {
+	const { home, profile, launch, create, title, close, shot } = desktop(t);
+	const { flag, inventory } = account(home);
+	const second = join(home, "profile  $two & notes");
+	let win = await launch();
+	const click = (name) =>
+		win.getByRole("button", { name, exact: true }).click();
+	for (const [dir, id] of [
+		[profile, "1"],
+		[profile, "2"],
+		[second, "1"],
+	]) {
+		if (dir === second) {
+			await close();
+			win = await launch(dir);
+		}
+		await create();
+		await title().fill("Plan");
+		const cwd = join(dir, "nodes", id);
+		if (id === "2") {
+			mkdirSync(cwd);
+			writeFileSync(join(cwd, ".other-account"), "");
+		}
+		await click("New Claude");
+		await expect(win.locator(".folder-path")).toHaveText(cwd);
+		await expect(win.locator(".trust-path")).toHaveText(join(dir, "nodes"));
+		await expect(win.locator(".launch")).toContainText("current and future");
+		await expect(win.locator(".launch b")).toHaveText(
+			id === "2" ? "other" : "personal",
+		);
+		if (dir === second) {
+			flag("untrusted");
+			await click("Start in background");
+			const message = win.locator(".conversation-notice");
+			await expect(message).toContainText("CCAM personal");
+			assert.ok((await message.textContent()).includes(join(dir, "nodes")));
+			assert.ok(!(await message.textContent()).includes(cwd));
+			assert.equal(inventory().length, 2);
+			await expect(win.locator(".session")).toHaveCount(0);
+			await shot("claude-trust");
+			flag("untrusted", false);
+			await click("New Claude");
+		}
+		await click("Start in background");
+		await expect(win.getByText(/Conversation added/)).toBeVisible();
+		assert.equal(inventory().at(-1).cwd, cwd);
+		const file = join(home, id === "2" ? "other" : "personal", ".claude.json");
+		const { projects } = JSON.parse(readFileSync(file, "utf8"));
+		assert.deepEqual(
+			Object.keys(projects).sort(),
+			(dir === second
+				? [join(profile, "nodes"), join(second, "nodes")]
+				: [join(profile, "nodes")]
+			).sort(),
+		);
+		assert.equal(projects[join(dir, "nodes")].hasTrustDialogAccepted, true);
+	}
+	assert.equal(inventory().length, 3);
+	await close();
+});
+
+function fixtureRequest(home, database, op) {
+	return JSON.parse(
+		execFileSync("target/debug/rig-pages", [database], {
+			input: JSON.stringify({ id: 1, ...op }),
+			env: { HOME: home, PATH: "/usr/bin" },
+			stdio: ["pipe", "pipe", "pipe"],
+		}),
+	).value;
+}
+
+test("managed paths refuse redirected databases, links, files and changed previews", (t) => {
+	const { home, profile, database } = desktop(t);
+	account(home);
+	mkdirSync(profile);
+	const other = join(home, "another");
+	mkdirSync(other);
+	const create = { op: "create", token: "page" };
+	const target = join(other, "pages.sqlite");
+	fixtureRequest(home, target, create);
+	const before = readFileSync(target);
+	symlinkSync(target, database);
+	assert.throws(() => fixtureRequest(home, database, create));
+	assert.deepEqual(readFileSync(target), before);
+	rmSync(database);
+	fixtureRequest(home, database, create);
+	const run = (request) =>
+		fixtureRequest(home, database, { op: "conversation", page: 1, request });
+	const nodes = join(profile, "nodes");
+	const path = join(nodes, "1");
+	for (const location of [nodes, path]) {
+		symlinkSync(other, location);
+		assert.match(run({ action: "preview" }).message, /Cannot open/);
+		rmSync(location);
+		writeFileSync(location, "data");
+		assert.match(run({ action: "preview" }).message, /Cannot open/);
+		rmSync(location);
+		mkdirSync(location);
+	}
+	const { preview } = run({ action: "preview" });
+	renameSync(path, join(nodes, "saved"));
+	symlinkSync(other, path);
+	assert.match(
+		run({ action: "start", preview, confirmed: false }).message,
+		/changed/,
+	);
+	assert.ok(!existsSync(join(other, "1")));
+	assert.ok(!existsSync(join(home, "inventory.json")));
+});
+
+test("Claude trust lookalikes, missing inventory and conflicting jobs stay uncertain", (t) => {
+	const { home, database, profile } = desktop(t);
+	mkdirSync(profile);
+	const { flag, inventory } = account(home);
+	flag("untrusted");
+	for (const [index, reason] of [
+		"extra",
+		"wrong-status",
+		"stdout",
+		"no-inventory",
+		"conflict",
+	].entries()) {
+		flag(reason);
+		fixtureRequest(home, database, { op: "create", token: reason });
+		const run = (request) =>
+			fixtureRequest(home, database, {
+				op: "conversation",
+				page: index + 1,
+				request,
+			});
+		const { preview } = run({ action: "preview" });
+		const result = run({ action: "start", preview, confirmed: false });
+		assert.match(result.message, /Launch uncertain/);
+		assert.equal(result.rows.at(-1).key, preview.key);
+		assert.equal(result.rows.at(-1).bound, false);
+		flag(reason, false);
+	}
+	assert.equal(inventory().length, 1);
+});
+
+test("upgrade keeps existing Claude sessions at their original locations", (t) => {
+	const { home, profile, database } = desktop(t);
+	mkdirSync(profile);
+	const { inventory } = account(home);
+	const run = (request) =>
+		fixtureRequest(home, database, { op: "conversation", page: 1, request });
+	fixtureRequest(home, database, { op: "create", token: "legacy" });
+	const start = () =>
+		run({
+			action: "start",
+			preview: run({ action: "preview" }).preview,
+			confirmed: false,
+		});
+	const legacy = start().rows[0];
+	const external = join(home, "original");
+	renameSync(legacy.cwd, external);
+	const jobs = inventory();
+	jobs[0].cwd = external;
+	writeFileSync(join(home, "inventory.json"), JSON.stringify(jobs));
+	const db = new DatabaseSync(database);
+	db.exec("ALTER TABLE pages ADD COLUMN folder TEXT; PRAGMA user_version=4;");
+	db.prepare("UPDATE pages SET folder=?,body='note'").run(external);
+	db.prepare("UPDATE conversations SET cwd=?").run(external);
+	db.close();
+	const result = start();
+	assert.deepEqual(
+		result.rows.map((r) => r.cwd),
+		[external, join(profile, "nodes", "1")],
+	);
+	for (const row of result.rows)
+		assert.match(
+			run({ action: "check", key: row.key }).message,
+			/Live session found/,
+		);
+	renameSync(external, join(home, "moved"));
+	assert.match(
+		run({ action: "check", key: legacy.key }).message,
+		/Session unavailable/,
+	);
+	const reopened = new DatabaseSync(database);
+	assert.equal(reopened.prepare("SELECT body FROM pages").get().body, "note");
+	assert.equal(
+		reopened
+			.prepare("SELECT session FROM conversations WHERE rig=?")
+			.get(legacy.key).session,
+		jobs[0].sessionId,
+	);
+	assert.throws(() => reopened.prepare("SELECT folder FROM pages"));
+	reopened.close();
+	assert.equal(inventory().length, 2);
+});
+
+test("Claude grants trust only on admitted Start and preserves account settings", (t) => {
+	const { home, profile, database } = desktop(t);
+	mkdirSync(profile);
+	const { inventory, flag } = account(home);
+	const dir = join(home, "personal");
+	const file = join(dir, ".claude.json");
+	const legacy = join(dir, ".config.json");
+	const nodes = join(profile, "nodes");
+	const lock = `${file}.lock`;
+	fixtureRequest(home, database, { op: "create", token: "page" });
+	const run = (request) =>
+		fixtureRequest(home, database, { op: "conversation", page: 1, request });
+	const preview = () => run({ action: "preview" }).preview;
+	const start = (p = preview()) =>
+		run({ action: "start", preview: p, confirmed: false });
+	const fail = () => {
+		const result = start();
+		assert.match(result.message, /Nothing was launched/);
+		assert.deepEqual(result.rows, []);
+		assert.ok(!existsSync(join(home, "dispatched")));
+		assert.ok(!existsSync(join(home, "inventory.json")));
+	};
+	const stale = preview();
+	assert.ok(!existsSync(file));
+	flag("remap");
+	assert.match(start(stale).message, /changed/);
+	flag("remap", false);
+	assert.ok(!existsSync(file));
+	assert.ok(!existsSync(join(home, "other", ".claude.json")));
+	mkdirSync(lock);
+	fail();
+	assert.ok(existsSync(lock));
+	rmSync(lock, { recursive: true });
+	const target = join(home, "outside");
+	writeFileSync(target, "{}");
+	symlinkSync(target, file);
+	fail();
+	assert.equal(readFileSync(target, "utf8"), "{}");
+	rmSync(file);
+	for (const input of [
+		"{",
+		"null",
+		'{"projects":null}',
+		'{"projects":{},"projects":{}}',
+		JSON.stringify({
+			projects: { [nodes]: { hasTrustDialogAccepted: "false" } },
+		}),
+	]) {
+		writeFileSync(file, input);
+		fail();
+		assert.equal(readFileSync(file, "utf8"), input);
+		assert.ok(!existsSync(lock));
+	}
+	const initial = JSON.stringify({
+		projects: {
+			[nodes]: { keep: 23, hasTrustDialogAccepted: false },
+			[`${nodes}2`]: { keep: true },
+		},
+		large: "big",
+	}).replace('"big"', "12345678901234567890123456789");
+	writeFileSync(file, initial);
+	for (const mode of [0o400, 0o464]) {
+		chmodSync(file, mode);
+		fail();
+		assert.equal(readFileSync(file, "utf8"), initial);
+		assert.equal(statSync(file).mode & 0o777, mode);
+		assert.ok(!existsSync(lock));
+	}
+	chmodSync(file, 0o600);
+	const first = preview();
+	const result = start(first);
+	assert.ok(result.rows[0].bound);
+	const after = readFileSync(file, "utf8");
+	assert.ok(after.includes("12345678901234567890123456789"));
+	assert.deepEqual(JSON.parse(after).projects, {
+		[nodes]: { keep: 23, hasTrustDialogAccepted: true },
+		[`${nodes}2`]: { keep: true },
+	});
+	const unchanged = `  ${after}`;
+	writeFileSync(file, unchanged);
+	assert.ok(start().rows.at(-1).bound);
+	assert.equal(readFileSync(file, "utf8"), unchanged);
+	writeFileSync(file, initial);
+	start(first);
+	for (const action of ["check", "open"]) run({ action, key: first.key });
+	assert.equal(readFileSync(file, "utf8"), initial);
+	assert.equal(inventory().length, 2);
+	assert.ok(start().rows.at(-1).bound);
+	assert.equal(inventory().length, 3);
+	assert.equal(readFileSync(file, "utf8"), after);
+	writeFileSync(legacy, "{}");
+	writeFileSync(file, initial);
+	assert.ok(start().rows.at(-1).bound);
+	assert.equal(inventory().length, 4);
+	assert.equal(readFileSync(file, "utf8"), initial);
+	assert.deepEqual(JSON.parse(readFileSync(legacy, "utf8")), {
+		projects: { [nodes]: { hasTrustDialogAccepted: true } },
+	});
+});
+
+test("CCAM remap after Claude trust prevents dispatch until explicit retry", (t) => {
+	const { home, profile, database } = desktop(t);
+	mkdirSync(profile);
+	const { flag, inventory } = account(home);
+	fixtureRequest(home, database, { op: "create", token: "one" });
+	const run = (request) =>
+		fixtureRequest(home, database, { op: "conversation", page: 1, request });
+	const start = () =>
+		run({
+			action: "start",
+			preview: run({ action: "preview" }).preview,
+			confirmed: false,
+		});
+	const log = join(home, "dispatched");
+	flag("remap-after-grant");
+	const result = start();
+	assert.match(result.message, /recheck the CCAM account/);
+	assert.deepEqual(result.rows, []);
+	assert.ok(!existsSync(log));
+	assert.ok(existsSync(join(home, "personal", ".claude.json")));
+	assert.ok(!existsSync(join(home, "other", ".claude.json")));
+	flag("remap-after-grant", false);
+	assert.ok(start().rows[0].bound);
+	assert.equal(readFileSync(log, "utf8"), "bg\n");
+	assert.equal(inventory().length, 1);
+});
+
+test("Rig sidebar requires the current local attachment, including its selector", () => {
+	const source = {
+		binary: "/fixture/rig-pages",
+		database: "/fixture/pages.sqlite",
+	};
+	const key = crypto.randomUUID();
+	const row = {
+		key,
+		nonce: "attempt",
+		page: "Rendering",
+		number: 22,
+		created: 2,
+		terminal: "t7",
+		pid: 444,
+		foreground: ["claude", "attach", "abcd1234"],
+	};
+	const t = {
+		address: "t7",
+		state: "live",
+		created_ms: 2,
+		foreground: { pid: 444, argv: row.foreground },
+		argv: [source.binary, "--attach", source.database, key, row.nonce],
+	};
+	const a = {
+		address: "t7",
+		app: "claude-code",
+		pane: "p",
+		space: "s",
+		tab: "b",
+		title: `rig-${key}`,
+	};
+	const tab = { id: "b", named: false };
+	const space = { id: "s", machine: null, tabs: [tab] };
+	const pane = { pane: "p", terminal: "t7", tab: "b" };
+	const match = (r = row, terminal = t, agent = a, s = space, p = pane) =>
+		associations(source, [r], [terminal], [agent], [s], [p]);
+	const clipped = `${key.slice(0, 29)}...`;
+	const codex = { ...row, codex: { shell: 888, titles: [key, clipped] } };
+	const terminal = { ...t, pid: 888, title: clipped, foreground: undefined };
+	const agent = { ...a, app: "codex", title: clipped };
+	assert.equal(
+		match(codex, terminal, agent).byAddress.get("t7").secondary,
+		"Codex #22",
+	);
+	assert.equal(pendingTitle(clipped, "codex"), "Codex");
+	for (const changed of [{ title: "another" }, { pid: 111 }, { created_ms: 3 }])
+		assert.equal(
+			match(codex, { ...terminal, ...changed }, agent).byAddress.size,
+			0,
+		);
+	const current = match();
+	assert.equal(current.byAddress.get("t7").secondary, "Claude #22");
+	assert.equal(pendingTitle(a.title), "Claude");
+	assert.ok(!JSON.stringify(current.bySpace.get("s")).includes(key));
+	assert.equal(
+		match(row, t, { ...a, pane_name: "Baking" }).byAddress.get("t7").secondary,
+		"#22 · Baking",
+	);
+	for (const view of [
+		match({ ...row, nonce: "old" }),
+		match({ ...row, key: "wrong" }),
+		match({ ...row, created: 1 }),
+		match({ ...row, pid: 33 }),
+		match({ ...row, foreground: ["claude", "attach", "abcd2345"] }),
+		match(row, { ...t, foreground: { pid: 444, argv: ["claude", "agents"] } }),
+		match(row, {
+			...t,
+			argv: [source.binary, "--attach", "/another", key, row.nonce],
+		}),
+		match(row, t, { ...a, app: "codex" }),
+		match(row, t, a, { ...space, machine: "remote" }),
+		match(row, t, a, space, { ...pane, tab: "moved" }),
+		associations(source, [], [t], [a], [space], [pane]),
+	]) {
+		assert.equal(view.byAddress.size, 0);
+		assert.equal(view.bySpace.size, 0);
+	}
+	const mixed = associations(
+		source,
+		[row],
+		[t],
+		[a, { ...a, address: "t8", app: "codex", pane: "q" }],
+		[space],
+		[pane, { ...pane, pane: "q", terminal: "t8" }],
+	);
+	assert.deepEqual([...mixed.byAddress.keys()], ["t7"]);
+	assert.equal(mixed.bySpace.get("s").page, "Rendering");
+	const two = associations(
+		source,
+		[
+			row,
+			{
+				...row,
+				terminal: "t9",
+				key: "second",
+				nonce: "next",
+				pid: 445,
+				number: 23,
+			},
+		],
+		[
+			t,
+			{
+				...t,
+				address: "t9",
+				argv: [...t.argv.slice(0, -2), "second", "next"],
+				foreground: { ...t.foreground, pid: 445 },
+			},
+		],
+		[a, { ...a, address: "t9", pane: "q" }],
+		[space],
+		[pane, { ...pane, pane: "q", terminal: "t9" }],
+	);
+	assert.equal(two.byAddress.size, 2);
+	assert.equal(two.bySpace.get("s"), null);
+});

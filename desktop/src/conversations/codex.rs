@@ -1,0 +1,284 @@
+// Only the default local shared daemon. Never fall back to an embedded server.
+use super::{
+    command::{Budget, binary, command},
+    herdr::identity,
+    valid_uuid,
+};
+use anyhow::{Context, Result, bail, ensure};
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{fs, path::Path, process::Command};
+use tokio::net::UnixStream;
+use tokio_tungstenite::{
+    WebSocketStream, client_async_with_config,
+    tungstenite::{Message, protocol::WebSocketConfig},
+};
+
+pub fn home() -> Result<String> {
+    let root = super::command::home()?.join(".codex");
+    ensure!(root.is_dir(), "Missing Codex home");
+    Ok(root
+        .canonicalize()?
+        .to_str()
+        .context("Invalid home")?
+        .to_owned())
+}
+
+#[derive(PartialEq, Serialize, Deserialize)]
+struct Daemon {
+    pid: u32,
+    start: String,
+}
+
+pub struct Client {
+    socket: WebSocketStream<UnixStream>,
+    daemon: Daemon,
+    next: u32,
+}
+
+impl Client {
+    pub fn connect(b: &Budget, root: &str) -> Result<Self> {
+        ensure!(home()? == root, "Home changed");
+        b.wait(async {
+            let stream = UnixStream::connect(
+                Path::new(root).join("app-server-control/app-server-control.sock"),
+            )
+            .await?;
+            let pid = stream
+                .peer_cred()?
+                .pid()
+                .context("Unknown daemon")?
+                .try_into()?;
+            let daemon = Daemon {
+                pid,
+                start: identity(pid)?.start,
+            };
+            let limit = Some(4 * 1024 * 1024);
+            let config = WebSocketConfig::default()
+                .max_message_size(limit)
+                .max_frame_size(limit);
+            let (socket, _) =
+                client_async_with_config("ws://localhost/", stream, Some(config)).await?;
+            let mut client = Self {
+                socket,
+                daemon,
+                next: 0,
+            };
+            let init = client
+                .call(
+                    "initialize",
+                    json!({"clientInfo":{"name":"rig","version":env!("CARGO_PKG_VERSION")}}),
+                )
+                .await?;
+            ensure!(init["codexHome"] == root, "Unexpected Codex home");
+            client
+                .socket
+                .send(Message::text(r#"{"method":"initialized"}"#))
+                .await?;
+            Ok(client)
+        })
+    }
+
+    async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.next += 1;
+        let request = json!({"id":self.next,"method":method,"params":params});
+        self.socket.send(Message::text(request.to_string())).await?;
+        while let Some(frame) = self.socket.next().await {
+            if let Message::Text(text) = frame? {
+                let mut msg: Value = serde_json::from_str(&text)?;
+                if msg.get("id").is_none() && msg["method"].is_string() {
+                    continue;
+                }
+                ensure!(
+                    msg["id"] == self.next
+                        && msg.get("method").is_none()
+                        && msg.get("error").is_none()
+                        && msg["result"].is_object(),
+                    "Unexpected daemon response"
+                );
+                return Ok(msg["result"].take());
+            }
+        }
+        bail!("Daemon disconnected")
+    }
+
+    // Confirm identity first. Even a named thread can still be memory-only.
+    // The caller commits the ID before attempting to materialize history.
+    pub async fn start(mut self, cwd: &str, key: &str) -> Result<String> {
+        let result = self.call("thread/start", json!({"cwd":cwd})).await?;
+        let id = thread(&result, cwd)?;
+        ensure!(id != key, "Unexpected thread");
+        let name = format!("rig-{key}");
+        self.call("thread/name/set", json!({"threadId":id,"name":name}))
+            .await?;
+        let saved = self.read(cwd, id, false).await?;
+        ensure!(saved["name"] == name, "Name unconfirmed");
+        Ok(id.into())
+    }
+
+    async fn read(&mut self, cwd: &str, id: &str, turns: bool) -> Result<Value> {
+        let mut result = self
+            .call("thread/read", json!({"threadId":id,"includeTurns":turns}))
+            .await?;
+        ensure!(thread(&result, cwd)? == id, "Unexpected thread");
+        Ok(result["thread"].take())
+    }
+
+    async fn require_rollout(
+        &mut self,
+        root: &str,
+        cwd: &str,
+        key: &str,
+        id: &str,
+        t: &Value,
+    ) -> Result<()> {
+        let path = Path::new(t["path"].as_str().context("Missing rollout path")?);
+        let relative = path.strip_prefix(Path::new(root).join("sessions"))?;
+        ensure!(
+            relative
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)))
+                && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n
+                    .starts_with("rollout-")
+                    && n.ends_with(&format!("-{id}.jsonl"))),
+            "Unexpected rollout path"
+        );
+
+        // 0.157.1 advertises a path before writing it. Reading the empty
+        // history flushes the still-loaded thread without submitting a turn.
+        // Never hydrate a saved transcript or try to reconstruct cold history.
+        if !path.try_exists()? {
+            ensure!(
+                t["status"]["type"] == "idle"
+                    && t["preview"] == ""
+                    && t["name"] == format!("rig-{key}"),
+                "Missing saved history"
+            );
+            let saved = self.read(cwd, id, true).await?;
+            ensure!(
+                saved["path"] == t["path"]
+                    && saved["name"] == t["name"]
+                    && saved["turns"].as_array().is_some_and(Vec::is_empty),
+                "History changed"
+            );
+        }
+        let file = path.symlink_metadata()?;
+        ensure!(
+            file.is_file() && file.len() > 0 && path.canonicalize()? == path,
+            "Unavailable rollout"
+        );
+        Ok(())
+    }
+}
+
+fn thread<'a>(result: &'a Value, cwd: &str) -> Result<&'a str> {
+    let t = &result["thread"];
+    let id = t["id"].as_str().context("Missing thread ID")?;
+    ensure!(
+        valid_uuid(id)
+            && t["sessionId"] == id
+            && t["ephemeral"] == false
+            && t["cwd"] == cwd
+            && t["parentThreadId"].is_null()
+            && t["forkedFromId"].is_null(),
+        "Unexpected thread"
+    );
+    Ok(id)
+}
+
+#[derive(PartialEq, Serialize, Deserialize)]
+pub struct Selector {
+    thread: String,
+    daemon: Daemon,
+}
+
+#[derive(Debug)]
+pub struct HistoryUnavailable;
+impl std::fmt::Display for HistoryUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Could not verify the Codex rollout")
+    }
+}
+
+pub fn lookup(
+    b: &Budget,
+    root: &str,
+    cwd: &str,
+    key: &str,
+    id: &str,
+    attached: bool,
+) -> Result<Selector> {
+    let mut client = Client::connect(b, root)?;
+    let t = b.wait(client.read(cwd, id, false))?;
+    match t["status"]["type"].as_str() {
+        Some("idle" | "active") => (),
+        Some("notLoaded") if !attached => (),
+        _ => bail!("Thread unavailable"),
+    }
+    b.wait(client.require_rollout(root, cwd, key, id, &t))
+        .context(HistoryUnavailable)?;
+    Ok(Selector {
+        thread: id.into(),
+        daemon: client.daemon,
+    })
+}
+
+#[derive(Serialize)]
+pub struct Evidence {
+    shell: u32,
+    titles: [String; 2],
+}
+
+impl Selector {
+    pub fn matches(&self, session: &str, root: &str) -> bool {
+        self.thread == session && home().is_ok_and(|current| current == root)
+    }
+
+    fn args(&self) -> [&str; 6] {
+        [
+            "-c",
+            r#"tui.terminal_title=["thread-id"]"#,
+            "--remote",
+            "unix://",
+            "resume",
+            &self.thread,
+        ]
+    }
+    pub fn attach(&self, root: &str) -> Result<Command> {
+        let mut cmd = command("codex")?;
+        cmd.env("CODEX_HOME", root).args(self.args());
+        Ok(cmd)
+    }
+
+    // Codex denies /proc/pid/exe and hc lacks foreground in this case.
+    // Only the pinned helper can exec this command. The title changes on
+    // /new even though the process and full resume argv stay the same.
+    pub fn evidence(&self, pid: u32) -> Result<Evidence> {
+        ensure!(
+            identity(self.daemon.pid)?.start == self.daemon.start,
+            "Daemon changed"
+        );
+        let exe = binary("codex")?;
+        let expected = format!("{}\0{}\0", exe.display(), self.args().join("\0"));
+        ensure!(
+            fs::read(format!("/proc/{pid}/cmdline"))? == expected.as_bytes(),
+            "Command changed"
+        );
+        let clipped = self.thread.get(..29).context("Invalid thread")?;
+        Ok(Evidence {
+            shell: identity(pid)?.parent,
+            titles: [self.thread.clone(), format!("{clipped}...")],
+        })
+    }
+    pub fn verify(&self, pid: u32, info: &Value) -> Result<()> {
+        let expected = self.evidence(pid)?;
+        ensure!(
+            info["pid"] == expected.shell
+                && info["status"]["app"] == "codex"
+                && expected.titles.iter().any(|title| info["title"] == *title),
+            "Codex attachment changed"
+        );
+        Ok(())
+    }
+}

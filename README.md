@@ -1,23 +1,77 @@
 # Rig
 
+Rig is a desktop workspace for notes and coding agents. Start with a page, launch a conversation, then bring in an investigator, reviewer or journal keeper when the work calls for one.
+
+**Current stage**. The Linux desktop app saves local Markdown pages and can launch native local Claude Code and Codex conversations. Linked agents are still a proposal. `mise run dev` runs the earlier [ACP chat prototype](docs/archive/RUN.md).
+
+## Try the desktop
+
+With the Linux tools below and a working Chromium sandbox, run `npm ci` once and `mise run desktop` to build and open Rig. The first build downloads the pinned Electron binary and Rust dependencies. Later launches can run offline. The default profile lives in `.rig/desktop/` with notes in `pages.sqlite`. To try a fresh profile and reopen it after closing the window, use the same directory both times.
+
+```sh
+profile=$(mktemp -d)
+RIG_PROFILE="$profile" mise run desktop
+RIG_PROFILE="$profile" mise run desktop
+```
+
+Use **+** beside Pages to add a root. Hover over a page or Tab to it to reveal **Add sibling** and **Add child**. Both append at the end of their group. Type a title and press Enter to write Markdown. Click the title to rename it. Use the chevron to expand or collapse a branch. Collapsing a branch containing the open page selects the parent.
+
+Drag a page to the top or bottom edge of a row to place it before or after that branch. Drop at the center to make it a child, or in the space below the tree to make it the last root. Right-click a page or press Shift+F10 for actions. With a page row focused, Alt+Up/Down reorders siblings, Alt+Right nests under the previous sibling and Alt+Left moves out after the parent.
+
+Delete on a focused row removes the subtree. If the open page was removed, Rig selects the next visible page, falling back to the previous one or **New page**. Use **Undo deletion** or Ctrl+Z in the sidebar to restore deletions in reverse order, even after restart. In Markdown, Ctrl+Z and Ctrl+Shift+Z undo and redo edits on the current page. Closing the tab keeps that page’s editing history, selection and scroll position until you exit Rig.
+
+Click a page to open or select its tab. Middle-click a row to open in the background. The **+** after the tabs creates a sibling. Use the wheel to scroll tabs, Ctrl+W or the × to close one. Back and Forward follow page visits across tabs for this session. Alt+Left/Right navigate outside tree rows, where those keys still move pages. **Quick open** (Ctrl+K or Ctrl+P) finds titles even inside collapsed branches. Use the arrow keys and Enter to choose a result.
+
+A normal close saves the tab order, selected page and collapsed branches. Deleting a branch hides its tabs until you undo. On first launch after upgrading, Rig opens the first root with every branch expanded.
+
+Switching or closing tabs keeps pending edits in memory. You can edit another page after a save fails. Use the page buttons in the error message to return to failed drafts. Restore storage access and choose **Retry** to save them. Tree changes and window close wait for drafts. If Rig cannot confirm a move, deletion or restore, the editor pauses until you retry or reopen the profile.
+
+Run `mise run desktop-e2e` for real Electron checks with temporary profiles and screenshots under `artifacts/desktop-*/`.
+
+### Start a local Claude conversation
+
+Rig expects `ccam`, `claude`, `herdr-app` and `hc` under `~/.local/bin`. **RIG_PROFILE isolates Rig’s database and page files.** Launch and Open use your actual local tools and accounts. Choose **New Claude**, review the page directory and CCAM account, then **Start in background**. The first preview creates `nodes/<page-id>/` in the profile. New conversations on that page share this directory. Each child has its own. Moving, renaming, deleting and restoring a page leave files in place. Existing conversations keep their original locations. Notes stay in SQLite and Rig sends no note text.
+
+**Start automatically trusts the profile’s entire `nodes/` directory for the selected CCAM account.** This covers all current and future pages. Only put files you trust there. Before each new launch Rig checks Claude’s config and sets the grant if missing or false. Removing the grant won’t prevent the next Start from restoring it. Preview, Check and Open do not grant trust. The grant can remain if launch fails.
+
+If the config is busy or invalid, Rig stops before launch. Let other writes finish and check the account configuration before trying again. For an uncertain launch, inspect the native list and use **Check** first.
+
+Click a numbered conversation to open or focus its native terminal. New Herdr App spaces use a label like **Rig #2 · Rendering**. The number matches Rig’s conversation number within this data profile. Spaces and priority Agents show the name, and grouped Agents show it in the space heading. Expand Idle to see inactive agents. Herdr may shorten long titles.
+
+The title is a snapshot when the space opens. It appears in local Herdr metadata and the creation command. Renaming the page leaves existing spaces and personal labels alone. A replacement space after detach uses the latest saved title. The old space may still be present. Rig verifies the terminal and session independently of these names.
+
+Closing Rig leaves it running. **Check** inspects an uncertain launch without repeating it. If the native session stopped, inspect it in Claude. If the attachment ended, open again to reattach. Selecting a new conversation is a separate launch. A simultaneous external stop can race native attach and restart the same job.
+
+For a separate offline check, build with `mise run desktop-build` then run `python3 desktop/native-smoke.py`. This copies the installed binaries into a temporary home and requires Linux bubblewrap with user namespaces, Xvfb, xdpyinfo and Mesa. It creates disposable sessions on a private display with networking disabled. It never submits a prompt.
+
+To inspect native labels after the same build, run `python3 desktop/native-smoke.py --labels`. This also needs `xdotool` and the standalone `~/.local/bin/codex`. A private Xvfb display runs stock Herdr App at 1280 × 768. An ordinary Codex session in Godot uses a local simulated endpoint inside the network namespace. The script prints an `artifacts/herdr-labels-*/` directory. Inspect `idle.png`, `priority.png`, `by-space.png` and `reattached.png`. The clicks target the stock 0.1.21 desktop layout.
+
+### Start a local Codex conversation
+
+Use **New Codex** with the local shared app-server daemon already running for `~/.codex`. Rig expects the standalone `codex`, `herdr-app` and `hc` under `~/.local/bin`. This integration uses the daemon's current configuration and account. A separate Rig profile still shares that daemon. Review the home and working directory, then select **Start Codex**. Rig saves an empty named thread without sending a prompt or changing project trust. The page body stays in Rig.
+
+Open the numbered row to resume the exact thread in Herdr App. A second click focuses that client. Rig sets the terminal title to the thread ID for that invocation so it can detect a thread switch. Closing Rig leaves the client and daemon alone. Exit the client with Ctrl+D at an empty prompt, choose **Check** and open the row again to reconnect. Unsubmitted drafts belong to that client.
+
+If Rig saves an ID but cannot verify history, keep the original daemon running and choose **Check**. For a still-loaded empty thread this can let Codex persist the original history without a prompt. Open once Check confirms the thread or releases an ended attachment. If the thread is unloaded and its rollout is missing, the name and ID alone cannot restore it. Restore the original file from backup if available, then Check again. Rig leaves existing shell spaces alone.
+
+If the daemon stops, restore it separately. Exit a stale client before reattaching, even if it reconnected on its own. If the thread is missing, Rig keeps the link and reports it unavailable. An uncertain launch with no confirmed ID cannot be recovered by name. Inspect Codex before explicitly starting a separate conversation.
+
+For offline verification, run `python3 desktop/native-smoke.py --codex` after building. This uses the sidebar prerequisites below. It mounts the installed standalone package read-only, starts a disposable shared daemon inside the fixture and uses a loopback simulated model. Inspect `codex-empty.png`, `codex-mixed.png`, `codex-recovered.png` and `codex-switched.png` in the printed directory. Use `--codex-drift` instead to exercise standalone 0.177.3 with the installed 0.157.1 Linux x86_64 managed daemon package mounted read-only. Both modes check the reported CLI and daemon versions and retry Open with a missing rollout before restoring it.
+
+### Preview the Rig sidebar
+
+After the same desktop build, run `python3 desktop/native-smoke.py --sidebar`. In addition to the label test dependencies, this needs GNU patch. It creates private copies of Herdr App 0.1.21’s main layout and sheet-side mod, checks the mod, exercises real local attachments against offline fixtures, switches back to main and removes the disposable home. Inspect the printed `artifacts/herdr-sidebar-*/` directory. Compare priority, dark, narrow, by-space, pinned, collision and mixed. This command does not install anything in your Herdr home.
+
+The preview shows the saved page title and conversation number on matching live Claude and Codex attachments. Named panes or tabs and meaningful terminal titles provide the topic. Untitled conversations show **Claude #2** or their own number. The sidebar leaves older attachments without selector evidence in their ordinary style. Herdr’s native terminal, menu and tab labels remain separate. See [association checks and activation plan](docs/ARCHITECTURE.md#herdr-app-sidebar).
+
+## Find your way around
+
+Start with the [product vision](docs/VISION.md), [page interactions](docs/PAGES.md) and [linked conversation examples](docs/CONVERSATIONS.md). The [roadmap](docs/PLAN.md) sets scope. The [architecture map](docs/ARCHITECTURE.md) distinguishes running code from design assumptions. Follow the [development instructions](AGENTS.md) for changes.
+
+## Development setup
+
 Use Linux, mise, rustup with the toolchain in [rust-toolchain.toml](rust-toolchain.toml), Node 26, npm and Git. Run `mise trust` after reviewing mise.toml, then `mise run setup` to install locked dependencies and set this clone's hooks path to .githooks.
 
 - Run `mise run fmt` for changed and new Rust and frontend files. Review edits before staging. VS Code uses rust-analyzer and Biome on save with the project settings.
 - Run `mise run test` for deterministic tests and `mise run check` for project-wide checks including local Markdown links. CI runs the same check.
 - The hook checks staged whitespace, rustfmt, standalone Rust dbg! statements and Biome formatting and lint. Full Clippy and TypeScript checks run outside the hook.
-
-## Run a disposable chat
-
-Run `mise run dev` and open the printed loopback URL. The startup record includes the instance, temporary data and workspace paths, log, adapter PID and mode. Stop with Ctrl+C. Restart to reset. Use one trusted local machine and browser. Any local process able to set its own HTTP headers can control this instance.
-
-The default simulator receives a temporary HOME and TMPDIR, a minimal PATH and its log path. Send `permission` to approve or deny a scratch file write. Send `hold`, click Cancel and create an empty file named `release` in the printed workspace to finish cancellation. For a crash during approval send `crash` and create `exit` there. Other text is echoed.
-
-Set `RIG_PORT` for a specific port, `RIG_DATA` for an existing parent directory, `RIG_WORKSPACE` for an empty scratch directory retained after shutdown or `RIG_AGENT` for a trusted simulator executable. Defaults choose a free port and delete the instance directory, including logs, on shutdown. Environment isolation and Linux process groups do not sandbox arbitrary code or contain descendants that leave the group.
-
-## Verify
-
-Install Chromium with `node_modules/.bin/playwright install --with-deps chromium` or set `RIG_CHROMIUM` to a system Chromium executable. Run `mise run e2e`. For one scenario after `mise run build`, try `node_modules/.bin/playwright test -g "cancellation fences"`. Treat screenshots, logs and failure traces under artifacts as sensitive.
-
-## Claude Code (explicit opt-in)
-
-The lockfiles pin agent-client-protocol 0.10.2 and @agentclientprotocol/claude-agent-acp 0.117.1. With Claude Code credentials configured, run `mise run test-live` for a browser smoke test that can incur charges or `mise run build` then `target/debug/rig --live` for interactive use. Live mode inherits the caller's environment and provider profile. It can use credentials, run tools and modify files beyond the scratch directory. Check the host, workspace and advertised mode before sending a prompt.

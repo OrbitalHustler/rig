@@ -1,0 +1,15 @@
+const { contextBridge, ipcRenderer } = require("electron");
+contextBridge.exposeInMainWorld("pages", {
+	conversation: (request) => ipcRenderer.invoke("conversation", request),
+	list: () => ipcRenderer.invoke("list"),
+	remember: (layout) => ipcRenderer.invoke("remember", layout),
+	change: (request) => ipcRenderer.invoke("change", request),
+	create: (request) => ipcRenderer.invoke("create", request),
+	save: (page) => ipcRenderer.invoke("save", page),
+	onClose: (drain) => {
+		ipcRenderer.on("close", async () =>
+			ipcRenderer.send("drained", await drain()),
+		);
+		ipcRenderer.send("ready");
+	},
+});

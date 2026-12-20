@@ -1,0 +1,293 @@
+use super::command::{Budget, command};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    env, fs,
+    os::unix::process::CommandExt,
+    process::{self, Stdio},
+    thread,
+    time::Duration,
+};
+
+fn call(b: &Budget, exe: &str, args: &[&str]) -> Result<Value> {
+    let mut cmd = command(exe)?;
+    cmd.args(args);
+    response(&b.run(cmd)?)
+}
+
+fn response(output: &str) -> Result<Value> {
+    let result: Value = serde_json::from_str(output)?;
+    ensure!(result.get("error").is_none(), "Terminal command failed");
+    Ok(result)
+}
+fn app(b: &Budget, args: &[&str]) -> Result<Value> {
+    call(b, "herdr-app", args)
+}
+
+pub fn wait<T>(b: &Budget, mut check: impl FnMut() -> Result<T>) -> Result<T> {
+    for _ in 0..25 {
+        if let Ok(result) = check() {
+            return Ok(result);
+        }
+        if b.remaining().is_zero() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    bail!("Terminal not ready")
+}
+pub fn show(b: &Budget) -> Result<()> {
+    let mut child = command("herdr-app")?
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()?;
+    thread::spawn(move || {
+        let _ = child.wait();
+    });
+    wait(b, || app(b, &["ls"]))?;
+    Ok(())
+}
+
+pub fn argv(db: &str, key: &str, nonce: &str) -> Result<Vec<String>> {
+    Ok(vec![
+        env::current_exe()?
+            .to_str()
+            .context("Executable path")?
+            .into(),
+        "--attach".into(),
+        db.into(),
+        key.into(),
+        nonce.into(),
+    ])
+}
+// Priority rows may show only 112 px of the space name before native detail.
+pub(super) fn page_label(title: &str) -> String {
+    let mut clean = Vec::new();
+    let mut gap = false;
+    for c in title.chars() {
+        if c.is_whitespace() {
+            gap = !clean.is_empty();
+        } else if !c.is_control()
+            && !matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        {
+            if gap {
+                clean.push(' ');
+                gap = false;
+            }
+            clean.push(c);
+            if clean.len() >= 96 {
+                break;
+            }
+        }
+    }
+    let label: String = clean.into_iter().take(96).collect();
+    let label = if label.is_empty() {
+        "Untitled"
+    } else {
+        label.trim_end()
+    };
+    label.to_owned()
+}
+
+fn space_name(number: i64, title: &str) -> String {
+    format!("Rig #{number} · {}", page_label(title))
+}
+
+// Err proves the client never started. Once dispatched, even an error
+// response can mean the space exists. The helper may still claim the attempt.
+pub fn create(
+    b: &Budget,
+    cwd: &str,
+    number: i64,
+    title: &str,
+    args: &[String],
+) -> Result<Option<String>> {
+    let spec = json!({"machine":"","focus":false,"folder":cwd,"name":space_name(number, title),"argv":args});
+    let mut cmd = command("herdr-app")?;
+    cmd.args(["do", "space.new", &spec.to_string()]);
+    let receipt = b.dispatch(cmd)?;
+    Ok(receipt
+        .and_then(|text| response(&text))
+        .ok()
+        .and_then(|reply| reply["terminal"].as_str().map(str::to_owned)))
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Pin {
+    terminal: String,
+    created: u64,
+    pid: u32,
+    start: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) selector: Option<super::Selector>,
+}
+pub(super) struct Identity {
+    pub start: String,
+    pub parent: u32,
+    foreground: bool,
+}
+pub(super) fn identity(pid: u32) -> Result<Identity> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat"))?;
+    // Linux stat fields 5 (pgrp), 8 (tpgid), 22 (starttime). comm can contain ')'.
+    let fields: Vec<_> = stat
+        .rsplit_once(") ")
+        .context("Invalid stat")?
+        .1
+        .split_whitespace()
+        .collect();
+    let ticks = fields.get(19).context("Missing start")?;
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+    ensure!(fields[0] != "Z", "Exited process");
+    Ok(Identity {
+        start: format!("{}:{ticks}", boot.trim()),
+        parent: fields[1].parse()?,
+        foreground: fields[2] == fields[5] && fields[4] != "0",
+    })
+}
+fn inspect(b: &Budget, terminal: &str, args: &[String]) -> Result<Value> {
+    ensure!(
+        terminal.starts_with('t')
+            && terminal.len() > 1
+            && terminal[1..].bytes().all(|c| c.is_ascii_alphanumeric()),
+        "Not a local terminal"
+    );
+    let info = call(b, "hc", &["get", terminal])?;
+    let argv = info["argv"].as_array().context("Missing command")?;
+    ensure!(
+        info["address"] == terminal && argv.ends_with(json!(args).as_array().unwrap()),
+        "Terminal changed"
+    );
+    Ok(info)
+}
+
+impl Pin {
+    pub fn current(b: &Budget, args: &[String]) -> Result<Self> {
+        let terminal = env::var("HC_TERMINAL_ID")?;
+        let info = inspect(b, &terminal, args)?;
+        let pid = process::id();
+        let Identity {
+            start, foreground, ..
+        } = identity(pid)?;
+        ensure!(foreground, "Not foreground");
+        Ok(Self {
+            terminal,
+            created: info["created_ms"].as_u64().context("Missing creation")?,
+            pid,
+            start,
+            selector: None,
+        })
+    }
+    pub(super) fn sidebar(&self, provider: &str, session: &str, root: &str) -> Result<Value> {
+        let Identity {
+            start, foreground, ..
+        } = identity(self.pid)?;
+        ensure!(
+            start == self.start && foreground,
+            "Not the original process"
+        );
+        let mut row = json!({"terminal":self.terminal,"created":self.created,"pid":self.pid});
+        match self.selector.as_ref().context("Legacy pin")? {
+            super::Selector::Claude(selector) if provider == "claude" => {
+                row["foreground"] = selector.display_argv(self.pid)?
+            }
+            super::Selector::Codex(selector)
+                if provider == "codex" && selector.matches(session, root) =>
+            {
+                row["codex"] = serde_json::to_value(selector.evidence(self.pid)?)?
+            }
+            _ => bail!("Wrong provider or thread"),
+        }
+        Ok(row)
+    }
+    pub fn ended(&self) -> bool {
+        match identity(self.pid) {
+            Ok(proc) => proc.start != self.start,
+            Err(e) => e.downcast_ref::<std::io::Error>().is_some_and(|e| {
+                e.kind() == std::io::ErrorKind::NotFound
+                    && std::path::Path::new("/proc/self/stat").exists()
+            }),
+        }
+    }
+    fn pane(&self, b: &Budget) -> Result<String> {
+        let listing = app(b, &["ls"])?;
+        let mut panes = listing["spaces"]
+            .as_array()
+            .context("Invalid listing")?
+            .iter()
+            .filter(|space| space["machine"].is_null())
+            .flat_map(|space| space["tabs"].as_array().into_iter().flatten())
+            .flat_map(|tab| tab["terminals"].as_array().into_iter().flatten())
+            .filter(|term| term["terminal"] == self.terminal);
+        let pane = panes
+            .next()
+            .and_then(|term| term["pane"].as_str())
+            .context("Missing pane")?;
+        ensure!(panes.next().is_none(), "Multiple panes");
+        Ok(pane.into())
+    }
+    pub fn verify(
+        &self,
+        b: &Budget,
+        args: &[String],
+        expected: Option<&str>,
+        selector: &super::Selector,
+    ) -> Result<String> {
+        ensure!(
+            expected.is_none_or(|id| id == self.terminal),
+            "Wrong terminal"
+        );
+        let pane = self.pane(b)?;
+        let info = inspect(b, &self.terminal, args)?;
+        ensure!(
+            info["state"] == "live" && info["created_ms"] == self.created,
+            "Changed foreground"
+        );
+        let proc = identity(self.pid)?;
+        ensure!(
+            proc.start == self.start && proc.foreground,
+            "Changed process"
+        );
+        match selector {
+            super::Selector::Claude(c) => {
+                ensure!(info["foreground"]["pid"] == self.pid, "Changed foreground");
+                c.verify(self.pid, &info["foreground"]["argv"])?;
+            }
+            super::Selector::Codex(c) => {
+                ensure!(
+                    self.selector.as_ref() == Some(selector),
+                    "Changed daemon or thread"
+                );
+                c.verify(self.pid, &info)?;
+            }
+        }
+        Ok(pane)
+    }
+    pub fn focus(&self, b: &Budget) -> Result<()> {
+        ensure!(
+            app(b, &["do", "pane.focus", "--terminal", &self.terminal])?["ok"] == true,
+            "Focus rejected"
+        );
+        Ok(())
+    }
+}
+pub fn focused(b: &Budget, pane: &str) -> Result<bool> {
+    let status = app(b, &["status"])?;
+    ensure!(status["focused_pane"] == pane, "Focus not verified");
+    Ok(status["overlays"].as_array().is_some_and(Vec::is_empty))
+}
+
+#[test]
+fn space_labels_keep_the_number_before_untrusted_text() {
+    assert_eq!(space_name(12, "  \t\u{202e}\0 "), "Rig #12 · Untitled");
+    assert_eq!(
+        space_name(23, "  Render\t\n\u{202e}scene \"A\"  "),
+        "Rig #23 · Render scene \"A\""
+    );
+    assert_eq!(
+        space_name(123, &"界".repeat(1000)),
+        format!("Rig #123 · {}", "界".repeat(96))
+    );
+}

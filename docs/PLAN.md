@@ -1,102 +1,146 @@
-# Rig prototype
+# Rig roadmap
 
-The [product vision](VISION.md) explains where Rig is headed. For this prototype, I want to work with coding agents on my laptop and a remote work machine from one browser. The prototype should tell us how many conversations we can comfortably keep available, what an active agent costs, and how quickly we can bring a stopped session back.
+The [vision](VISION.md) and [linked conversation design](CONVERSATIONS.md) describe the product. This roadmap sets the order of work. Mark a capability complete only after verifying it. The current demo uses dummy data.
 
-Use this file to track implementation. Check off verified behavior, record measurements below, and update decisions when evidence changes them. Keep [the seed](seed.md) as background and follow [the engineering guide](ENGINEERING.md) on every change.
+## First beta
 
-## What using Rig should feel like
+Build the [desktop architecture](ARCHITECTURE.md#desktop-beta-decision) with project-pinned Electron, React, TypeScript, Vite and CodeMirror 6. Electron launches a Rust executable that owns SQLite and communicates over standard input and output. Keep the desktop usable offline without a separately installed service.
 
-Open a chat with Claude Code or Codex in a chosen directory. Start a second chat while the first agent works. The sidebar shows which chats are running, waiting for approval, idle, or stopped. Switching chats never interrupts a turn. A collapsible inspector shows memory, CPU, and latency. Closing the inspector leaves a usable everyday chat app.
+Try one real morning of work with the local outliner. Use the Workspace mockup as the reference, including its compact tree, tabs and collapsible right panel. Start with a single Markdown editor. Add the panel when it has useful context to show, such as a heading outline. The release test is simple. Capture a thought, organize it, switch away, then find it tomorrow with the latest text intact.
 
-Eventually, expand **Local** and **Work** in the same sidebar. Every chat clearly identifies where commands run. If Work goes offline, Local keeps working. Reconnecting restores the remote view without resending a prompt.
+Build [the first increment](#first-increment) before adding navigation polish. For the first personal beta, add page tabs, title search, a way to move a page, undoable deletion and restoration of the open workspace. A single move command can precede drag and drop. Defer split views, provider integration, automatic helpers and advanced Markdown until the basic loop works. The experiments below can proceed independently.
 
-## Implementation checklist
+## Explore the experience
 
-Work through the milestones in order. Apply the [day-one practices](ENGINEERING.md#start-with-the-first-conversation) from the first milestone.
+- [ ] Iterate on the tree, tabs and Markdown page. Compare inline creation and renaming, live Markdown rendering and the placement of conversation controls. Try a long note and a collapsed branch containing an agent that needs attention.
+- [ ] Try [delegating a sentence](PAGES.md#from-a-sentence-to-a-side-conversation). Compare an icon, a live link and a card for the same side conversation. Let the title evolve while the reader edits. Verify that a custom label stays put.
+- [ ] Preview the real Herdr App desktop sidebar in isolation. Mix ordinary and Rig Spaces. Demonstrate a group rising on a question from a deep descendant, staying together when collapsed and disappearing after its last relevant agent leaves.
+- [ ] Mock a quick reply, a background conversation with no terminal and a one-click jump to an attached terminal. Right-click a message to investigate it. Try adding a journal keeper to an existing conversation and inspecting its last run.
+- [ ] Try a [coordinator with two helpers](CONVERSATIONS.md#see-what-a-conversation-is-producing). Open a preview from the page while its author keeps working. Change the activity text and check that the result stays easy to find after the helper stops.
 
-### 1. One real conversation
+## Before choosing the integration
 
-Set up mechanical checks alongside the first source files.
+Run small, isolated experiments. Record the tested version, setup, evidence and limitations in the [architecture map](ARCHITECTURE.md). Keep live provider use opt-in. A missing provider capability need not hold up the independent outliner.
 
-- [x] Pin formatters and provide one command for changed files. Support format on save and document the equivalent agent command.
-- [x] Add a fast, read-only pre-commit hook for staged formatting, whitespace and lint checks. Install it through documented project setup. Test a bad staged file with a clean working copy and the reverse. Confirm the index and working copy remain unchanged.
-- [x] Implement `mise run check` for formatting, Rust compilation and Clippy, frontend type checking and linting, deterministic tests and documentation links. Include new files and check the entire project.
-- [ ] Run the same checks plus isolated Playwright tests in continuous integration on pushes and pull requests. Verify a deliberately failing fixture fails the check even when local hooks are bypassed. Keep live providers opt-in.
+- [ ] Compare Codex's shared daemon, a dedicated app server and a native terminal session. Test identity, event delivery, approvals, queuing while busy, reading replies, reconnecting, resuming and attaching a terminal. Check what survives closing the window, client or server separately.
+- [ ] Test Claude Code against the same user actions. Identify which features can be offered per provider. Check whether background conversations appear elsewhere.
+- [ ] Try a disposable fork from a known point. Check context fidelity, isolation, permissions, cost, cleanup and whether the original continues unaffected. Compare with reading events since the last observation. Test selective memory without destroying history.
+- [ ] Compare a [disposable title check](CONVERSATIONS.md#let-a-conversation-maintain-its-title) with a small excerpt of recent activity. Test a quiet period, a final turn, a manual rename during an update and a stale result.
 
-Verify the first chat end to end.
+## 1. A local desktop outliner
 
-- [x] Serve a Vite-built React and TypeScript page from a loopback-only Rust server using Axum and Tokio. Validate browser origins for WebSocket connections.
-- [ ] Use the official Rust ACP SDK and stable ACP v1 over stdio to start the Claude adapter in a scratch directory. Record the actual SDK and adapter versions used.
-- [ ] Stream a real prompt through the server to assistant-ui using ExternalStoreRuntime. Keep conversation state in the server and translate events for display at the UI boundary.
-- [x] Display tool activity, handle permission requests without blocking other events, and support cancellation. Offer only modes advertised by the session, including Auto when available.
-- [x] Verify a complete turn, approval, denial, cancellation, and clean process shutdown.
+Build something useful with Herdr closed and no provider account. Open Rig from its own icon into a dedicated window with internal tabs, separate from Brave. Keep a compact tree on the left and an uncluttered Markdown page on the right. Every node, including a parent, has its own editable name and content. Multiple roots, duplicate names and empty notes are ordinary. Creating a node never requires a repository, worktree or task classification.
 
-The [workflow](../.github/workflows/check.yml) runs local checks and browser tests. A fresh clone of a disposable commit made with hooks bypassed rejected a new TypeScript file containing a debugger statement. Hosted execution remains unverified. The [browser suite](../tests/chat.spec.ts) verifies the conversation scenarios with the simulator. Rust SDK 0.10.2 uses ACP v1. The installed Claude adapter reports 0.117.1. Its [live smoke test](../tests/live.spec.ts) remains opt-in and unrun.
+### First increment
 
-### 2. Concurrent chats and resource inspector
+Start with the smallest working loop. Get feedback on it before expanding the tree or adding tabs.
 
-- [ ] Add Codex through ACP. Check capability differences with both agents.
-- [ ] Create and switch between chats, route updates by chat, and keep background turns running. Verify that an approval in one chat never blocks or affects another.
-- [ ] Start with one adapter per live chat. Track the whole process tree, including agent children. Show per-chat and server costs separately.
-- [ ] Add manual stop and clear disconnected states. Test adapter failure, browser refresh, and server shutdown. Check for orphan processes.
-- [ ] Review the main flows in headless Chromium with Playwright, including long tool output and the collapsed inspector.
+- [x] Provide one development command that builds and opens a dedicated Linux window. Use the project's Electron dependency and lockfiles. Document how to select an isolated data directory and reopen it.
+- [x] Show a compact page list, create and select pages, rename inline and edit plain Markdown in CodeMirror. Store title and body in SQLite under a stable page ID. Autosave as the user types.
+- [x] Verify two pages retain their own edits across switching and restart. Force a failed save, keep the draft visible and retry successfully. Confirm normal close leaves no Rust process behind. Inspect the running UI and provide a screenshot and launch instructions.
 
-### 3. Stop, resume, and measure
+### Finish the tree and persistence checks
 
-- [ ] Persist transcripts and agent session references locally in SQLite. Opening history should launch no processes.
-- [ ] Resume on the next prompt when supported. Verify context survives and replay does not duplicate messages. Explain when a fresh session is required.
-- [ ] Run the benchmark below. Compare a shared adapter with dedicated adapters where supported. Use the results to choose a live-session cap and idle timeout. Never evict a running turn or a pending approval.
-- [ ] Repeat after enabling cleanup and verify that historical chats remain cheap.
+- [x] Launch a dedicated desktop window with its own identity. From an empty state, create two roots and a child, rename them, expand and collapse branches, select any node and edit Markdown. Make keyboard focus, selection and hover distinct. Include a quick way to add a sibling or child.
+- [x] Autosave locally as you type. Make pending, saved and failed writes distinguishable. Preserve unsaved edits on failure and offer retry. Switch rapidly between two same-named nodes, close immediately after typing, then reopen and verify each retained exactly its own text, name and position.
+- [x] Provide an isolated development profile and repeatable checks using temporary storage. Verify simultaneous independent profiles, restart and a forced save failure. Inspect screenshots of empty, populated and narrow layouts. Exercise the actual desktop launch and persistence path separately from headless Chromium UI tests.
 
-### 4. Connect a second machine
+### Beta follow-ups
 
-- [ ] Run the same Rig server on a remote host. First verify remote-only use through SSH port forwarding.
-- [ ] Try a saved SSH connection managed by the local Rig server. Show local and remote chats together, grouped by host, with separate resource totals.
-- [ ] Test a dropped connection during a turn and during a permission request. Reconcile state on reconnect and verify local chats stay usable.
+- [ ] Codex requires the default shared daemon and uses a thread ID terminal title to detect native switches. Revisit if this obscures tabs or an upgrade changes the title. Verify both focus and sidebar reject a switched thread while a normal client stays identifiable.
+- [ ] A lost Codex creation reply can leave an unbound row. Revisit when the daemon offers a reliable creation token. Drop the reply and recover exactly one original thread without trusting its mutable name.
 
-Decide later whether anything should sync between machines or be shared with other people.
+- [ ] The optional Herdr sidebar reads one fixed local profile and refreshes visible lists every two seconds. Revisit before wider use if profile switching or refresh cost gets in the way. Verify stale links disappear and switching never brands another profile’s terminals.
+- [ ] Stock Herdr App names are snapshots on space creation. Existing spaces can retain an earlier title after rename or detach. If this makes conversations hard to find, test an explicit refresh that preserves personal labels and never selects a terminal by name.
 
-## Scope
+Record shortcuts taken in working slices here. Use one checkbox per concrete limitation with its revisit trigger and completion check. Remove resolved items after verification. The [friction log](FRICTION.md) captures observations from use.
 
-Defer task orchestration, steps, automatic worktrees, and custom approval policies until the chat prototype answers the performance questions.
+- [ ] Local conversation actions temporarily pause editing and navigation through the shared Workspace drain. Revisit if waits disrupt writing. Verify an unrelated page can save and switch during stalled discovery without replaying a launch.
+- [ ] A lost Herdr creation reply with no helper evidence leaves Check as the only automatic recovery. Revisit if a user gets stuck. Require proof of non-execution or safe supersession before permitting another terminal and exercise a delayed first request.
+- [ ] Markdown history stays in memory for every visited page until exit, including closed tabs and deleted pages. Revisit if long sessions use too much memory. Measure retained state across many large notes and verify that reopening still restores each page's selection, scroll and undo history.
+- [ ] The tree loads every body at startup. Revisit when opening a large collection slows down. Verify that opening and switching pages fetch only the selected body while retaining pending edits.
+- [ ] Layout is saved on normal close. Revisit if a crash or forced exit loses useful tab state. Verify an interrupted session restores the last confirmed tab order, selection and collapsed branches.
+- [ ] Deep branches stop indenting at 32% of the sidebar to keep titles and controls visible. Revisit when adjacent levels become hard to tell apart. Verify that six nested levels remain distinguishable and editable in a narrow window.
+- [ ] Undo retains deleted pages in SQLite indefinitely. Revisit when storage growth or permanent removal matters. Verify that clearing deleted history only removes intended subtrees and keeps the surviving order intact.
 
-## Benchmark and decision log
+### Complete the daily workflow
 
-Run the same scripted workload per agent on the same host. Record hardware, OS, model, versions, prompt, repetitions, and sampling interval. Separate adapter startup to session ready from prompt submission to first visible text. Report peak and settled memory, CPU, process count, and memory reclaimed after stop. On Linux include PSS alongside RSS to account for shared pages. Count shared processes once per host.
+- [x] Reorder and reparent with drag and drop and keyboard commands. Prevent cycles. Support contextual actions, subtree deletion with undo and predictable focus after deletion.
+- [x] Add tabs, middle-click to open, back and forward, and quick search. Restore tabs, selection and expanded branches after restart. A rename or move keeps the same page open. Verify deletion and undo with descendants open in tabs.
+- [ ] Try a real morning of work. Record [friction](FRICTION.md) and verify that capturing a thought takes only a few keystrokes.
 
-| Scenario | Question |
-| --- | --- |
-| Empty Rig, then one empty chat | What does the server cost and when does agent memory appear? |
-| One completed prompt, then five idle chats | How much memory does each warm chat retain? |
-| Five simultaneous prompts | What peaks and how much does latency change? |
-| Twenty stopped chats, then resume one | What does history cost and how long does resume take? |
-| Repeated create, prompt, stop cycles | Does memory settle and do all children exit? |
-| Fifty saved chats, five working | Is the target workflow comfortable on the test machine? |
+Keep live Herdr App settings untouched. Keep the old chat off the desktop startup path. Retire it separately when the desktop replacement is usable.
 
-No measurements yet. Record results here with links to raw data before choosing process sharing or cleanup defaults.
+## When to revisit a background service
+
+Revisit [process lifetime and transport](ARCHITECTURE.md#when-a-service-would-help) when a real operation must outlive the desktop or another client needs concurrent access. Record the use case before choosing a local socket, WebSocket or another transport. Keep this separate from experiments with the Codex daemon.
+
+## 2. Start and find conversations
+
+Local Claude and Codex are available for personal testing. The [native checks](ARCHITECTURE.md#local-claude-conversations) use disposable offline sessions. Verify the everyday account and desktop experience separately before marking the workflow complete.
+
+- [ ] Start a native local Claude Code background conversation from any page. Show the resolved directory and CCAM profile before launch. Verify that Review and its parent Authentication use separate stable directories under the active profile. Preserve files through tree edits and keep earlier sessions in their original locations. On each new Start ensure Claude trusts the managed nodes root for that CCAM profile.
+- [ ] Preserve multiple conversations per page across renames, moves and restarts. List them on the page. Open or focus the correct native terminal in Herdr App. Show missing attachments and uncertain launches. Verify closing Rig leaves Claude running and reopening reconnects to the same session.
+- [x] Add local Codex as a second provider. Verify [shared daemon attachment and reconnect](ARCHITECTURE.md#local-codex-conversations) with empty and populated threads in a private offline profile.
+- [ ] Explore navigating back from Herdr App.
+- [ ] Offer supported quick replies, selected Markdown, status, history and background execution based on the experiments. Distinguish queued, delivered and answered. Require explicit confirmation before replacing lost context with a new conversation.
+
+## 3. See what needs attention
+
+- [ ] Implement the [desktop sidebar rules](ARCHITECTURE.md#herdr-app-sidebar) with real associations. Verify ordinary spaces and agents keep working. Back up existing custom settings and disable legacy custom integrations reversibly at the agreed switchover.
+- [ ] Show questions, recent outcomes and a path to the evidence on the node. Try the morning workflow across several simultaneous conversations.
+
+## 4. Link conversations as needed
+
+- [ ] Start with a one-off investigator tied to a message. Link existing conversations, inspect the relationship and share a result deliberately.
+- [ ] Try the [journal keeper](CONVERSATIONS.md#journal-keeper) after a completed turn. Verify a quiet wake, a second fresh fork, interrupted writes, retries and pausing the link.
+- [ ] Add time-based observation, selective memory and access controls as needed. Exercise duplicate events, overlapping triggers, cancellation, limits and feedback loops. Try the silent reviewer and intent guardian before generalizing.
+
+## 5. Coordinate across pages and machines
+
+- [ ] Let a personal coordinator watch chosen conversations and surface dependencies, conflicts and requests for decisions.
+- [ ] Try the [game rendering investigation](CONVERSATIONS.md#a-rendering-investigation-that-branches-and-rejoins). Watch a report, split the work, fork competing experiments and resume a stopped parent when all finish or a deadline arrives. Compare results in the original document.
+- [ ] Add remote hosts. Keep local work usable through disconnections. Verify host changes, reconnection and identical provider IDs on different machines. Decide sharing separately.
 
 ## Review history
 
-The implementer records [missed failures](REVIEW.md#detect-what-reviews-miss) here as they surface, starting with the first occurrence. At milestone close, add the reviewed baseline and scope, outcome and follow-ups. Link to durable evidence such as a regression test or commit. Keep one entry per underlying issue and append recurrences and verification results to it.
+Record [missed failures](REVIEW.md#detect-what-reviews-miss), their evidence, fixes and recurrences here. At milestone close record the reviewed baseline, scope, verdict and outstanding checks. No desktop production milestone has closed yet.
 
-- First chat development. Compilation and type checks passed while the simulator sometimes finished with an empty reply. The SDK queues notifications separately from responses. The [client](../src/chat.rs) now starts callbacks in wire order before polling the prompt result. The [fixture](../scripts/agent.mjs) batches updates with completion and the [browser suite](../tests/chat.spec.ts) checks exact replies and cancellation ordering.
-  - **Permission callback recurrence**. During the follow-up fixes based on `3eb39c0`, a permission callback could emit a queued choice after cancellation reached the simulator. The first browser checks exercised Deny and Cancel separately. Batched clicks took the agent offline. The callback now rechecks its original turn and streaming state before replying. [The regression](../src/chat.rs) also forces cancellation between selection and callback dispatch, including a successor turn. Focused cumulative review from `0f84b9b` confirmed the fix and reproduced the stale selection without the guard. It also found a startup case in the same dispatch path. A mode update could arrive alongside session creation before Rig knew the session ID. The client now retains the latest startup mode per session and applies only the matching one before Ready. The [batched startup test](../tests/chat.spec.ts) failed before the correction.
-- A width-only assertion missed the clipped end of a long reply on a narrow screen. Screenshot inspection caught it. The assistant-ui viewport now owns scrolling and the browser suite also checks the final scroll position.
-- The initial mode test covered successful Auto selection only. Implementation review found that a successful acknowledgement could overwrite an adapter fallback. The [fallback scenario](../tests/chat.spec.ts) reproduced Auto displayed while Default was effective. Rig now preserves explicit mode updates received during a switch.
+The earlier chat prototype exposed ordering, stale state, lost draft, cleanup and workspace ownership failures. Keep these risks in mind when reusing its code. The [historical evidence](archive/PLAN.md#review-history) belongs to that prototype.
 
-### Follow-up review of the first chat
+During first-increment verification, Enter moved focus from the title and inserted an unwanted leading newline in CodeMirror. Build and type checks could not exercise browser default actions. The title now cancels Enter before moving focus. The [desktop test](../desktop/pages.test.mjs) checks exact stored Markdown and the visible line after switching and restarting.
 
-A blind specialist review of `0f84b9b..6cd8215` found issues after the initial cumulative review. The corrective change based on `3eb39c0` passed independent behavior, architecture and verification review with the simulator. Live Claude and hosted CI verification remain open.
+During tree management verification, a keyboard reorder immediately after indent could use the old siblings even after the database changed. Storage tests missed the gap between acknowledgment and React rendering. Workspace now commits the updated rows and focus synchronously at the transition boundary. The desktop scenario issues consecutive keyboard moves and checks both the saved parent and visible order.
 
-- **Mode and submission**. In two tabs a delayed tab showed Default while a prompt ran in Auto. Concurrent submissions also cleared both drafts although only one was accepted. The [server](../src/chat.rs) now checks turn and advertised mode and acknowledges admission on the submitting connection. The [composer](../web/main.tsx) retains rejected and uncertain drafts. Delayed-tab and disconnect tests verify both outcomes.
-- **Interrupted history**. Behavior and verification reviewers found that cancelling a permission left the earlier tool pending after reload and another turn. The [test](../tests/chat.spec.ts) checked button removal. Terminal transitions now record the turn outcome and interrupt unfinished tools. Cancellation and crash tests check the transcript after reload.
-- **Denial evidence**. The [simulator](../scripts/agent.mjs) treated unexpected option IDs as denial. It now requires a live request and an advertised option. [Fixture tests](../scripts/agent.test.mjs) exercise malformed, overlapping and replayed decisions. Chromium checks the exact denial and resulting tool status.
-- **Workspace isolation**. Two concurrent starts with different paths to the same empty workspace reached Ready. The two-instance test only used separate generated paths. [The server](../src/main.rs) now locks the directory before the emptiness check. [A simultaneous launch test](../tests/chat.spec.ts) also checks reuse after shutdown.
+During a locked deletion, Shift+F10 opened a menu whose target disappeared on commit. Choosing Add child then blocked navigation and undo until restart. Idle menu checks missed the separate keyboard and pointer guards. Both now consult Workspace and resolve the target by live ID. The locked-delete test exercises both paths and checks focus and undo. Focused cumulative review passed for both command timing incidents. A forced immediate reorder caught delayed rendering in a disposable build. The standard test waits for the new rows and checks settled order.
 
-### Milestone one cumulative review
+Moving a focused root past a tall expanded branch left it offscreen because focusing an already focused button did not scroll it. Short trees and focus assertions missed this. The renderer now reveals the committed focus target. The Electron test moves a root past 34 children in both directions and checks the full row against the sidebar bounds without refocusing it.
 
-Reviewed `75524d7..6cd8215` against the original tooling and conversation guarantees. No outstanding implementation findings or recurring ownership issues surfaced. [Browser coverage](../tests/chat.spec.ts) includes all three misses above. The [friction log](FRICTION.md) had no usage entries.
 
-A clean local clone at `6cd8215` passed setup, full checks and six headless Chromium scenarios. In that disposable clone the installed hook rejected a staged `debugger;` with a clean working file and passed the reverse. Git tree and working file hashes stayed unchanged across both checks. After committing the failing fixture with `--no-verify`, `mise run check` rejected the clean checkout with Biome's `noDebugger` diagnostic. This bypass experiment was manual. [Automated fixtures](../scripts/files.test.mjs) cover staged checks.
+During navigation verification, deleting the active last page selected the previous page and Back appeared to do nothing. Ordinary navigation checks missed the same page at the top of history after fallback. Deletion now removes redundant visits. The desktop test checks Back and Forward after deletion.
 
-**Open verification**. Confirm the [workflow](../.github/workflows/check.yml) on a hosted run and verify a real Claude conversation with explicit provider opt-in. The local review covers the simulator and adapter version only.
+With text in the Markdown editor, Alt+Left could move the caret before a second press went Back. Separate tests of the navigation buttons and tree shortcuts missed the conflict with CodeMirror. Navigation now reserves plain history shortcuts before editor handling and leaves tree moves and modified selections intact. The desktop test checks both directions in populated notes. Focused cumulative review passed. Reverting to bubbling in a temporary build reproduced the failure.
+
+After scrolling Quick open, filtering could retain the first result offscreen. Like the earlier tree move, the same DOM node remained mounted. The results now reset on query change. A narrow Electron test checks both the keyboard target and IDs beside long paths. Focused cumulative visibility review passed for filtering, the tab strip and tree reordering.
+
+Two ad hoc review runs used the shared display after virtual display startup failed. Temporary profiles isolated storage but could not protect keyboard focus. Use the [desktop test harness](../desktop/pages.test.mjs) for reviews with headless Electron and no inherited display. Stop if headless launch fails.
+
+Closing the last tab and reopening the same page could leave Back pointing to the current page. Restart tests reset history and missed this recurrence of the deletion fallback problem. Navigation now skips the current ID on every selection and after pruning deleted IDs. The regression covers same-session reopen, a different destination and removal of a Forward target. Focused cumulative history review passed with both previous failures reproduced by removing the safeguards.
+
+An immediate second switch could capture a restored editor at scroll offset zero before CodeMirror measured it. Ordinary Playwright clicks left enough time for layout. Restored views now measure before another switch can suspend them. The Markdown test exercises two page changes within one frame and checks the previous scroll position.
+
+During local Claude review, an explicit account check could fail before dispatch and leave a permanent uncertain launch. A changed-default test missed failure of only the named account. The [desktop scenario](../desktop/pages.test.mjs) now checks that refusal saves no link and a corrected launch succeeds. Review of the fix exposed a second boundary within Tokio spawn. Output registration can fail after the child starts. An injected failure in a disposable build left one fixture session and zero links. [Command handling](../desktop/src/conversations/command.rs) now separates OS spawn from receipt handling. The same interruption test recovered one link after restart and replay left one session.
+
+Local Claude implementation review round 5 reproduced the same dispatch distinction at Herdr creation. Removing the fixture executable after listing but before creation left an unsent attempt permanently pending after restoration. The existing failure test started a client that then exited, so it exercised uncertain delivery only. Rig now releases the matching unpinned attempt on definite non-dispatch. The restored fixture created one space for one existing job after explicit Open. Possibly dispatched attempts remain pending. Focused cumulative review across launch, terminal creation and delayed attachment passed, as did implementation round 6.
+
+Automatic trust review caught a read-only config replacement. The original test removed all write bits, missing an owner without write permission when group write remained. A disposable 0464 config reproduced a launch. Rig now checks effective write access and ownership before replacement. The regression verifies unchanged bytes and mode, release of the lock and attempt, and zero background invocations.
+
+The native attachment test could time out when Herdr clipped the last character of Claude’s banner. A failed run showed the correct full inventory name, UUID and foreground selector. The test now checks those identities directly and uses a visible name prefix alongside distinct draft markers.
+
+The first custom sidebar preview kept Git ordering but lost branch details on linked Spaces. An empty folder hid the omission. The offline preview now initializes a disposable branch after launch and retains the stock tree and Git tail. A separate folded hover over an unverified attachment exposed an internal tab ID. The preview exercises that tooltip with an explicit internal name and filters candidate labels before either view renders.
+
+A desktop check sampled Markdown scroll at 2345 px and restored at 2350 px. Text was visible before the caret finished scrolling. Six instrumented runs showed the same five-pixel adjustment by the next frame. The test now samples after that frame and still requires exact restoration. The immediate second switch remains synchronous.
+
+An extra Codex screenshot run timed out waiting for an independent native client to show the simulated reply after daemon replacement. Earlier runs passed and two diagnostic repetitions recovered the exact history. The cause remains unconfirmed. The offline check now distinguishes client startup from history replay and retains the fixture screen on a replay timeout. The recovery screenshot allows a full sidebar refresh before capture.
+
+The first Codex smoke test started a managed daemon from the current CLI. That missed a reboot with CLI 0.177.3 and managed daemon 0.157.1, where naming could report a rollout path before the file existed. Three Opens reproduced three shell spaces. The [native drift scenario](../desktop/native-smoke.py) checks both daemon version fields, real native resume and repeated attempts while the file is absent. The [desktop test](../desktop/pages.test.mjs) withholds the history response after binding and verifies recovery of the saved ID across restart.

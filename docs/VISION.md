@@ -1,45 +1,41 @@
 # Rig
 
-Rig is a personal workspace for directing, understanding and working alongside AI agents. You can talk to an agent about a change, step back to see how the work is going, and jump straight into the conversation, code or decision that matters.
+Rig is a personal desktop workspace for directing several coding agents while keeping track of the work they share. **Start with a page. Bring in help as you go.** You can stop at a note, have one conversation or ask several agents to work together.
 
-**The ambition is to let one person direct more work without having to manage proportionally more things.**
+## A morning with Rig
 
-## A morning Rig should make easier
+Yesterday you left six conversations running across your laptop and a work machine. This morning a reviewer needs a decision. Two other agents have finished. You want to know which change can land first.
 
-Yesterday you had six agents working across your laptop and a work machine. One asked a reviewer to check a change. Another found that a fix spans two repositories. You left in the middle of an investigation.
+Open Authentication. The journal explains what changed overnight and links to the decisions behind it. One message about token expiry looks suspicious. Right-click it and choose **Investigate in a new conversation**. The implementer keeps working. You have a place to return to the answer without adding another top-level task.
 
-This morning you remember the two things you wanted to focus on. The details are scattered across conversations. Before you can get back to work, you have to remember which change needs to land first, whether the review finished and where you left the investigation.
+Reply to the reviewer from the page or jump to the native terminal. Leave the journal keeper watching. When nothing meaningful changes, it stays quiet. You decide what deserves attention.
 
-Rig should help you answer those questions without opening every chat. You should be able to see what changed while you were away, decide what deserves your attention, and pick up exactly where you need to intervene. You choose the priorities.
+Earlier ticket journals and CTX experiments made it easier to delegate and preserve context. Creating a ticket, claiming it, arranging a worktree and finding a new terminal could still cost more effort than asking a quick question. Judge each new interaction by whether it removes one of those steps.
 
-## What should feel effortless
+## The page is useful on its own
 
-Earlier experiments with ticket journals and CTX made it easier to preserve decisions, delegate work and manage checkouts. They also exposed a cost. Asking for a small investigation could mean filing and claiming a task, arranging another worktree and finding a new conversation in a growing list. Even a carefully organized tree of tasks could leave you relying on memory to know what mattered.
+Rig has its own icon, window and tabs, separate from everyday browser tabs. A compact tree on the left holds any number of roots. Every node is a named, editable Markdown page, including parents. Save while typing. Make creating a sibling as easy as adding a bullet. Let people reorganize later.
 
-Keep the benefits as the work grows. Keep the first interaction simple.
+A page can be an investigation, a project, a meeting note or a task. It needs no classification. A page can have several conversations, or none. Starting an agent should never force someone to create another page, claim a task or allocate a worktree.
 
-- **Start by talking.** A question can stay a question. You can think aloud, change your mind or turn an idea into a project without classifying it in advance.
-- **Delegate without losing the thread.** If you ask for a review, you still have one change to think about. You can inspect the reviewer's instructions, conversation and findings when you want them. Starting a reviewer shouldn't automatically give you another top-level responsibility.
-- **Distinguish activity from attention.** Eight busy agents might need nothing from you. One unanswered question might hold up three changes. Make that question easy to find and answer.
-- **Move between the conversation and the work.** See the diff, a document, a terminal or the progress of an investigation without replaying the discussion. Follow a result back to the evidence and the agent that produced it.
-- **Leave and come back.** Preserve the decisions, open questions and next steps that let you or a fresh agent continue after a session ends. Resuming a process solves only part of that problem.
-- **Let structure follow the work.** A fix can expand into a second repository without becoming a second goal. Introduce organization when it helps someone understand or direct the work.
+A [page can grow with the work](PAGES.md). Select a sentence and send an investigator after it. Leave a tiny marker in the margin or show its living title and latest result inline. Compose an overview from notes and agent outputs without having to maintain copies.
 
-## What we want to discover through use
+## Bring in another agent at the moment of need
 
-The [prototype](PLAN.md) starts with real conversations because that's where we already explore ideas, make decisions and give direction. As soon as it's useful, use Rig to develop Rig.
+Right-click a conversation to add a journal keeper, silent reviewer or observer. Start from a particular message, or connect two conversations you already have. Give a helper a purpose, choose when it wakes and decide what it can see and do. Pause the relationship without losing either conversation.
 
-Try the morning scenario after a real interruption. Can you tell what needs you, what can land first and where to resume? Notice where you still switch tools, reconstruct context from memory or repeat instructions. Capture a concrete example in the [friction log](FRICTION.md). A repeated request for an independent review might justify a shortcut. Try that before designing a general workflow engine.
+A helper can have its own memory or start from a fresh fork of the watched conversation each time. The [linked conversation design](CONVERSATIONS.md) describes both, including how a personal coordinator follows work across pages. These are ordinary conversations with editable instructions. You can always inspect one and talk to it directly.
 
-## Questions we are leaving open
+## Keep orientation while work moves
 
-These are product questions for later. The prototype can proceed while they remain unanswered.
+**Let the workspace organize itself as work progresses.** A conversation that starts with a vague question can acquire a useful title, a concise explanation and a link to evidence. Preserve the user's own wording. Keep routine upkeep out of the main conversation and let the user turn it off.
 
-- When does a conversation need a separate task, if ever? How should several conversations relate to one effort?
-- Which relationships are useful to see? Would a list, tree, timeline, canvas or another view make a particular decision easier?
-- When should Rig create a workspace or worktree? How should one effort span repositories or machines?
-- What should survive a conversation, and how do we keep that understanding current when a decision changes?
-- Which steps should Rig coordinate automatically? Where should an agent exercise judgment, and where do you want to intervene?
-- What, if anything, should be shared across personal and work environments or with other people?
+Ask one conversation to bring in two others. See what each is doing and [open its latest result](CONVERSATIONS.md#see-what-a-conversation-is-producing) straight from the page. A preview can be ready to explore while its author is still working.
 
-Use this vision to evaluate trade-offs. Only the [roadmap](PLAN.md) commits us to building a particular capability.
+Rig holds notes, relationships and decisions. Herdr App provides familiar native terminals. Explore quick replies, conversation history and background agents that need no terminal. Let people move between a page and its attached terminal in either direction when available.
+
+Keep Spaces stable and manually ordered. Let the Agents list change with urgency. One group can represent a whole effort even when the people working on it are several pages apart. An unanswered question should be easier to find than eight busy agents.
+
+## How we decide what to build
+
+Keep the first action small and let structure emerge through use. Try the morning scenario after a real interruption. Can you tell what needs you, what happened and where to resume? Record concrete [friction](FRICTION.md). The [roadmap](PLAN.md) determines what we build next. The examples here preserve the direction without committing us to a workflow editor or a particular provider.

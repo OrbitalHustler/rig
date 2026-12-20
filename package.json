@@ -9,6 +9,7 @@
 		"@types/node": "26.6.12",
 		"@types/react": "19.3.3",
 		"@types/react-dom": "19.3.0",
+		"electron": "45.8.2",
 		"github-slugger": "2.0.0",
 		"marked": "18.4.1",
 		"typescript": "7.0.2",
@@ -16,6 +17,8 @@
 	},
 	"dependencies": {
 		"@assistant-ui/react": "0.15.40",
+		"@codemirror/commands": "6.11.2",
+		"@codemirror/view": "6.44.3",
 		"react": "19.3.1",
 		"react-dom": "19.3.1"
 	}

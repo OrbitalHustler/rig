@@ -2,17 +2,13 @@
 
 Someone starting from a clean checkout should be able to reproduce a feature, manipulate its environment, observe failures, reset the instance and verify the result independently. Ask how they would do that whenever you design a change.
 
-The [roadmap](PLAN.md) tracks what we are building. The [seed](seed.md) preserves the original research. Verify version-specific claims when selecting dependencies.
+The [roadmap](PLAN.md) tracks what we are building. Verify version-specific claims when selecting dependencies.
 
-## Start with the first conversation
+## Start with an isolated instance
 
-Build the development environment alongside the first working chat. A contributor should be able to run the entire browser-to-agent path without a provider account.
+For the desktop app, provide a fresh profile independent of personal data. Make it easy to reopen the same profile to test persistence or start another to test isolation. Exercise the UI in Chromium and verify desktop-specific behavior in the real shell. Use the [active milestone](PLAN.md#first-increment) for acceptance scenarios.
 
-- Provide one command to start a fresh instance. Print its URL, instance ID, data directory, workspace, log path and agent mode.
-- Configure the listener, storage, workspace and agent command per instance. Bind an available loopback port directly. Give each instance its own temporary directories and child processes.
-- Launch a small scripted Agent Client Protocol (ACP) executable over the same standard input and output pipes as a real adapter. Start with streaming, permission requests and cancellation.
-- Trace events with stable identifiers from the first prompt. Give browser controls accessible names and expose visible progress, error and completion states.
-- Drive the first conversation in headless Chromium with Playwright. Run two instances concurrently and confirm that messages, files and shutdown stay isolated. Reset by destroying and recreating one instance.
+For conversation experiments, simulate time, agent events, provider responses and interrupted delivery. Make it possible to inspect what woke a helper, what it could read and what changed. Run desktop Herdr App experiments in an isolated profile with dummy data. Never use personal sessions as test fixtures.
 
 > [!IMPORTANT]
 > Keep development runs independent of real profiles, credentials and workspaces. Pass only the environment needed by the simulator. An isolated data directory alone cannot contain arbitrary code. Use trusted fixtures and make live provider runs explicit.
@@ -57,7 +53,7 @@ Use explicit checkpoints to force the order that matters. Consider a document ed
 3. Release A. Wait for evidence that the application processed the late result before checking that B remains visible.
 4. Repeat in the ordinary completion order. Both revisions should produce a visible preview when each is current.
 
-For Rig, establish which events the adapter can actually distinguish. Use the simulator to control delivery and traces to verify ordering. Keep those controls outside the production server and reuse the scenarios for manual exploration.
+Establish which events each provider can actually distinguish. Control delivery with test fixtures and verify ordering through traces. Reuse the scenarios for manual exploration.
 
 ## Diagnose and verify
 
@@ -67,11 +63,11 @@ On failure, retain the scenario, random seed if relevant, server and simulator l
 
 Aim for full coverage of small pure rules and every meaningful permission outcome. Use `cargo llvm-cov` to inspect uncovered code and changed code. Avoid a global 100% gate. Ask whether a plausible defect would fail a test. Use property tests with proptest for invariants such as replay idempotence, and periodically try `cargo mutants` on critical rules to reveal weak assertions.
 
-For performance changes, run the same [benchmark](PLAN.md#benchmark-and-decision-log) before and after. Report trade-offs such as memory saved versus resume latency. Distinguish simulator overhead from live provider measurements.
+For performance changes, run the same reproducible workload before and after. Report trade-offs such as memory saved versus resume latency. Distinguish simulator overhead from live provider measurements.
 
 ## Check edits and commits
 
-Apply these checks as tooling lands in [milestone one](PLAN.md#1-one-real-conversation). Report unavailable checks honestly.
+Apply these checks to every active milestone. Report unavailable checks honestly.
 
 - After each coherent edit batch, format the files you touched and inspect the diff for unrelated changes. Preserve other people's edits. Run focused tests while iterating.
 - Before each commit, run the full local check and relevant end-to-end tests. Check that the intended commit includes the tested changes. If partial staging changes behavior, verify the staged snapshot in isolation.
@@ -83,9 +79,9 @@ These are proposed command names. Document actual prerequisites and runnable exa
 
 | Target | Purpose |
 | --- | --- |
-| `mise run dev` | Disposable instance with simulated agents |
+| `mise run dev` | Legacy chat with a simulated agent |
 | `mise run test` | Fast deterministic checks |
-| `mise run e2e` | Isolated browser suite with automatic teardown |
+| `mise run e2e` | Legacy chat browser suite with automatic teardown |
 | `mise run check` | Formatting, lint, types and deterministic tests |
 | `mise run demo busy` | Interactive scenario shared with tests |
 | `mise run test-live` | Explicit provider compatibility checks with real credentials and potential cost |

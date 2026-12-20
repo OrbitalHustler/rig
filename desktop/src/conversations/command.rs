@@ -1,0 +1,162 @@
+use anyhow::{Context, Result, ensure};
+use std::{
+    env,
+    path::PathBuf,
+    process::{Child, Command, Output, Stdio},
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::AsyncReadExt,
+    runtime::{Builder, Runtime},
+    time::timeout,
+};
+
+pub fn home() -> Result<PathBuf> {
+    let home = PathBuf::from(env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("Missing home"))?);
+    ensure!(home.is_absolute(), "Invalid home");
+    Ok(home)
+}
+pub fn binary(name: &str) -> Result<PathBuf> {
+    Ok(home()?.join(".local/bin").join(name))
+}
+
+// Used from both Electron's child and an interactive Herdr shell. Never forward
+// shell-specific CCAM selection, API keys or the parent terminal address.
+pub fn command(name: &str) -> Result<Command> {
+    let mut cmd = Command::new(binary(name)?);
+    cmd.env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", binary("")?.display()));
+    for key in [
+        "HOME",
+        "USER",
+        "LANG",
+        "SHELL",
+        "XDG_RUNTIME_DIR",
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "XDG_DATA_HOME",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XAUTHORITY",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "TERM",
+        "COLORTERM",
+        "HC_TERMINAL_ID",
+        "HC_TERMINAL_SOCKET",
+    ] {
+        if let Some(value) = env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    Ok(cmd)
+}
+
+pub struct Budget {
+    runtime: Runtime,
+    end: Instant,
+}
+impl Budget {
+    pub fn new() -> Result<Self> {
+        Ok(Self {
+            runtime: Builder::new_current_thread().enable_all().build()?,
+            end: Instant::now() + Duration::from_secs(12),
+        })
+    }
+    pub fn remaining(&self) -> Duration {
+        self.end.saturating_duration_since(Instant::now())
+    }
+    pub fn wait<T>(&self, task: impl Future<Output = Result<T>>) -> Result<T> {
+        let wait = self.remaining().min(Duration::from_secs(5));
+        ensure!(!wait.is_zero(), "Timed out");
+        self.runtime
+            .block_on(async { timeout(wait, task).await.context("Timed out")? })
+    }
+
+    pub fn run(&self, command: Command) -> Result<String> {
+        self.dispatch(command)?
+    }
+
+    // The outer error proves no process started. Once spawn succeeds, every
+    // subsequent error is inside the receipt, including a timeout or pipe loss.
+    pub fn dispatch(&self, command: Command) -> Result<Result<String>> {
+        Ok(self.spawn(command, Stdio::null())?.and_then(|output| {
+            ensure!(output.status.success(), "Command failed");
+            Ok(String::from_utf8(output.stdout)?)
+        }))
+    }
+
+    pub fn dispatch_with_diagnostics(&self, command: Command) -> Result<Result<Output>> {
+        self.spawn(command, Stdio::piped())
+    }
+
+    fn spawn(&self, mut command: Command, stderr: Stdio) -> Result<Result<Output>> {
+        let wait = self.remaining().min(Duration::from_secs(5));
+        ensure!(!wait.is_zero(), "Timed out");
+        // Tokio Command::spawn can fail while registering pipes after exec.
+        // Use the OS spawn boundary and keep all async setup inside the receipt.
+        let child = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(stderr)
+            .spawn()?;
+        Ok(self.receipt(child, wait))
+    }
+
+    fn receipt(&self, mut child: Child, wait: Duration) -> Result<Output> {
+        async fn capture(pipe: impl tokio::io::AsyncRead + Unpin) -> Result<Vec<u8>> {
+            const LIMIT: u64 = 4 * 1024 * 1024;
+            let mut bytes = Vec::new();
+            pipe.take(LIMIT + 1).read_to_end(&mut bytes).await?;
+            ensure!(bytes.len() <= LIMIT as usize, "Output too large");
+            Ok(bytes)
+        }
+        let result = self.runtime.block_on(async {
+            timeout(wait, async {
+                let stdout = child.stdout.take().context("Missing output pipe")?;
+                let out = capture(tokio::process::ChildStdout::from_std(stdout)?);
+                let err = async {
+                    match child.stderr.take() {
+                        Some(pipe) => capture(tokio::process::ChildStderr::from_std(pipe)?).await,
+                        None => Ok(Vec::new()),
+                    }
+                };
+                let (stdout, stderr) = tokio::try_join!(out, err)?;
+                // A client may close stdout while still running.
+                loop {
+                    if let Some(status) = child.try_wait()? {
+                        return Ok(Output {
+                            status,
+                            stdout,
+                            stderr,
+                        });
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .context("Timed out")?
+        });
+        if result.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        result
+    }
+}
+
+#[test]
+fn distinguish_spawn_refusal_from_lost_receipt() -> Result<()> {
+    let budget = Budget::new()?;
+    assert!(budget.dispatch(Command::new("/dev/null/ccam")).is_err());
+    assert!(budget.dispatch(Command::new("/usr/bin/false"))?.is_err());
+    // A child can already have produced its effect when pipe setup fails.
+    let mut child = Command::new("/usr/bin/printf")
+        .arg("started")
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut marker = String::new();
+    std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut marker)?;
+    assert_eq!(marker, "started");
+    assert!(budget.receipt(child, Duration::from_secs(1)).is_err());
+    Ok(())
+}

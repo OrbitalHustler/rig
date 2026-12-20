@@ -1,0 +1,258 @@
+import { Drafts } from "./drafts";
+import { type Direction, type Layout, Navigation } from "./navigation";
+import { type Change, indexTree, type Tree } from "./tree";
+
+type Creation = { kind: "create"; token: string; parent: number | null };
+export type Page = {
+	id: number;
+	parent: number | null;
+	title: string;
+	body: string;
+};
+type Destination = "open" | "layout" | Creation | Change;
+export type Provider = "claude" | "codex";
+export type Conversation = {
+	provider: Provider;
+	key: string;
+	number: number;
+	page: number;
+	cwd: string;
+	profile: string;
+	bound: boolean;
+};
+export type Reply = {
+	rows?: Conversation[];
+	message?: string;
+	key?: string;
+	cwd?: string;
+	nodes?: string;
+	profile?: string;
+};
+type Request =
+	| { action: "preview"; provider: Provider }
+	| { action: "list" }
+	| { action: "open" | "check"; key: string }
+	| { action: "start"; key: string; confirmed: boolean };
+declare global {
+	interface Window {
+		pages: {
+			list(): Promise<{
+				tree: Tree;
+				layout: Layout | null;
+				rows: Conversation[];
+			}>;
+			conversation(request: Request & { page: number }): Promise<Reply>;
+			remember(layout: Layout): Promise<void>;
+			change(request: Change): Promise<Tree>;
+			create(request: Creation): Promise<Page>;
+			save(page: Page): Promise<void>;
+			onClose(drain: () => Promise<boolean>): void;
+		};
+	}
+}
+
+export class Workspace {
+	pages: Page[] = [];
+	readonly navigation = new Navigation(() => this.pages);
+	readonly drafts = new Drafts(() => this.render());
+	loaded = false;
+	private error?: "open" | "layout";
+	private pending?: Creation | Change;
+	undo: number | null = null;
+	focusRow?: number | null;
+	private moving?: Promise<void>;
+	private closing = false;
+
+	constructor(private render: (mode?: "commit") => void) {
+		window.pages.onClose(async () => {
+			const inFlight = this.moving;
+			this.closing = true;
+			this.render();
+			await inFlight;
+			if (!(inFlight && this.failure) && (await this.drafts.flush())) {
+				if (!this.loaded) return true;
+				if (await this.remember()) return true;
+			}
+			this.closing = false;
+			this.render();
+			return false;
+		});
+		this.navigate("open");
+	}
+	private async remember() {
+		try {
+			await window.pages.remember(this.navigation.layout);
+			this.error = undefined;
+			return true;
+		} catch {
+			if (!this.pending) this.error = "layout";
+			return false;
+		}
+	}
+	get collapsed() {
+		return this.navigation.collapsed;
+	}
+	get active() {
+		return this.navigation.active;
+	}
+	get dirty() {
+		return this.drafts.dirty;
+	}
+	get busy() {
+		return !!this.moving || this.closing;
+	}
+	get canNavigate() {
+		return this.loaded && !this.busy && !this.pending;
+	}
+	get canManage() {
+		return this.canNavigate && !this.failure;
+	}
+	get operation() {
+		return this.moving ? this.pending?.kind : undefined;
+	}
+	get failure() {
+		return this.drafts.failed.size
+			? "save"
+			: (this.error ?? (!this.moving ? this.pending?.kind : undefined));
+	}
+	get frozen() {
+		return this.busy || (!!this.pending && this.pending.kind !== "create");
+	}
+
+	edit(id: number, change: Partial<Pick<Page, "title" | "body">>) {
+		const active = this.active;
+		if (active?.id !== id || this.frozen) return;
+		const page = { ...active, ...change };
+		this.pages = this.pages.map((p) => (p.id === id ? page : p));
+		this.drafts.edit(page);
+		this.render();
+	}
+	retry() {
+		if (this.busy || !this.failure) return;
+		if (this.failure === "save") this.drafts.retry();
+		else this.navigate(this.pending ?? this.error ?? "open");
+	}
+	create(parent: number | null) {
+		if (
+			!this.canManage ||
+			(parent !== null && !this.pages.some((p) => p.id === parent))
+		)
+			return;
+		this.navigate({ kind: "create", token: crypto.randomUUID(), parent });
+	}
+	select(id: number, background = false) {
+		if (!this.canNavigate || !this.pages.some((p) => p.id === id)) return;
+		if (background && this.active) this.navigation.open(id);
+		else this.navigation.visit(id);
+		this.render("commit");
+	}
+	closeTab(id: number) {
+		if (!this.canNavigate) return;
+		this.navigation.close(id);
+		this.render("commit");
+	}
+	travel(direction: Direction) {
+		if (!this.canNavigate) return;
+		this.navigation.travel(direction);
+		this.render("commit");
+	}
+	toggle(id: number) {
+		if (!this.canNavigate) return;
+		if (!this.collapsed.delete(id)) {
+			if (
+				this.active &&
+				[
+					...indexTree(this.pages, this.collapsed).ancestors(this.active.id),
+				].includes(id)
+			)
+				this.navigation.visit(id);
+			this.collapsed.add(id);
+		}
+		this.render("commit");
+	}
+	change(action: Change) {
+		if (this.canManage) this.navigate(action);
+	}
+	restore() {
+		if (this.undo !== null) this.change({ kind: "restore", id: this.undo });
+	}
+	private apply(tree: Tree, action: Change) {
+		const selected = this.active?.id;
+		const order = [...indexTree(this.pages, this.collapsed).visible()];
+		this.pages = tree.pages;
+		this.undo = tree.undo;
+		if (action.kind === "restore") this.navigation.visit(action.id);
+		if (action.kind === "delete") {
+			if (selected !== undefined && !this.active) {
+				const start = order.indexOf(action.id);
+				const live = new Set(this.pages.map((page) => page.id));
+				this.navigation.visit(
+					order.slice(start + 1).find((id) => live.has(id)) ?? order[start - 1],
+				);
+			}
+			this.navigation.prune();
+		}
+		this.focusRow =
+			action.kind === "move" ? action.id : (this.active?.id ?? null);
+		if (this.focusRow !== null) this.navigation.reveal(this.focusRow);
+	}
+	conversations: Conversation[] = [];
+	working = false;
+	async conversation(page: number, request: Request) {
+		if (!this.canManage || this.active?.id !== page) return;
+		let reply: Reply | undefined;
+		this.working = true;
+		this.run(async () => {
+			try {
+				if (this.dirty && !(await this.drafts.flush())) return;
+				reply = await window.pages.conversation({ ...request, page });
+				if (reply.rows) this.conversations = reply.rows;
+			} catch {
+				reply = {
+					message: "Operation interrupted. Refresh the list before continuing.",
+				};
+			} finally {
+				this.working = false;
+			}
+		});
+		await this.moving;
+		return reply;
+	}
+	private navigate(target: Destination) {
+		this.run(() => this.move(target));
+	}
+	private run(task: () => Promise<void>) {
+		this.moving = task().finally(() => {
+			// Publish the new rows and focus before the next command can use them.
+			this.moving = undefined;
+			this.render("commit");
+		});
+		this.render();
+	}
+	private async move(target: Destination) {
+		if (this.dirty && !(await this.drafts.flush())) return;
+		try {
+			if (target === "open") {
+				const { tree, layout, rows } = await window.pages.list();
+				this.conversations = rows;
+				this.pages = tree.pages;
+				this.undo = tree.undo;
+				this.navigation.load(layout);
+				this.loaded = true;
+				this.error = undefined;
+			} else if (target === "layout") {
+				await this.remember();
+			} else {
+				this.pending = target;
+				if (target.kind === "create") {
+					const page = await window.pages.create(target);
+					this.pages = [...this.pages, page];
+					this.navigation.visit(page.id);
+				} else this.apply(await window.pages.change(target), target);
+				this.pending = undefined;
+			}
+		} catch {
+			if (!this.loaded) this.error = "open";
+		}
+	}
+}

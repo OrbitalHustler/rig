@@ -33,3 +33,16 @@ run = "node_modules/.bin/playwright test tests/chat.spec.ts"
 [tasks.test-live]
 depends = ["build"]
 run = "RIG_LIVE_TEST=1 node_modules/.bin/playwright test tests/live.spec.ts"
+
+[tasks.desktop-build]
+run = """
+cargo build --locked -p rig-pages
+node_modules/.bin/vite build desktop --config vite.config.ts --base=./ --outDir=../target/desktop --emptyOutDir
+node_modules/.bin/install-electron
+"""
+[tasks.desktop]
+depends = ["desktop-build"]
+run = "exec node_modules/electron/dist/electron desktop/main.cjs"
+[tasks.desktop-e2e]
+depends = ["desktop-build"]
+run = "node --test desktop/pages.test.mjs"

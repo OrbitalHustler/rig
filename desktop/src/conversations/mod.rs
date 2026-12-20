@@ -1,0 +1,694 @@
+mod claude;
+mod codex;
+mod command;
+mod herdr;
+
+use crate::pages::{Pages, visible};
+use anyhow::{Context, Result, ensure};
+use command::Budget;
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    env, fs,
+    os::unix::{fs::DirBuilderExt, process::CommandExt},
+    path::Path,
+};
+
+#[derive(Default, Deserialize, Serialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    #[default]
+    Claude,
+    Codex,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "provider", rename_all = "lowercase")]
+enum Profile {
+    Claude(claude::Profile),
+    Codex { root: String },
+}
+
+#[derive(PartialEq, Serialize, Deserialize)]
+#[serde(untagged)] // Legacy Claude pins contain a bare selector string.
+pub(super) enum Selector {
+    Claude(claude::Selector),
+    Codex(codex::Selector),
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase")]
+pub enum Action {
+    Preview {
+        #[serde(default)]
+        provider: Provider,
+    },
+    Start {
+        preview: Preview,
+        confirmed: bool,
+    },
+    Check {
+        key: String,
+    },
+    Open {
+        key: String,
+    },
+    List,
+}
+#[derive(Deserialize, Serialize)]
+pub struct Preview {
+    key: String,
+    page: i64,
+    cwd: String,
+    profile: Profile,
+}
+fn valid_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                c == b'-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        })
+}
+fn uuid() -> Result<String> {
+    Ok(fs::read_to_string("/proc/sys/kernel/random/uuid")?
+        .trim()
+        .into())
+}
+
+#[derive(Serialize)]
+pub struct Summary {
+    number: i64,
+    key: String,
+    page: i64,
+    cwd: String,
+    profile: String,
+    provider: String,
+    bound: bool,
+}
+
+pub fn list(db: &Connection) -> Result<Vec<Summary>> {
+    let mut query = db.prepare(
+        "SELECT number,rig,page,cwd,account,session IS NOT NULL,provider FROM conversations ORDER BY number",
+    )?;
+    let rows = query.query_map([], |r| {
+        Ok(Summary {
+            number: r.get(0)?,
+            key: r.get(1)?,
+            page: r.get(2)?,
+            cwd: r.get(3)?,
+            profile: r.get(4)?,
+            bound: r.get(5)?,
+            provider: r.get(6)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+// Page IDs survive deletion and undo. Neither tree position nor title
+// participates in the filesystem layout. Existing conversations use Link.cwd.
+fn node_directory(db: &Connection, page: i64, create: bool) -> Result<String> {
+    ensure!(page > 0 && visible(db, page)?, "Missing page");
+    let database = Path::new(db.path().context("Missing database")?);
+    let mut path = database
+        .parent()
+        .context("Missing profile")?
+        .canonicalize()?;
+    for component in ["nodes", &page.to_string()] {
+        path.push(component);
+        if create
+            && let Err(error) = fs::DirBuilder::new().mode(0o700).create(&path)
+            && error.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(error.into());
+        }
+        ensure!(path.symlink_metadata()?.is_dir(), "Invalid page directory");
+    }
+    ensure!(path.canonicalize()? == path, "Redirected page directory");
+    Ok(path.to_str().context("Invalid path")?.into())
+}
+
+struct Link {
+    key: String,
+    page: i64,
+    number: i64,
+    title: String,
+    cwd: String,
+    profile: Profile,
+    session: Option<String>,
+    nonce: Option<String>,
+    pin: Option<String>,
+}
+fn load(db: &Connection, page: Option<i64>, key: &str) -> Result<Link> {
+    Ok(db.query_row(
+        "SELECT number,cwd,account,root,session,nonce,pin,p.title,provider,page
+         FROM conversations c JOIN pages p ON p.id=c.page
+         WHERE rig=?1 AND (?2 IS NULL OR page=?2) AND deleted IS NULL",
+        params![key, page],
+        |r| {
+            Ok(Link {
+                key: key.into(),
+                number: r.get(0)?,
+                cwd: r.get(1)?,
+                profile: match r.get::<_, String>(8)?.as_str() {
+                    "claude" => Profile::Claude(claude::Profile {
+                        name: r.get(2)?,
+                        root: r.get(3)?,
+                    }),
+                    "codex" => Profile::Codex { root: r.get(3)? },
+                    _ => return Err(rusqlite::Error::InvalidQuery),
+                },
+                page: r.get(9)?,
+                session: r.get(4)?,
+                nonce: r.get(5)?,
+                pin: r.get(6)?,
+                title: r.get(7)?,
+            })
+        },
+    )?)
+}
+
+fn bind(db: &Connection, key: &str, session: &str) -> Result<()> {
+    ensure!(
+        db.execute(
+            "UPDATE conversations SET session=?1 WHERE rig=?2 AND (session IS NULL OR session=?1)",
+            params![session, key]
+        )? == 1,
+        "Binding changed"
+    );
+    Ok(())
+}
+
+fn start(
+    db: &mut Connection,
+    b: &Budget,
+    page: i64,
+    p: Preview,
+    confirmed: bool,
+) -> Result<String> {
+    ensure!(page == p.page, "Page changed");
+    if node_directory(db, page, false).as_ref().ok() != Some(&p.cwd) || !valid_uuid(&p.key) {
+        return Ok("Page directory changed. Review the launch again.".into());
+    }
+    enum Prepared<'a> {
+        Claude(&'a claude::Profile, Box<std::process::Command>),
+        Codex(Box<codex::Client>),
+    }
+    let (provider, account, root, prepared) = match &p.profile {
+        Profile::Claude(profile) => {
+            if claude::resolve(b, &p.cwd, None).as_ref().ok() != Some(profile) {
+                return Ok(
+                    "Page directory or CCAM account changed. Review the launch again.".into(),
+                );
+            }
+            let Ok(cmd) = claude::prepare(b, &p.cwd, profile, &p.key) else {
+                return Ok("Could not verify the CCAM account. Nothing was launched.".into());
+            };
+            (
+                "claude",
+                profile.name.as_str(),
+                &profile.root,
+                Prepared::Claude(profile, Box::new(cmd)),
+            )
+        }
+        Profile::Codex { root } => {
+            let Ok(client) = codex::Client::connect(b, root) else {
+                return Ok(
+                    "Codex home changed or daemon unavailable. Nothing was launched.".into(),
+                );
+            };
+            ("codex", "Local", root, Prepared::Codex(Box::new(client)))
+        }
+    };
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if !confirmed
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversations WHERE page=? AND session IS NULL)",
+            [page],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return Ok("Check the uncertain launch before starting another conversation.".into());
+    }
+    let fresh = tx.execute(
+        "INSERT INTO conversations(rig,page,cwd,account,root,provider)
+         SELECT ?1,id,?3,?4,?5,?6 FROM pages WHERE id=?2 AND deleted IS NULL
+         ON CONFLICT(rig) DO NOTHING",
+        params![p.key, page, p.cwd, account, root, provider],
+    )?;
+    if fresh == 0 {
+        return Ok("Launch already handled or page unavailable. Check the list.".into());
+    }
+    tx.commit()?;
+    // Only the winner of the durable insert may cross the launch boundary.
+    let outcome = match prepared {
+        Prepared::Claude(profile, cmd) => claude::start(b, &p.cwd, &p.key, profile, *cmd),
+        Prepared::Codex(client) => match b.wait(client.start(&p.cwd, &p.key)) {
+            Ok(id) => Launch::Bound(id),
+            Err(_) => Launch::Uncertain(
+                "Codex launch uncertain. Inspect Codex before starting another conversation. No automatic retry.",
+            ),
+        },
+    };
+    match outcome {
+        Launch::Bound(session) => {
+            if bind(db, &p.key, &session).is_err() {
+                return Ok("Launch uncertain. Could not save the session ID. Check before starting another conversation.".into());
+            }
+            if matches!(p.profile, Profile::Codex { .. })
+                && load(db, Some(page), &p.key)?
+                    .lookup(db, b, &session, false)
+                    .is_err()
+            {
+                return Ok("Codex ID saved. Rig could not verify the thread history. Keep the daemon running and choose Check before opening.".into());
+            }
+            Ok("Conversation added. Open it in Herdr App.".into())
+        }
+        Launch::Refused(message) => {
+            discard_unbound(db, &p.key)?;
+            Ok(message)
+        }
+        Launch::Uncertain(message) => Ok(message.into()),
+    }
+}
+
+enum Launch {
+    Bound(String),
+    Refused(String),
+    Uncertain(&'static str),
+}
+
+fn discard_unbound(db: &Connection, key: &str) -> Result<()> {
+    ensure!(
+        db.execute(
+            "DELETE FROM conversations WHERE rig=? AND session IS NULL",
+            [key]
+        )? == 1,
+        "Launch changed"
+    );
+    Ok(())
+}
+
+// Release only the exact state we observed. A delayed result must not
+// clear a later attempt or a helper claim that arrived in the meantime.
+fn release(db: &Connection, key: &str, nonce: &str, pin: Option<&str>) -> Result<()> {
+    let cleared = db.execute(
+        "UPDATE conversations SET nonce=NULL,pin=NULL WHERE rig=? AND nonce=? AND pin IS ?",
+        params![key, nonce, pin],
+    )?;
+    ensure!(cleared == 1, "Attachment changed");
+    Ok(())
+}
+
+impl Link {
+    fn lookup(
+        &self,
+        db: &Connection,
+        b: &Budget,
+        session: &str,
+        attached: bool,
+    ) -> Result<Selector> {
+        match &self.profile {
+            Profile::Claude(p) => Ok(Selector::Claude(claude::live(b, &self.cwd, p, session)?)),
+            Profile::Codex { root } => {
+                ensure!(
+                    node_directory(db, self.page, false)? == self.cwd,
+                    "Directory changed"
+                );
+                Ok(Selector::Codex(codex::lookup(
+                    b, root, &self.cwd, &self.key, session, attached,
+                )?))
+            }
+        }
+    }
+}
+
+fn visit(db: &Connection, b: &Budget, page: i64, key: &str, open: bool) -> Result<&'static str> {
+    let row = load(db, Some(page), key)?;
+    let session = match (&row.session, &row.profile) {
+        (Some(s), _) => s.clone(),
+        (None, Profile::Codex { .. }) => {
+            return Ok(
+                "Codex launch still uncertain. Inspect native sessions. Rig cannot recover a missing thread ID.",
+            );
+        }
+        (None, Profile::Claude(p)) => {
+            let Ok(s) = claude::discover(b, &row.cwd, p, key, None) else {
+                return Ok(
+                    "Launch still uncertain. Inspect Claude’s background sessions before starting another.",
+                );
+            };
+            bind(db, key, &s)?;
+            s
+        }
+    };
+    let selector = match row.lookup(db, b, &session, false) {
+        Ok(selector) => selector,
+        Err(e) if e.is::<codex::HistoryUnavailable>() => {
+            return Ok(
+                "Codex history unavailable. Keep the original daemon running and choose Check. If the thread is unloaded, restore its original rollout before opening. No replacement was started.",
+            );
+        }
+        Err(_) => {
+            return Ok(match row.profile {
+                Profile::Claude(_) => {
+                    "Session unavailable. Check the original folder, CCAM account and running Claude sessions."
+                }
+                Profile::Codex { .. } => {
+                    "Session unavailable. Check the original folder, Codex home and shared daemon. No replacement was started."
+                }
+            });
+        }
+    };
+    if !open && row.nonce.is_none() {
+        return Ok(match selector {
+            Selector::Claude(_) => "Live session found. Open in Herdr App.",
+            Selector::Codex(_) => "Codex thread found. Open in Herdr App.",
+        });
+    }
+    let path = db.path().context("Database unavailable")?;
+    let mut nonce = row.nonce.clone();
+    if let Some(data) = &row.pin {
+        let pin: herdr::Pin = serde_json::from_str(data)?;
+        if pin.ended() {
+            release(
+                db,
+                key,
+                nonce.as_deref().context("Missing attempt")?,
+                Some(data),
+            )?;
+            return Ok("Attachment ended. Open again to reattach to this session.");
+        }
+    }
+    if open && herdr::show(b).is_err() {
+        return Ok("Herdr App unavailable. Check the desktop installation.");
+    }
+    let mut expected = None;
+    if nonce.is_none() && open {
+        let attempt = uuid()?;
+        let argv = herdr::argv(path, key, &attempt)?;
+        ensure!(
+            db.execute(
+                "UPDATE conversations SET nonce=? WHERE rig=? AND nonce IS NULL AND session=?",
+                params![attempt, key, session]
+            )? == 1,
+            "Attachment pending"
+        );
+        let Ok(terminal) = herdr::create(b, &row.cwd, row.number, &row.title, &argv) else {
+            release(db, key, &attempt, None)?;
+            return Ok("Herdr could not start the terminal command. Open again to retry.");
+        };
+        expected = terminal;
+        nonce = Some(attempt);
+    }
+    let nonce = nonce.context("Missing attempt")?;
+    let args = herdr::argv(path, key, &nonce)?;
+    let verify = || {
+        let current = load(db, Some(page), key)?;
+        ensure!(current.nonce.as_ref() == Some(&nonce), "Changed attachment");
+        let pin: herdr::Pin = serde_json::from_str(&current.pin.context("Awaiting terminal")?)?;
+        let pane = pin.verify(b, &args, expected.as_deref(), &selector)?;
+        Ok((pin, pane))
+    };
+    let Ok((pin, _)) = herdr::wait(b, verify) else {
+        if matches!(selector, Selector::Codex(_)) {
+            return Ok(
+                "Attachment unverified. Check the thread in Herdr App. If it switched or the daemon restarted, exit that client and open again. No second terminal was requested.",
+            );
+        }
+        return Ok(
+            "Attachment unverified. Inspect Herdr App and choose Check. No second terminal was requested.",
+        );
+    };
+    if matches!(selector, Selector::Codex(_)) && row.lookup(db, b, &session, true)? != selector {
+        return Ok("Codex changed. Exit the old client and open again.");
+    }
+    if !open {
+        return Ok("Native terminal verified.");
+    }
+    pin.focus(b)?;
+    let (_, pane) = verify()?;
+    ensure!(
+        row.lookup(db, b, &session, true)? == selector,
+        "Selector changed"
+    );
+    if herdr::focused(b, &pane)? {
+        Ok("Pane selected. Switch to Herdr App if it stayed behind Rig.")
+    } else {
+        Ok("Pane selected. Dismiss the overlay in Herdr App.")
+    }
+}
+
+pub fn handle(pages: &mut Pages, page: i64, action: Action) -> Result<Value> {
+    let db = &mut pages.0;
+    let b = Budget::new()?;
+    let message = match action {
+        Action::List => String::new(),
+        Action::Preview { provider } => {
+            let Ok(cwd) = node_directory(db, page, true) else {
+                return Ok(
+                    json!({"message":format!("Cannot open nodes/{page}. Check the Rig profile’s permissions and make sure both path components are real directories.")}),
+                );
+            };
+            let profile = match provider {
+                Provider::Claude => match claude::resolve(&b, &cwd, None) {
+                    Ok(p) => Profile::Claude(p),
+                    Err(_) => {
+                        return Ok(
+                            json!({"cwd":cwd,"message":"Check the page directory and CCAM installation."}),
+                        );
+                    }
+                },
+                Provider::Codex => {
+                    let Ok(root) = codex::home()
+                        .and_then(|root| codex::Client::connect(&b, &root).map(|_| root))
+                    else {
+                        return Ok(
+                            json!({"cwd":cwd,"message":"Start the local Codex shared daemon for ~/.codex, then try again."}),
+                        );
+                    };
+                    Profile::Codex { root }
+                }
+            };
+            return Ok(json!({"preview":Preview{key:uuid()?,page,cwd,profile}}));
+        }
+        Action::Start { preview, confirmed } => start(db, &b, page, preview, confirmed)?,
+        Action::Check { key } => visit(db, &b, page, &key, false)?.into(),
+        Action::Open { key } => visit(db, &b, page, &key, true)?.into(),
+    };
+    Ok(json!({"rows":list(db)?,"message":message}))
+}
+
+// Read-only projection for the optional desktop mod. Never open via Pages:
+// even an old profile must stay untouched until Rig itself upgrades it.
+pub fn sidebar(path: &Path) -> Result<Value> {
+    let db = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    db.busy_timeout(std::time::Duration::ZERO)?;
+    let mut query = db.prepare(
+        "SELECT number,title,rig,nonce,pin,provider,session,root FROM conversations JOIN pages ON pages.id=page
+         WHERE session IS NOT NULL AND pin IS NOT NULL AND deleted IS NULL",
+    )?;
+    let mut rows = query.query([])?;
+    let mut result = Vec::new();
+    while let Some(row) = rows.next()? {
+        let Ok(pin) = serde_json::from_str::<herdr::Pin>(&row.get::<_, String>(4)?) else {
+            continue;
+        };
+        let Ok(mut display) = pin.sidebar(
+            &row.get::<_, String>(5)?,
+            &row.get::<_, String>(6)?,
+            &row.get::<_, String>(7)?,
+        ) else {
+            continue;
+        };
+        display["number"] = row.get::<_, i64>(0)?.into();
+        display["page"] = herdr::page_label(&row.get::<_, String>(1)?).into();
+        display["key"] = row.get::<_, String>(2)?.into();
+        display["nonce"] = row.get::<_, String>(3)?.into();
+        result.push(display);
+    }
+    Ok(Value::Array(result))
+}
+
+// One shot inside the actual terminal. The pre-exec identity survives CCAM's
+// exec chain. A later shell command can never claim a missing first sample.
+pub fn attach() -> Result<()> {
+    let args: Vec<_> = env::args().collect();
+    ensure!(args.len() == 5, "Invalid attachment");
+    let (path, key, nonce) = (&args[2], &args[3], &args[4]);
+    let db = Connection::open_with_flags(
+        Path::new(path),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    let row = load(&db, None, key)?;
+    ensure!(
+        row.nonce.as_ref() == Some(nonce)
+            && row.pin.is_none()
+            && env::current_dir()? == Path::new(&row.cwd),
+        "Attachment expired"
+    );
+    let b = Budget::new()?;
+    let mut pin = herdr::Pin::current(&b, &args)?;
+    let original = serde_json::to_string(&pin)?;
+    ensure!(
+        db.execute(
+            "UPDATE conversations SET pin=? WHERE rig=? AND nonce=? AND pin IS NULL",
+            params![original, key, nonce]
+        )? == 1,
+        "Already claimed"
+    );
+    let selector = row.lookup(
+        &db,
+        &b,
+        row.session.as_deref().context("No session")?,
+        false,
+    )?;
+    let current = load(&db, None, key)?;
+    ensure!(current.nonce.as_ref() == Some(nonce), "Attachment expired");
+    let mut cmd = match (&selector, &row.profile) {
+        (Selector::Claude(c), Profile::Claude(p)) => c.attach(p)?,
+        (Selector::Codex(c), Profile::Codex { root }) => c.attach(root)?,
+        _ => anyhow::bail!("Changed provider"),
+    };
+    let mandatory = matches!(selector, Selector::Codex(_));
+    pin.selector = Some(selector);
+    let updated = serde_json::to_string(&pin)?;
+    let saved = enrich_pin(&db, key, nonce, &original, &updated);
+    // Claude enrichment is display-only. Codex needs the daemon incarnation for focus.
+    if mandatory {
+        ensure!(saved? == 1, "Cannot record Codex process");
+    }
+    drop(db);
+    drop(b);
+    Err(cmd.exec().into())
+}
+
+fn enrich_pin(
+    db: &Connection,
+    key: &str,
+    nonce: &str,
+    original: &str,
+    updated: &str,
+) -> rusqlite::Result<usize> {
+    db.busy_timeout(std::time::Duration::ZERO)?;
+    db.execute(
+        "UPDATE conversations SET pin=? WHERE rig=? AND nonce=? AND pin=?",
+        params![updated, key, nonce, original],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn display_evidence_never_replaces_another_claim_or_waits_for_a_writer() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("pages.sqlite");
+        let pages = Pages::open(&path)?;
+        pages.create("a", None)?;
+        let db = &pages.0;
+        db.execute(
+            "INSERT INTO conversations(rig,page,cwd,account,root,session,nonce,pin)
+            VALUES('rig',1,'/work','demo','root','session','current','claim')",
+            [],
+        )?;
+        let other = Connection::open(&path)?;
+        other.execute_batch("BEGIN IMMEDIATE")?;
+        assert!(enrich_pin(db, "rig", "current", "claim", "display").is_err());
+        other.execute_batch("ROLLBACK")?;
+        assert_eq!(load(db, None, "rig")?.pin.as_deref(), Some("claim"));
+        assert_eq!(enrich_pin(db, "rig", "old", "claim", "display")?, 0);
+        assert_eq!(enrich_pin(db, "rig", "current", "claim", "display")?, 1);
+        assert_eq!(enrich_pin(db, "rig", "current", "claim", "late")?, 0);
+        assert_eq!(load(db, None, "rig")?.pin.as_deref(), Some("display"));
+        Ok(())
+    }
+    #[test]
+    fn release_respects_new_attempts_and_helper_claims() -> Result<()> {
+        let pages = Pages::open(Path::new(":memory:"))?;
+        pages.create("a", None)?;
+        let db = &pages.0;
+        db.execute(
+            "INSERT INTO conversations(rig,page,cwd,account,root,session,nonce)
+                    VALUES('rig',1,'/work','demo','root','session','current')",
+            [],
+        )?;
+        assert!(release(db, "rig", "prior", None).is_err());
+        assert!(release(db, "other", "current", None).is_err());
+        assert_eq!(load(db, None, "rig")?.nonce.as_deref(), Some("current"));
+        db.execute("UPDATE conversations SET pin='claimed' WHERE rig='rig'", [])?;
+        assert!(release(db, "rig", "current", None).is_err());
+        let link = load(db, None, "rig")?;
+        assert_eq!(link.pin.as_deref(), Some("claimed"));
+        assert_eq!(link.nonce.as_deref(), Some("current"));
+        Ok(())
+    }
+
+    #[test]
+    fn upgrade_preserves_pending_and_pinned_claude_links() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("pages.sqlite");
+        let pages = Pages::open(&path)?;
+        pages.create("page", None)?;
+        pages.0.execute_batch(r#"
+            DROP TABLE conversations;
+            CREATE TABLE conversations (
+                number INTEGER PRIMARY KEY, rig TEXT UNIQUE NOT NULL, page INTEGER NOT NULL REFERENCES pages(id),
+                cwd TEXT NOT NULL, account TEXT NOT NULL, root TEXT NOT NULL, session TEXT, nonce TEXT UNIQUE,
+                pin TEXT, UNIQUE(root,session)
+            ) STRICT;
+            INSERT INTO conversations VALUES
+                (7,'started',1,'/work','demo','root','same','attempt',
+                '{"terminal":"t1","created":1,"pid":2,"start":"old","selector":"aaaaaaaa"}'),
+                (9,'pending',1,'/work','demo','root',NULL,NULL,NULL);
+            PRAGMA user_version=5;
+        "#)?;
+        drop(pages);
+        let pages = Pages::open(&path)?;
+        let db = &pages.0;
+        let rows = list(db)?;
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.provider == "claude"));
+        assert_eq!((rows[0].number, rows[1].number), (7, 9));
+        assert!(load(db, Some(1), "pending")?.session.is_none());
+        let link = load(db, Some(1), "started")?;
+        assert_eq!(link.nonce.as_deref(), Some("attempt"));
+        let pin: herdr::Pin = serde_json::from_str(&link.pin.unwrap())?;
+        assert!(matches!(pin.selector, Some(Selector::Claude(_))));
+        db.execute(
+            "INSERT INTO conversations(rig,page,cwd,account,root,session,provider)
+            VALUES('other',1,'/work','Local','root','same','codex')",
+            [],
+        )?;
+        assert!(bind(db, "pending", "same").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn scope_and_page_constrain_binding() -> Result<()> {
+        let pages = Pages::open(Path::new(":memory:"))?;
+        pages.create("a", None)?;
+        pages.create("b", None)?;
+        let db = &pages.0;
+        for (rig, root) in [("a", "one"), ("b", "two"), ("c", "two")] {
+            db.execute(
+                "INSERT INTO conversations(rig,page,cwd,account,root) VALUES(?,1,'/work','demo',?)",
+                [rig, root],
+            )?;
+        }
+        bind(db, "a", "same")?;
+        bind(db, "b", "same")?;
+        assert!(discard_unbound(db, "a").is_err());
+        assert!(bind(db, "b", "other").is_err());
+        assert!(bind(db, "c", "same").is_err());
+        assert!(load(db, Some(2), "a").is_err());
+        assert_eq!(load(db, Some(1), "a")?.session.as_deref(), Some("same"));
+        Ok(())
+    }
+}
