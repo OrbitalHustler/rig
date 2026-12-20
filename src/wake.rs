@@ -176,7 +176,8 @@ fn load(path: &Path) -> Result<Wait> {
 
 fn watch(args: &[&str]) -> Result<(i32, Value)> {
     match *args {
-        ["serve", "--profile", dir] => executor::serve(Path::new(dir)),
+        ["serve", "--profile", dir] => executor::serve(Path::new(dir), false),
+        ["supervised", "--profile", dir] => executor::serve(Path::new(dir), true),
         ["inspect", worker, "--client-id", task, "--profile", dir] => {
             executor::request(Path::new(dir), worker, task, None)
         }

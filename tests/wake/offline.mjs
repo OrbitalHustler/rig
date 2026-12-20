@@ -7,6 +7,7 @@ import {
 	mkdirSync,
 	readFileSync,
 	renameSync,
+	unlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
@@ -19,6 +20,7 @@ import { client, home } from "../messaging/client.mjs";
 import {
 	background,
 	gate,
+	holds,
 	restart,
 	run,
 	seen,
@@ -45,12 +47,11 @@ trust_level = "trusted"
 const daemon = (cmd) => JSON.parse(run("codex", "app-server", "daemon", cmd));
 daemon("start");
 console.log(daemon("version"));
+run("/pages", "/fixture/pages.sqlite");
 const db = new DatabaseSync("/fixture/pages.sqlite");
-db.exec(`PRAGMA user_version=6;
-CREATE TABLE pages(id INTEGER PRIMARY KEY,title TEXT,deleted INTEGER);
-CREATE TABLE conversations(number INTEGER PRIMARY KEY,rig TEXT UNIQUE,page INTEGER,cwd TEXT,provider TEXT,root TEXT,session TEXT,account TEXT,nonce TEXT,pin TEXT);
-INSERT INTO pages VALUES(1,'saved',NULL);`);
-
+db.exec(
+	"INSERT INTO pages(id,token,title,position) VALUES(1,'one','saved',0);",
+);
 const creator = await client();
 async function create() {
 	const id = crypto.randomUUID();
@@ -59,7 +60,7 @@ async function create() {
 	await creator.call("thread/name/set", { threadId, name: `rig-${id}` });
 	await creator.call("thread/read", { threadId, includeTurns: true });
 	db.prepare(
-		"INSERT INTO conversations(rig,page,cwd,provider,root,session) VALUES(?,1,?,'codex',?,?)",
+		"INSERT INTO conversations(rig,page,cwd,provider,root,session,account) VALUES(?,1,?,'codex',?,?,'')",
 	).run(id, cwd, home, threadId);
 	return { id, threadId };
 }
@@ -157,8 +158,8 @@ const captured = Promise.withResolvers();
 const release = Promise.withResolvers();
 const adds = [];
 let holdSweep = false;
-const sweeping = Promise.withResolvers();
-const resumeSweep = Promise.withResolvers();
+let sweeping = Promise.withResolvers();
+let resumeSweep = Promise.withResolvers();
 server.on("connection", (client) => {
 	const upstream = new Socket(`ws+unix://${socket}.real:/`);
 	client.on("close", () => {
@@ -171,7 +172,7 @@ server.on("connection", (client) => {
 		const request = JSON.parse(bytes);
 		if (request.method === "thread/read" && request.params.includeTurns) {
 			reads++;
-			if (holdSweep) {
+			if (holdSweep === true || holdSweep === request.params.threadId) {
 				sweeping.resolve();
 				await resumeSweep.promise;
 			}
@@ -182,7 +183,7 @@ server.on("connection", (client) => {
 		}
 		if (request.method === "thread/queue/add") {
 			if (drop) {
-				const saved = JSON.parse(readFileSync(path(lost)));
+				const saved = JSON.parse(readFileSync(path(drop)));
 				assert.equal(saved.clientId, request.params.clientUserMessageId);
 				assert.equal(saved.coordinator, coordinator.id);
 			}
@@ -438,7 +439,7 @@ assert.equal(results.find((r) => r.code === 1).error, "claimed");
 await finished(coordinator, results.find((r) => r.code === 0).clientId);
 assert.equal(adds.length, count + 1);
 
-drop = true;
+drop = lost;
 const uncertain = await wake(lost);
 drop = false;
 assert.equal(uncertain.code, 2);
@@ -664,6 +665,144 @@ assert.equal(adds.length, initialAdds + 1);
 await finalStop();
 console.log(
 	"PASS supervised recovery, profile isolation, dropped reads and one notice",
+);
+
+// A stable launcher, two retained builds and a candidate that never becomes ready.
+const deploy = "/fixture/bin/rig-deploy";
+const root = "/fixture/opt/rig";
+run("python3", "/wake/releases.py");
+const selectRelease = (name) => run(deploy, "restore", name);
+selectRelease("A");
+const service = execFile(deploy, ["supervise", "/fixture"]);
+const exited = once(service, "exit");
+let log = "";
+for (const pipe of [service.stdout, service.stderr])
+	pipe.on("data", (data) => {
+		log += data;
+	});
+async function ready(name) {
+	const pid = await until(
+		() => log.match(new RegExp(`ready ${name} PID ([0-9]+)`))?.[1],
+		`executor ${name}`,
+	);
+	assert.equal(
+		run("readlink", `/proc/${pid}/exe`),
+		`${root}/releases/${name}/executor`,
+	);
+	assert.equal((await probe()).state, "queued");
+	return pid;
+}
+const firstPid = await ready("A");
+assert.equal(
+	spawnSync(deploy, ["supervise", "/fixture"], { timeout: 8000 }).status,
+	1,
+);
+writeFileSync(`${root}/active`, "A");
+service.kill("SIGHUP");
+await until(() => log.includes("Reload refused"), "refuse truncated selection");
+assert.equal(await ready("A"), firstPid);
+
+const unresolved = key();
+await cli(worker, "send", unresolved, "RIGreceipt");
+await finished(worker, unresolved);
+drop = unresolved;
+const receipt = await submit("/fixture", unresolved);
+await until(
+	() => inspect(unresolved)?.state === "uncertain",
+	"lost service receipt",
+);
+drop = false;
+await finished(coordinator, receipt.clientId);
+
+const independent = key();
+const separateWorker = await create();
+const watching = wake(independent, coordinator, 60, separateWorker);
+await until(() => inspect(independent), "independent registration");
+const ids = [receipt.clientId];
+for (const name of ["B", "A", "hung"]) {
+	const assignment = key();
+	const marker = `RIGswitch${name.toLowerCase()}`;
+	const finish = Promise.withResolvers();
+	holds.set(marker, finish.promise);
+	await cli(worker, "send", assignment, marker);
+	await until(() => seen.includes(marker), marker);
+	const wait = await submit("/fixture", assignment);
+	assert.equal(wait.state, "pending");
+	ids.push(wait.clientId);
+	await until(
+		() => inspect(assignment)?.reason === "active",
+		"active assignment",
+	);
+	selectRelease(name);
+	writeFileSync(`/tmp/pause-${name}`, "");
+	if (name === "B") {
+		sweeping = Promise.withResolvers();
+		resumeSweep = Promise.withResolvers();
+		holdSweep = worker.threadId;
+		await sweeping.promise;
+	}
+	log = "";
+	service.kill("SIGHUP");
+	if (name === "B") {
+		await until(async () => (await probe()).code === 1, "draining");
+		assert.equal(spawnSync("flock", ["-n", "/fixture", "true"]).status, 1);
+		assert.ok(!existsSync("/tmp/entered"));
+		holdSweep = false;
+		resumeSweep.resolve();
+	}
+	await until(() => existsSync("/tmp/entered"), "candidate entered");
+	assert.equal((await probe()).code, 1);
+	finish.resolve();
+	const turn = await finished(worker, assignment);
+	assert.equal(inspect(assignment).state, "pending");
+	if (name === "hung") {
+		await until(() => log.includes("hung failed"), "startup failure");
+		assert.ok(
+			!existsSync(`/proc/${readFileSync("/tmp/entered", "utf8").trim()}`),
+		);
+	}
+	unlinkSync(`/tmp/pause-${name}`);
+	unlinkSync("/tmp/entered");
+	await ready(name === "hung" ? "A" : name);
+	assert.equal(readFileSync(`${root}/active`, "utf8"), `${name}\n`);
+	const delivered = await finished(coordinator, wait.clientId);
+	assert.deepEqual(delivered.messages[0].texts, [
+		`RIGwake worker ${worker.id} request ${assignment} completed turn ${turn.id}`,
+	]);
+	assert.equal(inspect(assignment).state, "queued");
+	assert.equal(inspect(unresolved).state, "uncertain");
+}
+await cli(separateWorker, "send", independent, "RIGindependent");
+const direct = await watching;
+assert.equal(direct.delivery, "queued");
+await finished(coordinator, direct.clientId);
+ids.push(direct.clientId);
+// An independent owner wins the gap. Neither candidate nor fallback can evict it.
+selectRelease("B");
+writeFileSync("/tmp/pause-B", "");
+log = "";
+service.kill("SIGHUP");
+await until(() => existsSync("/tmp/entered"), "second upgrade");
+const stopIndependent = await supervise();
+unlinkSync("/tmp/pause-B");
+assert.deepEqual(await exited, [1, null]);
+assert.match(log, /B failed .*recovering A/);
+assert.equal((await probe()).state, "queued");
+await stopIndependent();
+const clean = execFile(deploy, ["supervise", "/fixture"]);
+const stoppedCleanly = once(clean, "exit");
+await once(clean.stdout, "data");
+clean.kill("SIGTERM");
+assert.deepEqual(await stoppedCleanly, [0, null]);
+const history = (await cli(coordinator, "read")).turns.flatMap(
+	(t) => t.messages,
+);
+for (const id of ids) {
+	assert.equal(adds.filter((a) => a.clientUserMessageId === id).length, 1);
+	assert.equal(history.filter((m) => m.clientId === id).length, 1);
+}
+console.log(
+	"PASS supervised upgrade, rollback, failed startup recovery, uncertain receipt and foreground delivery",
 );
 
 if (existsSync("/old")) {
