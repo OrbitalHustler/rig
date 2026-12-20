@@ -128,6 +128,8 @@ Local Claude and Codex are available for personal testing. The [native checks](A
 
 ## 4. Link conversations as needed
 
+- [x] [Delegate on the same page](CLI.md#delegate-on-the-same-page) and navigate between both chats using the latest saved queue receipt. Check that an ordinary follow-up leaves the delegation intact.
+- [x] [Request a notification](WAKE.md#keep-a-wait-running-with-the-desktop-closed) for an exact assignment from chat, confirm the recipient and inspect the saved result.
 - [x] [Delegate explicitly](CLI.md#delegate-on-the-same-page) from the CLI and open either peer from the saved queue receipt in desktop.
 - [x] Inspect saved watches from a Codex row and open a related conversation on the same page. A saved watch records an assignment notification request. It does not prove who delegated the work.
 - [x] Exercise a [scripted journal keeper](../experiments/journal/README.md) with two overlapping assignments, a newer reply, a quiet outcome and replay. The fixture owns publication.
@@ -142,6 +144,8 @@ Local Claude and Codex are available for personal testing. The [native checks](A
 - [ ] Add remote hosts. Keep local work usable through disconnections. Verify host changes, reconnection and identical provider IDs on different machines. Decide sharing separately.
 
 ## Review history
+
+Cumulative review of local delivery through 262574a passed after fixing terminal interruption of chat sends and watch submissions. The integration checkout passed 60 desktop cases and five control cases. With offline Codex, a coordinator delegated to two workers, followed up, kept the original links and received one matching notification. In an isolated upgrade and rollback trial between 92cae70 and 45cd7af the database, note, running executor and deadline survived both switches. The [launcher guide](LAUNCHER.md#running-from-the-checkout) covers repeated interrupts under mise. Live installation, profile relocation and daily use remain separate decisions.
 
 Record [missed failures](REVIEW.md#detect-what-reviews-miss), their evidence, fixes and recurrences here. At milestone close record the reviewed baseline, scope, verdict and outstanding checks. No desktop production milestone has closed yet.
 
