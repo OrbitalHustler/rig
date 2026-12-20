@@ -47,6 +47,8 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 ### Beta follow-ups
 
+- [ ] Usage reads only the last 8 MiB of the verified rollout. Revisit if large tool results hide measurements. Verify bounded retrieval behind a large result while still rejecting an incomplete tail.
+
 - [ ] Desktop notification confirmation rechecks full history and the profile conversation list with a three second, 8 MiB limit per read. Revisit if large histories or profiles prevent registration. Verify the exact assignment and both bindings still match under load before submitting.
 - [ ] [Delegation](CLI.md#delegate-on-the-same-page) shows only the last saved confirmed client ID per same-page pair and direction. Revisit if overlapping assignments need separate navigation. Verify both receipts remain independently accessible without replay.
 

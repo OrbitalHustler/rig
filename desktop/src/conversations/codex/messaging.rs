@@ -4,10 +4,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 mod history;
+mod usage;
 
 pub enum Operation<'a> {
     Status,
     Read,
+    Usage,
     Turns,
     Range {
         first: &'a str,
@@ -56,24 +58,28 @@ pub(crate) fn execute(
             verify_file(rollout_path(root, thread, &metadata)?)?;
             output["turns"] = turns(&history).context("Invalid Codex history")?;
         }
-        Operation::Turns | Operation::Range { .. } => {
+        Operation::Usage | Operation::Turns | Operation::Range { .. } => {
             let source = history::Source::open(rollout_path(root, thread, &metadata)?)?;
-            let index = daemon.index(&b, thread)?;
-            if let Operation::Range {
-                first,
-                last,
-                fingerprint,
-            } = op
-            {
-                output["turns"] = daemon.range(&b, thread, index, first, last)?;
-                let actual = history::fingerprint(&output)?;
-                ensure!(
-                    fingerprint.is_none_or(|saved| saved == actual),
-                    "Range fingerprint changed"
-                );
-                output["fingerprint"] = Value::String(actual);
+            if matches!(op, Operation::Usage) {
+                output["usage"] = source.usage()?;
             } else {
-                output["turns"] = Value::Array(index.turns);
+                let index = daemon.index(&b, thread)?;
+                if let Operation::Range {
+                    first,
+                    last,
+                    fingerprint,
+                } = op
+                {
+                    output["turns"] = daemon.range(&b, thread, index, first, last)?;
+                    let actual = history::fingerprint(&output)?;
+                    ensure!(
+                        fingerprint.is_none_or(|saved| saved == actual),
+                        "Range fingerprint changed"
+                    );
+                    output["fingerprint"] = Value::String(actual);
+                } else {
+                    output["turns"] = Value::Array(index.turns);
+                }
             }
             let current = daemon.metadata(&b, root, cwd, thread, kind)?;
             ensure!(current["path"] == metadata["path"], "Thread changed");

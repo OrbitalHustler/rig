@@ -67,7 +67,10 @@ Pick the Rig UUID in `id` from the page you want. The name, display number and n
 id='paste-the-rig-uuid-here'
 "$rig" conversation status "$id" --profile "$profile"
 "$rig" conversation read "$id" --profile "$profile"
+"$rig" conversation usage "$id" --profile "$profile"
 ```
+
+Right-click a Codex row and select **Usage** for the same saved snapshot. Select it again to refresh. Cached input and reasoning output are included in their parent counts. A missing subset is `null`. A missing or unverifiable snapshot returns exit 1. Rig adds no separate helper or fork counts. A fork may inherit usage, and compaction, reverts or lost history can leave gaps.
 
 Sending can start real work with the thread's existing permissions. Use one fresh UUID per intentional message and keep it before sending. The command reads up to 64 KiB of nonblank UTF-8 from stdin through EOF, preserving newlines.
 

@@ -12,7 +12,7 @@ use std::{
     path::Path,
 };
 
-const USAGE: &str = "rig conversation list|status|read|turns|send|delegate [RIG_UUID] --profile DIR [--client-id UUID for send or delegate] or rig conversation range RIG_UUID --profile DIR --from FIRST --through LAST [--fingerprint SAVED] or rig conversation create --profile DIR --page ID --request-id UUID [--name NAME]";
+const USAGE: &str = "rig conversation list|status|read|usage|turns|send|delegate [RIG_UUID] --profile DIR [--client-id UUID for send or delegate] or rig conversation range RIG_UUID --profile DIR --from FIRST --through LAST [--fingerprint SAVED] or rig conversation create --profile DIR --page ID --request-id UUID [--name NAME]";
 const MAX_INPUT: usize = 64 * 1024;
 
 pub fn conversation_cli() -> i32 {
@@ -196,6 +196,7 @@ fn run() -> Result<Outcome> {
                 )),
             )
         }
+        ["usage", id, "--profile", dir] => (dir, Some((id, Operation::Usage))),
         ["read", id, "--profile", dir] => (dir, Some((id, Operation::Read))),
         [
             action @ ("send" | "delegate"),
@@ -224,7 +225,10 @@ fn run() -> Result<Outcome> {
     ensure!(!profile.is_empty(), USAGE);
     let history = matches!(
         target,
-        Some((_, Operation::Turns | Operation::Range { .. }))
+        Some((
+            _,
+            Operation::Usage | Operation::Turns | Operation::Range { .. }
+        ))
     );
     let mut db = if history {
         super::rollback_reader(&database_path(Path::new(profile))?)?

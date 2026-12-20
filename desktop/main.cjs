@@ -332,7 +332,7 @@ function openWindow() {
 					typeof text !== "string" ||
 					!text.trim() ||
 					Buffer.byteLength(text) > 65536
-				: action !== "read")
+				: action !== "read" && action !== "usage")
 		)
 			return { error: "Request unavailable" };
 		const args = ["conversation", action, id, "--profile", directory];
@@ -343,6 +343,18 @@ function openWindow() {
 			const { code, stdout } = await closed;
 			if (code !== 0 && code !== 1) return {};
 			const reply = JSON.parse(stdout);
+			if (action === "usage") {
+				if (code !== 0 || reply.id !== id || !valid(reply.threadId)) return {};
+				const { input, cached, output, reasoning, total } = reply.usage;
+				if (
+					![input, output, total].every(Number.isSafeInteger) ||
+					![cached, reasoning].every(
+						(v) => v === null || Number.isSafeInteger(v),
+					)
+				)
+					return {};
+				return { usage: { input, cached, output, reasoning, total } };
+			}
 			if (code === 1)
 				return typeof reply.error === "string" && reply.error
 					? { error: reply.error }

@@ -88,3 +88,25 @@
 	justify-content: flex-end;
 	margin-bottom: 0;
 }
+.token-details {
+	display: grid;
+	grid-template-columns: 1fr auto;
+	gap: 3px;
+	font-variant-numeric: tabular-nums;
+	margin: 12px 0 8px;
+	color: var(--ink);
+}
+.token-details dd {
+	margin: 0;
+	text-align: right;
+}
+.token-details dt:nth-of-type(even),
+.token-details dd:nth-of-type(even) {
+	padding-left: 12px;
+	color: var(--muted);
+}
+.token-details :nth-last-child(-n + 2) {
+	border-top: 1px solid var(--line);
+	padding-top: 5px;
+	font-weight: 600;
+}

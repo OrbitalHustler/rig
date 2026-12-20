@@ -25,6 +25,13 @@ export type Conversation = {
 	imported: boolean;
 };
 export type Assignment = { task: string; turn: string; texts: string[] };
+export type Usage = {
+	input: number;
+	cached: number | null;
+	output: number;
+	reasoning: number | null;
+	total: number;
+};
 export type Watch = {
 	worker: string;
 	coordinator: string;
@@ -65,6 +72,7 @@ declare global {
 			journalNow(
 				id: string,
 			): Promise<{ outcome: import("./journal").JournalResult }>;
+			usage(id: string): Promise<{ usage?: Usage }>;
 			readChat(
 				id: string,
 			): Promise<{ turns?: import("./turns").Turn[]; error?: string }>;
