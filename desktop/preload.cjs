@@ -12,6 +12,6 @@ contextBridge.exposeInMainWorld("pages", {
 		ipcRenderer.on("close", async () =>
 			ipcRenderer.send("drained", await drain()),
 		);
-		ipcRenderer.send("ready");
+		ipcRenderer.send("close-handler");
 	},
 });

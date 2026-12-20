@@ -44,6 +44,8 @@ The [store](../desktop/src/pages.rs) upgrades flat and parent-only databases in 
 
 The [tree controls](../desktop/page-tree.tsx) use [ordered rows](../desktop/tree.ts) for drag destinations, keyboard commands and the next visible selection after deletion. Sidebar selection tracks visible IDs separately from the editor. Ctrl toggles rows and Shift replaces the selection with a visible range. The tree index reduces overlapping selections to ordered roots for drag and deletion. A batch drops inside a page, appending after its children at execution time, including on retry. The [workspace](../desktop/workspace.ts) drains edits before changing the tree and publishes the committed result before accepting the next command. While a structural result is uncertain the editor stays frozen. With one writer, retrying the same absolute move or delete/restore ID is safe. Creation keeps its token and parent together for replay. [Desktop tests](../desktop/pages.test.mjs) cover upgrades, duplicate names, failed writes, undo, restart and concurrent profiles.
 
+On Linux the same main process owns [desktop control](LAUNCHER.md#linux-desktop-control) under the profile lock. Close handler registration precedes storage access. Each health probe first reads summaries through the existing background slot. A timeout ends the exchange while the read keeps its slot until completion. Only foreground operations restart missing storage. For both health and close a fresh renderer task checks the loaded marker committed by React before reporting health or entering the normal close handshake. The [control scenarios](../desktop/control.test.mjs) use an independent Python client.
+
 ## Profile location
 
 [Electron startup](../desktop/main.cjs) selects [one directory](../desktop/profile.cjs) before creating it and taking the canonical userData lock. The foreground and activity children use that same directory. CLI profile arguments and verified agent discovery remain separate. The [selection tests](../scripts/profile.test.mjs) cover external defaults and the [desktop scenario](../desktop/pages.test.mjs) saves, closes, relocates and reopens an unbound profile. Legacy detection covers only this checkout. We assume stable local paths, including symlinks, during startup.
@@ -120,7 +122,7 @@ List and messaging keep short read-only snapshots. The [messaging adapter](../de
 
 ## When a service would help
 
-If observers must wake with the window closed, or a CLI and Herdr App need simultaneous access, consider running the same Rust core as a daemon. Compare a local socket for same-machine use with a protected WebSocket endpoint if a browser or remote client needs it. Decide who starts the service, owns writes, authorizes clients and reconciles missed updates on reconnect. Test those behaviors before switching. The beta needs no listener, daemon manager or generic transport framework.
+If observers must wake with the window closed, or a CLI and Herdr App need simultaneous access, consider running the same Rust core as a daemon. Compare a local socket for same-machine use with a protected WebSocket endpoint if a browser or remote client needs it. Decide who starts the service, owns writes, authorizes clients and reconciles missed updates on reconnect. Test those behaviors before switching. Desktop control exposes only a window probe and graceful close. It cannot serve page or conversation operations.
 
 ## Ownership beyond the local slice
 

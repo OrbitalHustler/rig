@@ -1,7 +1,10 @@
 const { app, BrowserWindow, Menu, ipcMain } = require("electron");
+const fs = require("node:fs");
+const { randomUUID } = require("node:crypto");
+const { createServer } = require("node:net");
 const { promisify } = require("node:util");
 const run = promisify(require("node:child_process").execFile);
-const { mkdirSync, realpathSync } = require("node:fs");
+const { mkdirSync, realpathSync } = fs;
 const { join, dirname } = require("node:path");
 const { pathToFileURL } = require("node:url");
 const start = require("./core.cjs");
@@ -91,19 +94,20 @@ function openWindow() {
 	// queue foreground writes behind one another or consume a preview here.
 	let refreshing;
 	let foreground = false;
-	ipcMain.handle("summaries", async (event) => {
-		if (!trusted(event) || stopping || foreground || refreshing || !core)
-			return;
+	ipcMain.handle("summaries", (event) => {
+		if (trusted(event)) return summaries();
+	});
+	async function summaries() {
+		if (stopping || foreground || refreshing || !core) return;
 		refreshing = core.request({ op: "summaries" });
 		try {
 			return await refreshing;
 		} catch {
-			// Retain the last snapshot and retry on the next tick.
 			return;
 		} finally {
 			refreshing = undefined;
 		}
-	});
+	}
 	function handle(channel, operation, present = (value) => value) {
 		ipcMain.handle(channel, async (event, arg) => {
 			if (stopping || foreground || !trusted(event))
@@ -210,30 +214,173 @@ function openWindow() {
 	);
 
 	let closing = false;
-	let ready = false;
-	async function stop() {
+	let registered;
+	let acknowledge;
+	async function stop(drained = false) {
 		if (stopping) return;
 		stopping = true;
 		probe?.child.kill("SIGKILL");
 		await Promise.allSettled([probe, core?.stop()]);
+		if (drained) acknowledge?.("drained");
 		if (!win.isDestroyed()) win.destroy();
 		app.quit();
 	}
-	ipcMain.on("ready", (event) => {
-		if (trusted(event)) ready = true;
+	ipcMain.on("close-handler", (event) => {
+		if (trusted(event)) registered = Symbol();
+	});
+	contents.on("did-start-navigation", (details) => {
+		if (details.isMainFrame && !details.isSameDocument) registered = undefined;
 	});
 	ipcMain.on("drained", (event, ok) => {
-		if (!closing || !trusted(event)) return;
-		if (ok) void stop();
-		else closing = false;
+		if (!closing || stopping || !trusted(event)) return;
+		if (ok === true) void stop(true);
+		else {
+			acknowledge?.("veto");
+			acknowledge = undefined;
+			closing = false;
+		}
 	});
+	function close(reply) {
+		contents.send("close");
+		closing = true;
+		acknowledge = reply;
+	}
 	win.on("close", (event) => {
 		event.preventDefault();
-		if (closing) return;
-		closing = true;
-		if (ready) contents.send("close");
+		if (closing || stopping) return;
+		if (registered) close();
 		else void stop();
 	});
 	contents.on("render-process-gone", () => void stop());
 	win.loadFile(file).catch(() => void stop());
+
+	// A paused renderer may outlive a connection. Never queue more checks
+	// behind it or let its eventual answer authorize a later request.
+	let checking = false;
+	const available = () =>
+		registered &&
+		!checking &&
+		!closing &&
+		!stopping &&
+		contents.mainFrame.url === pathToFileURL(file).href;
+	if (process.platform === "linux") {
+		listen(async (op, current, reply) => {
+			if (!available()) return reply("unavailable");
+			const handler = registered;
+			const storage = core;
+			const valid = () =>
+				current() &&
+				available() &&
+				handler === registered &&
+				(op !== "probe" || storage === core);
+			// Probe through the editor's own read slot. Its socket can expire
+			// without cancelling the read or releasing a queued foreground save.
+			if (op === "probe") {
+				const result = await summaries();
+				if (
+					!valid() ||
+					!Array.isArray(result?.pages) ||
+					!Array.isArray(result.rows)
+				)
+					return reply("unavailable");
+			}
+			checking = true;
+			let loaded;
+			try {
+				// Immediate evaluation can succeed even while JS is paused.
+				loaded = await contents.mainFrame.executeJavaScript(`
+					new Promise(resolve => setTimeout(() => {
+						resolve(document.querySelector('[data-pages-loaded="true"]') !== null);
+					}, 0))
+				`);
+			} finally {
+				checking = false;
+			}
+			if (!valid() || loaded !== true) return reply("unavailable");
+			if (op === "probe") reply("healthy");
+			else close(reply);
+		});
+	}
+}
+
+// Only the profile lock holder reaches here. Keep the socket private even
+// for older profiles created with a permissive umask.
+function listen(dispatch) {
+	const unavailable = () => console.error("Rig desktop control unavailable.");
+	try {
+		const release = realpathSync.native(dirname(__dirname));
+		const instance = randomUUID();
+		const folder = join(directory, ".control");
+		mkdirSync(folder, { recursive: true, mode: 0o700 });
+		const fd = fs.openSync(
+			folder,
+			fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW,
+		);
+		const stat = fs.fstatSync(fd);
+		if (stat.uid !== process.getuid() || (stat.mode & 0o777) !== 0o700)
+			return unavailable();
+		// Linux limits Unix socket paths to 107 bytes. Hold fd until exit.
+		const path = `/proc/self/fd/${fd}/desktop.sock`;
+		const old = fs.lstatSync(path, { throwIfNoEntry: false });
+		if (old) {
+			if (!old.isSocket() || old.uid !== process.getuid()) return unavailable();
+			fs.unlinkSync(path);
+		}
+		const identity = {
+			release,
+			profile: directory,
+			instance,
+			pid: process.pid,
+		};
+		const server = createServer({ allowHalfOpen: true }, (socket) =>
+			exchange(socket, identity, dispatch),
+		);
+		server.maxConnections = 8;
+		server.on("error", unavailable);
+		server.listen(path);
+	} catch {
+		unavailable();
+	}
+}
+
+function exchange(socket, identity, dispatch) {
+	const deadline = performance.now() + 2000;
+	const current = () => !socket.destroyed && performance.now() < deadline;
+	const timer = setTimeout(() => socket.destroy(), 2000);
+	socket.on("close", () => clearTimeout(timer));
+	socket.on("error", () => socket.destroy());
+	const chunks = [];
+	socket.on("data", (chunk) => {
+		if (socket.bytesRead > 65536) socket.destroy();
+		else chunks.push(chunk);
+	});
+	socket.on("end", async () => {
+		try {
+			const request = JSON.parse(
+				new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)),
+			);
+			const { op, profile, release, instance, nonce } = request;
+			const probe = op === "probe" && instance === undefined;
+			const close = op === "close" && instance === identity.instance;
+			if (
+				!current() ||
+				profile !== identity.profile ||
+				release !== identity.release ||
+				typeof nonce !== "string" ||
+				!/^[a-f0-9]{32}$/.test(nonce) ||
+				!(probe || close)
+			)
+				return socket.destroy();
+			await dispatch(op, current, (status) => {
+				if (!socket.destroyed)
+					socket.end(JSON.stringify({ ...identity, op, nonce, status }));
+			});
+			// Once dispatched, a drain belongs to the window even if
+			// the deployer disconnects or stops waiting for the result.
+			clearTimeout(timer);
+			socket.setTimeout(15000, () => socket.destroy());
+		} catch {
+			socket.destroy();
+		}
+	});
 }

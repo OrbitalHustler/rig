@@ -45,3 +45,19 @@ Stage publishes the complete tree without links by atomic rename to a fresh ID. 
 For #27 verify the specific release independently before recording health. Coordinate automatic rollback with manual selection and verify database compatibility first.
 
 Run `python3 deploy/test_launcher.py` for the disposable home scenarios. With desktop-file-utils installed this also validates the menu file.
+
+## Linux desktop control
+
+The profile lock holder listens at `PROFILE/.control/desktop.sock` (Unix stream). Use stable trusted local paths and the same trusted user. Check that .control is a real directory owned by that user with mode 0700. For long paths connect relative to that directory. Verify SO_PEERCRED uid and pid before sending. A stale socket or unavailable control tells you nothing about whether the profile is in use.
+
+Send one UTF-8 JSON object (maximum 65536 bytes), then `shutdown(SHUT_WR)`. Read one JSON object through EOF. Use a fresh connection and random 32 lowercase hex digit nonce each time. Bound the entire operation. Main allows two seconds for input, storage probe and renderer response, then up to fifteen seconds for a drain reply.
+
+```json
+{"op":"probe","profile":"/home/me/data/rig","release":"/home/me/.local/opt/rig/releases/r1","nonce":"8d400b149a8a432aa01889513768270d"}
+```
+
+Require all request fields echoed exactly, plus numeric `pid` matching the peer, per-launch UUID `instance` and `status`. Use physical absolute paths. Release is the parent of desktop fixed at startup. For activation require the newly launched process and immutable staged tree. A development checkout reports its own directory. Only `healthy` confirms this probe read pages and conversation summaries through the current editor storage process and a fresh renderer task saw the loaded view. A busy read slot can give `unavailable`. Retry probes with fresh nonces within the startup deadline. Probes never restart missing storage. A foreground operation can recover it. Read success makes no prediction about future saves.
+
+To close, send `op` equal to `close` with the same paths, fresh nonce and the observed `instance`. Pin the process with pidfd before submitting and verify the peer again. Require both `drained` (save, layout and child shutdown complete) and observed exit. A `veto` leaves the window open for recovery. Stop on `unavailable`, invalid or missing reply, mismatch or timeout. A submitted close may finish after disconnection. Never force exit or infer success. Recheck selection under serialization before acting on a result.
+
+After `mise run desktop-build`, run `node --test desktop/control.test.mjs` for disposable Electron checks using the [Python client fixture](../desktop/control.py).
