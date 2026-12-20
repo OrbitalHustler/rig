@@ -42,6 +42,14 @@ def link_fork(home, cwd):
 
 def restore(imported=False):
     phase = sys.argv[1]
+    origin, alternate = ("B", "A") if imported else ("A", "B")
+
+    def select(release):
+        # Each request runs ./rig-pages against the same absolute profile.
+        os.chdir(ROOT / ".local/opt/rig/releases" / release / "target/debug")
+        assert os.statvfs(".").f_flag & os.ST_RDONLY
+
+    select(origin if phase == "launch" else alternate)
     print("linked fork" if imported else "managed", phase, output("hc", "--version"), output(APP, "--version"), output("codex", "--version"), flush=True)
     home, requests = scripted_model(lambda body: "reply-switched" if b"switched" in body else "reply-" + phase)
     snapshot = ROOT / "previous"
@@ -122,13 +130,23 @@ def restore(imported=False):
         terminal = old["terminal"]
         nonce, = db.execute("SELECT nonce FROM conversations WHERE rig=?", (key,)).fetchone()
         expired = (ROOT / "expired").read_text()
+        # A valid ticket in the original terminal still cannot claim a profile copy.
+        foreign = ROOT / "copy/pages.sqlite"
+        foreign.parent.mkdir()
+        with sqlite3.connect(foreign) as copy:
+            db.backup(copy)
+        original_pin = record()[1]
         (ROOT / ".bashrc").write_text(
             f'if test "$HC_TERMINAL_ID" = "{terminal}"; then '
             f'/fixture/rig-pages --restore-codex {DB} {key} {nonce} {expired} || touch ~/rejected; '
+            f'/fixture/rig-pages --restore-codex {foreign} {key} {nonce} {old["ticket"]} || touch ~/mismatch; '
             'touch ~/blocked; while test -f ~/blocked; do sleep .05; done; fi\n'
         )
         start_app()
         until(gate.exists)
+        assert (ROOT / "mismatch").exists()
+        with sqlite3.connect(foreign) as copy:
+            assert copy.execute("SELECT pin FROM conversations WHERE rig=?", (key,)).fetchone() == (original_pin,)
         thread, data = record()
         assert json.loads(data) == old
         assert (ROOT / "rejected").exists()
@@ -147,7 +165,7 @@ def restore(imported=False):
         show()
         winner = json.loads(record()[1])
         gate.unlink()
-        until(lambda: screen().count("could not verify") == 2)
+        until(lambda: screen().count("could not verify") == 3)
         assert winner["terminal"] != old["terminal"] and clients() == [winner["pid"]]
         show()
         snapshot.write_text(json.dumps([key, thread, winner, [s["id"] for s in read(APP, "ls")["spaces"]]]))
@@ -205,13 +223,39 @@ def restore(imported=False):
         command("pane.focus", terminal=other)
         return read(APP, "status")["focused_pane"]
 
-    before = focus_other()
-    show()
     pane, = [t["pane"] for s in read(APP, "ls")["spaces"] for tab in s["tabs"]
              for t in tab["terminals"] if t["terminal"] == terminal]
-    assert read(APP, "status")["focused_pane"] == pane != before
-    assert [s["id"] for s in read(APP, "ls")["spaces"]] == spaces
-    assert json.loads(record()[1]) == pin and clients() == [pin["pid"]]
+
+    def unchanged():
+        assert [s["id"] for s in read(APP, "ls")["spaces"]] == spaces
+        assert record() == (thread, data) and clients() == [pin["pid"]]
+
+    for release in ((origin, alternate, origin) if phase == "launch" else (alternate,)):
+        select(release)
+        before = focus_other()
+        if phase == "launch":
+            message = conversation("check", key=key)["message"]
+            assert message == "Native terminal verified.", (release, message)
+            assert read(APP, "status")["focused_pane"] == before
+            unchanged()
+        show()
+        assert read(APP, "status")["focused_pane"] == pane != before
+        unchanged()
+
+    if phase == "launch":
+        select(alternate)
+    if imported:
+        # Imported cwd remains valid even when the database is copied after recovery.
+        foreign = ROOT / f"foreign-{phase}/pages.sqlite"
+        foreign.parent.mkdir()
+        with sqlite3.connect(foreign) as copy:
+            db.backup(copy)
+        before = focus_other()
+        for action in ("check", "open"):
+            result = request(database=foreign, op="conversation", page=1, request=dict(action=action, key=key))
+            assert "unverified" in result["message"], result["message"]
+            assert read(APP, "status")["focused_pane"] == before
+            unchanged()
 
     def send(text):
         output("hc", "keys", terminal, *text)
@@ -229,6 +273,7 @@ def restore(imported=False):
         before = focus_other()
         assert "unverified" in conversation("open", key=key)["message"]
         assert read(APP, "status")["focused_pane"] == before
+        unchanged()
     else:
         # Core deliberately suppresses a second recovery after rapid loss (<10 s).
         time.sleep(max(0, ready + 10.1 - time.monotonic()))

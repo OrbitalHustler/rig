@@ -29,10 +29,10 @@ def until(check):
         time.sleep(0.05)
 
 
-def request(**op):
+def request(*, database=DB, **op):
     # A fresh process for each operation forces real recovery from disk.
     data = json.dumps(dict(id=1, **op))
-    return json.loads(sp.check_output(["./rig-pages", DB], input=data.encode(),
+    return json.loads(sp.check_output(["./rig-pages", database], input=data.encode(),
                                       timeout=18))["value"]
 
 
@@ -659,6 +659,13 @@ def isolated(scenario, drift=False, *, imported=False, binary="target/debug/rig-
         # No fallback. The inner code is passed on stdin only inside bwrap.
         shutil.copy(__file__, fixture / "native.py")
         if scenario == "restore":
+            for release in ("A", "B"):
+                tree = Path(".local/opt/rig/releases") / release
+                binaries = fixture / tree / "target/debug"
+                binaries.mkdir(parents=True)
+                for exe in ("rig", "rig-pages"):
+                    shutil.copy(fixture / exe, binaries / exe)
+                mounts.extend(["--ro-bind", fixture / tree, ROOT / tree])
             shutil.copy(Path(__file__).with_name("restore.py"), fixture / "restore.py")
         module = {"restart": "sidebar.restart", "restore": "restore"}.get(scenario, "native")
         inner = f"""from native import sp, until, Path
@@ -673,11 +680,11 @@ until(lambda: sp.run(["xdpyinfo"], check=False, capture_output=True, timeout=2).
         try:
             phases = ["launch", "open", "app", "late", "missing"] if scenario == "restore" else [""]
             for phase in phases:
-                sp.run(["/usr/bin/bwrap", "--unshare-all", "--die-with-parent", *mounts,
+                sp.run(["/usr/bin/bwrap", "--unshare-all", "--die-with-parent",
                         "--ro-bind", "/usr", "/usr", *([] if phase else ["--ro-bind", "/etc", "/etc"]),
                         "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
                         "--symlink", "usr/lib", "/lib64", "--proc", "/proc", "--dev", "/dev",
-                        "--tmpfs", "/tmp", "--bind", fixture, ROOT, "--chdir", ROOT,
+                        "--tmpfs", "/tmp", "--bind", fixture, ROOT, *mounts, "--chdir", ROOT,
                         "/usr/bin/python3", "-", phase], input=inner, text=True, check=True, timeout=100,
                        env=dict(HOME=str(ROOT), PATH="/fixture/.local/bin:/usr/bin",
                                 USER="fixture", SHELL="/bin/bash", DISPLAY=":91",
