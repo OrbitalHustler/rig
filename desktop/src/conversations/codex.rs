@@ -45,29 +45,43 @@ pub struct Client {
 }
 
 mod activity;
+mod daemon;
+
 pub(super) mod existing;
 pub(crate) use activity::activity;
 mod messaging;
 pub(super) use messaging::{Operation, Outcome, execute};
 
+pub(super) fn message<'a>(error: &anyhow::Error, fallback: &'a str) -> &'a str {
+    error
+        .downcast_ref::<daemon::Failure>()
+        .map_or(fallback, |e| e.0)
+}
+
+#[derive(Clone, Copy)]
 enum Purpose {
-    Native,
+    Interactive,
+    Verify,
     Messaging,
     Activity,
 }
 
 impl Client {
     pub fn connect(b: &Budget, root: &str) -> Result<Self> {
-        Self::open(b, root, Purpose::Native)
+        Self::open(b, root, Purpose::Verify)
+    }
+
+    pub fn interactive(b: &Budget, root: &str) -> Result<Self> {
+        Self::open(b, root, Purpose::Interactive)
     }
 
     fn open(b: &Budget, root: &str, purpose: Purpose) -> Result<Self> {
-        ensure!(home()? == root, "Home changed");
+        ensure!(
+            home()? == root,
+            daemon::Failure("Codex home changed. Review the original home before retrying.")
+        );
+        let stream = daemon::connect(b, root, purpose)?;
         b.wait(async {
-            let stream = UnixStream::connect(
-                Path::new(root).join("app-server-control/app-server-control.sock"),
-            )
-            .await?;
             let pid = stream
                 .peer_cred()?
                 .pid()
@@ -89,7 +103,7 @@ impl Client {
                 next: 0,
             };
             let name = match purpose {
-                Purpose::Native | Purpose::Messaging => "rig",
+                Purpose::Interactive | Purpose::Verify | Purpose::Messaging => "rig",
                 Purpose::Activity => "rig-activity",
             };
             let mut params =
@@ -105,6 +119,9 @@ impl Client {
                 .await?;
             Ok(client)
         })
+        .context(daemon::Failure(
+            "Could not verify the shared Codex server. Check its version and home.",
+        ))
     }
 
     async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
@@ -288,19 +305,29 @@ impl std::fmt::Display for HistoryUnavailable {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum Lookup {
+    Resume,
+    Verify,
+    Attached,
+}
+
 pub fn lookup(
     b: &Budget,
     root: &str,
     cwd: &str,
     key: &str,
     id: &str,
-    attached: bool,
+    reason: Lookup,
 ) -> Result<Selector> {
-    let mut client = Client::connect(b, root)?;
+    let mut client = match reason {
+        Lookup::Resume => Client::interactive(b, root)?,
+        Lookup::Verify | Lookup::Attached => Client::connect(b, root)?,
+    };
     let t = b.wait(client.read(cwd, id, false))?;
     match t["status"]["type"].as_str() {
         Some("idle" | "active") => (),
-        Some("notLoaded") if !attached => (),
+        Some("notLoaded") if !matches!(reason, Lookup::Attached) => (),
         _ => bail!("Thread unavailable"),
     }
     b.wait(client.require_rollout(root, cwd, key, id, &t))

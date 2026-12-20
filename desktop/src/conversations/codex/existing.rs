@@ -68,7 +68,7 @@ fn candidate(root: &str, t: &Value) -> Option<Candidate> {
 pub(crate) fn browse(db: &Connection, b: &Budget, page: i64) -> Result<Value> {
     ensure!(visible(db, page)?, "Missing page");
     let root = home()?;
-    let mut client = Client::connect(b, &root)?;
+    let mut client = Client::interactive(b, &root)?;
     let mut cursor = Value::Null;
     let mut cursors = HashSet::new();
     let mut candidates = Vec::new();
@@ -114,7 +114,7 @@ pub(crate) fn browse(db: &Connection, b: &Budget, page: i64) -> Result<Value> {
 pub(crate) fn link(db: &mut Connection, b: &Budget, page: i64, selection: Selection) -> Result<()> {
     let Selection { root, id, cwd } = selection;
     ensure!(valid_uuid(&id) && directory(&cwd), "Invalid selection");
-    let metadata = Client::connect(b, &root)?.metadata(b, &root, &cwd, &id)?;
+    let metadata = Client::interactive(b, &root)?.metadata(b, &root, &cwd, &id)?;
     let label = text(&metadata["name"], 96).or_else(|| text(&metadata["preview"], 96));
     record(db, page, &root, &id, &cwd, label.as_deref())
 }

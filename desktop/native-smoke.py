@@ -536,11 +536,16 @@ wire_api = "responses"
     detach(empty)
     old = pin(first)
     os.kill(pid, signal.SIGKILL)
+    until(lambda: not Path(f"/proc/{pid}").exists())
     until(lambda: first not in sidebar_keys())
-    assert "unavailable" in conversation("open", key=first)["message"]
+    checked = conversation("check", key=first)
+    assert "unavailable" in checked["message"], checked
     original, = home.glob(f"sessions/**/*{ids[2]}.jsonl")
     held = original.rename(ROOT / "held.jsonl")
-    assert daemon() != pid
+    # Open must restore the shared listener before checking the missing file.
+    assert "unavailable" in conversation("open", key=empty)["message"]
+    versions = read("codex", "app-server", "daemon", "version")
+    assert versions["appServerVersion"] == versions["managedCodexVersion"], versions
     spaces = {s["id"] for s in read(APP, "ls")["spaces"]}
     for op in ("check", "open", "open", "open"):
         result = conversation(op, key=empty)

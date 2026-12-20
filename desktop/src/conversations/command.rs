@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use std::{
     env,
+    os::unix::process::CommandExt,
     path::PathBuf,
     process::{Child, Command, Output, Stdio},
     time::{Duration, Instant},
@@ -23,7 +24,28 @@ pub fn binary(name: &str) -> Result<PathBuf> {
 // Used from both Electron's child and an interactive Herdr shell. Never forward
 // shell-specific CCAM selection, API keys or the parent terminal address.
 pub fn command(name: &str) -> Result<Command> {
-    let mut cmd = Command::new(binary(name)?);
+    filtered(Command::new(binary(name)?))
+}
+
+pub fn filtered(mut cmd: Command) -> Result<Command> {
+    // Electron can leave profile files and IPC pipes inheritable. Even a
+    // detached server would keep those open long after the window closes.
+    // SAFETY: only a Linux syscall and errno capture run between fork and exec.
+    // CLOEXEC preserves Rust's spawn error pipe until exec succeeds.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::syscall(
+                libc::SYS_close_range,
+                3u32,
+                u32::MAX,
+                libc::CLOSE_RANGE_CLOEXEC,
+            ) == -1
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     cmd.env_clear()
         .env("PATH", format!("{}:/usr/bin:/bin", binary("")?.display()));
     for key in [

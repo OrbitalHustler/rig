@@ -1,0 +1,141 @@
+// Only called inside run.py's disposable PID, home and network namespaces.
+import assert from "node:assert/strict";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, readFileSync, readlinkSync, symlinkSync } from "node:fs";
+import { expect } from "@playwright/test";
+
+export async function recovery({ win, root, daemon, cli, button, setModel }) {
+	const socket = `${root}/app-server-control/app-server-control.sock`;
+	const target = readlinkSync(socket);
+	const managed = daemon("stop");
+	assert.equal(managed.status, "stopped");
+	assert.equal(existsSync(target), false);
+	symlinkSync(target, socket);
+
+	// Keep the real standalone owner open throughout discovery and import.
+	let id;
+	let replies = 0;
+	setModel((thread) => {
+		id ??= thread;
+		assert.equal(thread, id);
+		return ++replies === 1 ? "STANDALONE_READY" : "STANDALONE_STILL_HERE";
+	});
+	let screen = "";
+	async function standalone(args) {
+		screen = "";
+		const tui = spawn(
+			"script",
+			[
+				"-qec",
+				`stty rows 40 cols 140; exec codex --no-daemon --no-alt-screen ${args}`,
+				"/dev/null",
+			],
+			{
+				cwd: "/fixture/work",
+				env: { ...process.env, TERM: "xterm-256color" },
+			},
+		);
+		tui.stdout.on("data", (bytes) => {
+			screen += bytes;
+			if (bytes.includes("\x1b[6n")) tui.stdin.write("\x1b[1;1R");
+		});
+		await expect
+			.poll(() => screen.includes("STANDALONE_READY"), { timeout: 12000 })
+			.toBe(true);
+		return tui;
+	}
+	const original = await standalone('"Standalone fixture"');
+	assert.match(id, /^[a-f0-9-]{36}$/);
+	original.stdin.write("\x04");
+	assert.equal(
+		(await once(original, "exit", { signal: AbortSignal.timeout(6000) }))[0],
+		0,
+	);
+	const tui = await standalone(`resume ${id}`);
+	const config = readFileSync(`${root}/config.toml`);
+	const current = `${root}/packages/app-server-daemon/current`;
+	const release = readlinkSync(current);
+	const settings = `${root}/app-server-daemon/settings.json`;
+	assert.equal(existsSync(settings), false);
+	const servers = () =>
+		execFileSync("ps", ["-eo", "pid=,args="], { encoding: "utf8" })
+			.split("\n")
+			.filter((line) => line.includes("codex app-server --listen unix://"))
+			.map((line) => Number.parseInt(line, 10));
+	assert.deepEqual(servers(), []);
+	assert.equal(readlinkSync(socket), target);
+	assert.equal(existsSync(socket), false);
+	const search = win.getByRole("textbox", { name: /Search name/ });
+	const options = win.locator(".matches button");
+	async function browse() {
+		await button("Link existing Codex").click();
+		await search.fill(id);
+		await expect(options).toHaveCount(1, { timeout: 8000 });
+		await expect(options.first()).toContainText("Codex CLI");
+	}
+	await browse();
+	const first = servers();
+	assert.equal(first.length, 1);
+	// The detached server must retain startup exclusion beyond launcher exit.
+	const lock = () =>
+		spawnSync("flock", ["-n", "-E", "75", `${current}/bin/`, "true"]).status;
+	assert.equal(lock(), 75);
+	await win.screenshot({ path: "/screens/recovered.png" });
+	await search.press("Escape");
+	await browse();
+	assert.deepEqual(servers(), first);
+	async function loseServer() {
+		const pids = servers();
+		assert.equal(pids.length, 1);
+		process.kill(pids[0], "SIGKILL");
+		await expect.poll(servers).toEqual([]);
+		await expect.poll(lock).toBe(0);
+	}
+	await loseServer();
+	await search.press("Enter");
+	await expect(win.getByText(/Conversation linked/)).toBeVisible({
+		timeout: 8000,
+	});
+	const row = win.locator(".session");
+	await expect(row).toContainText("Unloaded");
+	await expect(row.getByRole("button").first()).toBeDisabled();
+	const linked = (await cli("list")).conversations.at(-1);
+	const status = await cli("status", linked.id);
+	assert.equal(status.threadId, id);
+	assert.equal(status.status.type, "notLoaded");
+	assert.equal(replies, 1);
+	screen = "";
+	tui.stdin.write("\x1b[200~ContinueFixture\x1b[201~");
+	await expect.poll(() => screen.includes("ContinueFixture")).toBe(true);
+	tui.stdin.write("\r");
+	await expect
+		.poll(() => screen.includes("STANDALONE_STILL_HERE"), { timeout: 12000 })
+		.toBe(true);
+	tui.stdin.write("\x04");
+	assert.equal(
+		(await once(tui, "exit", { signal: AbortSignal.timeout(6000) }))[0],
+		0,
+	);
+
+	await loseServer();
+	await expect(row).toContainText("Unavailable");
+	await button("Check").click();
+	await expect(win.getByText(/Cannot verify the linked/)).toBeVisible();
+	assert.deepEqual(servers(), []);
+	await button("New Codex").click();
+	await expect(button("Start Codex")).toBeEnabled();
+	await loseServer();
+	await button("Start Codex").click();
+	await expect(win.getByText(/Conversation added/)).toBeVisible({
+		timeout: 8000,
+	});
+	assert.equal(servers().length, 1);
+	assert.equal(readlinkSync(current), release);
+	assert.deepEqual(readFileSync(`${root}/config.toml`), config);
+	assert.equal(existsSync(settings), false);
+	assert.equal(daemon("version").appServerVersion, managed.managedCodexVersion);
+	console.log(
+		"PASS cold picker, reuse, link, standalone Unloaded, preview and start",
+	);
+}

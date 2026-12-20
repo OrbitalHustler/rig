@@ -7,6 +7,7 @@ mod herdr;
 
 use crate::pages::{Pages, visible};
 use anyhow::{Context, Result, ensure};
+use codex::Lookup;
 use command::Budget;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -305,12 +306,18 @@ fn start(
             )
         }
         Profile::Codex { root } => {
-            let Ok(mut client) = codex::Client::connect(b, root) else {
-                return refuse("Codex home changed or daemon unavailable. Nothing was launched.");
+            let mut client = match codex::Client::interactive(b, root) {
+                Ok(client) => client,
+                Err(e) => {
+                    return refuse(&format!(
+                        "{} No conversation was started.",
+                        codex::message(&e, "Check the Codex home and shared daemon.")
+                    ));
+                }
             };
             let Ok(guidance) = client.guidance(b, &p.cwd, &origin) else {
                 return refuse(
-                    "Check the Rig executable and Codex instructions. Nothing was launched.",
+                    "Check the Rig executable and Codex instructions. No conversation was started.",
                 );
             };
             (
@@ -428,7 +435,10 @@ fn codex_receipt(db: &Connection, b: &Budget, p: &Preview) -> Result<Launch> {
             "Codex launch pending or uncertain. No new launch attempted.",
         ));
     };
-    if !valid_uuid(session) || session == &p.key || link.lookup(db, b, session, false).is_err() {
+    if !valid_uuid(session)
+        || session == &p.key
+        || link.lookup(db, b, session, Lookup::Verify).is_err()
+    {
         return Ok(Launch::Uncertain(HISTORY_UNVERIFIED));
     }
     Ok(Launch::Bound(session.clone()))
@@ -468,7 +478,7 @@ impl Link {
         db: &Connection,
         b: &Budget,
         session: &str,
-        attached: bool,
+        reason: Lookup,
     ) -> Result<Selector> {
         match &self.profile {
             Profile::Claude(p) => Ok(Selector::Claude(claude::live(b, &self.cwd, p, session)?)),
@@ -476,7 +486,7 @@ impl Link {
                 ensure!(!self.imported, "No managed attachment");
                 check_directory(db, self.page, &self.cwd, self.imported)?;
                 Ok(Selector::Codex(codex::lookup(
-                    b, root, &self.cwd, &self.key, session, attached,
+                    b, root, &self.cwd, &self.key, session, reason,
                 )?))
             }
         }
@@ -518,21 +528,27 @@ fn visit(db: &Connection, b: &Budget, page: i64, key: &str, open: bool) -> Resul
             s
         }
     };
-    let selector = match row.lookup(db, b, &session, false) {
+    let selector = match row.lookup(
+        db,
+        b,
+        &session,
+        if open { Lookup::Resume } else { Lookup::Verify },
+    ) {
         Ok(selector) => selector,
         Err(e) if e.is::<codex::HistoryUnavailable>() => {
             return Ok(
                 "Codex history unavailable. Keep the original daemon running and choose Check. If the thread is unloaded, restore its original rollout before opening. No replacement was started.",
             );
         }
-        Err(_) => {
+        Err(e) => {
             return Ok(match row.profile {
                 Profile::Claude(_) => {
                     "Session unavailable. Check the original folder, CCAM account and running Claude sessions."
                 }
-                Profile::Codex { .. } => {
-                    "Session unavailable. Check the original folder, Codex home and shared daemon. No replacement was started."
-                }
+                Profile::Codex { .. } => codex::message(
+                    &e,
+                    "Session unavailable. Check the original folder, Codex home and shared daemon. No replacement was started.",
+                ),
             });
         }
     };
@@ -596,7 +612,9 @@ fn visit(db: &Connection, b: &Budget, page: i64, key: &str, open: bool) -> Resul
             "Attachment unverified. Inspect Herdr App and choose Check. No second terminal was requested.",
         );
     };
-    if matches!(selector, Selector::Codex(_)) && row.lookup(db, b, &session, true)? != selector {
+    if matches!(selector, Selector::Codex(_))
+        && row.lookup(db, b, &session, Lookup::Attached)? != selector
+    {
         return Ok("Codex changed. Exit the old client and open again.");
     }
     if !open {
@@ -605,7 +623,7 @@ fn visit(db: &Connection, b: &Budget, page: i64, key: &str, open: bool) -> Resul
     pin.focus(b)?;
     let (_, pane) = verify()?;
     ensure!(
-        row.lookup(db, b, &session, true)? == selector,
+        row.lookup(db, b, &session, Lookup::Attached)? == selector,
         "Selector changed"
     );
     if herdr::focused(b, &pane)? {
@@ -620,15 +638,14 @@ pub fn handle(pages: &mut Pages, page: i64, action: Action) -> Result<Value> {
     let b = Budget::new()?;
     let message = match action {
         Action::Browse => {
-            return Ok(codex::existing::browse(db, &b, page).unwrap_or_else(|_| {
-                json!({"message":"Could not load saved conversations. Check the local Codex daemon and try again."})
+            return Ok(codex::existing::browse(db, &b, page).unwrap_or_else(|e| {
+                json!({"message":codex::message(&e, "Could not read the saved conversation list. Check the Codex home and try again.")})
             }));
         }
         Action::Link { selection } => {
-            if codex::existing::link(db, &b, page, selection).is_ok() {
-                "Conversation linked. Continue in your original Codex client.".into()
-            } else {
-                "Could not link this conversation. Check its folder, history and daemon, or refresh to see if it’s already linked.".into()
+            match codex::existing::link(db, &b, page, selection) {
+                Ok(()) => "Conversation linked. Continue in your original Codex client.".into(),
+                Err(e) => codex::message(&e, "Could not link this conversation. Check its folder, history and daemon, or refresh to see if it’s already linked.").into(),
             }
         }
         Action::List => String::new(),
@@ -648,12 +665,10 @@ pub fn handle(pages: &mut Pages, page: i64, action: Action) -> Result<Value> {
                     }
                 },
                 Provider::Codex => {
-                    let Ok(root) = codex::home()
-                        .and_then(|root| codex::Client::connect(&b, &root).map(|_| root))
-                    else {
-                        return Ok(
-                            json!({"cwd":cwd,"message":"Start the local Codex shared daemon for ~/.codex, then try again."}),
-                        );
+                    let root = match codex::home()
+                        .and_then(|root| codex::Client::interactive(&b, &root).map(|_| root)) {
+                        Ok(root) => root,
+                        Err(e) => return Ok(json!({"cwd":cwd,"message":codex::message(&e, "Check the local Codex installation and ~/.codex directory.")})),
                     };
                     Profile::Codex { root }
                 }
@@ -752,7 +767,7 @@ pub fn attach() -> Result<()> {
         &db,
         &b,
         row.session.as_deref().context("No session")?,
-        false,
+        Lookup::Resume,
     )?;
     let current = load(&db, None, key)?;
     ensure!(current.nonce.as_ref() == Some(nonce), "Attachment expired");

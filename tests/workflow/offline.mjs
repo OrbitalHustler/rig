@@ -548,7 +548,26 @@ await testLink({
 		external = handler;
 	},
 });
+const { recovery } = await import("./recovery.mjs");
+await recovery({
+	win,
+	root,
+	daemon,
+	cli,
+	button,
+	setModel: (handler) => {
+		external = (input, id) => {
+			const prompt = input.findLast((item) => item.role === "user")
+				?.content?.[0]?.text;
+			return answer(
+				["Standalone fixture", "ContinueFixture"].includes(prompt)
+					? handler(id)
+					: "Title",
+			);
+		};
+	},
+});
 await app.close();
-daemon("stop");
+assert.equal(daemon("version").status, "running");
 model.close();
 console.log("PASS", claim);

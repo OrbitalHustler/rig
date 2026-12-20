@@ -1423,6 +1423,8 @@ async function sharedDaemon(t, home) {
 					return send({ codexHome: fixture.fault === "home" ? home : root });
 				case "initialized":
 					return;
+				case "thread/list":
+					return send({ data: [], nextCursor: null });
 				case "config/read":
 					return send({
 						config:
@@ -1480,6 +1482,73 @@ async function sharedDaemon(t, home) {
 	return fixture;
 }
 
+test("only a missing Codex listener authorizes picker startup", async (t) => {
+	const { home, launch, create, shot } = desktop(t);
+	const root = join(home, ".codex");
+	const control = join(root, "app-server-control");
+	const socket = join(control, "app-server-control.sock");
+	const bin = join(root, "packages/app-server-daemon/current/bin");
+	const starts = join(home, "starts");
+	mkdirSync(control, { recursive: true });
+	symlinkSync(join(home, "gone"), socket);
+	const win = await launch();
+	await create();
+	const click = (name) =>
+		win.getByRole("button", { name, exact: true }).click();
+	const retry = () => click("Try again");
+	await click("Link existing Codex");
+	await expect(win.getByText(/No usable Codex daemon/)).toBeVisible();
+	assert.equal(existsSync(bin), false);
+	await shot("missing-daemon");
+	mkdirSync(bin, { recursive: true });
+	writeFileSync(
+		join(bin, "codex"),
+		'#!/bin/sh\necho "$@" >> "$HOME/starts"\necho private-error >&2\nexit 1\n',
+		{ mode: 0o700 },
+	);
+	const managed = join(root, "app-server-daemon");
+	mkdirSync(managed);
+	const record = join(managed, "daemon.pid");
+	const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+	const startTicks = Number(
+		readFileSync("/proc/self/stat", "utf8").split(") ")[1].split(" ")[19],
+	);
+	const publish = (boot) =>
+		writeFileSync(
+			record,
+			JSON.stringify({
+				pid: process.pid,
+				processIdentity: { bootId: boot, startTicks },
+			}),
+		);
+	publish(bootId);
+	await retry();
+	await expect(win.getByText(/may still be running/)).toBeVisible();
+	rmSync(socket);
+	writeFileSync(socket, "occupied");
+	await retry();
+	await expect(win.getByText(/Cannot reach the shared/)).toBeVisible();
+	assert.equal(readFileSync(socket, "utf8"), "occupied");
+	assert.equal(existsSync(starts), false);
+	rmSync(socket);
+	symlinkSync(join(home, "gone"), socket);
+	publish(crypto.randomUUID());
+	await retry();
+	await expect(win.getByText(/did not become ready/)).toBeVisible({
+		timeout: 7000,
+	});
+	await expect(win.getByText(/private-error/)).toHaveCount(0);
+	rmSync(socket);
+	const daemon = await sharedDaemon(t, home);
+	daemon.fault = "home";
+	await retry();
+	await expect(win.getByText(/Could not verify the shared/)).toBeVisible();
+	daemon.fault = "";
+	await retry();
+	await expect(win.getByText(/No saved Codex/)).toBeVisible();
+	assert.equal(readFileSync(starts, "utf8"), "app-server --listen unix://\n");
+});
+
 test("close drains an edit behind a failed background read", async (t) => {
 	const { launch, create, database, pid, title, close, saved } = desktop(t);
 	const win = await launch();
@@ -1523,7 +1592,9 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 	await create();
 	await title().fill("Authentication");
 	await click("New Codex");
-	await expect(win.getByText(/Start the local Codex/)).toBeVisible();
+	await expect(
+		win.getByText(/Check the local Codex installation/),
+	).toBeVisible();
 	await click("Cancel");
 	const daemon = await sharedDaemon(t, home);
 	await win.locator("#page-1").hover();
@@ -1545,7 +1616,7 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 	await shot("codex-preview");
 	daemon.fault = "home";
 	await click("Start Codex");
-	await expect(win.getByText(/Nothing was launched/)).toBeVisible();
+	await expect(win.getByText(/No conversation was started/)).toBeVisible();
 	assert.deepEqual(rows(), []);
 	daemon.fault = "config";
 	await click("New Codex");

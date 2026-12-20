@@ -1,6 +1,6 @@
 # Run the two-worker Codex demo offline
 
-Use Linux with unprivileged user namespaces, bubblewrap, Python 3, system Node (tested on 26.15), the repository Rust toolchain with cached crates and the standalone Codex package at `~/.local/bin/codex` (tested on 0.177.3). Have the locked npm dependencies and Electron 45.8.2 binary installed in this checkout. From the repository root with the default Cargo target directory, run
+Use Linux with unprivileged user namespaces, bubblewrap, Python 3, util-linux (script, setsid and flock), procps, system Node (tested on 26.15), the repository Rust toolchain with cached crates and the standalone Codex package at `~/.local/bin/codex` (tested on 0.177.3). Have the locked npm dependencies and Electron 45.8.2 binary installed in this checkout. From the repository root with the default Cargo target directory, run
 
 ```sh
 cargo build --locked --offline
@@ -35,3 +35,7 @@ At all three checkpoints with workers present, the test checks visible names and
 ## Link an external coordinator
 
 The same launcher then runs the [link scenario](../tests/workflow/link.mjs). A second native client holds a turn outside nodes. A private proxy limits listing to two rows per request and injects list and identity failures. Inspect `link.png` and `link-narrow.png` for duplicate names and keyboard selection. The test compares native state and checks that Rig only listed and read metadata while linking. The coordinator runs explicit-profile discovery in the same turn, then receives a wake for a completed task. Look for `PASS linked coordinator` before the final workflow result.
+
+## Recover after daemon loss
+
+The [recovery scenario](../tests/workflow/recovery.mjs) stops the disposable managed daemon and restores its dangling symlink. It saves a thread in a standalone TUI, reopens it with `--no-daemon resume`, browses twice and checks the listener PID. It removes the fixture listener between Browse and Link and again before Preview and Start. Inspect `recovered.png`. Rig shows the linked thread as Unloaded while the original TUI answers another simulated turn. The runner verifies configuration, package selection and availability after desktop exit.

@@ -47,6 +47,8 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 ### Beta follow-ups
 
+- [ ] On Codex 0.177.3 the on-demand shared server runs outside native PID management. Revisit when Codex supports a start-only command without installation, updates or settings changes. Verify native stop recognizes the recovered server and repeat the cold picker and resume checks.
+
 - [ ] The Codex picker scans up to 100 pages of 100 entries within the foreground daemon budget. Revisit when a large home stalls or fails to load. Verify incremental search can find a late match while earlier pages stay usable and incomplete results are clearly marked.
 
 - [ ] Codex guidance uses the CLI path at thread creation. Revisit if moving a build or resuming a cold thread loses discovery. Verify the first command after native resume finds the current executable without editing user files.
@@ -166,3 +168,7 @@ During named worker verification the offline test saw the saved name but missed 
 During agent discovery verification a concurrent rebuild changed the running desktop core’s executable name. Inferring its role from that name refused a valid start. A standalone rerun missed the overlap. Replacing the core between Preview and Start reproduced the refusal and then succeeded with explicit desktop and CLI origins. The [workflow](../tests/workflow/offline.mjs) also runs a renamed core without its sibling CLI and verifies that it cannot advertise itself or reserve a conversation.
 
 The first picker screenshot showed the reader’s client name on conversations started by a different fixture client. Checking for a populated originator missed that distinction. The picker now limits source labels to recognized source kinds and the metadata test leaves an originator alone unknown.
+
+After c03cec7 the picker failed with a generic error after reboot. The workflow started the daemon before browsing, so it missed a dangling control socket without a listener. A disposable Electron reproduction showed the same failure. The shared adapter now distinguishes connection absence from protocol errors and permits startup only for import, creation and resume. The offline workflow exercises a stopped installation, repeated browse and a standalone TUI.
+
+During recovery verification the server inherited open Electron profile files and pipes. Successful picker operations missed the leak. Playwright hung on desktop exit and the private server’s file descriptors showed the profile still open. Filtered commands now mark descriptors above standard error close-on-exec. The workflow waits for desktop shutdown and verifies the server is still reachable.
