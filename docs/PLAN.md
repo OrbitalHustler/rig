@@ -47,6 +47,8 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 ### Beta follow-ups
 
+- [ ] A [wake](WAKE.md) can remain uncertain after a crash between exclusive claim and queue submission. Revisit when Codex offers authoritative idempotent submission. Verify recovery after both pre-add death and lost acceptance produces exactly one notice.
+
 - [ ] Before moving personal bound profiles, prove fresh Herdr attachment and recovery without carrying stale pins. The [offline trial](WORKFLOW.md#relocate-one-disposable-codex-conversation) covers one exclusively held managed Codex link, provider interruption, cold history before commit and actual execution afterward. Standalone activity and copied profiles cannot be excluded from shared daemon evidence alone. Keep them unsupported until exclusive ownership can be verified. See [profile location](ARCHITECTURE.md#profile-location).
 
 - [ ] The [local launcher](LAUNCHER.md) checks layout only. Before automatic rollback in #27, verify a complete but unstartable release never gains a healthy record and manual selection survives stale results.
@@ -203,3 +205,5 @@ During external refresh review a rename removed Quick open’s highlighted match
 Launcher review found that truncating the selection for AB to A could silently launch retained A. Restore tests always wrote complete records. The [launcher tests](../deploy/test_launcher.py) now truncate the record directly, verify status and launch refuse it and recover through restore. Both readers require the final line feed through the same parser.
 
 In the offline relocation trial, design and the first workflow run assumed distinct stored native IDs implied distinct conversations. Giving an external row the uppercase spelling of the managed UUID reproduced a pending resume despite ambiguous identity. SQLite's case-sensitive uniqueness allowed both. Relocation now shares the case-insensitive unique lookup with whoami. The [fixture](../tests/workflow/relocate.mjs) requires refusal before intent or dispatch.
+
+On ec3448a two dropped history reads ended both foreground watchers while their assignments were active. The original wake fixture dropped only a send receipt. The [offline scenario](../tests/wake/offline.mjs) now drops simultaneous reads, checks retry and exercises explicit recovery after all Rig processes exit.

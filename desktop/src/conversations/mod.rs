@@ -1,6 +1,6 @@
 mod claude;
 pub(crate) mod cli;
-mod codex;
+pub(crate) mod codex;
 pub(crate) use codex::activity;
 mod command;
 mod herdr;
@@ -72,7 +72,7 @@ pub struct Preview {
     cwd: String,
     profile: Profile,
 }
-fn valid_uuid(id: &str) -> bool {
+pub fn valid_uuid(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(i, c)| {
             if matches!(i, 8 | 13 | 18 | 23) {
@@ -82,7 +82,7 @@ fn valid_uuid(id: &str) -> bool {
             }
         })
 }
-fn uuid() -> Result<String> {
+pub fn uuid() -> Result<String> {
     Ok(fs::read_to_string("/proc/sys/kernel/random/uuid")?
         .trim()
         .into())
