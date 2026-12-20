@@ -32,10 +32,11 @@ type Request =
 	| { action: "preview"; provider: Provider }
 	| { action: "list" }
 	| { action: "open" | "check"; key: string }
-	| { action: "start"; key: string; confirmed: boolean };
+	| { action: "start"; key: string; acknowledged: string[] };
 declare global {
 	interface Window {
 		pages: {
+			summaries(): Promise<Conversation[] | undefined>;
 			list(): Promise<{
 				tree: Tree;
 				layout: Layout | null;
@@ -78,6 +79,16 @@ export class Workspace {
 			return false;
 		});
 		this.navigate("open");
+		window.setInterval(() => void this.refreshConversations(), 1000);
+	}
+	private async refreshConversations() {
+		if (!this.loaded || this.busy) return;
+		const previous = this.conversations;
+		const rows = await window.pages.summaries().catch(() => undefined);
+		if (!rows || this.busy || this.conversations !== previous) return;
+		if (JSON.stringify(rows) === JSON.stringify(previous)) return;
+		this.conversations = rows;
+		this.render();
 	}
 	private async remember() {
 		try {

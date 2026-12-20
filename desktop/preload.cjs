@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("pages", {
 	conversation: (request) => ipcRenderer.invoke("conversation", request),
+	summaries: () => ipcRenderer.invoke("summaries"),
 	list: () => ipcRenderer.invoke("list"),
 	remember: (layout) => ipcRenderer.invoke("remember", layout),
 	change: (request) => ipcRenderer.invoke("change", request),

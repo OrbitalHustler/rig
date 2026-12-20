@@ -1,10 +1,10 @@
 use super::{
-    Profile,
+    Budget, Launch, Preview, Profile,
     codex::{self, Operation, Outcome},
-    load, node_directory, read_only, valid_uuid,
+    codex_receipt, load, node_directory, read_only, reserved, start, valid_uuid,
 };
 use anyhow::{Context, Result, bail, ensure};
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use std::{
     env,
@@ -12,8 +12,7 @@ use std::{
     path::Path,
 };
 
-const USAGE: &str =
-    "rig conversation list|status|read|send [RIG_UUID] --profile DIR [--client-id UUID for send]";
+const USAGE: &str = "rig conversation list|status|read|send [RIG_UUID] --profile DIR [--client-id UUID for send] or rig conversation create --profile DIR --page ID --request-id UUID";
 const MAX_INPUT: usize = 64 * 1024;
 
 pub fn conversation_cli() -> i32 {
@@ -47,6 +46,23 @@ fn run() -> Result<Outcome> {
         .collect::<Result<Vec<_>>>()?;
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let (profile, target) = match args.as_slice() {
+        [
+            "create",
+            "--profile",
+            dir,
+            "--page",
+            page,
+            "--request-id",
+            key,
+        ] => {
+            ensure!(
+                !dir.is_empty() && valid_uuid(key) && !key.bytes().any(|b| b.is_ascii_uppercase()),
+                USAGE
+            );
+            let page = page.parse::<i64>().context("Invalid page ID")?;
+            ensure!(page > 0, "Invalid page ID");
+            return create(Path::new(dir), page, key);
+        }
         ["list", "--profile", dir] => (dir, None),
         ["status", id, "--profile", dir] => (dir, Some((id, Operation::Status))),
         ["read", id, "--profile", dir] => (dir, Some((id, Operation::Read))),
@@ -68,8 +84,7 @@ fn run() -> Result<Outcome> {
     let path = Path::new(profile).join("pages.sqlite");
     let mut db = read_only(&path).context("Cannot open profile")?;
     let tx = db.transaction()?;
-    let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    ensure!(version == 6, "Unsupported profile schema");
+    check_schema(&tx)?;
     let Some((id, op)) = target else {
         return Ok(Outcome::Success(list(&tx)?));
     };
@@ -86,6 +101,47 @@ fn run() -> Result<Outcome> {
     drop(tx);
     drop(db);
     codex::execute(&root, &link.cwd, id, &thread, op)
+}
+
+fn check_schema(db: &Connection) -> Result<()> {
+    let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    ensure!(version == 6, "Unsupported profile schema");
+    Ok(())
+}
+
+fn create(profile: &Path, page: i64, key: &str) -> Result<Outcome> {
+    let mut db = Connection::open_with_flags(
+        profile.join("pages.sqlite"),
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .context("Cannot open profile")?;
+    db.busy_timeout(std::time::Duration::from_secs(1))?;
+    db.pragma_update(None, "foreign_keys", true)?;
+    check_schema(&db)?;
+    let replay = reserved(&db, key)?;
+    let preview = Preview {
+        key: key.into(),
+        page,
+        cwd: node_directory(&db, page, !replay)?,
+        profile: Profile::Codex {
+            root: codex::home()?,
+        },
+    };
+    let b = Budget::new()?;
+    let result = if replay {
+        codex_receipt(&db, &b, &preview)?
+    } else {
+        start(&mut db, &b, page, &preview, &[])?
+    };
+    match result {
+        Launch::Bound(thread) => Ok(Outcome::Success(
+            json!({"id":key,"page":page,"threadId":thread}),
+        )),
+        Launch::Uncertain(message) => Ok(Outcome::Uncertain(
+            json!({"id":key,"page":page,"creation":"uncertain","message":message}),
+        )),
+        Launch::Refused(message) => bail!(message),
+    }
 }
 
 fn list(db: &Connection) -> Result<Value> {

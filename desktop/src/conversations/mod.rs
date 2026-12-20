@@ -47,7 +47,8 @@ pub enum Action {
     },
     Start {
         preview: Preview,
-        confirmed: bool,
+        #[serde(default)]
+        acknowledged: Vec<String>,
     },
     Check {
         key: String,
@@ -175,7 +176,10 @@ fn load(db: &Connection, page: Option<i64>, key: &str) -> Result<Link> {
 fn bind(db: &Connection, key: &str, session: &str) -> Result<()> {
     ensure!(
         db.execute(
-            "UPDATE conversations SET session=?1 WHERE rig=?2 AND (session IS NULL OR session=?1)",
+            "UPDATE conversations SET session=?1 WHERE rig=?2 AND (session IS NULL OR session=?1)
+             AND (provider!='codex' OR NOT EXISTS(
+                SELECT 1 FROM conversations WHERE provider='codex' AND rig=?1 COLLATE NOCASE
+             ))",
             params![session, key]
         )? == 1,
         "Binding changed"
@@ -187,12 +191,13 @@ fn start(
     db: &mut Connection,
     b: &Budget,
     page: i64,
-    p: Preview,
-    confirmed: bool,
-) -> Result<String> {
+    p: &Preview,
+    acknowledged: &[String],
+) -> Result<Launch> {
+    let refuse = |message: &str| Ok(Launch::Refused(message.into()));
     ensure!(page == p.page, "Page changed");
     if node_directory(db, page, false).as_ref().ok() != Some(&p.cwd) || !valid_uuid(&p.key) {
-        return Ok("Page directory changed. Review the launch again.".into());
+        return refuse("Page directory changed. Review the launch again.");
     }
     enum Prepared<'a> {
         Claude(&'a claude::Profile, Box<std::process::Command>),
@@ -201,12 +206,10 @@ fn start(
     let (provider, account, root, prepared) = match &p.profile {
         Profile::Claude(profile) => {
             if claude::resolve(b, &p.cwd, None).as_ref().ok() != Some(profile) {
-                return Ok(
-                    "Page directory or CCAM account changed. Review the launch again.".into(),
-                );
+                return refuse("Page directory or CCAM account changed. Review the launch again.");
             }
             let Ok(cmd) = claude::prepare(b, &p.cwd, profile, &p.key) else {
-                return Ok("Could not verify the CCAM account. Nothing was launched.".into());
+                return refuse("Could not verify the CCAM account. Nothing was launched.");
             };
             (
                 "claude",
@@ -217,31 +220,37 @@ fn start(
         }
         Profile::Codex { root } => {
             let Ok(client) = codex::Client::connect(b, root) else {
-                return Ok(
-                    "Codex home changed or daemon unavailable. Nothing was launched.".into(),
-                );
+                return refuse("Codex home changed or daemon unavailable. Nothing was launched.");
             };
             ("codex", "Local", root, Prepared::Codex(Box::new(client)))
         }
     };
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    if !confirmed
-        && tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM conversations WHERE page=? AND session IS NULL)",
-            [page],
-            |r| r.get::<_, bool>(0),
-        )?
-    {
-        return Ok("Check the uncertain launch before starting another conversation.".into());
+    if reserved(&tx, &p.key)? {
+        drop(tx);
+        return match p.profile {
+            Profile::Codex { .. } => codex_receipt(db, b, p),
+            Profile::Claude(_) => refuse("Launch already handled. Check the list."),
+        };
+    }
+    // A native thread ID must never select another Codex conversation.
+    // Include deleted pages for undo. bind checks the opposite write order.
+    if matches!(p.profile, Profile::Codex { .. }) && tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM conversations WHERE provider='codex' AND session=? COLLATE NOCASE)",
+        [&p.key], |row| row.get::<_,bool>(0),
+    )? {
+        return refuse("Request ID is already a native Codex thread ID.");
+    }
+    if !approved(&tx, page, acknowledged)? {
+        return refuse("Check the uncertain launch before starting another conversation.");
     }
     let fresh = tx.execute(
         "INSERT INTO conversations(rig,page,cwd,account,root,provider)
-         SELECT ?1,id,?3,?4,?5,?6 FROM pages WHERE id=?2 AND deleted IS NULL
-         ON CONFLICT(rig) DO NOTHING",
+         SELECT ?1,id,?3,?4,?5,?6 FROM pages WHERE id=?2 AND deleted IS NULL",
         params![p.key, page, p.cwd, account, root, provider],
     )?;
     if fresh == 0 {
-        return Ok("Launch already handled or page unavailable. Check the list.".into());
+        return refuse("Launch already handled or page unavailable. Check the list.");
     }
     tx.commit()?;
     // Only the winner of the durable insert may cross the launch boundary.
@@ -257,23 +266,65 @@ fn start(
     match outcome {
         Launch::Bound(session) => {
             if bind(db, &p.key, &session).is_err() {
-                return Ok("Launch uncertain. Could not save the session ID. Check before starting another conversation.".into());
+                return Ok(Launch::Uncertain(
+                    "Launch uncertain. Could not save the session ID. Check before starting another conversation.",
+                ));
             }
-            if matches!(p.profile, Profile::Codex { .. })
-                && load(db, Some(page), &p.key)?
-                    .lookup(db, b, &session, false)
-                    .is_err()
-            {
-                return Ok("Codex ID saved. Rig could not verify the thread history. Keep the daemon running and choose Check before opening.".into());
+            if matches!(p.profile, Profile::Codex { .. }) {
+                // Even deletion or a read failure here cannot undo dispatch.
+                return Ok(codex_receipt(db, b, p).unwrap_or(Launch::Uncertain(HISTORY_UNVERIFIED)));
             }
-            Ok("Conversation added. Open it in Herdr App.".into())
+            Ok(Launch::Bound(session))
         }
         Launch::Refused(message) => {
             discard_unbound(db, &p.key)?;
-            Ok(message)
+            Ok(Launch::Refused(message))
         }
-        Launch::Uncertain(message) => Ok(message.into()),
+        Launch::Uncertain(_) => Ok(outcome),
     }
+}
+
+fn reserved(db: &Connection, key: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM conversations WHERE rig=?)",
+        [key],
+        |r| r.get(0),
+    )?)
+}
+
+// A desktop confirmation cannot authorize an attempt that arrived since preview.
+fn approved(db: &Connection, page: i64, acknowledged: &[String]) -> Result<bool> {
+    let mut q = db.prepare(
+        "SELECT rig FROM conversations WHERE page=? AND session IS NULL ORDER BY number",
+    )?;
+    let pending = q
+        .query_map([page], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(pending.is_empty() || pending == acknowledged)
+}
+
+const HISTORY_UNVERIFIED: &str = "Codex ID saved. Rig could not verify the thread history. Keep the daemon running and choose Check before opening.";
+
+fn codex_receipt(db: &Connection, b: &Budget, p: &Preview) -> Result<Launch> {
+    let link =
+        load(db, Some(p.page), &p.key).context("Request belongs to another or deleted page")?;
+    let (Profile::Codex { root }, Profile::Codex { root: expected }) = (&link.profile, &p.profile)
+    else {
+        anyhow::bail!("Request belongs to another provider");
+    };
+    ensure!(
+        link.cwd == p.cwd && root == expected,
+        "Request belongs to another launch"
+    );
+    let Some(session) = &link.session else {
+        return Ok(Launch::Uncertain(
+            "Codex launch pending or uncertain. No new launch attempted.",
+        ));
+    };
+    if !valid_uuid(session) || session == &p.key || link.lookup(db, b, session, false).is_err() {
+        return Ok(Launch::Uncertain(HISTORY_UNVERIFIED));
+    }
+    Ok(Launch::Bound(session.clone()))
 }
 
 enum Launch {
@@ -476,7 +527,14 @@ pub fn handle(pages: &mut Pages, page: i64, action: Action) -> Result<Value> {
             };
             return Ok(json!({"preview":Preview{key:uuid()?,page,cwd,profile}}));
         }
-        Action::Start { preview, confirmed } => start(db, &b, page, preview, confirmed)?,
+        Action::Start {
+            preview,
+            acknowledged,
+        } => match start(db, &b, page, &preview, &acknowledged)? {
+            Launch::Bound(_) => "Conversation added. Open it in Herdr App.".into(),
+            Launch::Uncertain(message) => message.into(),
+            Launch::Refused(message) => message,
+        },
         Action::Check { key } => visit(db, &b, page, &key, false)?.into(),
         Action::Open { key } => visit(db, &b, page, &key, true)?.into(),
     };
@@ -673,6 +731,28 @@ mod tests {
             [],
         )?;
         assert!(bind(db, "pending", "same").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn codex_binding_cannot_reuse_a_rig_selector() -> Result<()> {
+        let pages = Pages::open(Path::new(":memory:"))?;
+        pages.create("a", None)?;
+        pages.create("b", None)?;
+        let db = &pages.0;
+        let first = uuid()?;
+        let second = uuid()?;
+        for (page, key) in [(1, &first), (2, &second)] {
+            db.execute(
+                "INSERT INTO conversations(rig,page,cwd,account,root,provider)
+                 VALUES(?,?,'/work','Local','root','codex')",
+                params![key, page],
+            )?;
+        }
+        db.execute("UPDATE pages SET deleted=1 WHERE id=1", [])?;
+        assert!(bind(db, &second, &first).is_err());
+        assert!(load(db, None, &second)?.session.is_none());
+        bind(db, &second, &uuid()?)?;
         Ok(())
     }
 

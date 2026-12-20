@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
+	closeSync,
 	copyFileSync,
 	existsSync,
 	mkdirSync,
+	openSync,
 	readFileSync,
 	renameSync,
 	symlinkSync,
@@ -236,18 +238,30 @@ const calls = [];
 let fault = "";
 const held = Promise.withResolvers();
 const release = Promise.withResolvers();
+let pause;
 server.on("connection", (client) => {
+	const methods = new Map();
 	const upstream = new Socket(`ws+unix://${socket}.real:/`);
 	client.on("close", () => upstream.terminate());
 	client.on("message", async (bytes) => {
 		const request = JSON.parse(bytes);
 		calls.push(request.method);
+		if (request.id) methods.set(request.id, request.method);
 		if (request.method === "thread/queue/list") request.params.limit = 1;
 		if (upstream.readyState === Socket.CONNECTING) await once(upstream, "open");
 		upstream.send(JSON.stringify(request));
 	});
 	upstream.on("message", async (bytes) => {
 		const reply = JSON.parse(bytes);
+		if (methods.get(reply.id) === "thread/start") {
+			if (fault === "dropStart") return client.terminate();
+			if (pause) {
+				const current = pause;
+				pause = undefined;
+				current.arrived.resolve();
+				await current.resume.promise;
+			}
+		}
 		const thread = reply.result?.thread;
 		if (thread) {
 			if (fault === "hold") {
@@ -330,6 +344,196 @@ assert.deepEqual(seen, ["RIGidle", "RIGhold", "RIGnext", "RIGnext", "RIGnext"]);
 console.log(
 	"PASS desktop save, busy, lost receipts, pagination and ordered replies",
 );
+const starts = () => calls.filter((m) => m === "thread/start").length;
+const createArgs = (key, page = 1, dir = profile) => [
+	"create",
+	"--profile",
+	dir,
+	"--page",
+	String(page),
+	"--request-id",
+	key,
+];
+const create = (key, code = 0, page = 1) =>
+	cli(createArgs(key, page), "", code);
+const row = (n) => win.getByText(`Codex #${n}`, { exact: true });
+const saved = (id) =>
+	db.prepare("SELECT session,page,cwd FROM conversations WHERE rig=?").get(id);
+// Reusing a native thread UUID must never turn it into a selector
+// for a second conversation, even when both belong to the same page.
+const adds = () =>
+	calls.filter((method) => method === "thread/queue/add").length;
+const before = adds();
+await create(session, 1);
+assert.equal(saved(session), undefined);
+await cli(["status", session, "--profile", profile], "", 1);
+await cli(
+	["send", session, "--profile", profile, "--client-id", crypto.randomUUID()],
+	"RIGwrong",
+	1,
+);
+assert.equal(adds(), before);
+assert.equal(starts(), 0);
+const a = crypto.randomUUID();
+for (const args of [
+	createArgs("bad"),
+	createArgs(a, 0),
+	createArgs(a, 99),
+	createArgs(a, 1, other),
+	createArgs(a, 1, "/fixture/alias"),
+	createArgs(a, 1, "/fixture/absent"),
+	["create"],
+])
+	await cli(args, "", 1);
+assert.ok(!existsSync("/fixture/absent"));
+db.exec("BEGIN IMMEDIATE");
+const body = win.getByRole("textbox", { name: "Markdown" });
+await body.fill("draft");
+await create(a, 1);
+await expect(win.getByRole("alert")).toContainText("save");
+db.exec("ROLLBACK");
+assert.equal(starts(), 0);
+await body.press("End");
+await win.keyboard.insertText(" pending");
+const firstCreated = await create(a);
+assert.deepEqual(firstCreated, { id: a, page: 1, threadId: saved(a).session });
+await expect(row(2)).toBeVisible();
+await expect(body).toBeFocused();
+await expect(body).toHaveText("draft pending");
+await win.keyboard.insertText("!");
+assert.equal(db.prepare("SELECT body FROM pages").get().body, "");
+await button("Retry").click();
+await expect(win.getByRole("status")).toHaveText("Saved");
+assert.equal(db.prepare("SELECT body FROM pages").get().body, "draft pending!");
+
+// Lose the CLI receipt after a successful write, then repeat in a fresh process.
+const b = crypto.randomUUID();
+const full = openSync("/dev/full", "w");
+const lost = spawn("target/debug/rig", ["conversation", ...createArgs(b)], {
+	stdio: ["ignore", full, "inherit"],
+});
+closeSync(full);
+assert.deepEqual(await once(lost, "exit"), [2, null]);
+assert.ok(saved(b).session);
+const secondCreated = await create(b);
+await expect(row(3)).toBeVisible();
+assert.equal(starts(), 2);
+assert.notEqual(firstCreated.threadId, secondCreated.threadId);
+assert.deepEqual(seen, ["RIGidle", "RIGhold", "RIGnext", "RIGnext", "RIGnext"]);
+for (const [{ id, threadId }, marker] of [
+	[firstCreated, "RIGone"],
+	[secondCreated, "RIGtwo"],
+]) {
+	assert.equal(saved(id).cwd, `${profile}/nodes/1`);
+	const inspect = (op) => cli([op, id, "--profile", profile]);
+	assert.equal((await inspect("status")).threadId, threadId);
+	assert.deepEqual((await inspect("read")).turns, []);
+	const receipt = await cli(
+		["send", id, "--profile", profile, "--client-id", crypto.randomUUID()],
+		marker,
+	);
+	assert.equal(receipt.delivery, "queued");
+	await expect
+		.poll(async () => (await inspect("read")).turns.map((t) => t.answered))
+		.toEqual([true]);
+	const [{ messages }] = (await inspect("read")).turns;
+	assert.equal(messages[0].clientId, receipt.clientId);
+	assert.equal(messages.at(-1).text, `answer-${marker}`);
+}
+console.log(
+	"PASS create, unsaved draft, lost output, replay and distinct answers",
+);
+
+async function pauseStart(key, code = 0, page = 1) {
+	const arrived = Promise.withResolvers();
+	const resume = Promise.withResolvers();
+	pause = { arrived, resume };
+	const done = create(key, code, page);
+	await arrived.promise;
+	return { done, release: resume.resolve };
+}
+await button("New Codex").click();
+const c = crypto.randomUUID();
+const flight = await pauseStart(c);
+assert.equal((await create(c, 2)).creation, "uncertain");
+const d = crypto.randomUUID();
+await create(d, 1);
+const checkbox = win.getByRole("checkbox");
+await checkbox.check();
+flight.release();
+const third = await flight.done;
+assert.deepEqual(await create(c), third);
+await expect(checkbox).toHaveCount(0);
+await expect(button("Start Codex")).toBeEnabled();
+const next = await pauseStart(d);
+await expect(checkbox).toBeVisible();
+await expect(checkbox).not.toBeChecked();
+await expect(button("Start Codex")).toBeDisabled();
+await checkbox.check();
+await button("Start Codex").click();
+await expect(row(6)).toBeVisible();
+next.release();
+await next.done;
+await expect(win.getByRole("button", { name: /Codex #5/ })).toBeEnabled();
+assert.equal(starts(), 5);
+
+await button("New page").click();
+await title.fill("Committed");
+await expect(win.getByRole("status")).toHaveText("Saved");
+await create(a, 1, 2);
+const deletedKey = crypto.randomUUID();
+const deleting = await pauseStart(deletedKey, 2, 2);
+await win.locator("#page-2").press("Delete");
+await expect(win.locator("#page-2")).toHaveCount(0);
+deleting.release();
+assert.equal((await deleting.done).creation, "uncertain");
+assert.ok(saved(deletedKey).session);
+await create(deletedKey, 1, 2);
+await create(saved(deletedKey).session, 1);
+await create(crypto.randomUUID(), 1, 2);
+await expect(row(7)).toHaveCount(0);
+await win.getByRole("button", { name: /Undo deletion/ }).click();
+await expect(row(7)).toBeVisible();
+assert.equal(
+	(await create(deletedKey, 0, 2)).threadId,
+	saved(deletedKey).session,
+);
+assert.equal(starts(), 6);
+fault = "dropStart";
+const orphan = crypto.randomUUID();
+assert.equal((await create(orphan, 2, 2)).creation, "uncertain");
+fault = "";
+assert.equal((await create(orphan, 2, 2)).creation, "uncertain");
+await create(crypto.randomUUID(), 1, 2);
+assert.equal(saved(orphan).session, null);
+await expect(
+	win.getByRole("button", { name: /Codex #8.*Uncertain/ }),
+).toBeDisabled();
+// Simulate a stale renderer approving an earlier pending attempt.
+const stale = await win.evaluate(async (previous) => {
+	const { key } = await window.pages.conversation({
+		page: 2,
+		action: "preview",
+		provider: "codex",
+	});
+	return window.pages.conversation({
+		page: 2,
+		action: "start",
+		key,
+		acknowledged: [previous],
+	});
+}, c);
+assert.match(stale.message, /Check the uncertain launch/);
+assert.equal(starts(), 7);
+assert.equal(
+	db
+		.prepare("SELECT count(*) AS n FROM conversations WHERE nonce IS NOT NULL")
+		.get().n,
+	0,
+);
+console.log(
+	"PASS competing creates, scoped confirmation, deleted page and dropped daemon reply",
+);
 await new Promise((resolve) => http.close(resolve));
 renameSync(`${socket}.real`, socket);
 const peer = connect(socket);
@@ -339,6 +543,10 @@ peer.on("error", () => {});
 process.kill(pid, "SIGKILL");
 await closed;
 await send("RIGoffline", 1);
+const offline = crypto.randomUUID();
+await create(offline, 1);
+assert.equal(saved(offline), undefined);
+assert.equal((await create(a, 2)).creation, "uncertain");
 daemon("start");
 assert.equal((await status()).status.type, "notLoaded");
 assert.equal((await send("RIGcold", 1)).error, "notLoaded");
@@ -350,8 +558,9 @@ const cold = await status();
 assert.equal(cold.status.type, "notLoaded");
 assert.deepEqual(cold.queue, []);
 assert.equal(cold.threadId, session);
-assert.equal(seen.length, 5);
-assert.equal(db.prepare("SELECT count(*) AS n FROM conversations").get().n, 1);
+assert.equal(seen.length, 7);
+assert.deepEqual(await create(a), firstCreated);
+assert.equal(db.prepare("SELECT count(*) AS n FROM conversations").get().n, 8);
 db.close();
 await app.close();
 console.log("PASS unloaded and unavailable daemon");
