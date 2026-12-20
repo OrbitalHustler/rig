@@ -66,7 +66,7 @@ pub use conversations::cli::conversation_cli;
 
 pub fn desktop() -> Result<()> {
     let path = PathBuf::from(env::args_os().nth(1).context("missing database path")?);
-    if path == std::path::Path::new("--attach") {
+    if path == std::path::Path::new("--attach") || path == std::path::Path::new("--restore-codex") {
         return conversations::attach().map_err(|_| {
             anyhow::anyhow!("Rig could not verify this attachment. Check the conversation in Rig.")
         });

@@ -393,25 +393,21 @@ def sidebar():
     labels(custom=True)
 
 
-def codex():
-    """Shared daemon, actual native clients, one simulated turn, no account."""
+def scripted_model(reply="fixture-confirmed"):
     import http.server
-    import os
-    import signal
     import threading
-    from concurrent.futures import ThreadPoolExecutor
-    from sidebar.preview import clone
 
     requests = []
 
     class Model(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
-            requests.append(self.rfile.read(int(self.headers["Content-Length"])))
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            requests.append(body)
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
             item = dict(type="message", id="msg_1", role="assistant",
-                        content=[dict(type="output_text", text="fixture-confirmed")])
+                        content=[dict(type="output_text", text=reply(body) if callable(reply) else reply)])
             for event in [
                 dict(type="response.created", response=dict(id="resp_1")),
                 dict(type="response.output_item.done", output_index=0, item=item),
@@ -419,6 +415,28 @@ def codex():
                      response=dict(id="resp_1", status="completed", output=[item])),
             ]:
                 self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    home = ROOT / ".codex"
+    home.mkdir(exist_ok=True)
+    (home / "config.toml").write_text(f"""model_provider = "fixture"
+model = "gpt-5"
+check_for_update_on_startup = false
+[model_providers.fixture]
+name = "fixture"
+base_url = "http://127.0.0.1:{server.server_port}/v1"
+wire_api = "responses"
+""")
+    return home, requests
+
+
+def codex():
+    """Shared daemon, actual native clients, one simulated turn, no account."""
+    import os
+    import signal
+    from concurrent.futures import ThreadPoolExecutor
+    from sidebar.preview import clone
 
     def command(action, **params):
         return read(APP, "do", action, json.dumps(params))
@@ -434,18 +452,7 @@ def codex():
         print(versions, flush=True)
         return pid
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    home = ROOT / ".codex"
-    home.mkdir()
-    (home / "config.toml").write_text(f"""model_provider = "fixture"
-model = "gpt-5"
-check_for_update_on_startup = false
-[model_providers.fixture]
-name = "fixture"
-base_url = "http://127.0.0.1:{server.server_port}/v1"
-wire_api = "responses"
-""")
+    home, requests = scripted_model()
     pid = daemon()
     config = ROOT / ".claude-test"
     config.mkdir()
@@ -480,10 +487,19 @@ wire_api = "responses"
         assert panes == [read(APP, "status")["focused_pane"]]
         return t
 
+    def release(key):
+        assert "Attachment ended" in conversation("check", key=key)["message"]
+        if record(key)[1]:
+            assert pin(key)["ticket"]
+            before = read(APP, "ls")["spaces"]
+            assert "Attachment ended" in conversation("open", key=key)["message"]
+            assert len(read(APP, "ls")["spaces"]) == len(before)
+        assert record(key)[1] is None
+
     def detach(key):
         output("hc", "keys", pin(key)["terminal"], "ctrl+d")
         until(lambda: key not in sidebar_keys())
-        assert "Attachment ended" in conversation("check", key=key)["message"]
+        release(key)
 
     def capture(name):
         time.sleep(0.5)
@@ -577,7 +593,7 @@ wire_api = "responses"
     output("hc", "keys", other, "ctrl+d")
     output("hc", "keys", a, "ctrl+d")
     until(lambda: not Path(f"/proc/{old['pid']}").exists())
-    assert "Attachment ended" in conversation("check", key=first)["message"]
+    release(first)
     new = show(first)
     assert new != a
     until(lambda: "fixture-confirmed" in output("hc", "read", new))
@@ -621,12 +637,12 @@ def isolated(scenario, drift=False, *, binary="target/debug/rig-pages", screensh
         (fixture / "runtime").mkdir(mode=0o700)
         tools = fixture / ".local/bin"
         tools.mkdir(parents=True)
-        for exe in ("ccam", "claude", APP, "hc"):
+        for exe in ((APP, "hc") if scenario == "restore" else ("ccam", "claude", APP, "hc")):
             shutil.copy(Path.home() / ".local/bin" / exe, tools / exe)
         if scenario in ("labels", "sidebar"):
             shutil.copy(Path.home() / ".local/bin/codex", tools / "codex")
         mounts = []
-        if scenario in ("codex", "restart"):
+        if scenario in ("codex", "restart", "restore"):
             package = (Path.home() / ".local/bin/codex").resolve().parents[1]
             if not (package / "codex-package.json").is_file() or not (package / "bin/codex").is_file():
                 raise SystemExit("Expected standalone Codex package")
@@ -638,11 +654,13 @@ def isolated(scenario, drift=False, *, binary="target/debug/rig-pages", screensh
         if scenario in ("sidebar", "codex", "restart"):
             shutil.copytree(Path(__file__).resolve().with_name("sidebar"), fixture / "sidebar")
         shutil.copy(binary, fixture / "rig-pages")
-        if scenario in ("codex", "restart"):
+        if scenario in ("codex", "restart", "restore"):
             shutil.copy(Path(binary).with_name("rig"), fixture / "rig")
         # No fallback. The inner code is passed on stdin only inside bwrap.
         shutil.copy(__file__, fixture / "native.py")
-        module = "sidebar.restart" if scenario == "restart" else "native"
+        if scenario == "restore":
+            shutil.copy(Path(__file__).with_name("restore.py"), fixture / "restore.py")
+        module = {"restart": "sidebar.restart", "restore": "restore"}.get(scenario, "native")
         inner = f"""from native import sp, until, Path
 from {module} import {scenario}
 Path("/tmp/.X11-unix").mkdir(mode=0o700)
@@ -653,16 +671,18 @@ until(lambda: sp.run(["xdpyinfo"], check=False, capture_output=True, timeout=2).
         if screenshots is not None:
             screenshots.mkdir(mode=0o700)
         try:
-            sp.run(["/usr/bin/bwrap", "--unshare-all", "--die-with-parent", *mounts,
-                    "--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc",
-                    "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
-                    "--symlink", "usr/lib", "/lib64", "--proc", "/proc", "--dev", "/dev",
-                    "--tmpfs", "/tmp", "--bind", fixture, ROOT, "--chdir", ROOT,
-                    "/usr/bin/python3", "-"], input=inner, text=True, check=True, timeout=100,
-                   env=dict(HOME=str(ROOT), PATH="/fixture/.local/bin:/usr/bin",
-                            USER="fixture", SHELL="/bin/bash", DISPLAY=":91",
-                            XDG_RUNTIME_DIR="/fixture/runtime", LIBGL_ALWAYS_SOFTWARE="1",
-                            __EGL_VENDOR_LIBRARY_FILENAMES="/usr/share/glvnd/egl_vendor.d/50_mesa.json"))
+            phases = ["launch", "open", "app", "late", "missing"] if scenario == "restore" else [""]
+            for phase in phases:
+                sp.run(["/usr/bin/bwrap", "--unshare-all", "--die-with-parent", *mounts,
+                        "--ro-bind", "/usr", "/usr", *([] if phase else ["--ro-bind", "/etc", "/etc"]),
+                        "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
+                        "--symlink", "usr/lib", "/lib64", "--proc", "/proc", "--dev", "/dev",
+                        "--tmpfs", "/tmp", "--bind", fixture, ROOT, "--chdir", ROOT,
+                        "/usr/bin/python3", "-", phase], input=inner, text=True, check=True, timeout=100,
+                       env=dict(HOME=str(ROOT), PATH="/fixture/.local/bin:/usr/bin",
+                                USER="fixture", SHELL="/bin/bash", DISPLAY=":91",
+                                XDG_RUNTIME_DIR="/fixture/runtime", LIBGL_ALWAYS_SOFTWARE="1",
+                                __EGL_VENDOR_LIBRARY_FILENAMES="/usr/share/glvnd/egl_vendor.d/50_mesa.json"))
         finally:
             if screenshots is not None:
                 for shot in fixture.glob("*.png"):
@@ -682,7 +702,9 @@ until(lambda: sp.run(["xdpyinfo"], check=False, capture_output=True, timeout=2).
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--labels"]:
+    if sys.argv[1:] == ["--restore"]:
+        isolated("restore")
+    elif sys.argv[1:] == ["--labels"]:
         isolated("labels")
     elif sys.argv[1:] == ["--sidebar"]:
         isolated("sidebar")
@@ -696,4 +718,4 @@ if __name__ == "__main__":
         isolated("parent_trust")
         isolated("exercise")
     else:
-        raise SystemExit("Usage: python3 desktop/native-smoke.py [--labels|--sidebar|--codex|--codex-drift|--restart BINARY SHOTS]")
+        raise SystemExit("Usage: python3 desktop/native-smoke.py [--restore|--labels|--sidebar|--codex|--codex-drift|--restart BINARY SHOTS]")

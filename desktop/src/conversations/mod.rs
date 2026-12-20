@@ -16,6 +16,7 @@ use std::{
     env, fs,
     os::unix::{fs::DirBuilderExt, process::CommandExt},
     path::Path,
+    time::Duration,
 };
 
 #[derive(Default, Deserialize, Serialize, Clone, Copy)]
@@ -572,20 +573,39 @@ fn visit(db: &Connection, b: &Budget, page: i64, key: &str, open: bool) -> Resul
     }
     let path = db.path().context("Database unavailable")?;
     let mut nonce = row.nonce.clone();
-    if let Some(data) = &row.pin {
-        let pin: herdr::Pin = serde_json::from_str(data)?;
-        if pin.ended() {
+    let ended = row
+        .pin
+        .as_deref()
+        .map(serde_json::from_str::<herdr::Pin>)
+        .transpose()?
+        .filter(herdr::Pin::ended);
+    let recovering = matches!(selector, Selector::Codex(_))
+        && ended.as_ref().is_some_and(|pin| pin.ticket.is_some());
+    if recovering && !open {
+        return Ok("Attachment ended. Open to check for terminal recovery.");
+    }
+    // Starting App can itself start the restore helper. Give it first chance,
+    // then revoke only the exact ended attempt. A later helper must lose.
+    if open && (ended.is_none() || recovering) && herdr::show(b).is_err() {
+        return Ok("Herdr App unavailable. Check the desktop installation.");
+    }
+    if ended.is_some() {
+        let changed = || {
+            ensure!(
+                load(db, Some(page), key)?.pin != row.pin,
+                "Waiting for recovery"
+            );
+            Ok(())
+        };
+        if !recovering || herdr::wait(b, changed).is_err() {
             release(
                 db,
                 key,
                 nonce.as_deref().context("Missing attempt")?,
-                Some(data),
+                row.pin.as_deref(),
             )?;
             return Ok("Attachment ended. Open again to reattach to this session.");
         }
-    }
-    if open && herdr::show(b).is_err() {
-        return Ok("Herdr App unavailable. Check the desktop installation.");
     }
     let mut expected = None;
     if nonce.is_none() && open {
@@ -630,18 +650,28 @@ fn visit(db: &Connection, b: &Budget, page: i64, key: &str, open: bool) -> Resul
         return Ok("Codex changed. Exit the old client and open again.");
     }
     if !open {
-        return Ok("Native terminal verified.");
+        return Ok(if pin.restored {
+            "Original Codex conversation restored and verified. Native thread switches are not restored."
+        } else {
+            "Native terminal verified."
+        });
     }
     pin.focus(b)?;
-    let (_, pane) = verify()?;
+    let (current, pane) = verify()?;
+    ensure!(current == pin, "Attachment changed");
     ensure!(
         row.lookup(db, b, &session, Lookup::Attached)? == selector,
         "Selector changed"
     );
-    if herdr::focused(b, &pane)? {
-        Ok("Pane selected. Switch to Herdr App if it stayed behind Rig.")
-    } else {
-        Ok("Pane selected. Dismiss the overlay in Herdr App.")
+    match (pin.restored, herdr::focused(b, &pane)?) {
+        (true, true) => Ok(
+            "Pane selected. Rig restored the original Codex conversation. Native thread switches are not restored.",
+        ),
+        (true, false) => Ok(
+            "Pane selected. Rig restored the original Codex conversation. Native thread switches are not restored. Dismiss the overlay in Herdr App.",
+        ),
+        (false, true) => Ok("Pane selected. Switch to Herdr App if it stayed behind Rig."),
+        (false, false) => Ok("Pane selected. Dismiss the overlay in Herdr App."),
     }
 }
 
@@ -748,56 +778,96 @@ pub fn sidebar(path: &Path) -> Result<Value> {
     Ok(Value::Array(result))
 }
 
-// One shot inside the actual terminal. The pre-exec identity survives CCAM's
-// exec chain. A later shell command can never claim a missing first sample.
+// One claim per client incarnation. Only a ticket issued by the last
+// verified Codex helper may replace its exact ended pin.
 pub fn attach() -> Result<()> {
     let args: Vec<_> = env::args().collect();
-    ensure!(args.len() == 5, "Invalid attachment");
-    let (path, key, nonce) = (&args[2], &args[3], &args[4]);
+    let [exe, mode, path, key, nonce, tail @ ..] = args.as_slice() else {
+        anyhow::bail!("Invalid attachment")
+    };
     let db = Connection::open_with_flags(
         Path::new(path),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     let row = load(&db, None, key)?;
+    let session = row.session.as_deref().context("No session")?;
     ensure!(
-        row.nonce.as_ref() == Some(nonce)
-            && row.pin.is_none()
+        !row.imported
+            && row.nonce.as_ref() == Some(nonce)
             && env::current_dir()? == Path::new(&row.cwd),
         "Attachment expired"
     );
+    let codex = matches!(row.profile, Profile::Codex { .. });
+    if let Profile::Codex { root } = &row.profile {
+        ensure!(
+            env::current_exe()? == Path::new(exe) && codex::home()? == *root,
+            "Changed installation"
+        );
+        check_directory(&db, row.page, &row.cwd, false)?;
+    }
+    let previous = match (mode.as_str(), tail, row.pin.as_deref(), &row.profile) {
+        ("--attach", [], None, _) => None,
+        ("--restore-codex", [ticket], Some(data), Profile::Codex { root }) => {
+            let old: herdr::Pin = serde_json::from_str(data)?;
+            ensure!(
+                old.ticket.as_ref() == Some(ticket)
+                    && matches!(&old.selector, Some(Selector::Codex(c)) if c.matches(session, root)),
+                "Expired recovery"
+            );
+            Some(old)
+        }
+        _ => anyhow::bail!("Invalid attachment"),
+    };
     let b = Budget::new()?;
-    let mut pin = herdr::Pin::current(&b, &args)?;
+    let mut pin = herdr::Pin::current(&b, &args, codex, previous.as_ref())?;
     let original = serde_json::to_string(&pin)?;
     ensure!(
         db.execute(
-            "UPDATE conversations SET pin=? WHERE rig=? AND nonce=? AND pin IS NULL",
-            params![original, key, nonce]
+            "UPDATE conversations SET pin=? WHERE rig=? AND nonce=? AND pin IS ? AND session=?
+         AND page IN (SELECT id FROM pages WHERE deleted IS NULL)",
+            params![original, key, nonce, row.pin, session]
         )? == 1,
         "Already claimed"
     );
-    let selector = row.lookup(
-        &db,
-        &b,
-        row.session.as_deref().context("No session")?,
-        Lookup::Resume,
-    )?;
+    let selector = row.lookup(&db, &b, session, Lookup::Resume)?;
     let current = load(&db, None, key)?;
-    ensure!(current.nonce.as_ref() == Some(nonce), "Attachment expired");
+    ensure!(
+        current.nonce.as_ref() == Some(nonce)
+            && current.session == row.session
+            && !current.imported,
+        "Attachment expired"
+    );
     let mut cmd = match (&selector, &row.profile) {
         (Selector::Claude(c), Profile::Claude(p)) => c.attach(p)?,
         (Selector::Codex(c), Profile::Codex { root }) => c.attach(root)?,
         _ => anyhow::bail!("Changed provider"),
     };
-    let mandatory = matches!(selector, Selector::Codex(_));
+
+    let report = if codex {
+        let confirmed = herdr::Pin::current(&b, &args, true, previous.as_ref())?;
+        ensure!(confirmed == pin, "Terminal changed");
+        pin.report(path, key, nonce, &row.cwd)?
+    } else {
+        None
+    };
     pin.selector = Some(selector);
     let updated = serde_json::to_string(&pin)?;
-    let saved = enrich_pin(&db, key, nonce, &original, &updated);
-    // Claude enrichment is display-only. Codex needs the daemon incarnation for focus.
-    if mandatory {
+    // Restoring several Codex clients can briefly contend on this required
+    // write. Claude decoration remains optional and must not wait.
+    let wait = if codex {
+        b.remaining().min(Duration::from_secs(1))
+    } else {
+        Duration::ZERO
+    };
+    let saved = enrich_pin(&db, key, nonce, &original, &updated, wait);
+    if codex {
         ensure!(saved? == 1, "Cannot record Codex process");
     }
     drop(db);
     drop(b);
+    if codex {
+        herdr::resume::emit(report)?;
+    }
     Err(cmd.exec().into())
 }
 
@@ -807,8 +877,9 @@ fn enrich_pin(
     nonce: &str,
     original: &str,
     updated: &str,
+    wait: Duration,
 ) -> rusqlite::Result<usize> {
-    db.busy_timeout(std::time::Duration::ZERO)?;
+    db.busy_timeout(wait)?;
     db.execute(
         "UPDATE conversations SET pin=? WHERE rig=? AND nonce=? AND pin=?",
         params![updated, key, nonce, original],
@@ -858,12 +929,21 @@ mod tests {
         )?;
         let other = Connection::open(&path)?;
         other.execute_batch("BEGIN IMMEDIATE")?;
-        assert!(enrich_pin(db, "rig", "current", "claim", "display").is_err());
+        assert!(enrich_pin(db, "rig", "current", "claim", "display", Duration::ZERO).is_err());
         other.execute_batch("ROLLBACK")?;
         assert_eq!(load(db, None, "rig")?.pin.as_deref(), Some("claim"));
-        assert_eq!(enrich_pin(db, "rig", "old", "claim", "display")?, 0);
-        assert_eq!(enrich_pin(db, "rig", "current", "claim", "display")?, 1);
-        assert_eq!(enrich_pin(db, "rig", "current", "claim", "late")?, 0);
+        assert_eq!(
+            enrich_pin(db, "rig", "old", "claim", "display", Duration::ZERO)?,
+            0
+        );
+        assert_eq!(
+            enrich_pin(db, "rig", "current", "claim", "display", Duration::ZERO)?,
+            1
+        );
+        assert_eq!(
+            enrich_pin(db, "rig", "current", "claim", "late", Duration::ZERO)?,
+            0
+        );
         assert_eq!(load(db, None, "rig")?.pin.as_deref(), Some("display"));
         Ok(())
     }
@@ -882,6 +962,7 @@ mod tests {
         assert_eq!(load(db, None, "rig")?.nonce.as_deref(), Some("current"));
         db.execute("UPDATE conversations SET pin='claimed' WHERE rig='rig'", [])?;
         assert!(release(db, "rig", "current", None).is_err());
+        assert!(release(db, "rig", "current", Some("previous")).is_err());
         let link = load(db, None, "rig")?;
         assert_eq!(link.pin.as_deref(), Some("claimed"));
         assert_eq!(link.nonce.as_deref(), Some("current"));

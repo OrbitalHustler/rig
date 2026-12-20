@@ -60,6 +60,7 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 - [ ] Codex requires the default shared daemon and uses a thread ID terminal title to detect native switches. Revisit if this obscures tabs or an upgrade changes the title. Verify both focus and sidebar reject a switched thread while a normal client stays identifiable.
 - [ ] A lost Codex creation reply can leave an unbound row. Revisit when the daemon offers a reliable creation token. Drop the reply and recover exactly one original thread without trusting its mutable name.
 
+- [ ] The optional sidebar can omit restored Codex clients because Core shows only shell arguments. Revisit if needed for navigation. Verify decoration with independent live evidence while rejecting switched and unrelated clients.
 - [ ] The optional Herdr sidebar reads one fixed local profile and refreshes visible lists every two seconds. Revisit before wider use if profile switching or refresh cost gets in the way. Verify stale links disappear and switching never brands another profile’s terminals.
 - [ ] Stock Herdr App names are snapshots on space creation. Existing spaces can retain an earlier title after rename or detach. If this makes conversations hard to find, test an explicit refresh that preserves personal labels and never selects a terminal by name.
 
@@ -178,3 +179,5 @@ A repeated desktop Start sent directly to the core could wake a stopped daemon f
 A running Codex coordinator appeared in the picker but failed to link in the 0.179.0 offline reproduction. The original fixture started only fresh threads, missing a check that rejected all fork ancestry. The [link scenario](../tests/workflow/link.mjs) now forks a same-named coordinator, checks discovery and verifies that a send and wake reach only the fork. Managed creation still rejects forks.
 
 A reverted fork appeared in the picker but failed to link on cca92f4. The previous fork test missed a second native history state. In the 0.179.0 offline reproduction, Codex listed both files and read the current rollout with a second UUID. Rig required the thread ID at the end. The [workflow](../tests/workflow/link.mjs) now reverts a real fork and checks ownership and retained history. Focused cumulative review of picker identity, history and delivery passed.
+
+A kept Codex terminal returned as a shell after Core stopped. The earlier restart fixture closed only the App window. The [cold test](../desktop/restore.py) now replaces all processes. A prototype notice printed before exec disappeared on a repeat run despite successful transcript replay. Verified Open and Check report restoration directly in Rig.

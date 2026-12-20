@@ -1,3 +1,4 @@
+pub(super) mod resume;
 use super::command::{Budget, command};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -113,7 +114,7 @@ pub fn create(
         .and_then(|reply| reply["terminal"].as_str().map(str::to_owned)))
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Serialize, Deserialize)]
 pub struct Pin {
     terminal: String,
     created: u64,
@@ -121,11 +122,16 @@ pub struct Pin {
     start: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) selector: Option<super::Selector>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) ticket: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) restored: bool,
 }
 pub(super) struct Identity {
     pub start: String,
     pub parent: u32,
     foreground: bool,
+    tty: i64,
 }
 pub(super) fn identity(pid: u32) -> Result<Identity> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat"))?;
@@ -142,40 +148,77 @@ pub(super) fn identity(pid: u32) -> Result<Identity> {
     Ok(Identity {
         start: format!("{}:{ticks}", boot.trim()),
         parent: fields[1].parse()?,
+        tty: fields[4].parse()?,
         foreground: fields[2] == fields[5] && fields[4] != "0",
     })
 }
-fn inspect(b: &Budget, terminal: &str, args: &[String]) -> Result<Value> {
+fn inspect(b: &Budget, terminal: &str, args: Option<&[String]>, codex: bool) -> Result<Value> {
     ensure!(
         terminal.starts_with('t')
             && terminal.len() > 1
             && terminal[1..].bytes().all(|c| c.is_ascii_alphanumeric()),
         "Not a local terminal"
     );
-    let info = call(b, "hc", &["get", terminal])?;
-    let argv = info["argv"].as_array().context("Missing command")?;
+    // A copied terminal environment must not choose the evidence source.
+    let mut hc = command("hc")?;
+    if codex {
+        hc.env_remove("HC_TERMINAL_SOCKET")
+            .env_remove("HC_TERMINAL_ID");
+    }
+    hc.args(["get", terminal]);
+    let info = response(&b.run(hc)?)?;
     ensure!(
-        info["address"] == terminal && argv.ends_with(json!(args).as_array().unwrap()),
+        info["address"] == terminal && (!codex || info["state"] == "live"),
         "Terminal changed"
     );
+    if let Some(args) = args {
+        let argv = info["argv"].as_array().context("Missing command")?;
+        ensure!(
+            argv.ends_with(json!(args).as_array().unwrap()),
+            "Terminal changed"
+        );
+    }
     Ok(info)
 }
 
 impl Pin {
-    pub fn current(b: &Budget, args: &[String]) -> Result<Self> {
+    pub fn current(
+        b: &Budget,
+        args: &[String],
+        codex: bool,
+        previous: Option<&Self>,
+    ) -> Result<Self> {
         let terminal = env::var("HC_TERMINAL_ID")?;
-        let info = inspect(b, &terminal, args)?;
+        let restored = previous.is_some();
+        let info = inspect(b, &terminal, (!restored).then_some(args), codex)?;
+        let created = info["created_ms"].as_u64().context("Missing creation")?;
         let pid = process::id();
-        let Identity {
-            start, foreground, ..
-        } = identity(pid)?;
-        ensure!(foreground, "Not foreground");
+        let proc = identity(pid)?;
+        ensure!(proc.foreground, "Not foreground");
+        if codex {
+            ensure!(
+                info["pid"] == proc.parent && identity(proc.parent)?.tty == proc.tty,
+                "Wrong terminal shell"
+            );
+        }
+        if let Some(old) = previous {
+            ensure!(
+                codex
+                    && info["keep"] == true
+                    && old.terminal == terminal
+                    && old.created == created
+                    && old.ended(),
+                "Wrong recovery terminal"
+            );
+        }
         Ok(Self {
             terminal,
-            created: info["created_ms"].as_u64().context("Missing creation")?,
+            created,
             pid,
-            start,
+            start: proc.start,
             selector: None,
+            ticket: None,
+            restored,
         })
     }
     pub(super) fn sidebar(&self, provider: &str, session: &str, root: &str) -> Result<Value> {
@@ -206,6 +249,10 @@ impl Pin {
             Err(e) => e.downcast_ref::<std::io::Error>().is_some_and(|e| {
                 e.kind() == std::io::ErrorKind::NotFound
                     && std::path::Path::new("/proc/self/stat").exists()
+                    && matches!(
+                        std::path::Path::new(&format!("/proc/{}", self.pid)).try_exists(),
+                        Ok(false)
+                    )
             }),
         }
     }
@@ -238,7 +285,11 @@ impl Pin {
             "Wrong terminal"
         );
         let pane = self.pane(b)?;
-        let info = inspect(b, &self.terminal, args)?;
+        // Core exposes only the shell argv after recovery. The helper has
+        // proven continuity against the old pin before claiming this process.
+        let codex = matches!(selector, super::Selector::Codex(_));
+        let restored = self.restored && codex;
+        let info = inspect(b, &self.terminal, (!restored).then_some(args), codex)?;
         ensure!(
             info["state"] == "live" && info["created_ms"] == self.created,
             "Changed foreground"
