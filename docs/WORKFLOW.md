@@ -14,8 +14,18 @@ The [launcher](../tests/workflow/run.py) gives each run a new home, profile, PID
 
 ## What to look for
 
-1. On **Frame budget**, Playwright starts Codex #1 and sends the opening request through the [CLI](CLI.md). The scripted model returns real `exec_command` calls. Each subsequent step requires the matching successful tool output. There is no runner fallback for worker commands.
-2. The coordinator creates #2 and #3, sends separate draw-call and texture tasks and checks both while their replies are held. After release it reads both answers (420 draw calls and 64 MiB) and asks #2 to count again after batching. Look for nine tool results in the terminal.
-3. With #1 idle, the runner launches [rig wake](WAKE.md) separately and releases the follow-up (105 draw calls). The test checks the claim against the completed worker turn, the exact notice and coordinator acknowledgment, refusal of a duplicate watch and empty final queues. A successful run prints `PASS` with the correlated IDs.
+1. Playwright starts Codex #1 on **Frame budget**. The runner sends the opening request through the [CLI](CLI.md). The scripted coordinator uses real Codex `exec_command` calls to create **Draw calls** (#2) and **Texture memory** (#3) with trailing `--name`. Its `conversation list` result must map each name to the Rig UUID returned by creation.
+2. The coordinator sends independent tasks and checks both workers with `conversation status` while their replies are held. Both must report `active`. It reads both answers (420 draw calls and 64 MiB) and asks **Draw calls** to count again after batching.
+3. The coordinator starts [rig wake](WAKE.md) for that exact follow-up with a 30-second deadline. Codex returns a running command session. The coordinator ends its turn while the watcher continues. The runner verifies the mixed activity on the page before releasing the follow-up (105 draw calls).
+4. The notice wakes the coordinator. It uses `write_stdin` with empty input to collect the same command’s exit status and delivery receipt. It reads the exact completed turn through the CLI, checks that both workers are idle and reports the drop from 420 to 105 draw calls. The runner checks the claim, completed turn, exact notice, single acknowledgment, duplicate refusal and empty queues. Look for `Watcher session` and a final `PASS` with the correlated IDs.
 
-Inspect `coordinator.png`, `working.png` and `completed.png`. The latter two can look identical with numbered rows. The test verifies all three enabled launchers and clicks each **Check** while the workers are busy and again after completion. The CLI supplies activity and history evidence. This demo does not launch Herdr or test live model decisions.
+The watcher stays inside the private daemon’s command session. This requires Codex to preserve the session across turns. There is no permanent service or external watcher fallback. The runner invokes the same watch again only to verify that the existing claim prevents another notice.
+
+| Screenshot | Codex #1 | Draw calls | Texture memory |
+| --- | --- | --- | --- |
+| `coordinator.png` | Newly created | | |
+| `working.png` | Working | Working | Working |
+| `follow-up.png` | Idle | Working | Idle |
+| `completed.png` | Idle | Idle | Idle |
+
+At all three checkpoints with workers present, the test checks visible names and activity, verifies that each launcher is enabled and clicks each row’s **Check**. This demo does not launch Herdr or test live model decisions.

@@ -111,16 +111,29 @@ const follow = task(
 	"Count draw calls after batching",
 	"105 batched draw calls",
 );
-const workers = [draw, texture].map((job) => ({
-	job,
-	id: crypto.randomUUID(),
-}));
+const workers = [
+	{ name: "Draw calls", job: draw, id: crypto.randomUUID() },
+	{ name: "Texture memory", job: texture, id: crypto.randomUUID() },
+];
 const [batcher] = workers;
 const kickoff = task(
 	"Investigate frame cost with two workers",
 	"Both results received. Waiting for batching.",
 );
-const ack = "Batching result received.";
+const ack = "Batching reduced draw calls from 420 to 105.";
+const wakeArgs = [
+	"wake",
+	batcher.id,
+	"--client-id",
+	follow.key,
+	"--coordinator",
+	lead.id,
+	"--profile",
+	profile,
+	"--timeout",
+	"30",
+];
+const watch = [rig, ...wakeArgs].join(" ");
 const command = `${rig} conversation`;
 
 function checkLink(result, link) {
@@ -157,42 +170,59 @@ async function finished(link, count) {
 		)
 		.toBe(count);
 }
-async function rows() {
-	await expect(win.locator(".session")).toHaveCount(3);
-	const links = [lead, ...workers];
+function checkList({ conversations }) {
 	assert.deepEqual(
-		(await cli("list")).conversations,
-		links.map(({ id }, i) => ({
+		conversations,
+		[lead, ...workers].map(({ id, name }, i) => ({
 			id,
 			number: i + 1,
 			page: lead.page,
 			title: lead.title,
+			...(name ? { name } : {}),
 		})),
 	);
-	for (const index of links.keys()) {
+}
+
+async function rows(states, screenshot) {
+	const sessions = win.locator(".session");
+	await expect(sessions).toHaveCount(3);
+	checkList(await cli("list"));
+	for (const [index, link] of [lead, ...workers].entries()) {
 		const number = index + 1;
-		const open = win.getByRole("button", {
-			name: new RegExp(`^Codex #${number} `),
+		const row = sessions.filter({
+			has: win.getByText(`Codex #${number}`, { exact: true }),
 		});
+		const open = row
+			.getByRole("button")
+			.and(row.getByTitle(/^Open in Herdr App/));
 		await expect(open).toBeEnabled();
 		await expect(open).toBeInViewport({ ratio: 1 });
-		const row = win.locator(".session").filter({ has: open });
+		if (link.name) {
+			const name = row.getByText(link.name, { exact: true });
+			await expect(name).toBeVisible();
+			await expect(name).toBeInViewport({ ratio: 1 });
+		}
+		const state = row.getByText(states[index], { exact: true });
+		await expect(state).toBeVisible({ timeout: 10000 });
+		await expect(state).toBeInViewport({ ratio: 1 });
 		await row.getByRole("button", { name: "Check" }).click();
 		await expect(
 			win.getByText(`#${number} · Codex thread found.`),
 		).toBeVisible();
 	}
+	await expect(sessions.locator(".activity")).toHaveText(states);
+	await win.screenshot({ path: `/screens/${screenshot}.png` });
 }
 function send(worker, job) {
 	return `printf '%s' '${job.prompt}' | ${command} send ${worker.id} --profile ${profile} --client-id ${job.key}`;
 }
 
-// Each yield issues one Codex tool call. Only its returned JSON advances the script.
+// Strings request shell commands. The first answer suspends this script until the wake.
 async function* coordinate() {
 	for (const worker of workers) {
 		const { id } = worker;
 		const result =
-			yield `${command} create --profile ${profile} --page ${lead.page} --request-id ${id}`;
+			yield `${command} create --profile ${profile} --page ${lead.page} --request-id ${id} --name '${worker.name}'`;
 		assert.equal(result.id, id);
 		assert.equal(result.page, lead.page);
 		assert.ok(result.threadId);
@@ -202,6 +232,7 @@ async function* coordinate() {
 		new Set([lead, ...workers].flatMap((w) => [w.id, w.threadId])).size,
 		6,
 	);
+	checkList(yield `${command} list --profile ${profile}`);
 	for (const worker of workers)
 		queued(yield send(worker, worker.job), worker, worker.job);
 	await Promise.all(workers.map((w) => w.job.started.promise));
@@ -210,8 +241,7 @@ async function* coordinate() {
 		checkLink(result, worker);
 		assert.equal(result.status.type, "active");
 	}
-	await rows();
-	await win.screenshot({ path: "/screens/working.png" });
+	await rows(["Working", "Working", "Working"], "working");
 	for (const worker of workers) worker.job.release.resolve();
 	for (const worker of workers) {
 		await finished(worker, 1);
@@ -222,7 +252,32 @@ async function* coordinate() {
 		);
 	}
 	queued(yield send(batcher, follow), batcher, follow);
-	return kickoff.answer;
+	const session = yield watch;
+	assert.ok(Number.isInteger(session));
+	const notice = yield answer(kickoff.answer);
+	const completed = history(
+		await cli("read", batcher.id),
+		batcher,
+		draw,
+		follow,
+	);
+	assert.equal(notice, wakeText(completed));
+	receipt = yield tool("write_stdin", {
+		session_id: session,
+		chars: "",
+		yield_time_ms: 5000,
+	});
+	assert.equal(receipt.delivery, "queued");
+	assert.equal(receipt.turn, completed);
+	const evidence = yield `${command} read ${batcher.id} --profile ${profile}`;
+	assert.equal(history(evidence, batcher, draw, follow), completed);
+	for (const worker of workers) {
+		checkIdle(
+			yield `${command} status ${worker.id} --profile ${profile}`,
+			worker,
+		);
+	}
+	return answer(ack);
 }
 function answer(text) {
 	return {
@@ -236,8 +291,22 @@ function answer(text) {
 const script = coordinate();
 let call;
 let wakes = 0;
+let receipt;
+function tool(name, args) {
+	call = { id: `call_${crypto.randomUUID()}`, watching: args.cmd === watch };
+	return {
+		type: "function_call",
+		name,
+		call_id: call.id,
+		id: `fc_${crypto.randomUUID()}`,
+		arguments: JSON.stringify(args),
+	};
+}
 async function respond(input, threadId) {
-	const last = input.at(-1);
+	// Codex can append a developer message after a running tool result.
+	const last = input.findLast(
+		(m) => m.type === "function_call_output" || m.role === "user",
+	);
 	const prompt = input.findLast((m) => m.role === "user").content.at(-1).text;
 	if (threadId !== lead.threadId) {
 		const worker = workers.find((w) => w.threadId === threadId);
@@ -249,30 +318,35 @@ async function respond(input, threadId) {
 		await job.release.promise;
 		return answer(job.answer);
 	}
-	if (prompt.startsWith("RIGwake ")) {
-		history(await cli("read", batcher.id), batcher, draw, follow);
-		wakes++;
-		return answer(ack);
-	}
-	assert.equal(prompt, kickoff.prompt);
 	let result;
-	if (call) {
+	if (!call) {
+		assert.equal(last.role, "user");
+		if (prompt.startsWith("RIGwake ")) wakes++;
+		else assert.equal(prompt, kickoff.prompt);
+		result = prompt;
+	} else {
 		assert.equal(last.type, "function_call_output");
-		assert.equal(last.call_id, call);
-		assert.match(last.output, /Process exited with code 0\n/);
-		result = JSON.parse(last.output.split("Output:\n")[1]);
-		console.log("Tool result", JSON.stringify(result));
+		assert.equal(last.call_id, call.id);
+		if (call.watching) {
+			const running = last.output.match(
+				/Process running with session ID (\d+)/,
+			);
+			assert.ok(running, last.output);
+			result = Number(running[1]);
+			console.log("Watcher session", result);
+		} else {
+			assert.match(last.output, /Process exited with code 0\n/);
+			result = JSON.parse(last.output.split("Output:\n")[1]);
+			console.log("Tool result", JSON.stringify(result));
+		}
 	}
-	const { done, value } = await script.next(result);
-	if (done) return answer(value);
-	call = `call_${crypto.randomUUID()}`;
-	return {
-		type: "function_call",
-		name: "exec_command",
-		call_id: call,
-		id: `fc_${crypto.randomUUID()}`,
-		arguments: JSON.stringify({ cmd: value, yield_time_ms: 10000 }),
-	};
+	call = undefined;
+	const { value } = await script.next(result);
+	if (typeof value !== "string") return value;
+	return tool("exec_command", {
+		cmd: value,
+		yield_time_ms: value === watch ? 500 : 10000,
+	});
 }
 
 const start = JSON.parse(
@@ -295,32 +369,20 @@ lead.threadId = start.threadId;
 queued(start, lead, kickoff);
 await follow.started.promise;
 await finished(lead, 1);
-async function idle(link) {
-	const result = await cli("status", link.id);
+function wakeText(turn) {
+	return `RIGwake worker ${batcher.id} request ${follow.key} completed turn ${turn}`;
+}
+function checkIdle(result, link) {
 	checkLink(result, link);
 	assert.equal(result.status.type, "idle");
 	assert.deepEqual(result.queue, []);
 }
-await idle(lead);
+checkIdle(await cli("status", lead.id), lead);
 assert.equal((await cli("status", batcher.id)).status.type, "active");
 assert.equal(wakes, 0);
-// Observe outside Codex so the coordinator can finish its turn.
-const args = [
-	"wake",
-	batcher.id,
-	"--client-id",
-	follow.key,
-	"--coordinator",
-	lead.id,
-	"--profile",
-	profile,
-	"--timeout",
-	"15",
-];
-const watcher = execute(rig, args, { timeout: 25000 });
+await rows(["Idle", "Working", "Idle"], "follow-up");
 follow.release.resolve();
-const receipt = JSON.parse((await watcher).stdout);
-assert.equal(receipt.delivery, "queued");
+await finished(lead, 2);
 const turn = history(await cli("read", batcher.id), batcher, draw, follow);
 assert.ok(receipt.queueId);
 const key = receipt.clientId;
@@ -342,20 +404,19 @@ assert.deepEqual(receipt, {
 	delivery: "queued",
 	queueId: receipt.queueId,
 });
-await finished(lead, 2);
 await assert.rejects(
-	execute(rig, args, { timeout: 5000 }),
+	execute(rig, wakeArgs, { timeout: 5000 }),
 	(e) => e.code === 1 && JSON.parse(e.stdout).error === "claimed",
 );
-for (const link of [lead, ...workers]) await idle(link);
+for (const link of [lead, ...workers])
+	checkIdle(await cli("status", link.id), link);
 history(await cli("read", lead.id), lead, kickoff, {
 	key,
-	prompt: `RIGwake worker ${batcher.id} request ${follow.key} completed turn ${turn}`,
+	prompt: wakeText(turn),
 	answer: ack,
 });
 assert.equal(wakes, 1);
-await rows();
-await win.screenshot({ path: "/screens/completed.png" });
+await rows(["Idle", "Idle", "Idle"], "completed");
 await app.close();
 daemon("stop");
 model.close();
