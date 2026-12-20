@@ -3,11 +3,12 @@ import type { Page } from "./workspace";
 export type Tree = { pages: Page[]; undo: number | null };
 export type Move = {
 	kind: "move";
-	id: number;
+	roots: number[];
 	parent: number | null;
 	before: number | null;
 };
-export type Deletion = { kind: "delete"; id: number; expected: number[] };
+export type Branches = { roots: number[]; expected: number[] };
+export type Deletion = Branches & { kind: "delete" };
 export type Change = Move | Deletion | { kind: "restore"; id: number };
 export type Placement = "before" | "after" | "inside";
 export type Direction = "up" | "down" | "indent" | "outdent";
@@ -41,10 +42,15 @@ export function indexTree(pages: Page[], collapsed: Set<number>) {
 	}
 	// Drag, shortcuts and menu actions all resolve to the same stable anchor.
 	function drop(
-		id: number,
+		id: number | Branches,
 		target: Page | null,
 		placement: Placement,
 	): Move | undefined {
+		if (typeof id !== "number") {
+			if (!target || placement !== "inside" || id.expected.includes(target.id))
+				return;
+			return { kind: "move", roots: id.roots, parent: target.id, before: null };
+		}
 		const page = byId.get(id);
 		if (!page || target?.id === id) return;
 		if (target && [...ancestors(target.id)].includes(id)) return;
@@ -62,7 +68,7 @@ export function indexTree(pages: Page[], collapsed: Set<number>) {
 			(page.parent === parent && (adjacent(page, 1)?.id ?? null) === before)
 		)
 			return;
-		return { kind: "move", id, parent, before };
+		return { kind: "move", roots: [id], parent, before };
 	}
 	function step(page: Page, direction: Direction) {
 		if (direction === "outdent") {
@@ -81,14 +87,22 @@ export function indexTree(pages: Page[], collapsed: Set<number>) {
 					: "after",
 		);
 	}
-	function deletion(id: number): Deletion {
-		return { kind: "delete", id, expected: [id, ...walk(id, true)] };
+	function branches(ids: Set<number>): Branches {
+		const roots: number[] = [];
+		const expected = new Set<number>();
+		for (const id of walk()) {
+			if (!ids.has(id) || expected.has(id)) continue;
+			roots.push(id);
+			expected.add(id);
+			for (const child of walk(id, true)) expected.add(child);
+		}
+		return { roots, expected: [...expected] };
 	}
 	return {
 		byId,
 		children,
 		visible: () => walk(),
-		deletion,
+		branches,
 		ancestors,
 		drop,
 		step,

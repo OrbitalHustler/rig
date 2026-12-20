@@ -251,16 +251,17 @@ export class Workspace {
 		if (action.kind === "restore") this.navigation.visit(action.id);
 		if (action.kind === "delete") {
 			if (selected !== undefined && !this.active) {
-				const start = order.indexOf(action.id);
+				const start = order.indexOf(action.roots[0]);
 				const live = new Set(this.pages.map((page) => page.id));
 				this.navigation.visit(
-					order.slice(start + 1).find((id) => live.has(id)) ?? order[start - 1],
+					order.slice(start + 1).find((id) => live.has(id)) ??
+						order.slice(0, start).findLast((id) => live.has(id)),
 				);
 			}
 			this.navigation.prune();
 		}
 		this.focusRow =
-			action.kind === "move" ? action.id : (this.active?.id ?? null);
+			action.kind === "move" ? action.roots[0] : (this.active?.id ?? null);
 		if (this.focusRow !== null) this.navigation.reveal(this.focusRow);
 	}
 	conversations: Conversation[] = [];
@@ -321,7 +322,7 @@ export class Workspace {
 					const tree = await window.pages.change(target);
 					this.staleDeletion = tree === null;
 					if (tree) this.apply(tree, target);
-					else this.focusRow = target.id;
+					else if (target.kind === "delete") this.focusRow = target.roots[0];
 				}
 				this.pending = undefined;
 			}
