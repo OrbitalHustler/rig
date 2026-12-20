@@ -2280,7 +2280,7 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 	);
 	mkdirSync(folder, { recursive: true });
 	threads[2].cwd = folder;
-	const db = new DatabaseSync(database);
+	const db = new DatabaseSync(database, { timeout: 1000 });
 	t.after(() => db.close());
 	db.exec(`
 		CREATE TABLE conversation_names(rig TEXT PRIMARY KEY, name TEXT NOT NULL);
@@ -4049,6 +4049,18 @@ test("a waiting external child cannot outlive a deleted parent", async (t) => {
 	);
 });
 
+// The open desktop can hold a short read lock while sampling the same rows.
+function nameConversations(database, name) {
+	const db = new DatabaseSync(database, { timeout: 1000 });
+	db.exec(
+		"CREATE TABLE conversation_names(rig TEXT PRIMARY KEY,name TEXT NOT NULL)",
+	);
+	db.prepare(
+		"INSERT INTO conversation_names SELECT rig,? FROM conversations",
+	).run(name);
+	return db;
+}
+
 test("Codex panel keeps drafts and receipts with their original conversation", async (t) => {
 	const {
 		home,
@@ -4076,11 +4088,8 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 		await button("Start Codex").click();
 		await expect(win.getByText(`Codex #${i}`, { exact: true })).toBeVisible();
 	}
-	const db = new DatabaseSync(database);
+	const db = nameConversations(database, "Session tests");
 	t.after(() => db.close());
-	db.exec(
-		"CREATE TABLE conversation_names(rig TEXT PRIMARY KEY,name TEXT NOT NULL); INSERT INTO conversation_names SELECT rig,'Session tests' FROM conversations",
-	);
 	const sessions = win.locator(".session");
 	await expect(sessions.getByText("Session tests")).toHaveCount(2);
 	const open = (i) => sessions.nth(i).getByText("Session tests").click();
@@ -4230,10 +4239,7 @@ test("notify once for the selected Codex assignment", async (t) => {
 		await button("Start Codex").click();
 		await expect(win.getByText(`Codex #${i}`, { exact: true })).toBeVisible();
 	}
-	const db = new DatabaseSync(database);
-	db.exec(
-		"CREATE TABLE conversation_names(rig TEXT PRIMARY KEY,name TEXT NOT NULL); INSERT INTO conversation_names SELECT rig,'Review' FROM conversations",
-	);
+	const db = nameConversations(database, "Review");
 	const [outside, worker, recipient, other] = db
 		.prepare("SELECT rig FROM conversations ORDER BY number")
 		.all()
@@ -4416,11 +4422,8 @@ test("explicit delegation records only confirmed same-page queue receipts", asyn
 		await button("Start Codex").click();
 		await expect(win.getByText(`Codex #${i}`, { exact: true })).toBeVisible();
 	}
-	const db = new DatabaseSync(database);
+	const db = nameConversations(database, "Reviewer");
 	t.after(() => db.close());
-	db.exec(
-		"CREATE TABLE conversation_names(rig TEXT PRIMARY KEY,name TEXT NOT NULL); INSERT INTO conversation_names SELECT rig,'Reviewer' FROM conversations",
-	);
 	const [other, lead, worker] = db
 		.prepare("SELECT rig FROM conversations ORDER BY number")
 		.all()
@@ -4552,11 +4555,8 @@ test("saved watches identify assignments without contacting workers", async (t) 
 		await button("Start Codex").click();
 		await expect(win.getByText(`Codex #${i}`, { exact: true })).toBeVisible();
 	}
-	const db = new DatabaseSync(database);
+	const db = nameConversations(database, "Review");
 	t.after(() => db.close());
-	db.exec(
-		"CREATE TABLE conversation_names(rig TEXT PRIMARY KEY,name TEXT NOT NULL); INSERT INTO conversation_names SELECT rig,'Review' FROM conversations",
-	);
 	const ids = db
 		.prepare("SELECT rig FROM conversations ORDER BY number")
 		.all()
