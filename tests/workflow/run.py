@@ -2,6 +2,10 @@
 from pathlib import Path
 from tempfile import mkdtemp
 import subprocess
+import sys
+
+if sys.argv[1:] not in ([], ["--relocate"]):
+    raise SystemExit("Usage: run.py [--relocate]")
 
 repo = Path(__file__).resolve().parents[2]
 package = (Path.home() / ".local/bin/codex").resolve(strict=True).parents[1]
@@ -27,7 +31,7 @@ subprocess.run(
         "--symlink", "/package/bin/codex", "/fixture/.local/bin/codex",
         "--bind", output, "/screens", *mounts,
         "--symlink", "/app/Rig tools", "/app/target/debug",
-        "--chdir", "/app", "node", "tests/workflow/offline.mjs",
+        "--chdir", "/app", "node", "tests/workflow/offline.mjs", *sys.argv[1:],
     ],
     env=dict(HOME="/fixture", PATH="/package/bin:/usr/bin", USER="fixture",
              SHELL="/bin/bash", LANG="C.UTF-8", RIG_PROFILE_DIR="/fixture/profile"),

@@ -32,7 +32,7 @@ pub fn home() -> Result<String> {
         .to_owned())
 }
 
-#[derive(PartialEq, Serialize, Deserialize)]
+#[derive(PartialEq, Serialize, Deserialize, Clone)]
 struct Daemon {
     pid: u32,
     start: String,
@@ -50,7 +50,9 @@ mod daemon;
 pub(super) mod existing;
 pub(crate) use activity::activity;
 mod messaging;
+mod relocate;
 pub(super) use messaging::{Operation, Outcome, execute};
+pub(super) use relocate::relocate;
 
 pub(super) fn message<'a>(error: &anyhow::Error, fallback: &'a str) -> &'a str {
     error

@@ -18,7 +18,7 @@ const { ws: Socket, wsServer: Server } = createRequire(import.meta.url)(
 
 // Keep the native client connected throughout. Correlate replies independently
 // of turn notifications, including multiple messages in one socket read.
-async function connect(socket) {
+export async function connect(socket) {
 	const client = new Socket(`ws+unix://${socket}:/`);
 	await once(client, "open");
 	let id = 0;
@@ -45,7 +45,7 @@ async function connect(socket) {
 }
 
 // Force short real pages and inject failures only on the private Rig socket.
-async function intercept(socket) {
+export async function intercept(socket) {
 	renameSync(socket, `${socket}.real`);
 	const http = createServer();
 	const server = new Server({ server: http });
@@ -56,6 +56,20 @@ async function intercept(socket) {
 		client.on("message", async (bytes) => {
 			const req = JSON.parse(bytes);
 			log.calls.push(req);
+			if (log.fault === "queued" && req.method === "thread/queue/list")
+				return client.send(
+					JSON.stringify({
+						id: req.id,
+						result: {
+							data: [
+								{ id: "queued", clientUserMessageId: crypto.randomUUID() },
+							],
+							nextCursor: null,
+						},
+					}),
+				);
+			if (log.fault === "beforeResume" && req.method === "thread/resume")
+				return client.terminate();
 			if (req.method === "thread/list") {
 				req.params.limit = 2;
 				if (log.fault === "list" && req.params.cursor)

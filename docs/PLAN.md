@@ -47,7 +47,7 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 ### Beta follow-ups
 
-- [ ] Before relocating bound profiles, prove an explicit offline move of one idle managed Codex link with the original path absent. [Cold resume changed cwd while loaded resume kept the old path](ARCHITECTURE.md#profile-location). Refuse active clients, pins, uncertain launches and linked worktrees. Leave external imports unchanged and block affected imports. Verify the same home, ID, history and new execution directory across restart before committing the path change. Exercise interruption between provider and SQLite updates, verified whoami and fresh Herdr attachment.
+- [ ] Before moving personal bound profiles, prove fresh Herdr attachment and recovery without carrying stale pins. The [offline trial](WORKFLOW.md#relocate-one-disposable-codex-conversation) covers one exclusively held managed Codex link, provider interruption, cold history before commit and actual execution afterward. Standalone activity and copied profiles cannot be excluded from shared daemon evidence alone. Keep them unsupported until exclusive ownership can be verified. See [profile location](ARCHITECTURE.md#profile-location).
 
 - [ ] The [local launcher](LAUNCHER.md) checks layout only. Before automatic rollback in #27, verify a complete but unstartable release never gains a healthy record and manual selection survives stale results.
 
@@ -201,3 +201,5 @@ During external refresh review, reopening an unchanged CRLF note reset scroll fr
 During external refresh review a rename removed Quick open’s highlighted match and Enter tried to open an undefined page. Query-driven filtering checks missed results changing while the query stayed fixed. Finder now tracks the highlighted ID and tests cover shifting, disappearing and empty results.
 
 Launcher review found that truncating the selection for AB to A could silently launch retained A. Restore tests always wrote complete records. The [launcher tests](../deploy/test_launcher.py) now truncate the record directly, verify status and launch refuse it and recover through restore. Both readers require the final line feed through the same parser.
+
+In the offline relocation trial, design and the first workflow run assumed distinct stored native IDs implied distinct conversations. Giving an external row the uppercase spelling of the managed UUID reproduced a pending resume despite ambiguous identity. SQLite's case-sensitive uniqueness allowed both. Relocation now shares the case-insensitive unique lookup with whoami. The [fixture](../tests/workflow/relocate.mjs) requires refusal before intent or dispatch.
