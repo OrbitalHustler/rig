@@ -47,6 +47,7 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 ### Beta follow-ups
 
+- [ ] [Wait supervision](WAKE.md#supervise-a-disposable-profile-on-linux) requires manual startup and reload. Before unattended use, verify logout and crash recovery with a disposable user manager and confirm one notice after restart.
 - [ ] The [wait executor](WAKE.md) scans retained waits and checks pending work serially. Revisit if slow reads or profile growth delay short waits. Verify a healthy assignment still gets its notice before deadline during a stalled read on another worker.
 
 - [ ] Desktop Codex drafts and uncertain receipts live only in the current window. Revisit before supporting restart recovery. Verify that reopening restores the exact text and client ID without sending anything.

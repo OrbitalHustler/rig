@@ -163,7 +163,7 @@ async fn exchange(profile: &Profile, mut stream: UnixStream) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn serve(dir: &Path) -> Result<(i32, Value)> {
+pub(super) fn serve(dir: &Path, supervised: bool) -> Result<(i32, Value)> {
     let profile = Profile::open(dir)?;
     let owner = fs::File::open(&profile.path)?;
     owner
@@ -172,12 +172,34 @@ pub(super) fn serve(dir: &Path) -> Result<(i32, Value)> {
     profile.verify(dir)?;
     // Runtime shutdown joins any blocking sweep left behind by an accept error.
     // Keep the directory lock until that work can no longer write.
-    run_executor(profile)
+    run_executor(profile, supervised)
 }
 
 #[tokio::main(flavor = "current_thread")]
-async fn run_executor(profile: Profile) -> Result<(i32, Value)> {
+async fn run_executor(profile: Profile, supervised: bool) -> Result<(i32, Value)> {
     let listener = UnixListener::bind(profile.address())?;
+    let mut control = if supervised {
+        use std::os::fd::AsFd;
+        let fd = io::stdin().as_fd().try_clone_to_owned()?;
+        let socket = std::os::unix::net::UnixStream::from(fd);
+        socket.peer_addr()?;
+        socket.set_nonblocking(true)?;
+        let mut stream = UnixStream::from_std(socket)?;
+        // No sweep or client admission until the parent accepts this startup.
+        stream.write_all(b"1").await?;
+        ensure!(stream.read_u8().await? == b'G', "Startup declined");
+        Some(stream)
+    } else {
+        None
+    };
+    let shutdown = async {
+        if let Some(stream) = &mut control {
+            let _ = stream.read_u8().await;
+            Ok((0, json!({"status":"stopped"})))
+        } else {
+            std::future::pending().await
+        }
+    };
     let polling = async {
         loop {
             let p = profile.clone();
@@ -191,5 +213,10 @@ async fn run_executor(profile: Profile) -> Result<(i32, Value)> {
             let _ = timeout(Duration::from_secs(2), exchange(&profile, stream)).await;
         }
     };
-    tokio::select! { result=polling=>result,result=accepting=>result }
+    tokio::select! {
+        biased;
+        result = shutdown => result,
+        result = polling => result,
+        result = accepting => result,
+    }
 }

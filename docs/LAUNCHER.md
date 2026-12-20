@@ -13,6 +13,8 @@ Run `./deploy/install.py` once from the source tree as the intended user. It ins
 
 Use one installer at a time with stable, trusted parent directories. Retry the same installer after interruption. It accepts identical files and refuses conflicts. Changes to the bootstrap itself require separate deliberate maintenance. Never reinstall it during a release switch.
 
+For optional Linux background waits see [user supervision](WAKE.md#supervise-a-disposable-profile-on-linux). Release selection and executor reload are separate manual steps. Desktop commands work without an executor.
+
 ## Deploy local main
 
 From inside the trusted repository run `~/.local/bin/rig-deploy` without arguments. Use a desktop with the Linux control protocol and storage health support. Earlier builds can still be staged separately. Use Linux with pidfd support and Python with SQLite 3.37 or newer. Allow space for retained builds and database backups.

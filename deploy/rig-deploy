@@ -604,7 +604,101 @@ def switch(rollback):
     sys.exit("Activation failed. Check pending state before manual recovery.")
 
 
+def settled_selection():
+    state = selection()
+    if state.pending or not state.active:
+        sys.exit("No settled release. Check rig-deploy status.")
+    return state
+
+
+def executor_release(profile):
+    state = settled_selection()
+    if profile_for(state) != profile:
+        sys.exit("Executor profile changed")
+    database(profile, False)
+    return compatible(state.active)
+
+
+def start_executor(tree, profile, stopping):
+    # Private lifetime channel. Only an unadmitted child can be killed.
+    control, peer = socket.socketpair()
+    try:
+        with peer:
+            child = subprocess.Popen(
+                [tree / PROGRAMS["rig"], "wake", "supervised", "--profile", profile],
+                stdin=peer, stdout=subprocess.DEVNULL, start_new_session=True,
+            )
+        try:
+            control.settimeout(5)
+            if control.recv(1) != b"1":
+                raise RuntimeError("Missing executor readiness")
+            if stopping():
+                raise RuntimeError("Supervisor stopping")
+            control.sendall(b"G")
+        except (OSError, RuntimeError):
+            child.kill()
+            child.wait()
+            raise
+        return child, control
+    except BaseException:
+        control.close()
+        raise
+
+
+def supervise(profile):
+    stopping = reload_requested = False
+
+    def request(signum, frame):
+        nonlocal stopping, reload_requested
+        if signum == signal.SIGHUP:
+            reload_requested = True
+        else:
+            stopping = True
+
+    for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, request)
+    os.environ["RIG_PROFILE_DIR"] = str(profile)
+    target = executor_release(profile)
+    current = None
+    while not stopping:
+        try:
+            child, control = start_executor(target, profile, lambda: stopping)
+        except (OSError, RuntimeError) as error:
+            if stopping:
+                return
+            if current is None or current == target:
+                raise
+            print(f"Executor {target.name} failed ({error}), recovering {current.name}",
+                  file=sys.stderr, flush=True)
+            target = compatible(current.name)
+            continue
+        current = target
+        try:
+            print(f"Supervisor {os.getpid()} ready {current.name} PID {child.pid}", flush=True)
+            while not stopping:
+                if reload_requested:
+                    reload_requested = False
+                    try:
+                        target = executor_release(profile)
+                        break
+                    except (SystemExit, OSError, RuntimeError, ValueError, sqlite3.Error) as error:
+                        print(f"Reload refused: {error}", file=sys.stderr, flush=True)
+                try:
+                    child.wait(timeout=0.2)
+                except subprocess.TimeoutExpired:
+                    continue
+                sys.exit(f"Executor {current.name} exited unexpectedly ({child.returncode})")
+        finally:
+            control.close()
+            child.wait()
+        if child.returncode:
+            sys.exit(f"Executor drain failed ({child.returncode}). Inspect unresolved waits.")
+
+
 def deploy(args):
+    if len(args) == 2 and args[0] == "supervise":
+        supervise(Path(args[1]))
+        return
     if args == ["status"]:
         names = sorted(
             p.name for p in RELEASES.iterdir()
@@ -623,7 +717,7 @@ def deploy(args):
         return
     restore_id = len(args) == 2 and args[0] == "restore"
     if args not in ([], ["stage"], ["rollback"]) and not restore_id:
-        sys.exit("Usage: rig-deploy [stage | status | rollback | restore ID]")
+        sys.exit("Usage: rig-deploy [stage | status | rollback | restore ID | supervise ABS_PROFILE]")
     if RELEASES.resolve(strict=True) != RELEASES:
         sys.exit("Expected real releases directory")
     lock = os.open(RELEASES, os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -657,9 +751,7 @@ def main():
         deploy(args)
         return
     if command == "Rig":
-        state = selection()
-        if state.pending or not state.active:
-            sys.exit("No settled release. Check rig-deploy status.")
+        state = settled_selection()
         if state.profile:
             profile = profile_for(state)
             database(profile, False)
