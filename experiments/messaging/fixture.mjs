@@ -29,6 +29,7 @@ export function attach(...args) {
 	run("tmux", "new-session", "-d", "-x", "130", "-y", "35", ...args);
 }
 export const seen = [];
+export const background = Promise.withResolvers();
 export const restart = Promise.withResolvers();
 export const gate = Promise.withResolvers();
 const server = createServer(async (req, res) => {
@@ -42,6 +43,7 @@ const server = createServer(async (req, res) => {
 	if (!marker) return res.writeHead(404).end();
 	console.log("model", marker);
 	seen.push(marker);
+	if (marker === "RIGbackground") await background.promise;
 	if (marker === "RIGrestart") await restart.promise;
 	if (marker === "RIGhold") await gate.promise;
 	const text = `answer-${marker}`;

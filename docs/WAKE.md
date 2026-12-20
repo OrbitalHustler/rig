@@ -33,6 +33,28 @@ List reads the last saved observations without contacting Codex. A pending recor
 
 A loaded coordinator can accept a notice. A busy coordinator queues the notice behind existing work. Rig starts no service and never resumes a thread. Stopping the watcher leaves the worker alone. A send already in flight may still finish.
 
+## Keep a wait running with the desktop closed
+
+On Linux, run one executor in an independent shell with an existing disposable profile. The desktop can stay closed. The executor runs until stopped. No service is installed or started automatically.
+
+```sh
+"$rig" wake serve --profile "$profile"
+```
+
+From another shell with the same variables, submit a new wait for an assignment you already sent. Use this in place of starting a foreground observer.
+
+```sh
+"$rig" wake submit "$worker" --client-id "$task" --coordinator "$coordinator" \
+  --profile "$profile" --timeout 1200
+"$rig" wake inspect "$worker" --client-id "$task" --profile "$profile"
+```
+
+For these two commands exit 0 returns a saved wait. Read its `state` even on success. Registration does not confirm delivery. If a reply goes missing, inspect or repeat the same submit. The first registration wins. Submit cannot take over a foreground wait. Use list while the executor is down.
+
+Restart serve against the same profile to resume pending submissions. Each sweep checks them serially, skips busy keys and waits one second before repeating. Outages can delay other waits past their deadline. For uncertain sends use explicit reconciliation. Stopping serve leaves claims and waits intact. Avoid older writers which can discard the background registration.
+
+Use a trusted profile and trusted clients under the same Linux user and network namespace. Keep paths, filesystem device numbers and inodes of the profile and database stable. Replacing the database or moving the profile can strand waits. The [offline test](../tests/wake/offline.mjs) acts as a disposable supervisor, races starts and restarts after SIGKILL without touching a service manager.
+
 ## What counts
 
 The [watcher](../src/wake.rs) shares the CLI messaging adapter. It checks history immediately and polls with one second between checks. Set 1 to 86400 seconds from registration. Rig must verify completion and start dispatch before the deadline. A worker that finished earlier but was first observed too late gets no notice. An in-flight CLI operation can finish later under its own budget. History and queue limits from [the CLI](CLI.md) apply.
@@ -58,7 +80,7 @@ Only waits registered by new binaries appear in the list. Legacy claims still bl
 
 ## Verify offline
 
-With cached Rust dependencies, installed npm dependencies, Python 3, system Node with SQLite, bubblewrap, Linux user namespaces and the standalone Codex package behind `~/.local/bin/codex`, run from the repository root.
+With cached Rust dependencies, installed npm dependencies, Python 3, system Node with SQLite, util-linux (prlimit and flock), bubblewrap, Linux user namespaces and the standalone Codex package behind `~/.local/bin/codex`, run from the repository root.
 
 ```sh
 cargo build --locked --offline

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
+	copyFileSync,
 	existsSync,
 	mkdirSync,
 	readFileSync,
@@ -10,11 +11,20 @@ import {
 } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
+import { createConnection } from "node:net";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { client, home } from "../messaging/client.mjs";
-import { gate, restart, run, seen, until, url } from "../messaging/fixture.mjs";
+import {
+	background,
+	gate,
+	restart,
+	run,
+	seen,
+	until,
+	url,
+} from "../messaging/fixture.mjs";
 
 const cwd = "/fixture/nodes/1";
 mkdirSync(cwd, { recursive: true });
@@ -146,13 +156,25 @@ let intercept = false;
 const captured = Promise.withResolvers();
 const release = Promise.withResolvers();
 const adds = [];
+let holdSweep = false;
+const sweeping = Promise.withResolvers();
+const resumeSweep = Promise.withResolvers();
 server.on("connection", (client) => {
 	const upstream = new Socket(`ws+unix://${socket}.real:/`);
-	client.on("close", () => upstream.terminate());
+	client.on("close", () => {
+		// A killed observer can disconnect before the proxy has finished dialing.
+		if (upstream.readyState === Socket.CONNECTING)
+			upstream.once("open", () => upstream.terminate());
+		else upstream.terminate();
+	});
 	client.on("message", async (bytes) => {
 		const request = JSON.parse(bytes);
 		if (request.method === "thread/read" && request.params.includeTurns) {
 			reads++;
+			if (holdSweep) {
+				sweeping.resolve();
+				await resumeSweep.promise;
+			}
 			if (failures > 0) {
 				failures--;
 				return client.terminate();
@@ -449,6 +471,200 @@ for (let i = 0; i < 2; i++)
 	assert.equal((await recover(gap)).delivery, "uncertain");
 assert.equal(adds.length, attemptsAfterCrash);
 console.log("PASS crash before queue acceptance stays uncertain");
+
+// Disposable user supervisor. Race two owners, reap the loser and restart on loss.
+async function supervise(profile = "/fixture") {
+	const candidates = [profile, `${profile}/.`].map((dir) =>
+		invoke(["wake", "serve", "--profile", dir]),
+	);
+	const loser = await Promise.race(
+		candidates.map(async (p) => ({ p, result: await p })),
+	);
+	assert.match(loser.result.error, /executor lock/);
+	const winner = candidates.find((p) => p !== loser.p);
+	return async () => {
+		winner.child.kill("SIGKILL");
+		assert.equal((await winner).signal, "SIGKILL");
+	};
+}
+const bg = key();
+const probe = (profile = "/fixture", task = bg) =>
+	invoke([
+		"wake",
+		"inspect",
+		worker.id,
+		"--client-id",
+		task,
+		"--profile",
+		profile,
+	]);
+const submit = (
+	profile = "/fixture",
+	task = bg,
+	dest = coordinator,
+	seconds = 60,
+) =>
+	invoke([
+		"wake",
+		"submit",
+		worker.id,
+		"--client-id",
+		task,
+		"--coordinator",
+		dest.id,
+		"--profile",
+		profile,
+		"--timeout",
+		String(seconds),
+	]);
+await cli(worker, "send", bg, "RIGbackground");
+await until(() => seen.includes("RIGbackground"), "held background task");
+const initialAdds = adds.length;
+const stop = await supervise();
+await until(async () => (await probe()).error === "Unknown wait", "ready");
+failures = 1;
+const registration = await submit();
+assert.equal(registration.state, "pending");
+await until(async () => (await probe()).reason === "unavailable", "outage");
+await until(async () => (await probe()).reason === "active", "outage recovery");
+assert.equal((await submit("/fixture", bg, busy)).error, "Coordinator changed");
+assert.equal(
+	(await submit("/fixture", bg, coordinator, 1)).deadlineMs,
+	registration.deadlineMs,
+);
+
+// Same Rig keys, separate managed directories and independent deadline.
+const other = "/fixture/other";
+mkdirSync(`${other}/nodes/1`, { recursive: true });
+db.exec("VACUUM INTO '/fixture/other/pages.sqlite'");
+const second = new DatabaseSync(`${other}/pages.sqlite`);
+second
+	.prepare("UPDATE conversations SET cwd=?, session=? WHERE rig=?")
+	.run(`${other}/nodes/1`, key(), worker.id);
+second
+	.prepare("UPDATE conversations SET cwd=?, session=? WHERE rig=?")
+	.run(`${other}/nodes/1`, key(), coordinator.id);
+second.close();
+const stopOther = await supervise(other);
+await until(
+	async () => (await probe(other)).error === "Unknown wait",
+	"other ready",
+);
+const separate = await submit(other);
+assert.equal(separate.state, "pending");
+assert.notEqual(separate.clientId, registration.clientId);
+assert.equal((await probe()).clientId, registration.clientId);
+const connect = (identity) =>
+	createConnection(`\0rig-wake-${identity.directory.join("-")}`);
+const partial = connect(registration.executor);
+partial.write("{");
+assert.equal((await probe()).clientId, registration.clientId);
+partial.destroy();
+const request = { profile: registration.executor, worker: worker.id, task: bg };
+for (const start of [null, { coordinator: coordinator.id, seconds: 20 }]) {
+	const wrong = connect(separate.executor);
+	wrong.end(JSON.stringify({ ...request, start }));
+	let result = "";
+	for await (const chunk of wrong) result += chunk;
+	assert.deepEqual(JSON.parse(result), { Err: "Wrong executor profile" });
+}
+await stopOther();
+renameSync(`${other}/pages.sqlite`, `${other}/original`);
+copyFileSync(`${other}/original`, `${other}/pages.sqlite`);
+const replacement = await supervise(other);
+await until(
+	async () =>
+		(await probe(other)).error === "Not registered with this executor",
+	"replacement refused",
+);
+assert.equal(
+	(
+		await invoke([
+			"wake",
+			"reconcile",
+			worker.id,
+			"--client-id",
+			bg,
+			"--profile",
+			other,
+		])
+	).error,
+	"Wait profile changed",
+);
+await replacement();
+
+// Discard the reply before reading it and retry from the durable record.
+const unconfirmed = key();
+const disconnected = connect(registration.executor);
+disconnected.end(
+	JSON.stringify({
+		...request,
+		task: unconfirmed,
+		start: { coordinator: coordinator.id, seconds: 2 },
+	}),
+);
+await once(disconnected, "finish");
+disconnected.destroy();
+const persisted = await until(
+	() => inspect(unconfirmed),
+	"lost registration reply",
+);
+assert.equal(
+	(await submit("/fixture", unconfirmed)).clientId,
+	persisted.clientId,
+);
+const manual = key();
+const observer = wake(manual);
+const first = await until(() => inspect(manual), "foreground registration");
+observer.child.kill("SIGKILL");
+await observer;
+assert.equal(
+	(await submit("/fixture", manual)).error,
+	"Not registered with this executor",
+);
+assert.equal(inspect(manual).clientId, first.clientId);
+assert.equal(inspect(manual).deadlineMs, first.deadlineMs);
+const contest = key();
+const foreground = wake(contest);
+const submitted = await submit("/fixture", contest, coordinator, 2);
+await until(() => inspect(contest), "publication race");
+foreground.child.kill("SIGKILL");
+await foreground;
+assert.equal(Boolean(inspect(contest).executor), submitted.code === 0);
+await stop();
+assert.equal((await probe()).code, 1);
+// Fail accept during an in-flight provider read. The sweep must retain ownership.
+holdSweep = true;
+const draining = invoke(["wake", "serve", "--profile", "/fixture"]);
+await sweeping.promise;
+run("prlimit", "--pid", String(draining.child.pid), "--nofile=3:");
+assert.equal((await probe()).code, 1);
+assert.equal(spawnSync("flock", ["-n", "/fixture", "true"]).status, 1);
+holdSweep = false;
+resumeSweep.resolve();
+assert.match((await draining).error, /Too many open files/);
+background.resolve();
+const completed = await finished(worker, bg);
+assert.equal(adds.length, initialAdds);
+const shutdown = await supervise();
+const notice = await finished(coordinator, registration.clientId);
+await until(
+	async () => (await probe()).state === "queued",
+	"recovery after supervisor gap",
+);
+assert.equal((await submit()).clientId, registration.clientId);
+
+assert.deepEqual(notice.messages[0].texts, [
+	`RIGwake worker ${worker.id} request ${bg} completed turn ${completed.id}`,
+]);
+await shutdown();
+const finalStop = await supervise();
+await until(async () => (await probe()).state === "queued", "saved receipt");
+assert.equal(adds.length, initialAdds + 1);
+await finalStop();
+console.log(
+	"PASS supervised recovery, profile isolation, dropped reads and one notice",
+);
 
 if (existsSync("/old")) {
 	assert.equal(

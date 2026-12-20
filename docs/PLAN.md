@@ -47,6 +47,8 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 ### Beta follow-ups
 
+- [ ] The [wait executor](WAKE.md) scans retained waits and checks pending work serially. Revisit if slow reads or profile growth delay short waits. Verify a healthy assignment still gets its notice before deadline during a stalled read on another worker.
+
 - [ ] A [wake](WAKE.md) can remain uncertain after a crash between exclusive claim and queue submission. Revisit when Codex offers authoritative idempotent submission. Verify recovery after both pre-add death and lost acceptance produces exactly one notice.
 
 - [ ] Before moving personal bound profiles, prove fresh Herdr attachment and recovery without carrying stale pins. The [offline trial](WORKFLOW.md#relocate-one-disposable-codex-conversation) covers one exclusively held managed Codex link, provider interruption, cold history before commit and actual execution afterward. Standalone activity and copied profiles cannot be excluded from shared daemon evidence alone. Keep them unsupported until exclusive ownership can be verified. See [profile location](ARCHITECTURE.md#profile-location).
@@ -213,3 +215,5 @@ During release focus review a copied database could focus an imported terminal a
 On ec3448a two dropped history reads ended both foreground watchers while their assignments were active. The original wake fixture dropped only a send receipt. The [offline scenario](../tests/wake/offline.mjs) now drops simultaneous reads, checks retry and exercises explicit recovery after all Rig processes exit.
 
 On 5bebab1 a loaded window reported healthy with its storage process stopped and again after the process exited. The initial control checks covered failed startup and a paused renderer but missed storage loss after load. Each probe now requires a fresh read on the editor child. The [control regression](../desktop/control.test.mjs) suspends and terminates that disposable child separately, verifies save recovery and checks socket removal after clean exit.
+
+During #29 review, forcing the wait listener to fail while a sweep was blocked let a second owner acquire the profile before the first finished writing. SIGKILL tests ended both threads together. The lock now outlives runtime shutdown. The [offline test](../tests/wake/offline.mjs) exhausts descriptors during a held provider read and checks lock contention before releasing it.

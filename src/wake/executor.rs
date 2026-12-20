@@ -1,0 +1,195 @@
+use super::*;
+use nix::unistd::Uid;
+use std::os::unix::fs::MetadataExt;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{UnixListener, UnixStream},
+    time::{sleep, timeout},
+};
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Profile {
+    path: PathBuf,
+    directory: [u64; 2],
+    database: [u64; 2],
+}
+
+impl Profile {
+    fn open(dir: &Path) -> Result<Self> {
+        let path = dir.canonicalize()?;
+        let directory = path.metadata()?;
+        let database = path.join("pages.sqlite").symlink_metadata()?;
+        ensure!(directory.is_dir() && database.is_file(), "Invalid profile");
+        Ok(Self {
+            path,
+            directory: [directory.dev(), directory.ino()],
+            database: [database.dev(), database.ino()],
+        })
+    }
+
+    pub(super) fn verify(&self, dir: &Path) -> Result<()> {
+        ensure!(*self == Self::open(dir)?, "Wait profile changed");
+        Ok(())
+    }
+
+    fn address(&self) -> String {
+        format!("\0rig-wake-{}-{}", self.directory[0], self.directory[1])
+    }
+
+    fn handle(&self, request: Request) -> Result<Wait> {
+        ensure!(request.profile == *self, "Wrong executor profile");
+        self.verify(&self.path)?;
+        let Request {
+            worker,
+            task,
+            start,
+            ..
+        } = request;
+        let files = Files::new(&self.path, &worker, &task)?;
+        if let Some(start) = &start {
+            register(&files, &worker, &task, start, Some(self.clone()))?;
+        }
+        ensure!(files.wait.try_exists()?, "Unknown wait");
+        let w = load(&files.wait)?;
+        ensure!(
+            w.executor.as_ref() == Some(self),
+            "Not registered with this executor"
+        );
+        if let Some(start) = start {
+            ensure!(w.coordinator == start.coordinator, "Coordinator changed");
+        }
+        Ok(w)
+    }
+
+    fn sweep(&self) -> Result<()> {
+        self.verify(&self.path)?;
+        for entry in fs::read_dir(&self.path)? {
+            let path = entry?.path();
+            if wait_record(&path) && self.check(&path).is_err() {
+                eprintln!("Could not reconcile a wait");
+            }
+        }
+        Ok(())
+    }
+
+    fn check(&self, path: &Path) -> Result<()> {
+        let pending = |w: &Wait| {
+            w.executor.as_ref() == Some(self) && matches!(w.state, State::Pending { .. })
+        };
+        let w = load(path)?;
+        if !pending(&w) {
+            return Ok(());
+        }
+        let files = Files::new(&self.path, &w.worker, &w.task)?;
+        let lock = key_lock(&files)?;
+        match lock.try_lock() {
+            Ok(()) => (),
+            Err(fs::TryLockError::WouldBlock) => return Ok(()),
+            Err(e) => return Err(e.into()),
+        }
+        let mut current = load(path)?;
+        if pending(&current) {
+            current.advance(&files)?;
+        }
+        Ok(())
+    }
+}
+
+// One bounded, half-closed JSON request per connection. No provider operations on the listener.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    profile: Profile,
+    worker: String,
+    task: String,
+    start: Option<Start>,
+}
+
+fn peer(stream: &UnixStream) -> Result<()> {
+    ensure!(
+        stream.peer_cred()?.uid() == Uid::effective().as_raw(),
+        "Wrong executor user"
+    );
+    Ok(())
+}
+
+async fn read<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> Result<T> {
+    let mut bytes = Vec::new();
+    stream.take(65537).read_to_end(&mut bytes).await?;
+    ensure!(bytes.len() <= 65536, "Oversize wake message");
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub(super) async fn request(
+    dir: &Path,
+    worker: &str,
+    task: &str,
+    start: Option<Start>,
+) -> Result<(i32, Value)> {
+    let profile = Profile::open(dir)?;
+    timeout(Duration::from_secs(4), async {
+        let mut stream = UnixStream::connect(profile.address())
+            .await
+            .context("Cannot reach wait executor")?;
+        peer(&stream)?;
+        let request = Request {
+            profile,
+            worker: worker.into(),
+            task: task.into(),
+            start,
+        };
+        stream.write_all(&serde_json::to_vec(&request)?).await?;
+        stream.shutdown().await?;
+        let reply: Result<Wait, String> = read(&mut stream).await?;
+        let wait = reply.map_err(anyhow::Error::msg)?;
+        ensure!(
+            wait.executor.as_ref() == Some(&request.profile)
+                && wait.worker == worker
+                && wait.task == task,
+            "Wrong executor reply"
+        );
+        Ok((0, json!(wait)))
+    })
+    .await?
+}
+
+async fn exchange(profile: &Profile, mut stream: UnixStream) -> Result<()> {
+    peer(&stream)?;
+    let request = read(&mut stream).await?;
+    let reply = profile.handle(request).map_err(|e| e.to_string());
+    stream.write_all(&serde_json::to_vec(&reply)?).await?;
+    Ok(())
+}
+
+pub(super) fn serve(dir: &Path) -> Result<(i32, Value)> {
+    let profile = Profile::open(dir)?;
+    let owner = fs::File::open(&profile.path)?;
+    owner
+        .try_lock()
+        .context("Cannot acquire wait executor lock")?;
+    profile.verify(dir)?;
+    // Runtime shutdown joins any blocking sweep left behind by an accept error.
+    // Keep the directory lock until that work can no longer write.
+    run_executor(profile)
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn run_executor(profile: Profile) -> Result<(i32, Value)> {
+    let listener = UnixListener::bind(profile.address())?;
+    let polling = async {
+        loop {
+            let p = profile.clone();
+            tokio::task::spawn_blocking(move || p.sweep()).await??;
+            sleep(Duration::from_secs(1)).await;
+        }
+    };
+    let accepting = async {
+        loop {
+            let (stream, _) = listener.accept().await?;
+            let _ = timeout(Duration::from_secs(2), exchange(&profile, stream)).await;
+        }
+    };
+    tokio::select! { result=polling=>result,result=accepting=>result }
+}
