@@ -57,9 +57,17 @@ type Request =
 declare global {
 	interface Window {
 		pages: {
+			journal(id: string): Promise<import("./journal").Snapshot>;
+			journalSource(
+				id: string,
+				to: number,
+			): Promise<{ turns: import("./turns").Turn[] }>;
+			journalNow(
+				id: string,
+			): Promise<{ outcome: "published" | "quiet" | "current" }>;
 			readChat(
 				id: string,
-			): Promise<{ turns?: import("./chat").Turn[]; error?: string }>;
+			): Promise<{ turns?: import("./turns").Turn[]; error?: string }>;
 			sendChat(
 				id: string,
 				client: string,

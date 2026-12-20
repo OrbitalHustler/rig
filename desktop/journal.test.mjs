@@ -1,0 +1,346 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { resolve } from "node:path";
+import test from "node:test";
+import { chromium, expect } from "@playwright/test";
+import { build } from "vite";
+
+function fixture() {
+	const rows = ["a", "b"].map((key, i) => ({
+		key,
+		page: 1,
+		number: i + 1,
+		name: "Two-tab refresh",
+		provider: "codex",
+		cwd: "/example",
+		bound: true,
+	}));
+	const pages = [
+		{
+			id: 1,
+			parent: null,
+			title: "Authentication",
+			body: "Check token rotation.",
+		},
+	];
+	function turn(n) {
+		return {
+			id: String(n),
+			status: "completed",
+			assignment: { task: "task", turn: String(n), texts: ["Review"] },
+			messages: [
+				{ role: "user", texts: [`Question ${n}`] },
+				{ role: "assistant", text: `Answer ${n}` },
+			],
+		};
+	}
+	function entry(from, to, body) {
+		return {
+			from,
+			to,
+			body,
+			timestampMs: Date.UTC(2026, 11, 20, 9, to),
+			firstTurnId: String(from + 1),
+			lastTurnId: String(to),
+			fingerprint: "fixture",
+		};
+	}
+	window.entries = [
+		entry(0, 1, "Only the first tab stays signed in. <img src=x>"),
+		entry(1, 2, null),
+		entry(
+			2,
+			4,
+			"Both tabs submitted the same token. The second request cleared the new session.",
+		),
+		entry(
+			4,
+			5,
+			"Both tabs now share a lock and recheck the session before refreshing.",
+		),
+		entry(
+			5,
+			7,
+			"Can a tab close mid-refresh? The server might rotate the token before the first tab saves it.",
+		),
+	];
+	window.calls = [];
+	window.pages = {
+		onClose() {},
+		list: async () => ({ rows, tree: { pages, undo: null }, layout: null }),
+		activity: async () => ({ a: "Idle", b: "Working" }),
+		summaries: async () => ({ rows, pages }),
+		readChat: async () => ({ turns: [turn(8)] }),
+		journal: async (id) => {
+			if (window.fail) throw Error();
+			return id === "a"
+				? { entries: window.entries, observed: 7, published: 7 }
+				: { entries: [], observed: 0, published: 0 };
+		},
+		journalSource: async (id, to) => {
+			window.calls.push([id, to]);
+			if (id === "a" && to === 4) return { turns: [turn(3), turn(4)] };
+			throw Error();
+		},
+		journalNow: async (id) => {
+			window.calls.push(id);
+			return { outcome: window.result };
+		},
+	};
+}
+
+test("journal in the desktop renderer", async (t) => {
+	const { output } = await build({
+		root: "desktop",
+		configFile: "vite.config.ts",
+		build: { write: false },
+	});
+	const browser = await chromium.launch({
+		executablePath: process.env.RIG_CHROMIUM,
+		env: { PATH: process.env.PATH },
+	});
+	t.after(() => browser.close());
+	const page = await browser.newPage({
+		viewport: { width: 1260, height: 840 },
+		timezoneId: "UTC",
+		locale: "en-US",
+	});
+	page.setDefaultTimeout(4000);
+	const errors = [];
+	page.on("pageerror", (err) => errors.push(err.message));
+	await page.route("**/*", (route) => {
+		const file = output.find(
+			(file) =>
+				file.fileName === new URL(route.request().url()).pathname.slice(1),
+		);
+		return file
+			? route.fulfill({
+					body: file.code ?? file.source,
+					contentType: file.fileName.endsWith(".js")
+						? "text/javascript"
+						: file.fileName.endsWith(".css")
+							? "text/css"
+							: "text/html",
+				})
+			: route.abort();
+	});
+	await page.addInitScript(fixture);
+	await page.goto("https://rig.test/index.html");
+	mkdirSync("artifacts", { recursive: true });
+	const dir = mkdtempSync(resolve("artifacts/journal-"));
+	console.log(dir);
+	const panel = page.getByRole("region", { name: "Codex conversation" });
+	const shot = (name) => panel.screenshot({ path: `${dir}/${name}.png` });
+	const button = (name) => page.getByRole("button", { name, exact: true });
+	const click = (name) => button(name).click();
+	const open = (n) =>
+		page
+			.getByRole("group", { name: `Codex #${n}` })
+			.getByRole("button", { name: /Two-tab/ })
+			.click();
+	const draft = page.getByLabel("Reply to Codex");
+	const back = () => click("Back to journal");
+	const calls = () => page.evaluate(() => window.calls);
+	await open(1);
+	await draft.fill("Keep this draft");
+	await click("Journal");
+	await expect(page.getByText("Reviewed through turn 7")).toBeVisible();
+	await expect(panel.locator(".journal-entry button")).toHaveText([
+		"Turns 6–7",
+		"Turn 5",
+		"Turns 3–4",
+		"Turn 1",
+	]);
+	await expect(panel.locator("img")).toHaveCount(0);
+	await shot("timeline");
+	await click("Turns 3–4");
+	await expect(panel.locator(".turn:visible small")).toHaveText([
+		"Turn 3 · completed",
+		"Turn 4 · completed",
+	]);
+	await expect(button("Notify on completion…")).toBeHidden();
+	assert.deepEqual(await calls(), [["a", 4]]);
+	await shot("source");
+	await back();
+	await expect(button("Turns 3–4")).toBeFocused();
+	await click("Turn 1");
+	await expect(page.getByText(/Exact source unavailable/)).toBeVisible();
+	await shot("unavailable");
+	await page.evaluate(() => {
+		window.original = window.pages.journalSource;
+		window.pages.journalSource = async () => ({
+			turns: (await window.original("a", 4)).turns.slice(0, 1),
+		});
+	});
+	await click("Retry");
+	await expect(page.getByText(/Exact source unavailable/)).toBeVisible();
+	await page.evaluate(() => {
+		window.pages.journalSource = async () => ({
+			turns: [{ id: "1", messages: [], status: "completed" }],
+		});
+	});
+	await click("Retry");
+	await expect(panel.locator(".turn:visible small")).toHaveText(
+		"Turn 1 · completed",
+	);
+	await back();
+	await page.setViewportSize({ width: 1260, height: 360 });
+	await expect(button("Turn 1")).toBeFocused();
+	await expect(button("Turn 1")).toBeInViewport({ ratio: 1 });
+	await button("Refresh").focus();
+	await page.setViewportSize({ width: 1260, height: 840 });
+	await page.evaluate(
+		() =>
+			new Promise((resolve) =>
+				requestAnimationFrame(() => requestAnimationFrame(resolve)),
+			),
+	);
+	await expect(button("Refresh")).toBeFocused();
+	await click("Transcript");
+	await expect(draft).toHaveValue("Keep this draft");
+	await expect(button("Notify on completion…")).toBeEnabled();
+	await page.evaluate(() => {
+		window.fail = true;
+	});
+	await click("Journal");
+	await expect(page.getByText(/Journal unavailable/)).toBeVisible();
+	await page.evaluate(() => {
+		window.fail = false;
+		window.saved = window.entries;
+		window.entries = window.entries.slice(1, 2);
+	});
+	await click("Refresh");
+	await expect(page.getByText(/No entries yet/)).toBeVisible();
+	const generate = async (accept = true) => {
+		const dialog = page.waitForEvent("dialog");
+		const action = click("Generate entry…");
+		const prompt = await dialog;
+		assert.match(
+			prompt.message(),
+			/Codex.*read-only excerpt.*unreviewed.*completed turns.*no actions.*usage/,
+		);
+		if (accept) await prompt.accept();
+		else await prompt.dismiss();
+		await action;
+	};
+	await generate(false);
+	assert.equal((await calls()).includes("a"), false);
+	await page.evaluate(() => {
+		window.result = "published";
+		window.entries = window.saved;
+	});
+	await generate();
+	await expect(button("Turns 3–4")).toBeVisible();
+	await expect(page.getByText("New entry published.")).toBeVisible();
+	for (const [result, notice] of [
+		["quiet", "Reviewed without a new entry."],
+		["current", "No new completed turns to review."],
+		["published", "New entry published."],
+	]) {
+		await page.evaluate((result) => {
+			window.result = result;
+			window.fail = result === "published";
+		}, result);
+		await generate();
+		await expect(page.getByText(notice)).toBeVisible();
+	}
+	await expect(page.getByText(/Showing earlier entries/)).toBeVisible();
+	await page.evaluate(() => {
+		window.fail = false;
+		window.entries = window.saved;
+		window.pages.journalNow = (id) =>
+			new Promise((_, reject) => {
+				window.calls.push(id);
+				window.reject = reject;
+			});
+	});
+	await click("Refresh");
+	await expect(button("Turns 3–4")).toBeVisible();
+	await generate();
+	await click("Transcript");
+	await click("Journal");
+	await expect(button("Generating…")).toBeDisabled();
+	await open(2);
+	await click("Journal");
+	await page.evaluate(() => window.reject(Error()));
+	await expect(page.getByText("No turns reviewed yet")).toBeVisible();
+	await open(1);
+	await click("Journal");
+	await expect(page.getByText(/couldn’t be confirmed/)).toBeVisible();
+	await page.setViewportSize({ width: 560, height: 360 });
+	await shot("uncertain");
+	await expect(panel.getByRole("alert")).toBeInViewport({ ratio: 1 });
+	await page.setViewportSize({ width: 1260, height: 840 });
+	assert.deepEqual(
+		(await calls()).filter((c) => typeof c === "string"),
+		["a", "a", "a", "a", "a"],
+	);
+	await page.evaluate(() => {
+		window.entries = Array.from({ length: 7 }, (_, i) => ({
+			...window.entries[0],
+			from: i,
+			to: i + 1,
+			firstTurnId: String(i + 1),
+			lastTurnId: String(i + 1),
+			body: "long".repeat(50),
+		}));
+		window.pages.journalSource = () =>
+			new Promise((resolve) => {
+				window.release = resolve;
+			});
+	});
+	await click("Refresh");
+	await click("Turn 1");
+	await page.setViewportSize({ width: 560, height: 360 });
+	await back();
+	await expect(button("Turn 1")).toBeFocused();
+	await expect(button("Turn 1")).toBeInViewport({ ratio: 1 });
+	await page.setViewportSize({ width: 560, height: 460 });
+	await button("Turn 1").focus();
+	await shot("compact");
+	const timeline = panel.locator(".timeline");
+	const position = () => timeline.evaluate((el) => el.scrollTop);
+	const y = await position();
+	assert.ok(
+		y > 0 &&
+			(await timeline.evaluate((el) => el.scrollWidth <= el.clientWidth)),
+	);
+	await page.keyboard.press("Enter");
+	await expect(button("Back to journal")).toBeFocused();
+	await page.keyboard.press("Enter");
+	await expect(button("Turn 1")).toBeFocused();
+	assert.equal(await position(), y);
+	await page.evaluate(() => {
+		window.pages.journalSource = window.original;
+	});
+	await click("Turn 2");
+	await expect(page.getByText(/Exact source unavailable/)).toBeVisible();
+	await page.evaluate(async () => {
+		window.release({ turns: [{ id: "1", messages: [], status: "late" }] });
+		await new Promise(requestAnimationFrame);
+	});
+	await expect(page.getByText(/Exact source unavailable/)).toBeVisible();
+	await back();
+	await click("Transcript");
+	await page.evaluate(() => {
+		window.pages.readChat = () =>
+			new Promise((resolve) => {
+				window.finish = () =>
+					resolve({
+						turns: Array.from({ length: 30 }, (_, i) => ({
+							id: String(i),
+							messages: [],
+							status: "completed",
+						})),
+					});
+			});
+	});
+	await click("Refresh");
+	await click("Journal");
+	await page.evaluate(() => window.finish());
+	await expect(panel.locator(".transcript .turn")).toHaveCount(30);
+	await click("Transcript");
+	await expect(panel.locator(".turn").last()).toBeInViewport();
+	await expect(draft).toHaveValue("Keep this draft");
+	assert.deepEqual(errors, []);
+});

@@ -1,0 +1,261 @@
+import {
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
+import { Icon } from "./icon";
+import { type Turn, Turns } from "./turns";
+import "./journal.css";
+
+type JournalEntry = {
+	from: number;
+	to: number;
+	firstTurnId: string;
+	lastTurnId: string;
+	fingerprint: string;
+	timestampMs: number;
+	body: string | null;
+};
+export type Snapshot = {
+	observed: number;
+	published: number;
+	entries: JournalEntry[];
+};
+
+function range({ from, to }: JournalEntry) {
+	return from + 1 === to ? `Turn ${to}` : `Turns ${from + 1}–${to}`;
+}
+
+function Source({
+	id,
+	entry,
+	back,
+}: {
+	id: string;
+	entry: JournalEntry;
+	back: () => void;
+}) {
+	const [turns, setTurns] = useState<Turn[] | null>();
+	const button = useRef<HTMLButtonElement>(null);
+	const read = useCallback(async () => {
+		setTurns(undefined);
+		try {
+			const { turns } = await window.pages.journalSource(id, entry.to);
+			// The bridge verifies the fingerprint. Never substitute cached chat history.
+			setTurns(
+				turns.length === entry.to - entry.from &&
+					turns[0]?.id === entry.firstTurnId &&
+					turns.at(-1)?.id === entry.lastTurnId
+					? turns
+					: null,
+			);
+		} catch {
+			setTurns(null);
+		}
+	}, [id, entry]);
+	useLayoutEffect(() => {
+		button.current?.focus();
+	}, []);
+	useEffect(() => {
+		void read();
+	}, [read]);
+	return (
+		<>
+			<div className="journal-tools">
+				<button type="button" ref={button} onClick={back}>
+					<Icon name="back" />
+					Back to journal
+				</button>
+				<strong>{range(entry)}</strong>
+			</div>
+			<div className="history" aria-live="polite">
+				{turns === undefined ? (
+					<p>Reading source…</p>
+				) : turns === null ? (
+					<div role="alert">
+						Exact source unavailable.{" "}
+						<button type="button" onClick={read}>
+							Retry
+						</button>
+					</div>
+				) : (
+					<Turns turns={turns} from={entry.from} />
+				)}
+			</div>
+		</>
+	);
+}
+
+const outcomes = {
+	published: "New entry published.",
+	quiet: "Reviewed without a new entry.",
+	current: "No new completed turns to review.",
+	unknown: "Generation couldn’t be confirmed. Refresh before trying again.",
+};
+type Outcome = keyof typeof outcomes;
+// Retain only the pending or unseen receipt across conversation switches.
+const runs = new Map<string, Promise<Outcome>>();
+async function generate(id: string): Promise<Outcome> {
+	try {
+		return (await window.pages.journalNow(id)).outcome;
+	} catch {
+		return "unknown";
+	}
+}
+
+const day = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+const clock = new Intl.DateTimeFormat(undefined, {
+	hour: "2-digit",
+	minute: "2-digit",
+	hourCycle: "h23",
+});
+
+function trackFocus(timeline: HTMLDivElement | null) {
+	if (!timeline) return;
+	const observer = new ResizeObserver(() => {
+		timeline.querySelector(":focus")?.scrollIntoView({ block: "nearest" });
+	});
+	observer.observe(timeline);
+	return () => observer.disconnect();
+}
+
+export function Journal({ id }: { id: string }) {
+	const [snapshot, setSnapshot] = useState<Snapshot>();
+	const [loading, setLoading] = useState(true);
+	const [failed, setFailed] = useState(false);
+	const [outcome, setOutcome] = useState<Outcome>();
+	const [source, open] = useState<JournalEntry>();
+	const origin = useRef<HTMLButtonElement>(null);
+	useLayoutEffect(() => {
+		if (!source && origin.current) {
+			origin.current.focus({ preventScroll: true });
+			origin.current.scrollIntoView({ block: "nearest" });
+		}
+	}, [source]);
+
+	useEffect(() => {
+		if (!loading) return;
+		let active = true;
+		async function load() {
+			const run = runs.get(id);
+			if (run) {
+				const result = await run;
+				if (!active) return;
+				runs.delete(id);
+				setOutcome(result);
+			}
+			try {
+				const next = await window.pages.journal(id);
+				if (active) setSnapshot(next);
+			} catch {
+				if (active) setFailed(true);
+			} finally {
+				if (active) setLoading(false);
+			}
+		}
+		void load();
+		return () => {
+			active = false;
+		};
+	}, [id, loading]);
+
+	function refresh() {
+		setFailed(false);
+		setOutcome(undefined);
+		setLoading(true);
+	}
+	function request() {
+		if (
+			runs.has(id) ||
+			!window.confirm(
+				"Generate a journal entry? Rig sends Codex a read-only excerpt of unreviewed text from completed turns in this conversation. Codex takes no actions. This may count toward your Codex usage.",
+			)
+		)
+			return;
+		runs.set(id, generate(id));
+		refresh();
+	}
+	const entries = snapshot?.entries
+		.filter((entry) => entry.body !== null)
+		.sort((a, b) => b.to - a.to);
+	return (
+		<>
+			{source && <Source id={id} entry={source} back={() => open(undefined)} />}
+			<div className="journal" hidden={!!source}>
+				<div className="journal-tools">
+					<div className="journal-status" aria-live="polite">
+						{outcome && (
+							<div role={outcome === "unknown" ? "alert" : "status"}>
+								{outcomes[outcome]}
+							</div>
+						)}
+						{failed ? (
+							<div role="alert">
+								Journal unavailable. {snapshot && "Showing earlier entries."}
+							</div>
+						) : loading && runs.has(id) ? (
+							"Review in progress"
+						) : loading ? (
+							"Reading journal…"
+						) : (
+							snapshot &&
+							(snapshot.observed
+								? `Reviewed through turn ${snapshot.observed}`
+								: "No turns reviewed yet")
+						)}
+					</div>
+					<button type="button" disabled={loading} onClick={refresh}>
+						Refresh
+					</button>
+					<button type="button" disabled={loading || failed} onClick={request}>
+						{loading && runs.has(id) ? "Generating…" : "Generate entry…"}
+					</button>
+				</div>
+				{/* Reveal newly published entries, but retain position across source visits. */}
+				<div ref={trackFocus} className="timeline" key={entries?.[0]?.to}>
+					{entries?.length === 0 && (
+						<p>
+							No entries yet. Generate an entry to review completed turns.
+							Routine updates may stay quiet.
+						</p>
+					)}
+					{entries?.map((entry, index) => {
+						const date = day.format(entry.timestampMs);
+						return (
+							<div key={entry.to}>
+								{(!index ||
+									date !== day.format(entries[index - 1].timestampMs)) && (
+									<h3>{date}</h3>
+								)}
+								<div className="journal-entry">
+									<time title={new Date(entry.timestampMs).toLocaleString()}>
+										{clock.format(entry.timestampMs)}
+									</time>
+									<span>
+										<Icon name="page" />
+									</span>
+									<div>
+										<p dir="auto">{entry.body}</p>
+										<button
+											type="button"
+											disabled={loading}
+											onClick={(event) => {
+												origin.current = event.currentTarget;
+												open(entry);
+											}}
+										>
+											<Icon name="link" />
+											{range(entry)}
+										</button>
+									</div>
+								</div>
+							</div>
+						);
+					})}
+				</div>
+			</div>
+		</>
+	);
+}

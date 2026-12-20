@@ -1,0 +1,90 @@
+.journal-tools {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	font-size: 12px;
+	padding: 10px 10px 6px;
+	flex-wrap: wrap;
+}
+.journal-tools strong {
+	padding-right: 8px;
+	color: var(--ink);
+}
+.journal-tools :where(button + button) {
+	background: #97baff18;
+	font-weight: 600;
+}
+.journal-status {
+	padding: 4px 8px;
+	flex: 1 1 130px;
+	font-size: 12px;
+}
+.journal-status [role="status"] {
+	color: #80d6bf;
+}
+.timeline {
+	overflow: auto;
+	padding: 0 18px;
+}
+.timeline h3 {
+	text-transform: uppercase;
+	font-size: 11px;
+	letter-spacing: 1px;
+	margin: 16px 0 12px;
+}
+.journal-entry {
+	display: grid;
+	grid-template-columns: 40px 28px minmax(0, 1fr);
+	gap: 8px;
+	position: relative;
+	padding-bottom: 20px;
+}
+.journal-entry time {
+	font-variant-numeric: tabular-nums;
+	font-size: 12px;
+	padding-top: 5px;
+}
+.journal-entry > span {
+	display: grid;
+	place-items: center;
+	color: var(--accent);
+	background: #97baff1a;
+	border-radius: 50%;
+	height: 28px;
+}
+.timeline > div:first-child .journal-entry > span {
+	color: #80d6bf;
+	background: #80d6bf1a;
+}
+.timeline > div:not(:last-child) .journal-entry::before {
+	content: "";
+	position: absolute;
+	top: 32px;
+	bottom: 4px;
+	left: 62px;
+	width: 1px;
+	background: #ffffff20;
+}
+.journal-entry p {
+	color: var(--ink);
+	margin: 2px 0 6px;
+	white-space: pre-wrap;
+	font-size: 14px;
+	line-height: 1.55;
+}
+.journal-entry button {
+	font-size: 12px;
+	margin-left: -5px;
+	padding: 4px 5px;
+	white-space: normal;
+}
+.journal-entry button svg {
+	width: 14px;
+}
+.history [role="alert"] {
+	margin-top: 14px;
+}
+.journal-status [role="alert"],
+.history [role="alert"] {
+	white-space: normal;
+}
