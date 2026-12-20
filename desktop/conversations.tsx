@@ -266,40 +266,67 @@ export function Conversations({
 				</div>
 			)}
 			{!form &&
-				rows.map((row) => (
-					<div className="session" key={row.key}>
-						<button
-							type="button"
-							disabled={!row.bound || !workspace.canManage}
-							title={
-								row.provider === "codex"
-									? `Open in Herdr App · ${row.name ? `${row.name} · ` : ""}${row.cwd}`
-									: `Open in Herdr App · ${row.cwd}. A simultaneous stop can cause native attach to restart Claude.`
-							}
-							onClick={() => act({ action: "open", key: row.key })}
-						>
-							<b>
-								{row.provider === "claude" ? "Claude" : "Codex"} #{row.number}
-							</b>
-							<span className={row.name ? "worker-name" : undefined}>
-								{row.name ?? `${row.profile} · ${row.cwd}`}
-							</span>
-							{row.provider === "codex" && row.bound && (
-								<small className="activity" data-state={activity?.[row.key]}>
-									{activity?.[row.key] ?? "Unavailable"}
-								</small>
+				rows.map((row) => {
+					const identity = `${row.provider === "claude" ? "Claude" : "Codex"} #${row.number}`;
+					const details = `conversation-${row.key}`;
+					return (
+						<div className="session" key={row.key}>
+							<button
+								type="button"
+								className="session-open"
+								disabled={!row.bound || !workspace.canManage}
+								title={
+									row.provider === "codex"
+										? `Open in Herdr App · ${row.name ? `${row.name} · ` : ""}${row.cwd}`
+										: `Open in Herdr App · ${row.cwd}. A simultaneous stop can cause native attach to restart Claude.`
+								}
+								onClick={() => act({ action: "open", key: row.key })}
+							>
+								<span className="open-label">
+									Open <span aria-hidden="true">↗</span>
+								</span>
+								<span id={details} className="session-details">
+									<strong>{row.name ?? identity}</strong>
+									<span className="session-meta">
+										{row.name && <span>{identity}</span>}
+										{row.imported && <span className="linked">Linked</span>}
+										<bdi>
+											{row.provider === "claude" && `${row.profile} · `}
+											{row.cwd}
+										</bdi>
+									</span>
+								</span>
+								{!row.bound ? (
+									<span className="uncertain">Uncertain</span>
+								) : (
+									row.provider === "codex" && (
+										<small
+											className="activity"
+											data-state={activity?.[row.key]}
+										>
+											{activity?.[row.key] ?? "Unavailable"}
+										</small>
+									)
+								)}
+							</button>
+							{row.name && (
+								<span
+									aria-hidden="true"
+									className="session-hint"
+									data-name={row.name}
+								/>
 							)}
-							{row.imported ? "Linked ↗" : row.bound ? "↗" : "Uncertain"}
-						</button>
-						<button
-							type="button"
-							disabled={!workspace.canManage}
-							onClick={() => act({ action: "check", key: row.key })}
-						>
-							Check
-						</button>
-					</div>
-				))}
+							<button
+								type="button"
+								aria-describedby={details}
+								disabled={!workspace.canManage}
+								onClick={() => act({ action: "check", key: row.key })}
+							>
+								Check
+							</button>
+						</div>
+					);
+				})}
 			{notice && (
 				<div ref={message} className="conversation-notice" aria-live="polite">
 					{notice}

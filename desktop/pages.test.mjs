@@ -1588,6 +1588,145 @@ test("close drains an edit behind a failed background read", async (t) => {
 	);
 });
 
+test("conversation rows keep names, activity and actions distinct at minimum width", async (t) => {
+	const { home, database, launch, create, title, resize, shot, close } =
+		desktop(t);
+	account(home);
+	const daemon = await sharedDaemon(t, home);
+	const win = await launch();
+	await create();
+	await title().fill("Authentication");
+	const click = (name) =>
+		win.getByRole("button", { name, exact: true }).click();
+	for (let i = 1; i <= 4; i++) {
+		await click("New Codex");
+		await click("Start Codex");
+		await expect(win.getByText(`Codex #${i}`, { exact: true })).toBeVisible();
+	}
+	await click("New Claude");
+	await click("Start in background");
+	await click("Refresh list");
+	const threads = [...daemon.threads.values()];
+	threads[0].status.type = "active";
+	threads[2].status.type = "notLoaded";
+	const name = `Review-${"W".repeat(84)}final`;
+	const folder = join(
+		home,
+		"projects",
+		"authentication",
+		"token-refresh",
+		"integration-tests",
+	);
+	mkdirSync(folder, { recursive: true });
+	threads[2].cwd = folder;
+	const db = new DatabaseSync(database);
+	t.after(() => db.close());
+	db.exec(`
+		CREATE TABLE conversation_names(rig TEXT PRIMARY KEY, name TEXT NOT NULL);
+		CREATE TABLE codex_imports(rig TEXT PRIMARY KEY);
+		INSERT INTO codex_imports SELECT rig FROM conversations WHERE number=3;
+		INSERT INTO conversation_names SELECT rig,'Session tests' FROM conversations WHERE number IN (1,2);
+	`);
+	db.prepare("UPDATE conversations SET cwd=? WHERE number=3").run(folder);
+	db.prepare(
+		"INSERT INTO conversation_names SELECT rig,? FROM conversations WHERE number=3",
+	).run(name);
+	const rows = win.locator(".session");
+	const open = win.getByRole("button", { name: /^Open .*Codex #3.*Linked/ });
+	await expect(open).toHaveAttribute(
+		"title",
+		`Open in Herdr App · ${name} · ${threads[2].cwd}`,
+	);
+	await expect(rows.locator(".activity")).toHaveText([
+		"Working",
+		"Idle",
+		"Unloaded",
+		"Idle",
+	]);
+	await expect(
+		rows.last().getByRole("button", { name: /Open Claude #5 personal/ }),
+	).toHaveAttribute("title", /restart Claude/);
+	await shot("workers");
+	await resize(560, 360);
+	const second = rows.nth(1).getByRole("button", { name: "Check" });
+	await second.focus();
+	await win.keyboard.press("Tab");
+	await expect(open).toBeFocused();
+	await expect(open.locator("strong")).toHaveText(name);
+	const hint = rows.nth(2).locator(".session-hint");
+	assert.equal(
+		await hint.evaluate((el) => getComputedStyle(el, "::before").content),
+		JSON.stringify(name),
+	);
+	await expect(hint).toBeInViewport({ ratio: 1 });
+	assert.ok(await hint.evaluate((el) => el.scrollHeight <= el.clientHeight));
+	await shot("workers-focus");
+	await expect(open).toBeInViewport({ ratio: 1 });
+	await expect(open).toHaveAccessibleName(new RegExp(name));
+	const focusedBounds = await open.boundingBox();
+	const check = rows.nth(2).getByRole("button", { name: "Check", exact: true });
+	await expect(check).toHaveAccessibleDescription(/Review-.*Codex #3.*Linked/);
+	await win.keyboard.press("Tab");
+	await expect(check).toBeFocused();
+	await expect(hint).toBeHidden();
+	assert.deepEqual(await open.boundingBox(), focusedBounds);
+	await expect(rows.nth(2)).toBeInViewport({ ratio: 1 });
+	await shot("workers-narrow");
+	const assertFits = async () => {
+		for (const el of await rows
+			.locator(".session-meta, button, .activity")
+			.all()) {
+			assert.ok(
+				await el.evaluate((node) => node.scrollWidth <= node.clientWidth),
+			);
+		}
+		const meta = await open.locator(".session-meta").boundingBox();
+		const status = await open.locator(".activity").boundingBox();
+		assert.ok(meta.x + meta.width <= status.x);
+	};
+	await assertFits();
+	await win.keyboard.press("Shift+Tab");
+	await expect(open).toBeFocused();
+	const reads = () =>
+		daemon.calls
+			.filter((c) => !c.activity && c.method === "thread/read")
+			.map((c) => c.params.threadId);
+	const before = reads().length;
+	// The name covers Quick open at minimum size. Clicking it must not
+	// reach the toolbar underneath or activate the conversation.
+	const bounds = await hint.boundingBox();
+	await hint.click({ position: { x: bounds.width - 60, y: 10 } });
+	await expect(win.locator("dialog[open]")).toHaveCount(0);
+	await second.focus();
+	await win.keyboard.press("Tab");
+	await expect(open).toBeFocused();
+	await check.click();
+	await expect(win.getByText(/#3 · Codex thread found/)).toBeVisible();
+	assert.deepEqual(reads().slice(before), [threads[2].id]);
+	daemon.fault = "id";
+	await expect(rows.locator(".activity")).toHaveText(
+		Array(4).fill("Unavailable"),
+	);
+	await assertFits();
+	await second.focus();
+	await win.keyboard.press("Tab");
+	await expect(open).toBeFocused();
+	await open.click({ position: { x: 10, y: focusedBounds.height - 6 } });
+	await expect(win.getByText(/#3 · Session unavailable/)).toBeVisible();
+	await second.press("Enter");
+	await expect(win.getByText(/#2 · Session unavailable/)).toBeVisible();
+	await click("Refresh list");
+	await rows.nth(1).getByText("Session tests").click();
+	await expect(win.getByText(/#2 · Session unavailable/)).toBeVisible();
+	assert.deepEqual(reads().slice(before), [
+		threads[2].id,
+		threads[2].id,
+		threads[1].id,
+		threads[1].id,
+	]);
+	await close();
+});
+
 test("Codex and Claude stay distinct through page changes, lost receipts and restart", {
 	timeout: 40000,
 }, async (t) => {
