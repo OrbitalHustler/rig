@@ -45,7 +45,10 @@ enum Operation {
 fn handle(pages: &mut Pages, operation: Operation) -> Result<Value> {
     Ok(match operation {
         Operation::Change { change } => json!(pages.change(change)?),
-        Operation::Summaries => json!(conversations::list(&pages.0)?),
+        Operation::Summaries => json!({
+            "pages":pages.list()?.pages,
+            "rows":conversations::list(&pages.0)?,
+        }),
         Operation::List => json!({
             "tree":pages.list()?,
             "layout":pages.layout()?,

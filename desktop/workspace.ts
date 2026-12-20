@@ -49,7 +49,7 @@ declare global {
 	interface Window {
 		pages: {
 			activity(page: number): Promise<Activity | undefined>;
-			summaries(): Promise<Conversation[] | undefined>;
+			summaries(): Promise<{ rows: Conversation[]; pages: Page[] } | undefined>;
 			list(): Promise<{
 				tree: Tree;
 				layout: Layout | null;
@@ -76,10 +76,12 @@ export class Workspace {
 	focusRow?: number | null;
 	private moving?: Promise<void>;
 	private closing = false;
+	private generation = 0;
 
 	constructor(private render: (mode?: "commit") => void) {
 		window.pages.onClose(async () => {
 			const inFlight = this.moving;
+			this.generation++;
 			this.closing = true;
 			this.render();
 			await inFlight;
@@ -92,16 +94,51 @@ export class Workspace {
 			return false;
 		});
 		this.navigate("open");
-		window.setInterval(() => void this.refreshConversations(), 1000);
+		window.setInterval(() => this.refresh(), 1000);
 	}
-	private async refreshConversations() {
+	private async refresh() {
 		if (!this.loaded || this.busy) return;
-		const previous = this.conversations;
-		const rows = await window.pages.summaries().catch(() => undefined);
-		if (!rows || this.busy || this.conversations !== previous) return;
-		if (JSON.stringify(rows) === JSON.stringify(previous)) return;
-		this.conversations = rows;
-		this.render();
+		const generation = this.generation;
+		const clean = new Set(this.pages.filter((p) => !this.drafts.has(p.id)));
+		const result = await window.pages.summaries().catch(() => undefined);
+		if (!result || this.busy || generation !== this.generation) return;
+		const rowsChanged =
+			JSON.stringify(result.rows) !== JSON.stringify(this.conversations);
+		const pagesChanged = !this.pending && this.mergePages(result.pages, clean);
+		if (rowsChanged) this.conversations = result.rows;
+		if (pagesChanged || rowsChanged) this.render();
+	}
+
+	// Foreground tree changes have drained drafts and own topology. A poll
+	// may add pages but cannot remove one or replace a revision edited during IO.
+	private mergePages(incoming: Page[], clean?: Set<Page>) {
+		const current = new Map(this.pages.map((p) => [p.id, p]));
+		const active = this.active;
+		const pages = incoming.map((page) => {
+			const local = current.get(page.id);
+			if (!local) return page;
+			current.delete(page.id);
+			if (
+				local === active ||
+				(clean && (!clean.has(local) || this.drafts.has(page.id)))
+			)
+				return local.parent === page.parent
+					? local
+					: { ...local, parent: page.parent };
+			return local.title === page.title &&
+				local.body === page.body &&
+				local.parent === page.parent
+				? local
+				: page;
+		});
+		if (clean && current.size) return false;
+		if (
+			pages.length === this.pages.length &&
+			pages.every((p, i) => p === this.pages[i])
+		)
+			return false;
+		this.pages = pages;
+		return true;
 	}
 	private async remember() {
 		try {
@@ -203,7 +240,7 @@ export class Workspace {
 	private apply(tree: Tree, action: Change) {
 		const selected = this.active?.id;
 		const order = [...indexTree(this.pages, this.collapsed).visible()];
-		this.pages = tree.pages;
+		this.mergePages(tree.pages);
 		this.undo = tree.undo;
 		if (action.kind === "restore") this.navigation.visit(action.id);
 		if (action.kind === "delete") {
@@ -246,6 +283,7 @@ export class Workspace {
 		this.run(() => this.move(target));
 	}
 	private run(task: () => Promise<void>) {
+		this.generation++;
 		this.moving = task().finally(() => {
 			// Publish the new rows and focus before the next command can use them.
 			this.moving = undefined;

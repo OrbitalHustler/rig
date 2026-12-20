@@ -53,7 +53,7 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 - [ ] Activity checks run in conversation order with a shared time limit. Revisit if several slow threads regularly leave later workers Unavailable. Verify healthy workers near the end update within bounded time while early reads stall and editing continues.
 
-- [ ] The desktop polls all conversation summaries every second while idle. Revisit if large profiles slow saves or consume noticeable idle CPU. Verify lower idle cost while external creations and bindings still appear during a failed save.
+- [ ] The desktop polls full pages and all conversation summaries every second while idle. Revisit if large profiles slow saves or consume noticeable idle CPU. Verify lower idle cost while external creations and bindings still appear during a failed save.
 
 - [ ] [CLI history](CLI.md) reads a complete Codex thread within the adapter’s 4 MiB message limit. Revisit when a working conversation exceeds it. Verify paged reads recover the requested client ID and answer across page boundaries without waking a cold thread.
 
@@ -183,3 +183,9 @@ A reverted fork appeared in the picker but failed to link on cca92f4. The previo
 A kept Codex terminal returned as a shell after Core stopped. The earlier restart fixture closed only the App window. The [cold test](../desktop/restore.py) now replaces all processes. A prototype notice printed before exec disappeared on a repeat run despite successful transcript replay. Verified Open and Check report restoration directly in Rig.
 
 On 7a73dd1, Ctrl+C in the launch terminal could kill storage during the final layout write and leave Rig open. Window close tests missed the shared foreground process group. Pausing storage across a real terminal interrupt reproduced the failed write twice. Electron now starts storage in its own session. The [desktop tests](../desktop/pages.test.mjs) interrupt the mise task with storage paused, verify the edit and layout after exit and exercise a genuine save veto and retry.
+
+A second rig-pages process could create a child without the desktop showing it. Startup and local tree checks missed external writes. During refresh design review a sibling move after an external save also showed the new title over old Markdown. The desktop regression checks live insertion and keeps both active fields together across tree snapshots until the editor closes.
+
+During external refresh review, reopening an unchanged CRLF note reset scroll from 2374 px to zero. LF fixtures missed the raw string comparison against CodeMirror’s normalized text. The editor now compares logical documents and the external child test checks scroll and selection after reopening a CRLF note.
+
+During external refresh review a rename removed Quick open’s highlighted match and Enter tried to open an undefined page. Query-driven filtering checks missed results changing while the query stayed fixed. Finder now tracks the highlighted ID and tests cover shifting, disappearing and empty results.

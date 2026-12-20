@@ -23,7 +23,7 @@ fn page(row: &Row<'_>) -> rusqlite::Result<Page> {
 
 #[derive(Serialize)]
 pub struct Tree {
-    pages: Vec<Page>,
+    pub(crate) pages: Vec<Page>,
     undo: Option<i64>,
 }
 

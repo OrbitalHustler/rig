@@ -8,6 +8,9 @@ export class Drafts {
 	private timer?: number;
 	private writing?: Promise<boolean>;
 	constructor(private render: () => void) {}
+	has(id: number) {
+		return this.pending.has(id);
+	}
 	get dirty() {
 		return this.pending.size > 0;
 	}
