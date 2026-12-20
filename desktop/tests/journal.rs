@@ -9,6 +9,7 @@ use std::{
 const RIG: &str = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
 const THREAD: &str = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
 const OTHER: &str = "cccccccc-cccc-cccc-cccc-cccccccccccc";
+const TURNS: [&str; 7] = ["001", "native/β", "end-A", " 004 ", "X:5", "end-B", "later"];
 const TEXT: &str = "# Decision\r\n**Keep** λ\n";
 
 fn run(path: &Path, request: Value) -> Output {
@@ -38,6 +39,7 @@ fn list(rig: &str) -> Value {
 
 fn commit(expected: i64, from: i64, to: i64, body: Option<&str>) -> Value {
     json!({"id":1,"op":"journalCommit","rig":RIG,"threadId":THREAD,
+        "firstTurnId":TURNS[from as usize],"lastTurnId":TURNS[to as usize - 1],
         "expected":expected,"from":from,"to":to,"fingerprint":" opaque λ ","body":body})
 }
 
@@ -110,9 +112,12 @@ fn quiet_coverage_survives_restart_and_competing_writers() {
     for (i, entry) in entries.iter().enumerate() {
         assert_eq!(entry["from"], if i < 3 { 0 } else { 3 });
         assert_eq!(entry["to"], i + 1);
+        assert_eq!(entry["firstTurnId"], TURNS[if i < 3 { 0 } else { 3 }]);
+        assert_eq!(entry["lastTurnId"], TURNS[i]);
         assert_eq!(entry["fingerprint"], " opaque λ ");
         assert!(entry["timestampMs"].as_i64().unwrap() > 1_000_000_000_000);
-        assert_eq!(entry["body"], json!(((i + 1) % 3 == 0).then_some(TEXT)));
+        let expected_body = json!(((i + 1) % 3 == 0).then_some(TEXT));
+        assert_eq!(entry.get("body"), Some(&expected_body));
     }
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
@@ -165,4 +170,48 @@ fn only_the_active_binding_owns_saved_history() {
         .unwrap();
         assert_eq!(send(path, list(RIG)), saved);
     }
+}
+
+#[test]
+fn both_native_ids_are_required_before_advancing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = &dir.path().join("pages.sqlite");
+    let _db = setup(path);
+    for (expected, body) in [(0, None), (1, Some(TEXT))] {
+        let before = send(path, list(RIG));
+        let valid = commit(expected, 0, expected + 1, body);
+        for key in ["firstTurnId", "lastTurnId"] {
+            let mut missing = valid.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert!(!run(path, missing).status.success());
+            for blank in ["", "  "] {
+                let mut invalid = valid.clone();
+                invalid[key] = json!(blank);
+                assert_eq!(send(path, invalid), json!({"id":1,"error":true}));
+            }
+        }
+        assert_eq!(send(path, list(RIG)), before);
+        assert_eq!(send(path, valid)["value"]["observed"], expected + 1);
+    }
+}
+
+#[test]
+fn experimental_rows_without_anchors_are_never_reinterpreted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = &dir.path().join("pages.sqlite");
+    let db = setup(path);
+    assert_eq!(send(path, commit(0, 0, 1, None))["value"]["observed"], 1);
+    db.execute_batch(
+        "ALTER TABLE journal DROP COLUMN first_turn_id;
+                      ALTER TABLE journal DROP COLUMN last_turn_id;",
+    )
+    .unwrap();
+    let failed = json!({"id":1,"error":true});
+    assert_eq!(send(path, list(RIG)), failed);
+    assert_eq!(send(path, commit(1, 0, 2, Some(TEXT))), failed);
+    assert_eq!(
+        db.query_one("SELECT stop FROM journal", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
 }

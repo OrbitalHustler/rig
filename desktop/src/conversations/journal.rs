@@ -12,6 +12,8 @@ pub(crate) struct Commit {
     expected: i64,
     from: i64,
     to: i64,
+    first_turn_id: String,
+    last_turn_id: String,
     fingerprint: String,
     // Only explicit null means quiet.
     #[serde(deserialize_with = "Deserialize::deserialize")]
@@ -53,14 +55,16 @@ pub(crate) fn list(db: &mut Connection, rig: &str) -> Result<Value> {
     let mut entries = Vec::new();
     let (observed, published) = if has_table(&tx, "journal")? {
         let mut statement = tx.prepare(
-            "SELECT start,stop,fingerprint,timestamp_ms,body FROM journal WHERE rig=? ORDER BY stop"
+            "SELECT start,stop,fingerprint,timestamp_ms,body,first_turn_id,last_turn_id
+             FROM journal WHERE rig=? ORDER BY stop",
         )?;
         let mut rows = statement.query([rig])?;
         while let Some(row) = rows.next()? {
             entries.push(json!({
                 "from":row.get::<_,i64>(0)?, "to":row.get::<_,i64>(1)?,
                 "fingerprint":row.get::<_,String>(2)?, "timestampMs":row.get::<_,i64>(3)?,
-                "body":row.get::<_,Option<String>>(4)?
+                "body":row.get::<_,Option<String>>(4)?,
+                "firstTurnId":row.get::<_,String>(5)?, "lastTurnId":row.get::<_,String>(6)?
             }));
         }
         positions(&tx, rig, &id)?
@@ -78,11 +82,16 @@ pub(crate) fn append(db: &mut Connection, commit: Commit) -> Result<Value> {
         expected,
         from,
         to,
+        first_turn_id,
+        last_turn_id,
         fingerprint,
         body,
     } = commit;
     ensure!(
-        !fingerprint.trim().is_empty() && body.as_ref().is_none_or(|s| !s.trim().is_empty()),
+        !first_turn_id.trim().is_empty()
+            && !last_turn_id.trim().is_empty()
+            && !fingerprint.trim().is_empty()
+            && body.as_ref().is_none_or(|s| !s.trim().is_empty()),
         "Empty journal evidence or entry"
     );
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -93,6 +102,8 @@ pub(crate) fn append(db: &mut Connection, commit: Commit) -> Result<Value> {
             thread TEXT NOT NULL,
             start INTEGER NOT NULL,
             stop INTEGER NOT NULL,
+            first_turn_id TEXT NOT NULL,
+            last_turn_id TEXT NOT NULL,
             fingerprint TEXT NOT NULL,
             timestamp_ms INTEGER NOT NULL,
             body TEXT,
@@ -106,9 +117,9 @@ pub(crate) fn append(db: &mut Connection, commit: Commit) -> Result<Value> {
     );
     ensure!(
         tx.execute(
-            "INSERT INTO journal(rig,thread,start,stop,fingerprint,timestamp_ms,body)
-             VALUES(?,?,?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER),?)",
-            params![rig, thread_id, from, to, fingerprint, body],
+            "INSERT INTO journal(rig,thread,start,stop,first_turn_id,last_turn_id,fingerprint,timestamp_ms,body)
+             VALUES(?,?,?,?,?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER),?)",
+            params![rig, thread_id, from, to, first_turn_id, last_turn_id, fingerprint, body],
         )? == 1,
         "Journal append failed"
     );
