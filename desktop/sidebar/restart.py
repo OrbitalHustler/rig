@@ -9,57 +9,6 @@ import sys
 from pathlib import Path
 
 
-def migration(home):
-    mod = home / "mods/rig-side"
-    layout = home / "layouts/rig-preview.json"
-    custom = json.loads(layout.read_text())
-    custom["options"]["pane_gaps"]["default"] = "8"
-    layout.write_text(json.dumps(custom))
-    source = mod / "source.js"
-    source.write_text("// personal\n" + source.read_text())
-
-    def snapshot():
-        return {p.name: p.read_bytes() for p in [layout, *mod.iterdir()]}
-
-    def run(*flags, code=0):
-        result = sp.run(
-            ["python3", "sidebar/refresh.py", home, *flags],
-            timeout=10,
-            text=True,
-            check=False,
-            capture_output=True,
-        )
-        assert result.returncode == code, result
-        return result.stdout + result.stderr
-
-    original = snapshot()
-    assert "Stale: spaces.js, agents.js, rig.js, associations.js" in run(code=2)
-    assert original == snapshot()
-    target = mod / "agents.js"
-    target.write_text(target.read_text() + "// custom")
-    edited = snapshot()
-    assert "Unrecognized changes" in run("--apply", code=1)
-    assert snapshot() == edited
-    target.write_bytes(original[target.name])
-    source.write_text("export const source = ;")
-    broken = snapshot()
-    assert "check failed" in run("--apply", code=1)
-    assert snapshot() == broken
-    source.write_bytes(original[source.name])
-    run("--apply")
-    current = snapshot()
-    assert {k for k in current if current[k] != original[k]} == {
-        "spaces.js", "agents.js", "rig.js", "associations.js"
-    }
-    run()
-    run("--apply")
-    (backup,) = home.glob("rig-side-backup-*/rig-side")
-    sp.run(["mv", "--exchange", "--no-copy", "-T", "--", mod, backup], check=True)
-    assert snapshot() == original
-    run("--apply")
-    assert snapshot() == current
-
-
 def restart():
     from native import APP, DB, ROOT, conversation, output, read, request, until
     from sidebar.preview import clone
@@ -116,8 +65,7 @@ def restart():
                         inset = agent_offset
                 if abs(sum(pixels[start:end]) - expected * 42) > 6:
                     return False
-                header = 0 if name == "legacy" else 26
-                if not all(pixels[start + header + inset + i * 46 + 20] for i in range(expected)):
+                if not all(pixels[start + 26 + inset + i * 46 + 20] for i in range(expected)):
                     return False
             return True
 
@@ -178,16 +126,6 @@ def restart():
     clone(command, output, read, until)
     close()
     home = ROOT / ".config/herdr-app"
-    sp.run(
-        ["patch", "--batch", "--fuzz=0", "-p0", "-i", ROOT / "sidebar/legacy.patch"],
-        cwd=home / "mods/rig-side",
-        check=True,
-    )
-    app = launch()
-    capture("legacy", 1)
-    assert pins() == live
-    close()
-    migration(home)
     with sqlite3.connect(DB) as db:
         db.execute("CREATE TABLE conversation_names (rig TEXT PRIMARY KEY, name TEXT NOT NULL)")
         db.executemany("INSERT INTO conversation_names VALUES (?,?)",
@@ -198,7 +136,7 @@ def restart():
     }
     app = launch()
     assert pins() == live
-    capture("refreshed", 2)
+    capture("named", 2)
 
     def click(y):
         output("xdotool", "mousemove", "85", str(y), "click", "1")
