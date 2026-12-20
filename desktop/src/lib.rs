@@ -25,6 +25,11 @@ struct Request {
 enum Operation {
     List,
     Summaries,
+    Journal {
+        rig: String,
+    },
+    #[serde(rename = "journalCommit")]
+    JournalCommit(conversations::journal::Commit),
     Conversation {
         page: i64,
         request: conversations::Action,
@@ -46,6 +51,8 @@ enum Operation {
 
 fn handle(pages: &mut Pages, operation: Operation) -> Result<Value> {
     Ok(match operation {
+        Operation::Journal { rig } => conversations::journal::list(&mut pages.0, &rig)?,
+        Operation::JournalCommit(commit) => conversations::journal::append(&mut pages.0, commit)?,
         Operation::Change { change } => json!(pages.change(change)?),
         Operation::Summaries => json!({
             "pages":pages.list()?.pages,
