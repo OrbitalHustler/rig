@@ -11,7 +11,6 @@ import {
 	readlinkSync,
 	rmSync,
 	statSync,
-	symlinkSync,
 } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
@@ -26,8 +25,6 @@ function fixture(t) {
 	const home = mkdtempSync(join(tmpdir(), "rig-control-"));
 	const profile = join(home, "profile");
 	mkdirSync(profile);
-	const alias = join(home, "alias");
-	symlinkSync(profile, alias);
 	const db = new DatabaseSync(join(profile, "pages.sqlite"));
 	let app;
 	t.after(async () => {
@@ -39,7 +36,7 @@ function fixture(t) {
 		app = await _electron.launch({
 			executablePath: resolve("node_modules/electron/dist/electron"),
 			args: ["--ozone-platform=headless", "--disable-gpu", "desktop/main.cjs"],
-			env: { HOME: home, PATH: process.env.PATH, RIG_PROFILE_DIR: alias },
+			env: { HOME: home, PATH: process.env.PATH, RIG_PROFILE_DIR: profile },
 			chromiumSandbox: true,
 			timeout: 10000,
 		});

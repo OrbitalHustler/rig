@@ -64,8 +64,30 @@ function fixture() {
 			"Can a tab close mid-refresh? The server might rotate the token before the first tab saves it.",
 		),
 	];
+	pages.push(
+		...[2, 3].map((id) => ({ id, parent: null, title: "Overview", body: "" })),
+	);
+	let links = [];
 	window.calls = [];
 	window.pages = {
+		journalLinks: async (page) => ({
+			incoming: links
+				.filter((l) => l.page === page)
+				.map((l) => ({
+					rig: l.rig,
+					source: 1,
+					entry: window.entries.find((e) => e.to === l.to),
+				})),
+			outgoing: page === 1 ? links : [],
+		}),
+		setJournalLink: async (page, { rig, to, linked }) => {
+			links = links.filter(
+				(l) => l.page !== page || l.rig !== rig || l.to !== to,
+			);
+			if (linked) links.push({ page, rig, to });
+			if (window.loseReceipt) throw Error();
+			return true;
+		},
 		onClose() {},
 		list: async () => ({ rows, tree: { pages, undo: null }, layout: null }),
 		activity: async () => ({ a: "Idle", b: "Working" }),
@@ -145,12 +167,9 @@ test("journal in the desktop renderer", async (t) => {
 	await draft.fill("Keep this draft");
 	await click("Journal");
 	await expect(page.getByText("Reviewed through turn 7")).toBeVisible();
-	await expect(panel.locator(".journal-entry button")).toHaveText([
-		"Turns 6–7",
-		"Turn 5",
-		"Turns 3–4",
-		"Turn 1",
-	]);
+	await expect(panel.locator(".journal-entry button:first-of-type")).toHaveText(
+		["Turns 6–7", "Turn 5", "Turns 3–4", "Turn 1"],
+	);
 	await expect(panel.locator("img")).toHaveCount(0);
 	await shot("timeline");
 	await click("Turns 3–4");
@@ -342,5 +361,118 @@ test("journal in the desktop renderer", async (t) => {
 	await click("Transcript");
 	await expect(panel.locator(".turn").last()).toBeInViewport();
 	await expect(draft).toHaveValue("Keep this draft");
+	await page.evaluate(() => {
+		window.entries = window.saved;
+		window.pages.journalSource = window.original;
+		window.calls = [];
+	});
+	await click("Journal");
+	const entry = panel
+		.locator(".journal-entry")
+		.filter({ hasText: "Both tabs submitted" });
+	await entry.getByText("Link pages…").click();
+	const dialog = page.getByRole("dialog");
+	await page.screenshot({ path: `${dir}/picker.png` });
+	const check = (n) => dialog.getByRole("checkbox", { name: `#${n} Overview` });
+	// A refusal before commit must stay attached to this entry until the
+	// authoritative read settles, even if the user tries to leave twice.
+	await page.evaluate(() => {
+		const { journalLinks, setJournalLink } = window.pages;
+		window.pages.setJournalLink = () =>
+			new Promise((_, reject) => {
+				window.refuse = () => {
+					window.pages.setJournalLink = setJournalLink;
+					reject(Error());
+				};
+			});
+		window.pages.journalLinks = (page) =>
+			new Promise((resolve) => {
+				window.resume = () => {
+					window.pages.journalLinks = journalLinks;
+					resolve(journalLinks(page));
+				};
+			});
+	});
+	await check(2).click();
+	for (const phase of ["Saving…", "Reading links…"]) {
+		await expect(dialog).toContainText(phase);
+		await expect(button("Done")).toBeDisabled();
+		await page.keyboard.press("Escape");
+		await expect(dialog).toBeVisible();
+		if (phase === "Saving…") await page.evaluate(() => window.refuse());
+	}
+	await page.evaluate(() => window.resume());
+	await expect(dialog.getByRole("alert")).toContainText("unconfirmed");
+	await expect(check(2)).not.toBeChecked();
+	await click("Done");
+	await panel
+		.locator(".journal-entry")
+		.first()
+		.getByText("Link pages…")
+		.click();
+	await expect(dialog.getByRole("alert")).toHaveCount(0);
+	await click("Done");
+	await entry.getByText("Link pages…").click();
+	await check(2).check();
+	await expect(check(2)).toBeChecked();
+	await page.evaluate(() => {
+		window.loseReceipt = true;
+	});
+	await check(3).check();
+	await expect(dialog.getByRole("alert")).toContainText("unconfirmed");
+	await expect(check(3)).toBeChecked();
+	await page.evaluate(() => {
+		window.loseReceipt = false;
+	});
+	await click("Done");
+	await expect(entry.getByText("Pages · 2")).toBeVisible();
+	await page.locator("#page-2").click();
+	await click("Journal links · 1");
+	await expect(dialog).toContainText("Authentication");
+	await expect(dialog).toContainText("Both tabs submitted");
+	await page.setViewportSize({ width: 560, height: 360 });
+	await page.screenshot({ path: `${dir}/linked.png` });
+	await click("Turns 3–4");
+	await expect(dialog.locator(".turn small")).toHaveText([
+		"Turn 3 · completed",
+		"Turn 4 · completed",
+	]);
+	await page.screenshot({ path: `${dir}/linked-source.png` });
+	await back();
+	await click("Unlink");
+	await expect(dialog).toContainText("No linked entries");
+	await click("Done");
+	await expect(button("Journal links · 1")).toHaveCount(0);
+	await page.locator("#page-3").click();
+	await click("Journal links · 1");
+	await page.evaluate(() => {
+		window.pages.journalSource = () =>
+			new Promise((resolve) => {
+				window.delayed = resolve;
+			});
+	});
+	await click("Turns 3–4");
+	await expect(dialog).toContainText("Reading source");
+	await click("Done");
+	await page.locator("#page-2").click();
+	await page.evaluate(async () => {
+		window.delayed({ turns: (await window.original("a", 4)).turns });
+		await new Promise(requestAnimationFrame);
+	});
+	await expect(page.locator("#page-2")).toHaveAttribute("aria-current", "page");
+	await expect(dialog).toHaveCount(0);
+	await page.locator("#page-3").click();
+	await click("Journal links · 1");
+	await page.evaluate(() => {
+		window.pages.journalSource = async () => {
+			throw Error();
+		};
+	});
+	await click("Turns 3–4");
+	await expect(dialog).toContainText("Exact source unavailable");
+	assert.deepEqual(await calls(), [
+		["a", 4],
+		["a", 4],
+	]);
 	assert.deepEqual(errors, []);
 });

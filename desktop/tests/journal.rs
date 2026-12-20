@@ -215,3 +215,114 @@ fn experimental_rows_without_anchors_are_never_reinterpreted() {
         1
     );
 }
+
+#[test]
+fn links_follow_only_live_pages_and_published_ranges() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = &dir.path().join("pages.sqlite");
+    let db = setup(path);
+    let links = |page| send(path, json!({"id":1,"op":"journalLinks","page":page}))["value"].clone();
+    let set = |page, to, linked| {
+        send(
+            path,
+            json!({"id":1,"op":"setJournalLink","rig":RIG,"page":page,"to":to,"linked":linked}),
+        )
+    };
+    let empty = json!({"incoming":[],"outgoing":[]});
+    assert_eq!(links(1), empty);
+    assert!(!db.table_exists(None, "journal_pages").unwrap());
+    for token in ["a", "b"] {
+        send(path, json!({"id":1,"op":"create","token":token}));
+    }
+    send(path, commit(0, 0, 1, None));
+    send(path, commit(1, 0, 3, Some(TEXT)));
+    send(path, commit(3, 3, 4, Some(TEXT)));
+    let journal = send(path, list(RIG));
+    let failed = json!({"id":1,"error":true});
+    assert_eq!(set(2, 1, true), failed);
+    assert_eq!(set(2, 2, true), failed);
+    assert_eq!(set(99, 3, true), failed);
+    for page in [2, 2, 3] {
+        assert_eq!(set(page, 3, true)["value"], true);
+        assert_eq!(
+            links(page)["incoming"],
+            json!([{"rig":RIG,"source":1,"entry":journal["value"]["entries"][1]}])
+        );
+    }
+    let original = links(1);
+    assert_eq!(original["outgoing"].as_array().unwrap().len(), 2);
+    db.execute_batch("UPDATE pages SET title='Same'; UPDATE pages SET parent_id=3 WHERE id=2;")
+        .unwrap();
+    assert_eq!(links(1), original);
+    for (hide, restore) in [
+        (
+            "UPDATE pages SET deleted=1 WHERE id=1",
+            "UPDATE pages SET deleted=NULL",
+        ),
+        (
+            "UPDATE conversations SET session=NULL",
+            "UPDATE conversations SET session='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'",
+        ),
+        (
+            "UPDATE pages SET deleted=1 WHERE id=2",
+            "UPDATE pages SET deleted=NULL",
+        ),
+    ] {
+        db.execute_batch(hide).unwrap();
+        assert_eq!(links(2), empty);
+        assert_eq!(set(2, 3, false), failed);
+        assert!(
+            !links(1)["outgoing"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["page"] == 2)
+        );
+        db.execute_batch(restore).unwrap();
+        assert_eq!(links(1), original);
+    }
+    set(2, 4, true);
+    for _ in 0..2 {
+        assert_eq!(set(2, 3, false)["value"], true);
+    }
+    assert_eq!(
+        links(2)["incoming"],
+        json!([{"rig":RIG,"source":1,"entry":journal["value"]["entries"][2]}])
+    );
+    assert_eq!(links(3)["incoming"][0]["entry"]["to"], 3);
+    assert_eq!(send(path, list(RIG)), journal);
+}
+
+#[test]
+fn identical_publications_from_distinct_sources_are_independent() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = &dir.path().join("pages.sqlite");
+    let db = setup(path);
+    let second = "dddddddd-dddd-dddd-dddd-dddddddddddd";
+    db.execute(
+        "INSERT INTO conversations(rig,page,cwd,account,root,session,provider)
+ VALUES(?,1,'nodes/1','Local','missing',?,'codex')",
+        [OTHER, second],
+    )
+    .unwrap();
+    let link = |rig, linked| {
+        send(
+            path,
+            json!({"id":1,"op":"setJournalLink","rig":rig,"page":1,"to":1,"linked":linked}),
+        )
+    };
+    for (rig, thread) in [(RIG, THREAD), (OTHER, second)] {
+        let mut publication = commit(0, 0, 1, Some(TEXT));
+        publication["rig"] = json!(rig);
+        publication["threadId"] = json!(thread);
+        send(path, publication);
+        assert_eq!(link(rig, true)["value"], true);
+    }
+    assert_eq!(link(RIG, false)["value"], true);
+    let snapshot = send(path, json!({"id":1,"op":"journalLinks","page":1}));
+    assert_eq!(
+        snapshot["value"]["outgoing"],
+        json!([{"page":1,"rig":OTHER,"to":1}])
+    );
+    assert_eq!(snapshot["value"]["incoming"][0]["rig"], OTHER);
+}

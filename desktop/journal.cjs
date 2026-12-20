@@ -44,6 +44,7 @@ module.exports = function createJournal({
 	const { signal } = controller;
 	const active = new Set();
 	let generation;
+	let linkWrite;
 	function available() {
 		check(!signal.aborted && !closing());
 	}
@@ -64,7 +65,7 @@ module.exports = function createJournal({
 			"rig-pages",
 			[join(profile, "pages.sqlite")],
 			`${JSON.stringify({ id: 1, ...operation })}\n`,
-			operation.op === "journalCommit",
+			operation.op === "journalCommit" || operation.op === "setJournalLink",
 		);
 		check(reply.id === 1 && !reply.error && reply.value);
 		return reply.value;
@@ -190,12 +191,37 @@ module.exports = function createJournal({
 		const { turns } = await range(saved, await index(saved), entry);
 		return { turns };
 	}
+	async function links(page, change) {
+		check(Number.isSafeInteger(page) && page > 0);
+		if (change === undefined) {
+			// A new page can mount while the old page's write is still committing.
+			if (linkWrite) await linkWrite.catch(() => {});
+			return store({ op: "journalLinks", page });
+		}
+		const { rig, to, linked } = change;
+		check(
+			!linkWrite &&
+				valid(rig) &&
+				Number.isSafeInteger(to) &&
+				to > 0 &&
+				typeof linked === "boolean",
+		);
+		linkWrite = store({ op: "setJournalLink", page, rig, to, linked });
+		try {
+			return await linkWrite;
+		} finally {
+			linkWrite = undefined;
+		}
+	}
 	async function dispatch(action, rig, to) {
 		available();
 		check(
-			valid(rig) && active.size < 4 && (action !== "journalNow" || !generation),
+			(action === "journalLinks" || valid(rig)) &&
+				active.size < 4 &&
+				(action !== "journalNow" || !generation),
 		);
-		const task = perform(action, rig, to);
+		const task =
+			action === "journalLinks" ? links(rig, to) : perform(action, rig, to);
 		active.add(task);
 		if (action === "journalNow") generation = task;
 		try {
@@ -209,6 +235,7 @@ module.exports = function createJournal({
 		}
 	}
 	return {
+		journalLinks: (page, change) => dispatch("journalLinks", page, change),
 		journal: (rig) => dispatch("journal", rig),
 		journalSource: (rig, to) => dispatch("journalSource", rig, to),
 		journalNow: (rig) => dispatch("journalNow", rig),

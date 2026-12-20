@@ -1,5 +1,7 @@
 import {
+	createContext,
 	useCallback,
+	useContext,
 	useEffect,
 	useLayoutEffect,
 	useRef,
@@ -9,7 +11,7 @@ import { Icon } from "./icon";
 import { type Turn, Turns } from "./turns";
 import "./journal.css";
 
-type JournalEntry = {
+export type JournalEntry = {
 	from: number;
 	to: number;
 	firstTurnId: string;
@@ -24,11 +26,11 @@ export type Snapshot = {
 	entries: JournalEntry[];
 };
 
-function range({ from, to }: JournalEntry) {
+export function range({ from, to }: JournalEntry) {
 	return from + 1 === to ? `Turn ${to}` : `Turns ${from + 1}–${to}`;
 }
 
-function Source({
+export function Source({
 	id,
 	entry,
 	back,
@@ -121,7 +123,11 @@ function trackFocus(timeline: HTMLDivElement | null) {
 	return () => observer.disconnect();
 }
 
+export const LinkAction = createContext<
+	((key: { rig: string; to: number }) => React.ReactNode) | null
+>(null);
 export function Journal({ id }: { id: string }) {
+	const link = useContext(LinkAction);
 	const [snapshot, setSnapshot] = useState<Snapshot>();
 	const [loading, setLoading] = useState(true);
 	const [failed, setFailed] = useState(false);
@@ -249,6 +255,7 @@ export function Journal({ id }: { id: string }) {
 											<Icon name="link" />
 											{range(entry)}
 										</button>
+										{link?.({ rig: id, to: entry.to })}
 									</div>
 								</div>
 							</div>

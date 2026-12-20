@@ -249,3 +249,42 @@ test("shutdown drains an admitted commit", async () => {
 	assert.deepEqual(await task, { outcome: "published" });
 	assert.equal((await stopped)[0].status, "fulfilled");
 });
+
+test("link reads wait for writes across navigation even after a lost receipt", async () => {
+	const f = fixture();
+	let saved = false;
+	for (const linked of [true, false]) {
+		const gate = Promise.withResolvers();
+		const calls = [];
+		f.run = async (binary, args, input, signal) => {
+			assert.equal(binary, "rig-pages");
+			assert.deepEqual(args, ["/fixture/pages.sqlite"]);
+			const request = JSON.parse(input);
+			calls.push(request.op);
+			if (request.op === "journalLinks")
+				return reply({ id: 1, value: { saved } });
+			assert.deepEqual(request, {
+				id: 1,
+				op: "setJournalLink",
+				page: 2,
+				rig,
+				to: 3,
+				linked,
+			});
+			assert.equal(signal, undefined);
+			await gate.promise;
+			saved = linked;
+			if (linked) throw Error("lost");
+			return reply({ id: 1, value: true });
+		};
+		const write = f.service.journalLinks(2, { rig, to: 3, linked });
+		const read = f.service.journalLinks(2);
+		assert.deepEqual(calls, ["setJournalLink"]);
+		gate.resolve();
+		if (linked) await assert.rejects(write);
+		else await write;
+		assert.deepEqual(await read, { saved: linked });
+		assert.deepEqual(calls, ["setJournalLink", "journalLinks"]);
+	}
+	assert.deepEqual(f.calls, []);
+});

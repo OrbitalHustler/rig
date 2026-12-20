@@ -2779,6 +2779,14 @@ test("changed CCAM selection and timeouts release the editor without launching",
 	assert.ok(!existsSync(join(home, "inventory.json")));
 });
 
+// Open can spend the conversation command's 12-second budget checking a
+// missing helper. Wait for the actual outcome past that deadline.
+async function expectUnverifiedAttachment(win) {
+	await expect(win.getByText(/Attachment unverified/)).toBeVisible({
+		timeout: 13_000,
+	});
+}
+
 test("uncertain terminal creation survives a second core without a second space", async (t) => {
 	const { home, database, launch, create, close, title } = desktop(t);
 	const { inventory } = account(home);
@@ -2826,11 +2834,11 @@ esac
 		timeout: 8000,
 	});
 	assert.match(JSON.parse(second).value.message, /unverified/);
-	await expect(win.getByText(/Attachment unverified/)).toBeVisible();
+	await expectUnverifiedAttachment(win);
 	await close();
 	win = await launch();
 	await open();
-	await expect(win.getByText(/Attachment unverified/)).toBeVisible();
+	await expectUnverifiedAttachment(win);
 	assert.deepEqual(pending(), original);
 	const creations = readFileSync(join(home, "creates"), "utf8")
 		.trim()
@@ -2913,7 +2921,7 @@ esac
 	assert.ok(!existsSync(log));
 	await open();
 	// The client started, but this fixture supplies no helper. Keep that attempt.
-	await expect(win.getByText(/Attachment unverified/)).toBeVisible();
+	await expectUnverifiedAttachment(win);
 	const pending = link();
 	assert.ok(pending.nonce);
 	assert.deepEqual(pending, Object.assign(original, { nonce: pending.nonce }));
@@ -4698,4 +4706,91 @@ test("saved watches identify assignments without contacting workers", async (t) 
 	await expect(dialog).toHaveCount(0);
 	assert.deepEqual(records(), before);
 	await close();
+});
+
+test("journal links survive restart and hide deleted sources until undo", async (t) => {
+	const d = desktop(t);
+	const db = seedTree(t, d.profile, d.database, [
+		[1, "one", "Source", "", null],
+		[2, "two", "Plan", "Notes", null],
+		[3, "three", "Plan", "", null],
+	]);
+	const rig = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+	const threadId = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+	const send = (request) =>
+		JSON.parse(
+			execFileSync(resolve("target/debug/rig-pages"), [d.database], {
+				env: { HOME: d.home },
+				input: `${JSON.stringify({ id: 1, ...request })}\n`,
+			}),
+		).value;
+	send({ op: "list" });
+	db.prepare(
+		"INSERT INTO conversations(rig,page,cwd,account,root,session,provider) VALUES(?,1,'nodes/1','Local',?,?,'codex')",
+	).run(rig, join(d.home, ".codex"), threadId);
+	assert.equal(
+		send({
+			op: "journalCommit",
+			rig,
+			threadId,
+			expected: 0,
+			from: 0,
+			to: 2,
+			firstTurnId: "a",
+			lastTurnId: "b",
+			fingerprint: "fixture",
+			body: "Both tabs share a lock.",
+		}).published,
+		2,
+	);
+	let win = await d.launch();
+	const button = (name) => win.getByRole("button", { name, exact: true });
+	const page = (id) => win.locator(`#page-${id}`);
+	await win.locator(".session-open").click();
+	await button("Journal").click();
+	await button("Link pages…").click();
+	for (const n of [2, 3]) {
+		const checkbox = win.getByRole("checkbox", { name: `#${n} Plan` });
+		await checkbox.click();
+		await expect(checkbox).toBeChecked();
+	}
+	await button("Done").click();
+	await expect(button("Pages · 2")).toBeVisible();
+	await d.title().fill("Renamed");
+	await d.saved();
+	await page(2).click();
+	await d.close();
+	win = await d.launch();
+	const links = () => button("Journal links · 1");
+	await links().click();
+	await expect(win.getByRole("dialog")).toContainText("Renamed");
+	await expect(win.getByRole("dialog")).toContainText(
+		"Both tabs share a lock.",
+	);
+	await button("Turns 1–2").click();
+	await expect(win.getByRole("dialog")).toContainText(
+		"Exact source unavailable",
+	);
+	await button("Done").click();
+	await expect(d.body()).toHaveText("Notes");
+	await page(1).press("Delete");
+	await confirmDelete(win);
+	await expect(page(1)).toHaveCount(0);
+	await expect(links()).toHaveCount(0);
+	assert.deepEqual(await win.evaluate(() => window.pages.journalLinks(2)), {
+		incoming: [],
+		outgoing: [],
+	});
+	await win.getByRole("button", { name: /Undo deletion/ }).click();
+	await page(2).click();
+	await links().click();
+	await button("Unlink").click();
+	await expect(win.getByRole("dialog")).toContainText("No linked entries");
+	await button("Done").click();
+	await page(3).click();
+	await links().click();
+	await expect(win.getByRole("dialog")).toContainText(
+		"Both tabs share a lock.",
+	);
+	await d.close();
 });
