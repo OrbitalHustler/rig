@@ -9,5 +9,5 @@
 		"skipLibCheck": true
 	},
 	"include": ["**/*.ts", "**/*.tsx"],
-	"exclude": ["node_modules", "target", "dist"]
+	"exclude": ["node_modules", "target", "dist", "artifacts"]
 }

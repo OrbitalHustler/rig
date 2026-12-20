@@ -137,7 +137,20 @@ Local Claude and Codex are available for personal testing. The [native checks](A
 - [x] Inspect saved watches from a Codex row and open a related conversation on the same page. A saved watch records an assignment notification request. It does not prove who delegated the work.
 - [x] Exercise a [scripted journal keeper](../experiments/journal/README.md) with two overlapping assignments, a newer reply, a quiet outcome and replay. The fixture owns publication.
 - [ ] Start with a one-off investigator tied to a message. Link existing conversations, inspect the relationship and share a result deliberately.
-- [ ] Try the [journal keeper](CONVERSATIONS.md#journal-keeper) after a completed turn. Verify a quiet wake, a second fresh fork, interrupted writes, retries and pausing the link.
+- [x] Generate a journal entry on request from completed text. Store the entry independently of provider retention, inspect its verified source range and link it to affected pages. Show the latest saved Codex token counters separately from helper costs.
+
+### Rig Core and automatic journaling (#43)
+
+The desktop can close or restart without ending accepted work. Keep intent and progress in the profile. One Rust process owns background execution per profile. Start with the existing [wait executor](WAKE.md). Keep native identity checks tied to their original caller.
+
+1. [ ] #44 Promote the wait executor to `rig-core`. Keep `rig wake` as a client. Prove ownership, status, exact notifications and recovery through release replacement.
+2. [ ] #45 Extract a single headless journal review from the desktop in parallel. Reuse the manual entry path and check keeper isolation, quiet outcomes and uncertain generation.
+3. [ ] #46 Complete #40 using Core for opt-in automatic journaling. Verify catch-up with the desktop closed, pause during shutdown, restart after interruption and no duplicate provider requests on uncertain outcomes. The desktop-only scheduling prototype is held out of releases.
+4. [ ] #47 Move page and conversation operations behind Core in small steps. Retire the separate `rig-pages` executable once its callers have moved. Exercise CLI and desktop together, including editor recovery and rollback.
+
+### Further experiments
+
+- [ ] Compare excerpt-based [journal generation](CONVERSATIONS.md#journal-keeper) with fresh forks for fidelity, compaction and measured cost.
 - [ ] Add time-based observation, selective memory and access controls as needed. Exercise duplicate events, overlapping triggers, cancellation, limits and feedback loops. Try the silent reviewer and intent guardian before generalizing.
 
 ## 5. Coordinate across pages and machines
