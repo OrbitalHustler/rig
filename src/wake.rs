@@ -1,17 +1,17 @@
-// One dependency, one permanent claim, at most one conversation send.
 use anyhow::{Context, Result, bail, ensure};
+use rig_pages::{Bound, MessageOperation as Operation, Outcome, uuid, valid_uuid};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     env, fs,
     io::{self, Write},
-    path::Path,
-    process::{Command, Stdio},
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-const USAGE: &str =
-    "rig wake WORKER --client-id TASK --coordinator ID --profile DIR --timeout SECONDS (1..86400)";
+const USAGE: &str = "rig wake WORKER --client-id TASK --coordinator ID --profile DIR --timeout SECONDS (1..86400) | rig wake list --profile DIR | rig wake reconcile WORKER --client-id TASK --profile DIR";
 
 pub fn run() -> i32 {
     let args: Vec<_> = env::args_os().skip(2).collect();
@@ -27,38 +27,15 @@ pub fn run() -> i32 {
     code
 }
 
-// Only UUIDs can enter a claim filename or the coordinator's input.
-fn uuid(s: &str) -> bool {
-    s.len() == 36
-        && s.bytes().enumerate().all(|(i, b)| match i {
-            8 | 13 | 18 | 23 => b == b'-',
-            _ => b.is_ascii_hexdigit(),
-        })
-}
-
-fn conversation(op: &str, id: &str, profile: &str) -> Command {
-    let mut command = Command::new("/proc/self/exe");
-    command.args(["conversation", op, id, "--profile", profile]);
-    command
-}
-
-fn snapshot(op: &str, id: &str, profile: &str, end: Instant) -> Result<Value> {
-    ensure!(Instant::now() < end, "timeout");
-    let output = conversation(op, id, profile).output()?;
-    let result: Value = serde_json::from_slice(&output.stdout)?;
-    ensure!(output.status.success(), "Cannot verify {id} {op}");
-    ensure!(Instant::now() < end, "timeout");
-    Ok(result)
-}
-
 #[derive(Debug, PartialEq)]
 enum Task<'a> {
     Missing,
+    Stopped(&'static str),
     Active,
     Completed(&'a str),
 }
 
-fn task_state<'a>(history: &'a Value, task: &str) -> Result<Task<'a>> {
+fn matching_turn<'a>(history: &'a Value, task: &str) -> Result<Option<&'a Value>> {
     let mut found = None;
     for turn in history["turns"].as_array().context("Missing turns")? {
         let users = turn["messages"]
@@ -71,6 +48,11 @@ fn task_state<'a>(history: &'a Value, task: &str) -> Result<Task<'a>> {
             found = Some(turn);
         }
     }
+    Ok(found)
+}
+
+fn task_state<'a>(history: &'a Value, task: &str) -> Result<Task<'a>> {
+    let found = matching_turn(history, task)?;
     let Some(turn) = found else {
         return Ok(Task::Missing);
     };
@@ -78,145 +60,433 @@ fn task_state<'a>(history: &'a Value, task: &str) -> Result<Task<'a>> {
         Some("completed") => Ok(Task::Completed(
             turn["id"]
                 .as_str()
-                .filter(|s| uuid(s))
+                .filter(|s| valid_uuid(s))
                 .context("Invalid turn ID")?,
         )),
         Some("inProgress") => Ok(Task::Active),
-        Some("interrupted") => bail!("interrupted"),
-        Some("failed") => bail!("failed"),
+        Some("interrupted") => Ok(Task::Stopped("interrupted")),
+        Some("failed") => Ok(Task::Stopped("failed")),
         _ => bail!("Unknown turn status"),
     }
 }
 
-fn watch(args: &[&str]) -> Result<(i32, Value)> {
-    let &[
-        worker,
-        "--client-id",
-        task,
-        "--coordinator",
-        coordinator,
-        "--profile",
-        profile,
-        "--timeout",
-        seconds,
-    ] = args
-    else {
-        bail!(USAGE)
-    };
-    ensure!(
-        [worker, task, coordinator].into_iter().all(uuid) && !profile.is_empty(),
-        USAGE
-    );
-    ensure!(!worker.eq_ignore_ascii_case(coordinator), "Self wake");
-    let seconds = seconds
-        .parse::<u64>()
-        .ok()
-        .filter(|n| (1..=86400).contains(n))
-        .context(USAGE)?;
-    let end = Instant::now() + Duration::from_secs(seconds);
-    let path = Path::new(profile).join(format!(".wake-{worker}-{task}.json"));
-    ensure!(!path.try_exists()?, "claimed");
-
-    let turn = wait_for_turn(worker, task, coordinator, profile, end)?;
-    let key = fs::read_to_string("/proc/sys/kernel/random/uuid")?;
-    let key = key.trim();
-    let mut record = json!({
-        "worker": worker, "task": task, "turn": turn,
-        "coordinator": coordinator, "clientId": key,
-    });
-    ensure!(Instant::now() < end, "timeout");
-    claim(&path, &record)?;
-    ensure!(Instant::now() < end, "timeout after claim");
-    let notice = format!("RIGwake worker {worker} request {task} completed turn {turn}");
-    let (code, delivery) = match send(conversation("send", coordinator, profile), key, &notice) {
-        Ok((0, reply)) if reply["delivery"] == "queued" && reply["clientId"] == key => {
-            record["queueId"] = reply["queueId"].clone();
-            (0, "queued")
-        }
-        Ok((1, _)) => (1, "refused"),
-        _ => (2, "uncertain"),
-    };
-    record["delivery"] = json!(delivery);
-    Ok((code, record))
+#[derive(Serialize, Deserialize, PartialEq, Clone)]
+#[serde(tag = "state", rename_all = "camelCase")]
+enum State {
+    Pending {
+        reason: String,
+    },
+    Stopped {
+        error: String,
+    },
+    Uncertain,
+    Queued {
+        turn: String,
+        #[serde(rename = "queueId")]
+        queue_id: String,
+    },
+    Observed,
 }
 
-fn wait_for_turn(
-    worker: &str,
-    task: &str,
-    coordinator: &str,
-    profile: &str,
-    end: Instant,
-) -> Result<String> {
-    loop {
-        let history = snapshot("read", worker, profile, end)?;
-        let state = task_state(&history, task)?;
-        let status = snapshot("status", worker, profile, end)?;
-        ensure!(status["threadId"] == history["threadId"], "Worker changed");
-        let pending = status["queue"]
-            .as_array()
-            .context("Missing queue")?
-            .iter()
-            .filter(|q| q["clientId"] == task)
-            .count();
-        ensure!(
-            pending == 0 || (pending == 1 && state == Task::Missing),
-            "ambiguous"
-        );
-        if let Task::Completed(turn) = state {
-            // A duplicate can leave the queue after the first history snapshot.
-            let confirmed = snapshot("read", worker, profile, end)?;
-            ensure!(
-                confirmed["threadId"] == history["threadId"]
-                    && task_state(&confirmed, task)? == state,
-                "ambiguous"
-            );
-            let target = snapshot("status", coordinator, profile, end)?;
-            ensure!(target["threadId"] != history["threadId"], "Self wake");
-            match target["status"]["type"].as_str() {
-                Some("idle" | "active") => (),
-                Some("notLoaded") => bail!("Coordinator notLoaded"),
-                _ => bail!("Coordinator unavailable"),
-            }
-            return Ok(turn.to_owned());
-        }
-        ensure!(status["status"]["type"] != "notLoaded", "Worker notLoaded");
-        thread::sleep(Duration::from_secs(1).min(end.saturating_duration_since(Instant::now())));
-    }
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Wait {
+    worker: String,
+    task: String,
+    coordinator: String,
+    links: [Bound; 2],
+    deadline_ms: u64,
+    client_id: String,
+    #[serde(flatten)]
+    state: State,
 }
 
-fn claim(path: &Path, record: &Value) -> Result<()> {
+fn now() -> Result<u64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_millis()
+        .try_into()?)
+}
+
+fn publish(path: &Path, record: &impl Serialize, exclusive: bool) -> Result<()> {
     let dir = path.parent().context("Missing profile")?;
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    writeln!(file, "{record}")?;
+    serde_json::to_writer(&mut file, record)?;
+    writeln!(file)?;
     file.as_file().sync_all()?;
-    if let Err(e) = file.persist_noclobber(path) {
-        if e.error.kind() == io::ErrorKind::AlreadyExists {
-            bail!("claimed");
-        }
-        return Err(e.error.into());
+    if exclusive {
+        file.persist_noclobber(path).map_err(|e| e.error)?;
+    } else {
+        file.persist(path).map_err(|e| e.error)?;
     }
     fs::File::open(dir)?.sync_all()?;
     Ok(())
 }
 
-fn send(mut command: Command, key: &str, text: &str) -> Result<(i32, Value)> {
-    let mut child = command
-        .args(["--client-id", key])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let written = child.stdin.take().unwrap().write_all(text.as_bytes());
-    let output = child.wait_with_output()?;
-    written?;
-    Ok((
-        output.status.code().context("Missing status")?,
-        serde_json::from_slice(&output.stdout)?,
-    ))
+struct Files<'a> {
+    profile: &'a Path,
+    wait: PathBuf,
+    claim: PathBuf,
+}
+impl<'a> Files<'a> {
+    fn new(profile: &'a Path, worker: &str, task: &str) -> Result<Self> {
+        ensure!(
+            valid_uuid(worker) && valid_uuid(task) && !profile.as_os_str().is_empty(),
+            USAGE
+        );
+        Ok(Self {
+            profile,
+            wait: profile.join(format!(".wait-{worker}-{task}.json")),
+            claim: profile.join(format!(".wake-{worker}-{task}.json")),
+        })
+    }
+}
+
+fn load(path: &Path) -> Result<Wait> {
+    let mut w: Wait = serde_json::from_reader(fs::File::open(path)?)?;
+    let files = Files::new(
+        path.parent().context("Missing profile")?,
+        &w.worker,
+        &w.task,
+    )?;
+    ensure!(
+        files.wait == path
+            && valid_uuid(&w.coordinator)
+            && valid_uuid(&w.client_id)
+            && !w.worker.eq_ignore_ascii_case(&w.coordinator),
+        "Invalid wait"
+    );
+    // A crash can leave the wait pending after permanent publication.
+    if files.claim.try_exists()? && matches!(w.state, State::Pending { .. } | State::Stopped { .. })
+    {
+        w.state = State::Uncertain;
+    }
+    Ok(w)
+}
+
+fn watch(args: &[&str]) -> Result<(i32, Value)> {
+    let (worker, task, profile, start) = match *args {
+        ["list", "--profile", dir] => {
+            let profile = Path::new(dir);
+            let mut waits = Vec::new();
+            for entry in fs::read_dir(profile)? {
+                let path = entry?.path();
+                let name = path.file_name().unwrap().to_string_lossy();
+                if name.starts_with(".wait-") && name.ends_with(".json") {
+                    waits.push(load(&path)?);
+                }
+            }
+            waits.sort_by_key(|w| w.deadline_ms);
+            return Ok((0, json!({"waits":waits})));
+        }
+        ["reconcile", worker, "--client-id", task, "--profile", dir] => (worker, task, dir, None),
+        [
+            worker,
+            "--client-id",
+            task,
+            "--coordinator",
+            dest,
+            "--profile",
+            dir,
+            "--timeout",
+            seconds,
+        ] => {
+            ensure!(valid_uuid(dest), USAGE);
+            ensure!(!worker.eq_ignore_ascii_case(dest), "Self wake");
+            let seconds = seconds
+                .parse::<u64>()
+                .ok()
+                .filter(|s| (1..=86400).contains(s))
+                .context(USAGE)?;
+            (worker, task, dir, Some((dest, now()? + seconds * 1000)))
+        }
+        _ => bail!(USAGE),
+    };
+    reconcile(Path::new(profile), worker, task, start)
+}
+
+fn reconcile(
+    profile: &Path,
+    worker: &str,
+    task: &str,
+    start: Option<(&str, u64)>,
+) -> Result<(i32, Value)> {
+    let files = Files::new(profile, worker, task)?;
+    if let Some((dest, deadline_ms)) = start
+        && !files.wait.try_exists()?
+    {
+        ensure!(!files.claim.try_exists()?, "claimed");
+
+        let w = Wait {
+            worker: worker.into(),
+            task: task.into(),
+            coordinator: dest.into(),
+            links: Bound::pair(profile, worker, dest)?,
+            deadline_ms,
+            client_id: uuid()?,
+            state: State::Pending {
+                reason: "registered".into(),
+            },
+        };
+        if let Err(e) = publish(&files.wait, &w, true)
+            && e.downcast_ref::<io::Error>()
+                .is_none_or(|e| e.kind() != io::ErrorKind::AlreadyExists)
+        {
+            return Err(e);
+        }
+    }
+    ensure!(files.wait.try_exists()?, "Unknown wait");
+    // Replacement changes the wait's inode. Lock a stable sibling per key.
+    let lock = fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(files.wait.with_extension("lock"))?;
+    loop {
+        lock.lock()?;
+        if start.is_some() {
+            ensure!(!files.claim.try_exists()?, "claimed");
+        }
+        let mut w = load(&files.wait)?;
+        if let Some((dest, _)) = start {
+            ensure!(w.coordinator == dest, "Coordinator changed");
+        }
+        let next = w.step(&files)?;
+        if next != w.state {
+            w.state = next;
+            if let Err(e) = publish(&files.wait, &w, false) {
+                if files.claim.try_exists()? {
+                    return Ok((2, json!({"delivery":"uncertain","error":e.to_string()})));
+                }
+                return Err(e);
+            }
+        }
+        match &w.state {
+            State::Pending { .. } if start.is_some() => {
+                lock.unlock()?;
+                thread::sleep(Duration::from_millis(
+                    w.deadline_ms.saturating_sub(now()?).min(1000),
+                ));
+            }
+            State::Pending { .. } | State::Observed => return Ok((0, json!(w))),
+            State::Stopped { .. } => return Ok((1, json!(w))),
+            State::Uncertain => {
+                return Ok((2, {
+                    let mut output = w.claim_on_disk(&files).unwrap_or_else(|_| json!({}));
+                    output["delivery"] = json!("uncertain");
+                    output["wait"] = json!(w);
+                    output
+                }));
+            }
+            State::Queued { turn, queue_id } => {
+                let mut receipt = w.claim(turn);
+                receipt["delivery"] = json!("queued");
+                receipt["queueId"] = json!(queue_id);
+                return Ok((0, receipt));
+            }
+        }
+    }
+}
+
+enum Observation {
+    Pending(&'static str),
+    Stopped(String),
+    Completed(String),
+}
+fn decide(observation: Result<Observation>, expired: bool) -> Observation {
+    if expired {
+        return Observation::Stopped("timeout".into());
+    }
+    observation.unwrap_or(Observation::Pending("unavailable"))
+}
+
+fn notice(w: &Wait, turn: &str) -> String {
+    format!(
+        "RIGwake worker {} request {} completed turn {turn}",
+        w.worker, w.task
+    )
+}
+
+impl Wait {
+    fn claim(&self, turn: &str) -> Value {
+        json!({"worker":self.worker,"task":self.task,"coordinator":self.coordinator,"turn":turn,"clientId":self.client_id})
+    }
+
+    fn claim_on_disk(&self, files: &Files) -> Result<Value> {
+        let claim: Value = serde_json::from_reader(fs::File::open(&files.claim)?)?;
+        let turn = claim["turn"]
+            .as_str()
+            .filter(|t| valid_uuid(t))
+            .context("Invalid claim")?;
+        ensure!(claim == self.claim(turn), "Different claim");
+        Ok(claim)
+    }
+
+    fn snapshot(&self, p: &Path, worker: bool, op: Operation<'_>) -> Result<Value> {
+        let Outcome::Success(v) =
+            Bound::pinned(p, &self.worker, &self.coordinator, &self.links, worker, op)?
+        else {
+            bail!("Unexpected read outcome")
+        };
+        Ok(v)
+    }
+
+    fn observe(&self, p: &Path) -> Result<Observation> {
+        let read_worker = |op| {
+            ensure!(now()? < self.deadline_ms, "timeout");
+            self.snapshot(p, true, op)
+        };
+        let history = read_worker(Operation::Read)?;
+        let state = match task_state(&history, &self.task) {
+            Ok(s) => s,
+            Err(e) => return Ok(Observation::Stopped(e.to_string())),
+        };
+        let status = read_worker(Operation::Status)?;
+        let pending = matches_in_queue(&status, &self.task)?;
+        if pending > 1 || pending == 1 && state != Task::Missing {
+            return Ok(Observation::Stopped("ambiguous".into()));
+        }
+        match state {
+            Task::Completed(turn) => {
+                let confirmed = read_worker(Operation::Read)?;
+                if !task_state(&confirmed, &self.task).is_ok_and(|s| s == state) {
+                    return Ok(Observation::Stopped("ambiguous".into()));
+                }
+                Ok(Observation::Completed(turn.into()))
+            }
+            Task::Stopped(error) => Ok(Observation::Stopped(error.into())),
+            _ if status["status"]["type"] == "notLoaded" => {
+                Ok(Observation::Pending("Worker notLoaded"))
+            }
+            Task::Missing => Ok(Observation::Pending(if pending == 1 {
+                "queued"
+            } else {
+                "missing"
+            })),
+            Task::Active => Ok(Observation::Pending("active")),
+        }
+    }
+
+    fn step(&self, files: &Files) -> Result<State> {
+        match self.state {
+            State::Uncertain => {
+                return Ok(if self.confirm(files).unwrap_or(false) {
+                    State::Observed
+                } else {
+                    State::Uncertain
+                });
+            }
+            State::Pending { .. } => (),
+            _ => return Ok(self.state.clone()),
+        }
+        let expired = || Ok::<_, anyhow::Error>(now()? >= self.deadline_ms);
+        let timeout = || State::Stopped {
+            error: "timeout".into(),
+        };
+        if expired()? {
+            return Ok(timeout());
+        }
+        let turn = match decide(self.observe(files.profile), expired()?) {
+            Observation::Pending(reason) => {
+                return Ok(State::Pending {
+                    reason: reason.into(),
+                });
+            }
+            Observation::Stopped(error) => return Ok(State::Stopped { error }),
+            Observation::Completed(turn) => turn,
+        };
+        let op = Operation::Send {
+            client: &self.client_id,
+            text: notice(self, &turn),
+            before_add: &|| {
+                ensure!(
+                    Bound::pair(files.profile, &self.worker, &self.coordinator)? == self.links,
+                    "Conversation changed"
+                );
+                ensure!(!expired()?, "timeout");
+                publish(&files.claim, &self.claim(&turn), true)?;
+                ensure!(!expired()?, "timeout after claim");
+                Ok(())
+            },
+        };
+        match Bound::pinned(
+            files.profile,
+            &self.worker,
+            &self.coordinator,
+            &self.links,
+            false,
+            op,
+        ) {
+            Ok(Outcome::Success(v)) => Ok(State::Queued {
+                turn,
+                queue_id: v["queueId"].as_str().context("Missing queue ID")?.into(),
+            }),
+            Ok(Outcome::Uncertain(_)) => Ok(State::Uncertain),
+            Err(_) if files.claim.try_exists()? => Ok(State::Uncertain),
+            Err(_) if expired()? => Ok(timeout()),
+            Err(_) => Ok(State::Pending {
+                reason: "Coordinator unavailable".into(),
+            }),
+        }
+    }
+
+    fn confirm(&self, files: &Files) -> Result<bool> {
+        let claim = self.claim_on_disk(files)?;
+        let turn = claim["turn"].as_str().context("Missing turn")?;
+        let status = self.snapshot(files.profile, false, Operation::Status)?;
+        let history = self.snapshot(files.profile, false, Operation::Read)?;
+        Ok(matches_in_queue(&status, &self.client_id)? == 0
+            && exact_notice(&history, &self.client_id, &notice(self, turn))?)
+    }
+}
+
+fn matches_in_queue(status: &Value, key: &str) -> Result<usize> {
+    Ok(status["queue"]
+        .as_array()
+        .context("Missing queue")?
+        .iter()
+        .filter(|q| q["clientId"] == key)
+        .count())
+}
+
+fn exact_notice(history: &Value, key: &str, text: &str) -> Result<bool> {
+    let Some(turn) = matching_turn(history, key)? else {
+        return Ok(false);
+    };
+    Ok(turn["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["role"] == "user" && m["texts"] == json!([text])))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deadline_and_failed_reads_never_authorize_delivery() {
+        assert!(matches!(
+            decide(Err(anyhow::anyhow!("offline")), false),
+            Observation::Pending(_)
+        ));
+        assert!(matches!(
+            decide(Ok(Observation::Completed("turn".into())), true),
+            Observation::Stopped(_)
+        ));
+    }
+
+    #[test]
+    fn only_unique_exact_notice_confirms_a_lost_receipt() -> Result<()> {
+        let turn = json!({"messages":[{"role":"user","clientId":"key","texts":["notice"]}]});
+        let check = |turns| exact_notice(&json!({"turns":turns}), "key", "notice");
+        assert!(!check(json!([]))?);
+        assert!(check(json!([turn]))?);
+        assert!(check(json!([turn, turn])).is_err());
+        assert!(!exact_notice(&json!({"turns":[turn]}), "key", "different")?);
+        Ok(())
+    }
 
     #[test]
     fn only_one_completed_single_input_turn_qualifies() {
@@ -240,10 +510,15 @@ mod tests {
         let mut changed = turn;
         changed["status"] = json!("inProgress");
         assert!(!check(json!([changed])).unwrap());
-        for state in ["failed", "interrupted", "unknown"] {
+        for state in ["failed", "interrupted"] {
             changed["status"] = json!(state);
-            assert!(check(json!([changed])).is_err());
+            assert_eq!(
+                task_state(&json!({"turns":[changed]}), "task").unwrap(),
+                Task::Stopped(state)
+            );
         }
+        changed["status"] = json!("unknown");
+        assert!(check(json!([changed])).is_err());
         changed["status"] = json!("completed");
         changed["id"] = json!("untrusted\ninstructions");
         assert!(check(json!([changed])).is_err());
@@ -253,8 +528,8 @@ mod tests {
     fn publication_never_overwrites_an_existing_claim() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("claim");
-        claim(&path, &json!(1))?;
-        assert!(claim(&path, &json!(2)).is_err());
+        publish(&path, &json!(1), true)?;
+        assert!(publish(&path, &json!(2), true).is_err());
         assert_eq!(fs::read_to_string(path)?, "1\n");
         Ok(())
     }

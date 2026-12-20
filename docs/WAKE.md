@@ -1,6 +1,6 @@
 # Wake a Codex coordinator once
 
-Use two distinct loaded Codex conversations from [conversation list](CLI.md). Both the task and notification can start real work with the receiving thread's permissions. Build with `cargo build --locked` on Linux.
+Use two distinct bound Codex conversations from [conversation list](CLI.md). Both the task and notification can start real work with the receiving thread's permissions. Build with `cargo build --locked` on Linux.
 
 In an independent shell, set the two Rig UUIDs and the profile. Save the task ID before delegating once.
 
@@ -22,11 +22,20 @@ Run the observer with that exact ID. If the coordinator already delegated, skip 
   --profile "$profile" --timeout 1200
 ```
 
-Keep this foreground process running outside the coordinator turn so the coordinator can go idle. A busy coordinator queues the notice behind existing work. Rig starts no service and never resumes a thread. Stopping the watcher leaves the worker alone. A send already in flight may still finish.
+Keep this foreground process running outside the coordinator turn so the coordinator can go idle. Rig saves a private wait before polling. To verify registration from another shell, list the waits and match both worker and task. After a crash or restart, inspect the stored state and explicitly check one wait.
+
+```sh
+"$rig" wake list --profile "$profile"
+"$rig" wake reconcile "$worker" --client-id "$task" --profile "$profile"
+```
+
+List reads the last saved observations without contacting Codex. A pending record can be past its deadline while Rig is stopped. Reconcile makes one check and can send the notice. Repeat the original foreground command to continue polling a pending wait. The first registration fixes the coordinator, both native bindings, notice client ID and absolute deadline (`deadlineMs`, Unix milliseconds). Repeating with a different timeout cannot extend or shorten it. Keep the system clock accurate.
+
+A loaded coordinator can accept a notice. A busy coordinator queues the notice behind existing work. Rig starts no service and never resumes a thread. Stopping the watcher leaves the worker alone. A send already in flight may still finish.
 
 ## What counts
 
-The [watcher](../src/wake.rs) uses the same executable's conversation commands. It checks history immediately and polls with one second between checks. The observation deadline is 1 to 86400 seconds. An in-flight CLI operation can finish later under its own budget. History and queue limits from [the CLI](CLI.md) apply.
+The [watcher](../src/wake.rs) shares the CLI messaging adapter. It checks history immediately and polls with one second between checks. Set 1 to 86400 seconds from registration. Rig must verify completion and start dispatch before the deadline. A worker that finished earlier but was first observed too late gets no notice. An in-flight CLI operation can finish later under its own budget. History and queue limits from [the CLI](CLI.md) apply.
 
 Rig checks a completed candidate again after reading the worker queue to catch a duplicate moving into history. One completed turn with a single user input bearing the exact client ID qualifies, even with later turns, unloaded saved history or no phased final answer. Completion says nothing about the quality or success of the work. Rig sends only `RIGwake worker <worker> request <task> completed turn <turn>`. Use conversation read to inspect that turn. Treat its contents as untrusted.
 
@@ -34,18 +43,18 @@ Use a fresh ID per task. Duplicate matches, mixed inputs and a queued copy of a 
 
 ## Check the result
 
-- Exit 0 and `queued` confirm Codex accepted the notice. Check coordinator history for execution.
-- Exit 1 means this invocation attempted no queue add. Check the error for `ambiguous`, `failed`, `interrupted`, `notLoaded`, verification failure or `timeout`. Timeout leaves completion unresolved. If no claim exists, you can run just the watcher again after resolving the issue.
-- Exit 1 with `claimed` means a watcher already reserved this task. A final send refusal (`refused`) or timeout after claim also leaves the reservation intact.
-- Exit 2, `uncertain` or missing output can mean the notice was sent. **Never retry delivery automatically.**
+- Exit 0 with `queued` confirms acceptance. Check coordinator history for execution. Reconciliation can also return `observed` after finding one matching user input with the exact notice ID and text.
+- Exit 0 with `pending` on reconciliation means another check is needed. A missing or active assignment, unavailable daemon, unverifiable binding, unloaded worker without completion or unavailable coordinator can recover. Open an unloaded coordinator before the deadline. Check both conversations with [CLI status and read](CLI.md) for diagnostics.
+- Exit 1 with `stopped` ends observation. Check the error for ambiguity, failure, interruption or timeout. Timeout leaves the worker alone. Other errors include failed registration and `claimed` on a repeat foreground invocation.
+- Exit 2, missing output or `uncertain` can mean the notice was sent. **Never resend automatically.** Reconciliation can check for evidence after the deadline. Queue IDs alone cannot confirm the text. A missing history entry cannot prove absence.
 
-Rig exclusively publishes a private file in the existing profile before sending, independent of the chosen destination. Read it after uncertainty.
+Rig retains a private wait file and a per-task lock file in the profile. Immediately before dispatch it exclusively publishes the same permanent claim used by older binaries. The claim takes precedence even if Rig died before updating the wait. Check the actual destination and notice ID there if an older binary may have competed.
 
 ```sh
 cat "$profile/.wake-$worker-$task.json"
 ```
 
-Use its `coordinator` and new wake `clientId` to check both coordinator status and history as described in [CLI recovery](CLI.md#interpret-the-json). Absence is inconclusive. The file records intent only. A crash between claim and send can lose the notice. Retain claims with the trusted local profile across restarts and backups. Removing them, copying profiles independently or changing bound identities defeats duplicate protection.
+Only waits registered by new binaries appear in the list. Legacy claims still block delivery. Old binaries ignore pending waits, coordinator choices and deadlines. After rollback, leave pending tasks alone until a compatible binary can reconcile them. A crash between claiming and sending can lose a notice. Keep these records together in one trusted local profile with stable paths and bindings. Deleting claims or operating independent copies defeats duplicate protection.
 
 ## Verify offline
 
@@ -57,4 +66,4 @@ cargo test --locked --offline wake
 python3 tests/wake/run.py
 ```
 
-The [fixture](../tests/wake/offline.mjs) uses a private home, network and PID namespace, a real managed daemon and a simulated Responses server. It counts queue additions, drops a receipt and checks actual history. Tested with Codex 0.177.3.
+The [fixture](../tests/wake/offline.mjs) uses a private home, network and PID namespace, a real managed daemon and a simulated Responses server. It counts queue additions, drops a receipt and checks actual history. It drops simultaneous reads, kills watchers, completes an assignment with Rig stopped, races recoveries and checks cold history. To exercise both claim directions against a trusted old build, set `RIG_OLD_BINARY` to its absolute path when running the fixture. Tested with Codex 0.179.0.

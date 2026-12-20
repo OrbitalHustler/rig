@@ -3,13 +3,17 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub(crate) enum Operation<'a> {
+pub enum Operation<'a> {
     Status,
     Read,
-    Send { client: &'a str, text: String },
+    Send {
+        client: &'a str,
+        text: String,
+        before_add: &'a dyn Fn() -> Result<()>,
+    },
 }
 
-pub(crate) enum Outcome {
+pub enum Outcome {
     Success(Value),
     Uncertain(Value),
 }
@@ -44,7 +48,11 @@ pub(crate) fn execute(
             verify_file(rollout_path(root, thread, &metadata)?)?;
             output["turns"] = turns(&history).context("Invalid Codex history")?;
         }
-        Operation::Send { client, text } => {
+        Operation::Send {
+            client,
+            text,
+            before_add,
+        } => {
             ensure!(state != "notLoaded", "notLoaded");
             ensure!(
                 matches!(state, "idle" | "active")
@@ -60,6 +68,7 @@ pub(crate) fn execute(
                 "threadId": thread, "clientUserMessageId": client,
                 "input": [{"type":"text","text":text}]
             });
+            before_add()?;
             match b
                 .wait(daemon.call("thread/queue/add", params))
                 .and_then(|reply| receipt(reply, client, &text))

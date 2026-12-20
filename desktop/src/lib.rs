@@ -65,7 +65,11 @@ fn handle(pages: &mut Pages, operation: Operation) -> Result<Value> {
     })
 }
 
-pub use conversations::cli::conversation_cli;
+pub use conversations::{
+    cli::{Bound, conversation_cli},
+    codex::{Operation as MessageOperation, Outcome},
+    uuid, valid_uuid,
+};
 
 pub fn desktop() -> Result<()> {
     let path = PathBuf::from(env::args_os().nth(1).context("missing database path")?);

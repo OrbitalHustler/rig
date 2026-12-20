@@ -93,7 +93,7 @@ fn whoami(explicit: Option<&Path>) -> Result<Outcome> {
     };
     let b = Budget::new()?;
     let mut daemon = codex::Client::connect(&b, &root).map_err(whoami_daemon_error)?;
-    let metadata = daemon.metadata(&b, &root, &link.cwd, &thread, link.kind)?;
+    let metadata = daemon.metadata(&b, &root, &link.cwd, &thread, link.kind())?;
     ensure!(
         metadata["status"]["type"] == "active",
         "Expected an active Codex thread"
@@ -166,7 +166,17 @@ fn run() -> Result<Outcome> {
                 text.len() <= MAX_INPUT && !text.trim().is_empty(),
                 "Expected nonblank text up to 64 KiB"
             );
-            (dir, Some((id, Operation::Send { client, text })))
+            (
+                dir,
+                Some((
+                    id,
+                    Operation::Send {
+                        client,
+                        text,
+                        before_add: &|| Ok(()),
+                    },
+                )),
+            )
         }
         _ => bail!(USAGE),
     };
@@ -182,15 +192,60 @@ fn run() -> Result<Outcome> {
     let link = bound(&tx, id)?;
     drop(tx);
     drop(db);
-    codex::execute(&link.root, &link.cwd, id, &link.thread, link.kind, op)
+    codex::execute(&link.root, &link.cwd, id, &link.thread, link.kind(), op)
 }
 
-struct Bound {
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct Bound {
     page: i64,
     cwd: String,
     root: String,
     thread: String,
-    kind: ThreadKind,
+    imported: bool,
+}
+
+impl Bound {
+    fn kind(&self) -> ThreadKind {
+        ThreadKind::for_link(self.imported)
+    }
+
+    pub fn pair(profile: &Path, worker: &str, coordinator: &str) -> Result<[Self; 2]> {
+        let mut db = read_only(&profile.join("pages.sqlite"))?;
+        let tx = db.transaction()?;
+        check_schema(&tx)?;
+        let checked = |id: &str| -> Result<Self> {
+            let link = bound(&tx, id)?;
+            ensure!(
+                unique_binding(&tx, &link.root, &link.thread)? == id,
+                "Ambiguous binding"
+            );
+            Ok(link)
+        };
+        let pair = [checked(worker)?, checked(coordinator)?];
+        ensure!(
+            !pair[0].thread.eq_ignore_ascii_case(&pair[1].thread),
+            "Self wake"
+        );
+        Ok(pair)
+    }
+
+    pub fn pinned(
+        profile: &Path,
+        worker: &str,
+        coordinator: &str,
+        expected: &[Self; 2],
+        target_worker: bool,
+        op: Operation<'_>,
+    ) -> Result<Outcome> {
+        let pair = Self::pair(profile, worker, coordinator)?;
+        ensure!(&pair == expected, "Conversation changed");
+        let (id, link) = if target_worker {
+            (worker, &pair[0])
+        } else {
+            (coordinator, &pair[1])
+        };
+        codex::execute(&link.root, &link.cwd, id, &link.thread, link.kind(), op)
+    }
 }
 
 fn bound(tx: &Connection, id: &str) -> Result<Bound> {
@@ -205,7 +260,7 @@ fn bound(tx: &Connection, id: &str) -> Result<Bound> {
         cwd: link.cwd,
         root,
         thread,
-        kind: ThreadKind::for_link(link.imported),
+        imported: link.imported,
     })
 }
 

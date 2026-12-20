@@ -51,7 +51,8 @@ pub(super) mod existing;
 pub(crate) use activity::activity;
 mod messaging;
 mod relocate;
-pub(super) use messaging::{Operation, Outcome, execute};
+pub(super) use messaging::execute;
+pub use messaging::{Operation, Outcome};
 pub(super) use relocate::relocate;
 
 pub(super) fn message<'a>(error: &anyhow::Error, fallback: &'a str) -> &'a str {
