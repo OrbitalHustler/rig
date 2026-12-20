@@ -1,4 +1,5 @@
-mod executor;
+pub(crate) mod background;
+use crate::core::Profile;
 use anyhow::{Context, Result, bail, ensure};
 use rig_pages::{Bound, MessageOperation as Operation, Outcome, uuid, valid_uuid};
 use serde::{Deserialize, Serialize};
@@ -13,20 +14,6 @@ use std::{
 };
 
 const USAGE: &str = "rig wake serve --profile DIR | rig wake inspect WORKER --client-id TASK --profile DIR | rig wake [submit] WORKER --client-id TASK --coordinator ID --profile DIR --timeout SECONDS (1..86400) | rig wake list --profile DIR | rig wake reconcile WORKER --client-id TASK --profile DIR";
-
-pub fn run() -> i32 {
-    let args: Vec<_> = env::args_os().skip(2).collect();
-    let args: Vec<_> = args
-        .iter()
-        .map(|s| s.to_str().unwrap_or_default())
-        .collect();
-    let (code, output) = watch(&args).unwrap_or_else(|e| (1, json!({"error":e.to_string()})));
-    let mut out = io::stdout().lock();
-    if writeln!(out, "{output}").and_then(|_| out.flush()).is_err() {
-        return 2;
-    }
-    code
-}
 
 #[derive(Debug, PartialEq)]
 enum Task<'a> {
@@ -97,7 +84,7 @@ struct Wait {
     coordinator: String,
     links: [Bound; 2],
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    executor: Option<executor::Profile>,
+    executor: Option<Profile>,
     deadline_ms: u64,
     client_id: String,
     #[serde(flatten)]
@@ -174,16 +161,20 @@ fn load(path: &Path) -> Result<Wait> {
     Ok(w)
 }
 
-fn watch(args: &[&str]) -> Result<(i32, Value)> {
+pub(crate) fn watch(args: &[&str]) -> Result<(i32, Value)> {
     match *args {
-        ["serve", "--profile", dir] => executor::serve(Path::new(dir), false),
-        ["supervised", "--profile", dir] => executor::serve(Path::new(dir), true),
+        ["serve" | "supervised", "--profile", _] => {
+            use std::os::unix::process::CommandExt;
+            let core = env::current_exe()?.with_file_name("rig-core");
+            Err(std::process::Command::new(core).args(args).exec())
+                .context("Cannot start sibling rig-core")
+        }
         ["inspect", worker, "--client-id", task, "--profile", dir] => {
-            executor::request(Path::new(dir), worker, task, None)
+            background::request(Path::new(dir), worker, task, None)
         }
         ["submit", ref rest @ ..] => {
             let (profile, worker, task, start) = registration(rest)?;
-            executor::request(profile, worker, task, Some(start))
+            background::request(profile, worker, task, Some(start))
         }
         ["list", "--profile", dir] => {
             let profile = Path::new(dir);
@@ -244,7 +235,7 @@ fn register(
     worker: &str,
     task: &str,
     start: &Start,
-    executor: Option<executor::Profile>,
+    executor: Option<Profile>,
 ) -> Result<()> {
     let dest = &start.coordinator;
     ensure!(

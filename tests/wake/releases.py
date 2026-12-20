@@ -18,13 +18,16 @@ for name in ("A", "B", "hung"):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch(mode=0o700)
     (tree / "schema").write_text("6\n")
-    shutil.copy("/rig", tree / "executor")
-    (tree / launcher["PROGRAMS"]["rig"]).write_text(f"""#!/usr/bin/python3 -I
+    # Leave the CLI stub empty so supervision must start the core directly.
+    shutil.copy("/rig-core", tree / "rig-core")
+    core = tree / launcher["CORE"]
+    core.write_text(f"""#!/usr/bin/python3 -I
 import os, sys, time
 from pathlib import Path
 if Path("/tmp/pause-{name}").exists():
     Path("/tmp/entered").write_text(str(os.getpid()))
     while Path("/tmp/pause-{name}").exists():
         time.sleep(.02)
-os.execv("{tree}/executor", sys.argv)
+os.execv("{tree}/rig-core", sys.argv)
 """)
+    core.chmod(0o700)

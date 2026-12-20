@@ -1,22 +1,31 @@
-use super::*;
+use crate::wake::background;
+use anyhow::{Context, Result, ensure};
 use nix::unistd::Uid;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::os::unix::fs::MetadataExt;
+use std::{
+    fs, io,
+    os::fd::{AsRawFd, RawFd},
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
-    time::{sleep, timeout},
+    time::timeout,
 };
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Profile {
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     directory: [u64; 2],
     database: [u64; 2],
 }
 
 impl Profile {
-    fn open(dir: &Path) -> Result<Self> {
+    pub(crate) fn open(dir: &Path) -> Result<Self> {
         let path = std::path::absolute(dir)?;
         rig_pages::validate_profile(&path)?;
         let directory = path.metadata()?;
@@ -37,82 +46,15 @@ impl Profile {
     fn address(&self) -> String {
         format!("\0rig-wake-{}-{}", self.directory[0], self.directory[1])
     }
-
-    fn handle(&self, request: Request) -> Result<Wait> {
-        ensure!(request.profile == *self, "Wrong executor profile");
-        self.verify(&self.path)?;
-        let Request {
-            worker,
-            task,
-            start,
-            ..
-        } = request;
-        let files = Files::new(&self.path, &worker, &task)?;
-        if let Some(start) = &start {
-            register(&files, &worker, &task, start, Some(self.clone()))?;
-        }
-        ensure!(files.wait.try_exists()?, "Unknown wait");
-        let w = load(&files.wait)?;
-        ensure!(
-            w.executor.as_ref() == Some(self),
-            "Not registered with this executor"
-        );
-        if let Some(start) = start {
-            ensure!(w.coordinator == start.coordinator, "Coordinator changed");
-        }
-        Ok(w)
-    }
-
-    fn sweep(&self) -> Result<()> {
-        self.verify(&self.path)?;
-        for entry in fs::read_dir(&self.path)? {
-            let path = entry?.path();
-            if wait_record(&path) && self.check(&path).is_err() {
-                eprintln!("Could not reconcile a wait");
-            }
-        }
-        Ok(())
-    }
-
-    fn check(&self, path: &Path) -> Result<()> {
-        let pending = |w: &Wait| {
-            w.executor.as_ref() == Some(self) && matches!(w.state, State::Pending { .. })
-        };
-        let w = load(path)?;
-        if !pending(&w) {
-            return Ok(());
-        }
-        let files = Files::new(&self.path, &w.worker, &w.task)?;
-        let lock = key_lock(&files)?;
-        match lock.try_lock() {
-            Ok(()) => (),
-            Err(fs::TryLockError::WouldBlock) => return Ok(()),
-            Err(e) => return Err(e.into()),
-        }
-        let mut current = load(path)?;
-        if pending(&current) {
-            current.advance(&files)?;
-        }
-        Ok(())
-    }
 }
 
-// One bounded, half-closed JSON request per connection. No provider operations on the listener.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Request {
-    profile: Profile,
-    worker: String,
-    task: String,
-    start: Option<Start>,
-}
-
-fn peer(stream: &UnixStream) -> Result<()> {
+fn peer(stream: &UnixStream) -> Result<Option<i32>> {
+    let cred = stream.peer_cred()?;
     ensure!(
-        stream.peer_cred()?.uid() == Uid::effective().as_raw(),
+        cred.uid() == Uid::effective().as_raw(),
         "Wrong executor user"
     );
-    Ok(())
+    Ok(cred.pid())
 }
 
 async fn read<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> Result<T> {
@@ -122,49 +64,106 @@ async fn read<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> Result
     Ok(serde_json::from_slice(&bytes)?)
 }
 
+// One bounded, half-closed JSON request per connection. No provider operations on the listener.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
+enum Control {
+    Status { profile: Profile },
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Request {
+    Control(Control),
+    Wait(background::Request),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Owner {
+    pid: u32,
+    profile: Profile,
+    fd: RawFd,
+}
+
 #[tokio::main(flavor = "current_thread")]
-pub(super) async fn request(
-    dir: &Path,
-    worker: &str,
-    task: &str,
-    start: Option<Start>,
-) -> Result<(i32, Value)> {
-    let profile = Profile::open(dir)?;
+pub(crate) async fn call<T: serde::de::DeserializeOwned>(
+    profile: &Profile,
+    request: &impl Serialize,
+) -> Result<(Option<i32>, T)> {
     timeout(Duration::from_secs(4), async {
         let mut stream = UnixStream::connect(profile.address())
             .await
             .context("Cannot reach wait executor")?;
-        peer(&stream)?;
-        let request = Request {
-            profile,
-            worker: worker.into(),
-            task: task.into(),
-            start,
-        };
-        stream.write_all(&serde_json::to_vec(&request)?).await?;
+        let pid = peer(&stream)?;
+        stream.write_all(&serde_json::to_vec(request)?).await?;
         stream.shutdown().await?;
-        let reply: Result<Wait, String> = read(&mut stream).await?;
-        let wait = reply.map_err(anyhow::Error::msg)?;
-        ensure!(
-            wait.executor.as_ref() == Some(&request.profile)
-                && wait.worker == worker
-                && wait.task == task,
-            "Wrong executor reply"
-        );
-        Ok((0, json!(wait)))
+        let reply: Result<T, String> = read(&mut stream).await?;
+        Ok((pid, reply.map_err(anyhow::Error::msg)?))
     })
     .await?
 }
 
-async fn exchange(profile: &Profile, mut stream: UnixStream) -> Result<()> {
+pub(crate) fn status(dir: &Path) -> Result<(i32, Value)> {
+    let profile = Profile::open(dir)?;
+    let (pid, owner): (_, Owner) = call(
+        &profile,
+        &Control::Status {
+            profile: profile.clone(),
+        },
+    )?;
+    ensure!(
+        pid.is_some_and(|p| p > 0 && p as u32 == owner.pid) && profile == owner.profile,
+        "Wrong core owner"
+    );
+    owner.verify_lock()?;
+    profile.verify(dir)?;
+    Ok((0, json!({"pid":owner.pid,"profile":profile})))
+}
+
+impl Owner {
+    fn verify_lock(&self) -> Result<()> {
+        let proc = PathBuf::from(format!("/proc/{}", self.pid));
+        let dir = proc.join(format!("fd/{}", self.fd)).metadata()?;
+        ensure!(
+            dir.is_dir() && [dir.dev(), dir.ino()] == self.profile.directory,
+            "Wrong core directory"
+        );
+        let info = fs::read_to_string(proc.join(format!("fdinfo/{}", self.fd)))?;
+        // fdinfo lists granted locks for this open file description. Reject blocked (->) entries.
+        let held = info.lines().any(|line| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            matches!(fields.as_slice(),
+                ["lock:", _, "FLOCK", "ADVISORY", "WRITE", pid, _, "0", "EOF"]
+                if pid.parse::<u32>() == Ok(self.pid))
+        });
+        ensure!(held, "Unverified core lock");
+        Ok(())
+    }
+
+    fn handle(&self, request: Request) -> Result<Value> {
+        let profile = match &request {
+            Request::Control(Control::Status { profile }) => profile,
+            Request::Wait(wait) => &wait.profile,
+        };
+        ensure!(*profile == self.profile, "Wrong executor profile");
+        self.profile.verify(&self.profile.path)?;
+        match request {
+            Request::Control(Control::Status { .. }) => Ok(json!(self)),
+            Request::Wait(wait) => wait.handle(&self.profile),
+        }
+    }
+}
+
+async fn exchange(owner: &Owner, mut stream: UnixStream) -> Result<()> {
     peer(&stream)?;
-    let request = read(&mut stream).await?;
-    let reply = profile.handle(request).map_err(|e| e.to_string());
+    let request: Request = read(&mut stream).await?;
+    let reply = owner.handle(request).map_err(|e| e.to_string());
     stream.write_all(&serde_json::to_vec(&reply)?).await?;
     Ok(())
 }
 
-pub(super) fn serve(dir: &Path, supervised: bool) -> Result<(i32, Value)> {
+pub(super) fn serve(dir: &Path, supervised: bool) -> Result<()> {
     let profile = Profile::open(dir)?;
     let owner = fs::File::open(&profile.path)?;
     owner
@@ -173,12 +172,19 @@ pub(super) fn serve(dir: &Path, supervised: bool) -> Result<(i32, Value)> {
     profile.verify(dir)?;
     // Runtime shutdown joins any blocking sweep left behind by an accept error.
     // Keep the directory lock until that work can no longer write.
-    run_executor(profile, supervised)
+    run_executor(
+        Owner {
+            profile,
+            pid: std::process::id(),
+            fd: owner.as_raw_fd(),
+        },
+        supervised,
+    )
 }
 
 #[tokio::main(flavor = "current_thread")]
-async fn run_executor(profile: Profile, supervised: bool) -> Result<(i32, Value)> {
-    let listener = UnixListener::bind(profile.address())?;
+async fn run_executor(owner: Owner, supervised: bool) -> Result<()> {
+    let listener = UnixListener::bind(owner.profile.address())?;
     let mut control = if supervised {
         use std::os::fd::AsFd;
         let fd = io::stdin().as_fd().try_clone_to_owned()?;
@@ -196,28 +202,21 @@ async fn run_executor(profile: Profile, supervised: bool) -> Result<(i32, Value)
     let shutdown = async {
         if let Some(stream) = &mut control {
             let _ = stream.read_u8().await;
-            Ok((0, json!({"status":"stopped"})))
+            Ok(())
         } else {
             std::future::pending().await
-        }
-    };
-    let polling = async {
-        loop {
-            let p = profile.clone();
-            tokio::task::spawn_blocking(move || p.sweep()).await??;
-            sleep(Duration::from_secs(1)).await;
         }
     };
     let accepting = async {
         loop {
             let (stream, _) = listener.accept().await?;
-            let _ = timeout(Duration::from_secs(2), exchange(&profile, stream)).await;
+            let _ = timeout(Duration::from_secs(2), exchange(&owner, stream)).await;
         }
     };
     tokio::select! {
         biased;
         result = shutdown => result,
-        result = polling => result,
+        result = background::poll(&owner.profile) => result,
         result = accepting => result,
     }
 }

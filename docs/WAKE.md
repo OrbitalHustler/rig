@@ -35,11 +35,21 @@ A loaded coordinator can accept a notice. A busy coordinator queues the notice b
 
 ## Keep a wait running with the desktop closed
 
-On Linux, run one executor in an independent shell with an existing disposable profile. The desktop can stay closed. The executor runs until stopped. No service is installed or started automatically.
+On Linux, start one core in an independent shell with an existing disposable profile. The desktop can stay closed. The core runs until stopped. No service is installed or started automatically.
 
 ```sh
-"$rig" wake serve --profile "$profile"
+./target/debug/rig-core serve --profile "$profile"
 ```
+
+The existing `"$rig" wake serve --profile "$profile"` replaces itself with the sibling `rig-core`, keeping the PID. Keep both executables together. A second start against the same directory fails. Foreground watches, list and reconcile remain available without a core.
+
+From another shell, check the live owner.
+
+```sh
+"$rig" core status --profile "$profile"
+```
+
+Exit 0 prints JSON with `pid` and `profile`. The profile contains the physical `path` and `directory` and `database` pairs of device number and inode. Status checks the responding process and its exclusive directory lock through Linux procfs. Use the same PID namespace with readable peer descriptors and fdinfo. Exit 1 means ownership could not be confirmed, including during startup, with an older executor or after database replacement. Status starts nothing, registers no wait and makes no provider request. Success is a snapshot. Inspect individual waits separately.
 
 In desktop chat, choose **Notify on completion** on an active or completed user assignment. It needs one user input with text and a unique client UUID in history. Choose another bound Codex conversation on the same page and confirm **Notify once**. The first registration sets a 20 minute deadline. A repeat keeps the original recipient and deadline. To inspect a saved result even with the service offline, close chat, right-click the conversation and choose **Saved watches**. If registration is unknown, inspect before acting. The service can finish registering after a lost reply.
 
@@ -59,7 +69,9 @@ Use a trusted profile and trusted clients under the same Linux user and network 
 
 ## Supervise a disposable profile on Linux
 
-Use a [stable dispatcher](LAUNCHER.md) that already supports supervision. Staging leaves the dispatcher unchanged. Both retained releases must have the schema 6 preflight marker, support the private version 1 startup handshake and understand the same wait and claim files. Use the same user, home and physical absolute profile path throughout. Keep both releases in place.
+**Before staging the first core release**, [update the stable dispatcher](LAUNCHER.md) using the existing bootstrap maintenance procedure. An older dispatcher omits `target/debug/rig-core` during staging. Rebuild any incomplete releases with the updated dispatcher. The installer refuses to overwrite a differing dispatcher.
+
+The updated supervisor launches the selected release’s `rig-core supervised --profile DIR` directly. For retained releases without that file it uses `rig wake supervised`. A running older supervisor can also use that entry point to reload a correctly staged new release. Use a new CLI to check status once a new core is running. Staging leaves the dispatcher unchanged. Both retained releases must have the schema 6 preflight marker, support the private version 1 startup handshake and understand the same wait and claim files. Use the same user, home and physical absolute profile path throughout. Keep both releases in place.
 
 Run `~/.local/bin/rig-deploy supervise "$profile"` in a dedicated user session instead of serve. It stays in the foreground and prints the supervisor PID, ready release and child PID. Check the release and inspect your wait. Ready means the executor acquired the profile and bound its listener. Codex can still be unavailable.
 
@@ -96,7 +108,10 @@ With cached Rust dependencies, installed npm dependencies, Python 3, system Node
 
 ```sh
 cargo build --locked --offline
-cargo test --locked --offline wake
+cargo test --locked --offline -p rig
+python3 tests/wake/status.py
+python3 -B deploy/test_launcher.py
+python3 -B deploy/test_activation.py
 python3 tests/wake/run.py
 ```
 

@@ -64,6 +64,7 @@ class Launcher(unittest.TestCase):
         for item in (
             "target/debug/rig",
             "target/debug/rig-pages",
+            "target/debug/rig-core",
             "node_modules/electron/dist/electron",
         ):
             path = folder / item
@@ -153,6 +154,11 @@ except subprocess.CalledProcessError as error:
 
         tree = self.home / "release"
         assemble(tree)
+        core = tree / "target/debug/rig-core"
+        self.assertEqual(core.read_bytes(), (source / "target/debug/rig-core").read_bytes())
+        core.chmod(0o600)
+        with self.assertRaisesRegex(SystemExit, "rig-core"):
+            dispatcher["validate_tree"](tree)
         for name in excluded:
             self.assertFalse((tree / "desktop" / name).exists(), name)
         (desktop / "future.cjs").unlink()
@@ -216,6 +222,8 @@ def build(source, tree):
     shutil.copy(source / "marker", tree / "desktop/main.cjs")
     if mode == "broken":
         (tree / "target/debug/rig-pages").unlink()
+    if mode == "missing-core":
+        (tree / "target/debug/rig-core").unlink()
     if mode == "linked":
         (tree / "target/desktop/asset").symlink_to(source / "marker")
 def probe(source, tree):
@@ -238,7 +246,7 @@ stage(["stage"])
             self.assertEqual((old / "desktop/main.cjs").read_text(), "old")
             return output
 
-        for failure in ("broken", "linked", "veto"):
+        for failure in ("broken", "missing-core", "linked", "veto"):
             attempt(failure)
             self.assertFalse(destination.exists())
         destination.mkdir()
@@ -277,6 +285,7 @@ stage(["stage"])
         shutil.rmtree(self.checkout)
         self.assertIn("Health unknown", self.manage("status", code=1))
         first = self.build("first")
+        (first / "target/debug/rig-core").unlink()  # Retained pre-core release
         second = self.build("second")
         tool = (self.bin / "rig-deploy").stat()
         self.manage("restore", "first")

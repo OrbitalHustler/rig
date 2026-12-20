@@ -474,15 +474,25 @@ assert.equal(adds.length, attemptsAfterCrash);
 console.log("PASS crash before queue acceptance stays uncertain");
 
 // Disposable user supervisor. Race two owners, reap the loser and restart on loss.
+const status = (profile = "/fixture") =>
+	invoke(["core", "status", "--profile", profile]);
+assert.equal((await status()).code, 1);
 async function supervise(profile = "/fixture") {
-	const candidates = [profile, `${profile}/.`].map((dir) =>
-		invoke(["wake", "serve", "--profile", dir]),
-	);
+	const candidates = [
+		invoke(["wake", "serve", "--profile", profile]),
+		invoke(["serve", "--profile", `${profile}/.`], "/rig-core"),
+	];
 	const loser = await Promise.race(
 		candidates.map(async (p) => ({ p, result: await p })),
 	);
 	assert.match(loser.result.error, /executor lock/);
 	const winner = candidates.find((p) => p !== loser.p);
+	const owner = await until(
+		async () => (await status(profile)).pid,
+		"core status",
+	);
+	assert.equal(owner, winner.child.pid);
+	assert.equal(run("readlink", `/proc/${owner}/exe`), "/rig-core");
 	return async () => {
 		winner.child.kill("SIGKILL");
 		assert.equal((await winner).signal, "SIGKILL");
@@ -526,6 +536,7 @@ await until(async () => (await probe()).error === "Unknown wait", "ready");
 failures = 1;
 const registration = await submit();
 assert.equal(registration.state, "pending");
+assert.deepEqual((await status()).profile, registration.executor);
 await until(async () => (await probe()).reason === "unavailable", "outage");
 await until(async () => (await probe()).reason === "active", "outage recovery");
 assert.equal((await submit("/fixture", bg, busy)).error, "Coordinator changed");
@@ -562,9 +573,13 @@ partial.write("{");
 assert.equal((await probe()).clientId, registration.clientId);
 partial.destroy();
 const request = { profile: registration.executor, worker: worker.id, task: bg };
-for (const start of [null, { coordinator: coordinator.id, seconds: 20 }]) {
+for (const message of [
+	{ ...request, start: null },
+	{ ...request, start: { coordinator: coordinator.id, seconds: 20 } },
+	{ op: "status", profile: registration.executor },
+]) {
 	const wrong = connect(separate.executor);
-	wrong.end(JSON.stringify({ ...request, start }));
+	wrong.end(JSON.stringify(message));
 	let result = "";
 	for await (const chunk of wrong) result += chunk;
 	assert.deepEqual(JSON.parse(result), { Err: "Wrong executor profile" });
@@ -632,12 +647,17 @@ await until(() => inspect(contest), "publication race");
 foreground.child.kill("SIGKILL");
 await foreground;
 assert.equal(Boolean(inspect(contest).executor), submitted.code === 0);
+const overdue = key();
+const short = await submit("/fixture", overdue, coordinator, 1);
 await stop();
 assert.equal((await probe()).code, 1);
+await until(() => Date.now() >= short.deadlineMs, "deadline during downtime");
+assert.equal(inspect(overdue).state, "pending");
 // Fail accept during an in-flight provider read. The sweep must retain ownership.
 holdSweep = true;
 const draining = invoke(["wake", "serve", "--profile", "/fixture"]);
 await sweeping.promise;
+assert.equal((await status()).pid, draining.child.pid);
 run("prlimit", "--pid", String(draining.child.pid), "--nofile=3:");
 assert.equal((await probe()).code, 1);
 assert.equal(spawnSync("flock", ["-n", "/fixture", "true"]).status, 1);
@@ -654,6 +674,9 @@ await until(
 	"recovery after supervisor gap",
 );
 assert.equal((await submit()).clientId, registration.clientId);
+await until(() => inspect(overdue).error === "timeout", "expired on recovery");
+assert.equal(inspect(overdue).deadlineMs, short.deadlineMs);
+assert.ok(!existsSync(path(overdue)));
 
 assert.deepEqual(notice.messages[0].texts, [
 	`RIGwake worker ${worker.id} request ${bg} completed turn ${completed.id}`,
@@ -687,9 +710,10 @@ async function ready(name) {
 	);
 	assert.equal(
 		run("readlink", `/proc/${pid}/exe`),
-		`${root}/releases/${name}/executor`,
+		`${root}/releases/${name}/rig-core`,
 	);
 	assert.equal((await probe()).state, "queued");
+	assert.equal((await status()).pid, Number(pid));
 	return pid;
 }
 const firstPid = await ready("A");
@@ -770,6 +794,7 @@ for (const name of ["B", "A", "hung"]) {
 		`RIGwake worker ${worker.id} request ${assignment} completed turn ${turn.id}`,
 	]);
 	assert.equal(inspect(assignment).state, "queued");
+	assert.equal(inspect(assignment).deadlineMs, wait.deadlineMs);
 	assert.equal(inspect(unresolved).state, "uncertain");
 }
 await cli(separateWorker, "send", independent, "RIGindependent");
