@@ -31,7 +31,7 @@ import {
 	spaceRows,
 } from "./sidebar/associations.js";
 
-function childOf(pid) {
+function childOf(pid, name = "rig-pages") {
 	return readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8")
 		.trim()
 		.split(" ")
@@ -40,7 +40,7 @@ function childOf(pid) {
 			(id) =>
 				id &&
 				existsSync(`/proc/${id}/comm`) &&
-				readFileSync(`/proc/${id}/comm`, "utf8").trim() === "rig-pages",
+				readFileSync(`/proc/${id}/comm`, "utf8").trim() === name,
 		);
 }
 // A summary poll also reads stdin. Wait for SQLite's lock backoff so
@@ -1879,8 +1879,14 @@ test("interrupt veto keeps a rejected draft editable until retry and normal clos
 	assert.ok(db.prepare("SELECT layout FROM workspace").get());
 });
 
-for (const edit of [false, true]) {
-	test(`terminal Ctrl+C drains delayed storage ${edit ? "with an edit" : "during layout save"}`, async (t) => {
+for (const scenario of [
+	"during layout save",
+	"with an edit and send",
+	"with a stalled sender",
+]) {
+	const edit = scenario !== "during layout save";
+	const stalled = scenario === "with a stalled sender";
+	test(`terminal Ctrl+C drains delayed storage ${scenario}`, async (t) => {
 		const home = mkdtempSync(join(tmpdir(), "rig-terminal-"));
 		const profile = join(home, "profile");
 		// util-linux script gives the actual mise task a controlling terminal.
@@ -1909,10 +1915,10 @@ for (const edit of [false, true]) {
 			stream.on("data", (chunk) => {
 				output += chunk;
 			});
-		let storage, electron, db;
+		let storage, electron, db, sender;
 		t.after(async () => {
 			db?.close();
-			for (const pid of [storage, electron]) {
+			for (const pid of [sender, storage, electron]) {
 				if (pid && existsSync(`/proc/${pid}`)) process.kill(pid, "SIGKILL");
 			}
 			terminal.kill();
@@ -1943,6 +1949,49 @@ for (const edit of [false, true]) {
 			readFileSync(`/proc/${storage}/cmdline`, "utf8").split("\0")[1],
 			join(profile, "pages.sqlite"),
 		);
+		let finish;
+		const adds = [];
+		if (edit) {
+			await win.setViewportSize({ width: 1120, height: 760 });
+			const daemon = await sharedDaemon(t, home);
+			daemon.add = (params, reply) => {
+				adds.push(params);
+				finish = () =>
+					reply({ queuedSubmission: { ...params, id: "accepted" } });
+			};
+			const button = (name) => win.getByRole("button", { name, exact: true });
+			await button("New Codex").click();
+			await button("Start Codex").click();
+			await win.getByText("Codex #1", { exact: true }).click();
+			await expect(win.getByText("No messages yet")).toBeVisible();
+			await win
+				.getByRole("textbox", { name: "Reply to Codex" })
+				.fill("Check this");
+			await button("Send").click();
+			await expect.poll(() => !!finish).toBe(true);
+			sender = childOf(electron, "rig");
+			assert.ok(sender);
+			const { rig, session } = db
+				.prepare("SELECT rig, session FROM conversations")
+				.get();
+			assert.equal(adds[0].threadId, session);
+			assert.deepEqual(adds[0].input, [{ type: "text", text: "Check this" }]);
+			assert.deepEqual(
+				readFileSync(`/proc/${sender}/cmdline`, "utf8")
+					.split("\0")
+					.slice(1, -1),
+				[
+					"conversation",
+					"send",
+					rig,
+					"--profile",
+					profile,
+					"--client-id",
+					adds[0].clientUserMessageId,
+				],
+			);
+			if (stalled) process.kill(sender, "SIGSTOP");
+		}
 		process.kill(storage, "SIGSTOP");
 		if (edit) await title.fill("Before interrupt");
 		terminal.stdin.write("\x03");
@@ -1951,10 +2000,27 @@ for (const edit of [false, true]) {
 			"aria-busy",
 			"true",
 		);
+		if (edit && !stalled) {
+			assert.ok(existsSync(`/proc/${sender}`));
+			finish();
+			await expect(win.locator(".composer")).toContainText("Queued");
+		}
 		process.kill(storage, "SIGCONT");
+		if (stalled) {
+			// Force the outer deadline even if the CLI has its own RPC timeout.
+			await expect.poll(() => existsSync(`/proc/${storage}`)).toBe(false);
+			await expect(win.locator(".composer")).toContainText("Sending");
+			assert.equal(childOf(electron, "rig"), sender);
+		}
 		// mise reports a terminal interrupt as 130.
-		await expect.poll(() => terminal.exitCode, { timeout: 6000 }).toBe(130);
+		await expect
+			.poll(() => terminal.exitCode, { timeout: stalled ? 11000 : 6000 })
+			.toBe(130);
 		await exited;
+		if (edit) {
+			assert.equal(adds.length, 1);
+			assert.ok(!existsSync(`/proc/${sender}`));
+		}
 		assert.doesNotMatch(output, /Page storage stopped/);
 		for (const pid of [electron, storage])
 			assert.ok(!existsSync(`/proc/${pid}`));

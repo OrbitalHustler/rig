@@ -1,3 +1,4 @@
+const { spawn } = require("node:child_process");
 const { app, BrowserWindow, Menu, ipcMain } = require("electron");
 const fs = require("node:fs");
 const { randomUUID } = require("node:crypto");
@@ -25,6 +26,44 @@ app.setDesktopName("dev.rig.Rig.desktop");
 app.setPath("userData", directory);
 if (!app.requestSingleInstanceLock()) app.quit();
 else app.whenReady().then(openWindow);
+
+// Like storage, admitted sends must survive terminal Ctrl+C. execFile
+// drops detached, so spawn directly and retain ownership through close.
+function chatJob(args, sending) {
+	const child = spawn(join(__dirname, "../target/debug/rig"), args, {
+		env: { HOME: process.env.HOME },
+		detached: sending,
+		stdio: ["pipe", "pipe", "ignore"],
+		timeout: 8000,
+		killSignal: "SIGKILL",
+	});
+	const closed = new Promise((resolve) => {
+		const chunks = [];
+		let bytes = 0;
+		let failed = false;
+		child.on("error", () => {
+			failed = true;
+		});
+		function abort() {
+			failed = true;
+			child.kill("SIGKILL");
+		}
+		child.stdout.on("error", abort);
+		child.stdout.on("data", (chunk) => {
+			if (failed) return;
+			bytes += chunk.length;
+			if (bytes > 8 * 1024 * 1024) return abort();
+			chunks.push(chunk);
+		});
+		child.once("close", (code) =>
+			resolve({
+				code: failed ? null : code,
+				stdout: Buffer.concat(chunks).toString(),
+			}),
+		);
+	});
+	return { child, closed };
+}
 
 function openWindow() {
 	Menu.setApplicationMenu(null);
@@ -236,18 +275,18 @@ function openWindow() {
 			return { error: "Request unavailable" };
 		const args = ["conversation", action, id, "--profile", directory];
 		if (sending) args.push("--client-id", client);
-		const job = run(join(__dirname, "../target/debug/rig"), args, {
-			env: { HOME: process.env.HOME },
-			timeout: 8000,
-			killSignal: "SIGKILL",
-			maxBuffer: 8 * 1024 * 1024,
-		});
-		jobs.set(job, sending);
+		const { child, closed } = chatJob(args, sending);
+		jobs.set(closed, sending ? null : child);
 		try {
 			// Early CLI exit can close stdin. Only the process result can prove refusal.
-			if (sending) job.child.stdin.on("error", () => {}).end(text);
-			const { stdout } = await job;
+			child.stdin.on("error", () => {}).end(sending ? text : undefined);
+			const { code, stdout } = await closed;
+			if (code !== 0 && code !== 1) return {};
 			const reply = JSON.parse(stdout);
+			if (code === 1)
+				return typeof reply.error === "string" && reply.error
+					? { error: reply.error }
+					: {};
 			if (reply.id === id && valid(reply.threadId)) {
 				if (!sending && Array.isArray(reply.turns))
 					return { turns: reply.turns };
@@ -260,14 +299,10 @@ function openWindow() {
 				)
 					return { queued: true };
 			}
-		} catch (error) {
-			if (error.code === 1 && !error.killed && error.stdout) {
-				const refusal = JSON.parse(error.stdout);
-				if (typeof refusal.error === "string" && refusal.error)
-					return { error: refusal.error };
-			}
+		} catch {
+			return {};
 		} finally {
-			jobs.delete(job);
+			jobs.delete(closed);
 		}
 		return {};
 	});
@@ -277,7 +312,7 @@ function openWindow() {
 		if (stopping) return;
 		stopping = true;
 		probe?.child.kill("SIGKILL");
-		for (const [job, sending] of jobs) if (!sending) job.child.kill("SIGKILL");
+		for (const reader of jobs.values()) reader?.kill("SIGKILL");
 		await Promise.allSettled([probe, core?.stop(), ...jobs.keys()]);
 		if (drained) acknowledge?.("drained");
 		if (!win.isDestroyed()) win.destroy();
