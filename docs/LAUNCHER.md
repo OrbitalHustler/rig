@@ -15,6 +15,24 @@ Use one installer at a time with stable, trusted parent directories. Retry the s
 
 For optional Linux background waits see [user supervision](WAKE.md#supervise-a-disposable-profile-on-linux). Release selection and executor reload are separate manual steps. Desktop commands work without an executor.
 
+## Move a closed profile
+
+Use the installed dispatcher with move support and a release that understands profile aliases. Before first deployment, verify the source yourself. With a managed installation it must match the recorded profile and activation must be settled. Use trusted, stable, absolute physical paths on one local Linux filesystem. Both parents must exist. The destination must be absent, even if an existing directory looks empty. Resolve nested Git worktrees first. Inspect relative symlinks that point outside the profile. They can resolve to different files after a move.
+
+Close the desktop normally, stop wait supervision and the executor, and pause all writers including CLI commands and work inside the profile. Keep them paused through recovery. An imported coordinator in an external working directory can stay connected. The command checks desktop control, SingletonLock and the executor lock. It cannot detect every writer. Leave the provider daemon running.
+
+From the physical checkout root, for a legacy profile and an absolute XDG data home or the usual default, run
+
+```sh
+~/.local/bin/rig-deploy move-profile "$(pwd -P)/.rig/desktop" "${XDG_DATA_HOME:-$HOME/.local/share}/rig"
+```
+
+The dispatcher verifies schema 6 and prints a checked SQLite backup path. It exchanges the whole directory with a compatibility link in one Linux rename and updates managed selection without rotating releases. It leaves conversation history, pins and waits intact. Keep every old path and link permanently, including the checkout parent. The private `.rig-profile.json` records the profile UUID, directory inode and up to 16 previous paths. Copies, redirected aliases and cross-filesystem moves are unsupported.
+
+After interruption, finish recovery before using Rig. The prepared marker can list the old path before it becomes a link. Keep both paths stable. If the destination is a directory and the old path links directly to it, repeat the same command to validate the move and finish selection. If the source is still a directory, repeat with the destination absent. Only if you witnessed this interrupted command and verified with `readlink` that the destination is its temporary link pointing exactly to itself, unlink that single reservation first. Stop and inspect any other obstruction. Never remove a directory or edit the marker to force recovery.
+
+After success, clear old profile overrides for default XDG or use the new physical path in every launch environment. Deploy if needed, check status, reopen and verify saved notes and links before resuming work. Restart any supervisor with the new path.
+
 ## Deploy local main
 
 From inside the trusted repository run `~/.local/bin/rig-deploy` without arguments. Use a desktop with the Linux control protocol and storage health support. Earlier builds can still be staged separately. Use Linux with pidfd support and Python with SQLite 3.37 or newer. Allow space for retained builds and database backups.
