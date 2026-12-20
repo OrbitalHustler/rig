@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import sqlite3
 import subprocess as sp
 import sys
 from pathlib import Path
@@ -32,7 +33,7 @@ def migration(home):
         return result.stdout + result.stderr
 
     original = snapshot()
-    assert "Stale: agents.js, rig.js, associations.js" in run(code=2)
+    assert "Stale: spaces.js, agents.js, rig.js, associations.js" in run(code=2)
     assert original == snapshot()
     target = mod / "agents.js"
     target.write_text(target.read_text() + "// custom")
@@ -48,7 +49,7 @@ def migration(home):
     run("--apply")
     current = snapshot()
     assert {k for k in current if current[k] != original[k]} == {
-        "agents.js", "rig.js", "associations.js"
+        "spaces.js", "agents.js", "rig.js", "associations.js"
     }
     run()
     run("--apply")
@@ -93,7 +94,7 @@ def restart():
             for t in tab["terminals"]
         }
 
-    def capture(name, count, offset=0):
+    def capture(name, count, offset=0, agents=None, agent_offset=None):
         # Count the cyan wash at the left inset of both lists in the stock light theme.
         path = ROOT / (name + ".png")
 
@@ -106,15 +107,20 @@ def restart():
                 b - r >= 10 and g - r >= 10 for r, g, b in zip(strip[::3], strip[1::3], strip[2::3])
             ]
             # Verified rows come first. Reject an equal number of marks on other rows.
-            for start, end in ((77, 390), (457, 720)):
-                if abs(sum(pixels[start:end]) - count * 42) > 6:
+            for start, end, expected, inset in (
+                (77, 390, count, offset),
+                (457, 720, count if agents is None else agents,
+                 offset if agent_offset is None else agent_offset),
+            ):
+                if abs(sum(pixels[start:end]) - expected * 42) > 6:
                     return False
-                if not all(pixels[start + offset + i * 46 + 20] for i in range(count)):
+                header = 0 if name == "legacy" else 26
+                if not all(pixels[start + header + inset + i * 46 + 20] for i in range(expected)):
                     return False
             return True
 
         until(painted)
-        print(name, count, "verified rows in each list", flush=True)
+        print(name, "verified both lists", flush=True)
 
     config = ROOT / ".claude-test"
     config.mkdir()
@@ -162,9 +168,49 @@ def restart():
     assert pins() == live
     close()
     migration(home)
+    with sqlite3.connect(DB) as db:
+        db.execute("CREATE TABLE conversation_names (rig TEXT PRIMARY KEY, name TEXT NOT NULL)")
+        db.executemany("INSERT INTO conversation_names VALUES (?,?)",
+                       [(keys["claude"], "Shader compiler"), (keys["codex"], "Review lighting")])
+    labels = read("./rig-pages", "--sidebar", DB)
+    assert {(r["pageId"], r["name"]) for r in labels} == {
+        ("1", "Shader compiler"), ("1", "Review lighting")
+    }
     app = launch()
     assert pins() == live
     capture("refreshed", 2)
+
+    def click(y):
+        output("xdotool", "mousemove", "85", str(y), "click", "1")
+
+    order = [s["id"] for s in read(APP, "ls")["spaces"]]
+    output("xdotool", "mousemove", "85", "123", "mousedown", "1",
+           "mousemove", "85", "88", "mouseup", "1")
+    assert [s["id"] for s in read(APP, "ls")["spaces"]] == order
+    click(88)
+    click(470)
+    capture("folded", 0)
+    command("agent.select", index=1)
+    until(lambda: read(APP, "status")["agent"] == ordinary)
+    click(88)
+    click(470)
+    capture("expanded", 2)
+    click(123)
+    until(lambda: read(APP, "status")["agent"] == live[keys["claude"]])
+    selected = set()
+    for index, y in enumerate((503, 548), 1):
+        command("agent.focus", terminal=ordinary)
+        until(lambda: read(APP, "status")["agent"] == ordinary)
+        click(y)
+        until(lambda: read(APP, "status")["agent"] in live.values())
+        target = read(APP, "status")["agent"]
+        selected.add(target)
+        command("agent.focus", terminal=ordinary)
+        until(lambda: read(APP, "status")["agent"] == ordinary)
+        command("agent.select", index=index)
+        until(lambda: read(APP, "status")["agent"] == target)
+    assert selected == set(live.values())
+    assert pins() == live
     close()
     source = home / "mods/rig-side/source.js"
     installed = 'export const source = {binary: "/fixture/.local/bin/rig-pages"};\n'
@@ -217,6 +263,30 @@ def restart():
     # No Check or Open reconciled the ended attempt. The shell still has the old argv.
     assert keys["codex"] in read("hc", "get", codex)["argv"]
     assert list(pins().values()) == [t for t in live.values() if t != codex]
+    # An ordinary peer in the same tab must keep its own detail on page fold.
+    tab, = [tab for space in read(APP, "ls")["spaces"] for tab in space["tabs"]
+            if any(t["terminal"] == live[keys["claude"]] for t in tab["terminals"])]
+    pane = tab["terminals"][0]["pane"]
+    command("tab.rename", id=tab["id"], name="Rig lead")
+    peer = command("pane.split", direction="right", pane=pane)["terminal"]
+    output("hc", "keys", peer, *"codex", "space", *"--no-daemon", "enter")
+    until(lambda: applications().get(peer) == "codex")
+    command("terminal.pin", terminal=peer, pinned=True)
+    command("pane.focus", pane=pane)
+    until(lambda: read(APP, "status")["agent"] == live[keys["claude"]])
+    capture("split", 1, agent_offset=30)
+    click(500)
+    capture("split-fold", 1, agents=0)
+
+    def peer_label(name):
+        return sp.check_output(["magick", ROOT / (name + ".png"), "-crop",
+                                "162x22+38+461", "-depth", "8", "rgb:-"])
+
+    assert peer_label("split") == peer_label("split-fold")
+    click(470)
+    until(lambda: read(APP, "status")["agent"] == peer)
+    click(500)
+    capture("split-open", 1, agent_offset=30)
     close()
 
 

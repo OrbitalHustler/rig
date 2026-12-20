@@ -47,6 +47,8 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 ### Beta follow-ups
 
+- [ ] The Herdr preview groups consecutive Spaces on a page to preserve manual moves and leaves checkout families intact. If users need one header across intervening spaces, verify drag destinations and keyboard selection against native order before combining runs.
+
 - [ ] A [wake](WAKE.md) can remain uncertain after a crash between exclusive claim and queue submission. Revisit when Codex offers authoritative idempotent submission. Verify recovery after both pre-add death and lost acceptance produces exactly one notice.
 
 - [ ] Before moving personal bound profiles, prove fresh Herdr attachment and recovery without carrying stale pins. The [offline trial](WORKFLOW.md#relocate-one-disposable-codex-conversation) covers one exclusively held managed Codex link, provider interruption, cold history before commit and actual execution afterward. Standalone activity and copied profiles cannot be excluded from shared daemon evidence alone. Keep them unsupported until exclusive ownership can be verified. See [profile location](ARCHITECTURE.md#profile-location).
@@ -215,3 +217,5 @@ On ec3448a two dropped history reads ended both foreground watchers while their 
 On 5bebab1 a loaded window reported healthy with its storage process stopped and again after the process exited. The initial control checks covered failed startup and a paused renderer but missed storage loss after load. Each probe now requires a fresh read on the editor child. The [control regression](../desktop/control.test.mjs) suspends and terminates that disposable child separately, verifies save recovery and checks socket removal after clean exit.
 
 Sidebar discovery with a rollback database and a stray WAL created a shared memory file even on a read-only connection. A WAL-mode test missed the inconsistent pair. Discovery now rejects either a WAL header or a neighboring WAL before SQLite reads. The regression checks directory entries and file contents.
+
+During sidebar grouping review, folding a Rig agent changed an ordinary split peer's label to the shared tab name. Separate tabs in the restart check hid the problem. A disposable native split reproduced it. Herdr now gets all native peers for label selection and the projected order for navigation. The restart test compares the peer's label across a fold and checks its focus target.

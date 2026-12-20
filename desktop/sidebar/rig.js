@@ -14,6 +14,7 @@ import { source } from "./source.js";
 
 export class RigLinks {
 	constructor(cx) {
+		this.folded = new Set();
 		this.rows = [];
 		if (checking() || !source.binary?.startsWith("/")) return;
 		const refresh = (cx) => {
@@ -44,6 +45,49 @@ export class RigLinks {
 		};
 		refresh(cx);
 		cx.timer.every(2000, refresh);
+	}
+	header(t, { link, members, key }, id, status, active) {
+		const open = !this.folded.has(key);
+		return h_flex()
+			.id(`rig-page-${id}`)
+			.h(26)
+			.px(8)
+			.gap(6)
+			.flex_none()
+			.items_center()
+			.rounded(6)
+			.when(active && !open, (el) => el.bg(t.selected))
+			.hover((s) => s.bg(t.hover))
+			.cursor_pointer()
+			.tooltip(link.page)
+			.on_click((_e, cx) => {
+				if (open) this.folded.add(key);
+				else this.folded.delete(key);
+				cx.notify();
+			})
+			.child(
+				svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`)
+					.size(12)
+					.flex_none()
+					.text_color(ink(t)),
+			)
+			.child(
+				div()
+					.flex_1()
+					.truncate()
+					.text_size(12)
+					.font_semibold()
+					.text_color(ink(t))
+					.child(link.page),
+			)
+			.when(Boolean(status), (el) => el.child(status))
+			.child(
+				div()
+					.flex_none()
+					.text_size(11.5)
+					.text_color(t.muted)
+					.child(String(members.length)),
+			);
 	}
 	current(all = terminals(), list = agents(), sp = spaces()) {
 		return associations(source, this.rows, all, list, sp, panes());
@@ -87,7 +131,7 @@ export function caption(t, link) {
 				.text_size(13)
 				.line_height("17px")
 				.text_color(t.foreground)
-				.child(link.page),
+				.child(link.primary),
 		)
 		.child(
 			div()
