@@ -47,6 +47,8 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 ### Beta follow-ups
 
+- [ ] Saved watch inspection reads the entire profile through wake list. A malformed record or a list exceeding three seconds or 8 MiB makes the snapshot unavailable. Revisit when retained history interferes with inspection. Verify bounded access to a late match and distinguish incomplete results from absence.
+
 - [ ] The [wait executor](WAKE.md) scans retained waits and checks pending work serially. Revisit if slow reads or profile growth delay short waits. Verify a healthy assignment still gets its notice before deadline during a stalled read on another worker.
 
 - [ ] Desktop Codex drafts and uncertain receipts live only in the current window. Revisit before supporting restart recovery. Verify that reopening restores the exact text and client ID without sending anything.

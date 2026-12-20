@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Chat } from "./chat";
+import { ConversationActions } from "./conversation-actions";
 import { Finder } from "./finder";
 import { Icon } from "./icon";
 import type { Activity, Provider, Reply, Workspace } from "./workspace";
@@ -84,9 +85,13 @@ export function Conversations({
 		!form && rows.some((row) => row.bound && row.provider === "codex"),
 	);
 	const [selected, select] = useState<string>();
-	const chat = rows.find(
-		(row) => row.key === selected && row.bound && row.provider === "codex",
-	);
+	const [actions, setActions] = useState<string>();
+	const available = rows.filter((row) => row.bound && row.provider === "codex");
+	const chat = available.find((row) => row.key === selected);
+	const target =
+		workspace.canManage && available.find((row) => row.key === actions);
+	// Losing eligibility ends the interaction, even if a save retry restores it.
+	if (actions && !target) setActions(undefined);
 	const pending = rows.filter((row) => !row.bound);
 	const keys = pending.map((row) => row.key);
 	const [approval, setApproval] = useState("");
@@ -274,9 +279,22 @@ export function Conversations({
 				rows.map((row) => {
 					const identity = `${row.provider === "claude" ? "Claude" : "Codex"} #${row.number}`;
 					const codex = row.provider === "codex";
+					const actionable = codex && row.bound && workspace.canManage;
 					const details = `conversation-${row.key}`;
 					return (
-						<div className="session" key={row.key}>
+						<fieldset
+							className="session"
+							aria-label={identity}
+							key={row.key}
+							onContextMenu={(e) => {
+								if (!actionable) return;
+								e.preventDefault();
+								e.currentTarget
+									.querySelector("button")
+									?.focus({ preventScroll: true });
+								setActions(row.key);
+							}}
+						>
 							<button
 								type="button"
 								className="session-open"
@@ -340,6 +358,19 @@ export function Conversations({
 									Herdr ↗
 								</button>
 							)}
+							{codex && row.bound && (
+								<button
+									type="button"
+									aria-label="Conversation actions"
+									aria-describedby={details}
+									title="Conversation actions (Shift+F10)"
+									aria-haspopup="dialog"
+									disabled={!workspace.canManage}
+									onClick={() => setActions(row.key)}
+								>
+									•••
+								</button>
+							)}
 							<button
 								type="button"
 								aria-describedby={details}
@@ -348,7 +379,7 @@ export function Conversations({
 							>
 								Check
 							</button>
-						</div>
+						</fieldset>
 					);
 				})}
 			{notice && (
@@ -364,6 +395,22 @@ export function Conversations({
 	return (
 		<>
 			{list}
+			{target && (
+				<ConversationActions
+					key={target.key}
+					row={target}
+					rows={available}
+					close={() => setActions(undefined)}
+					read={(key) => {
+						setActions(undefined);
+						select(key);
+					}}
+					herdr={() => {
+						setActions(undefined);
+						void act({ action: "open", key: target.key });
+					}}
+				/>
+			)}
 			{chat && (
 				<Chat
 					key={chat.key}
