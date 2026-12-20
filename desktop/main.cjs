@@ -382,6 +382,12 @@ function openWindow() {
 		if (registered) close();
 		else void stop();
 	});
+	// Electron's default Linux SIGINT handler is gone after the first
+	// interrupt, even when a failed save vetoes that close.
+	if (process.platform === "linux")
+		process.on("SIGINT", () => {
+			if (!win.isDestroyed()) win.close();
+		});
 	contents.on("render-process-gone", () => void stop());
 	win.loadFile(file).catch(() => void stop());
 
