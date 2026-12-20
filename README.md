@@ -74,11 +74,15 @@ Exit a stale client before reattaching, even if it reconnected on its own. If th
 
 For offline verification, run `python3 desktop/native-smoke.py --codex` after building. This uses the sidebar prerequisites below. It mounts the installed standalone package read-only, starts a disposable shared daemon inside the fixture and uses a loopback simulated model. Inspect `codex-empty.png`, `codex-mixed.png`, `codex-recovered.png` and `codex-switched.png` in the printed directory. Use `--codex-drift` instead to exercise standalone 0.177.3 with the installed 0.157.1 Linux x86_64 managed daemon package mounted read-only. Both modes check the reported CLI and daemon versions and retry Open with a missing rollout before restoring it.
 
+### Develop the Rig sidebar
+
+With the installed release and adopted sidebar, run `rig-deploy dev herdr` from the checkout root. Save edits in [desktop/sidebar](desktop/sidebar/README.md) to update the running Herdr App. Stop the watcher with Ctrl+C before [deploying or rolling back](docs/LAUNCHER.md#iterate-on-the-herdr-app-sidebar).
+
 ### Preview the Rig sidebar
 
-After the same desktop build, run `python3 desktop/native-smoke.py --sidebar`. In addition to the label test dependencies, this needs GNU patch. It creates private copies of Herdr App 0.1.21’s main layout and sheet-side mod, checks the mod, exercises real local attachments against offline fixtures, switches back to main and removes the disposable home. Inspect the printed `artifacts/herdr-sidebar-*/` directory. Compare priority, dark, narrow, by-space, pinned, collision and mixed. This command does not install anything in your Herdr home.
+After the same desktop build, run `python3 desktop/native-smoke.py --sidebar`. It creates a private Herdr App 0.1.21 layout with Rig’s own sidebar, checks the mod, exercises real local attachments against offline fixtures, switches back to main and removes the disposable home. Inspect the printed `artifacts/herdr-sidebar-*/` directory. Compare priority, dark, narrow, by-space, pinned, collision and mixed. This command does not install anything in your Herdr home.
 
-The preview shows the saved page title and conversation number on matching live Claude and Codex attachments. Named panes or tabs and meaningful terminal titles provide the topic. Untitled conversations show **Claude #2** or their own number. The sidebar leaves older attachments without selector evidence in their ordinary style. Herdr’s native terminal, menu and tab labels remain separate. See [association checks and activation plan](docs/ARCHITECTURE.md#herdr-app-sidebar).
+The preview shows the saved page title and conversation number on matching live Claude and Codex attachments. Named panes or tabs and meaningful terminal titles provide the topic. Untitled conversations show **Claude #2** or their own number. The sidebar leaves older attachments without selector evidence in their ordinary style. Herdr’s native terminal, menu and tab labels remain separate. See [association checks](docs/ARCHITECTURE.md#herdr-app-sidebar).
 
 ## Find your way around
 
