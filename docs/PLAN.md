@@ -70,11 +70,9 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 - [ ] The Codex picker scans up to 100 pages of 100 entries within the foreground daemon budget. Revisit when a large home stalls or fails to load. Verify incremental search can find a late match while earlier pages stay usable and incomplete results are clearly marked.
 
-- [ ] Codex guidance uses the CLI path at thread creation. Revisit if moving a build or resuming a cold thread loses discovery. Verify the first command after native resume finds the current executable without editing user files.
+- [ ] Codex instructions still capture the CLI path at thread creation. If a move or cold resume breaks discovery, verify the first command after native resume finds the current executable without editing user files.
 
 - [ ] Activity checks run in conversation order with a shared time limit. Revisit if several slow threads regularly leave later workers Unavailable. Verify healthy workers near the end update within bounded time while early reads stall and editing continues.
-
-- [x] Subscribe to committed changes and resync by sequence after reconnect. External edits are visible while a local draft waits for retry.
 
 - [ ] [CLI history](CLI.md) reads a complete Codex thread within the adapter’s 4 MiB message limit. Revisit when a working conversation exceeds it. Verify paged reads recover the requested client ID and answer across page boundaries without waking a cold thread.
 
@@ -98,7 +96,7 @@ Record shortcuts taken in working slices here. Use one checkbox per concrete lim
 
 - [x] Reorder and reparent with drag and drop and keyboard commands. Prevent cycles. Support contextual actions, subtree deletion with undo and predictable focus after deletion.
 - [x] Add tabs, middle-click to open, back and forward, and quick search. Restore tabs, selection and expanded branches after restart. A rename or move keeps the same page open. Verify deletion and undo with descendants open in tabs.
-- [x] [Edit from the CLI](CLI.md#page-commands) while typing in the desktop. Check page and tree revisions, remote deletion, draft recovery, open tabs and reading position on restart.
+- [x] **#73 Live pages and [page commands](CLI.md#page-commands)** shipped in `a4c8e0e`. Core publishes committed changes and the desktop resyncs by sequence on reconnect. Verified external edits during a failed save, revision conflicts, moves, deletion and restore while typing. The CLI lists compact rows and reads note text by ID.
 - [ ] Try a real morning of work. Record [friction](FRICTION.md) and verify that capturing a thought takes only a few keystrokes.
 
 Keep live Herdr App settings untouched. Keep the old chat off the desktop startup path. Retire it separately when the desktop replacement is usable.
@@ -108,7 +106,7 @@ Keep live Herdr App settings untouched. Keep the old chat off the desktop startu
 - [ ] After Herdr App updates, periodically review upstream `sheet-side` changes against [Rig’s sidebar](../desktop/sidebar/README.md). Record the version checked and port useful changes selectively. Recheck live reload, terminal focus, grouping and the native restart scenario.
 
 - [x] [Stage and activate committed local main](LAUNCHER.md) with independent recovery. Check storage and renderer readiness. Verify a populated upgrade, interruption and rollback. Keep compatible edits and require explicit consent before restoring an older backup. Verify with disposable releases and keep live installation separate.
-- [x] Bound session-only Core retries, respect shutdown vetoes and show [local incidents](WAKE.md#installed-core-on-linux) after restart. Check tray Quit and relaunch with disposable profiles.
+- [x] **#77 Desktop and Core lifecycle** shipped in `a4c8e0e`. A session-only user service restarts Core with bounded retries. Verified reconnect, tray Quit, close vetoes, restored tabs and reading position, and [incident history](LAUNCHER.md#start-and-check-core) across restarts.
 - [x] [Recover exact assignments](WAKE.md) with the desktop closed. Save wait intent, retain uncertain claims and verify one notice after downtime. On Linux the [installed launcher](LAUNCHER.md#start-and-check-core) starts Core on demand and managed desktop switches replace it.
 
 ## 2. Start and find conversations
@@ -118,7 +116,7 @@ Local Claude and Codex are available for personal testing. The [native checks](A
 - [ ] Start a native local Claude Code background conversation from any page. Show the resolved directory and CCAM profile before launch. Verify that Review and its parent Authentication use separate stable directories under the active profile. Preserve files through tree edits and keep earlier sessions in their original locations. On each new Start ensure Claude trusts the managed nodes root for that CCAM profile.
 - [ ] Preserve multiple conversations per page across renames, moves and restarts. List them on the page. Open or focus the correct native terminal in Herdr App. Show missing attachments and uncertain launches. Verify closing Rig leaves Claude running and reopening reconnects to the same session.
 - [x] [Link an existing Codex conversation](CLI.md#link-a-running-coordinator) and verify a running external coordinator in the [offline workflow](WORKFLOW.md#link-an-external-coordinator).
-- [x] [Identify running Codex agents](CLI.md#identify-a-running-agent) and supply thread-specific guidance. Verify independent discovery for a coordinator and two workers on one page [offline](WORKFLOW.md).
+- [x] [Identify running Codex agents](CLI.md#identify-a-running-agent) and supply thread-specific guidance. Verified a coordinator and two workers [offline](WORKFLOW.md). When a sandbox hides Core, `ff7c343` explains how to request one approved retry of the same identity check.
 - [x] [Name Codex workers at creation](CLI.md) and show verified activity on the open page. Exercise simultaneous workers, stalled reads, saved edits and cold restart offline.
 - [x] [Create multiple Codex conversations from the CLI](CLI.md) on an existing page, see them in the running desktop and message each by Rig UUID. Verify lost replies, concurrent starts and unsaved drafts offline.
 - [x] Add local Codex as a second provider. Verify [shared daemon attachment and reconnect](ARCHITECTURE.md#local-codex-conversations) with empty and populated threads in a private offline profile.
