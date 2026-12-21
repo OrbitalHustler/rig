@@ -10,28 +10,13 @@ use rusqlite::Connection;
 use serde_json::json;
 use std::{
     env,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::Path,
 };
 
-const USAGE: &str = "rig conversation list|status|read|usage|turns|send|delegate [RIG_UUID] --profile DIR [--client-id UUID for send or delegate] or rig conversation range RIG_UUID --profile DIR --from FIRST --through LAST [--fingerprint SAVED] or rig conversation create --profile DIR --page ID --request-id UUID [--name NAME]";
+pub const USAGE: &str = "rig conversation list|status|read|usage|turns|send|delegate [RIG_UUID] --profile DIR [--client-id UUID for send or delegate] or rig conversation range RIG_UUID --profile DIR --from FIRST --through LAST [--fingerprint SAVED] or rig conversation create --profile DIR --page ID --request-id UUID [--name NAME]";
+pub const WHOAMI_USAGE: &str = "rig whoami [--profile DIR]";
 const MAX_INPUT: usize = 64 * 1024;
-
-pub fn conversation_cli(list: fn(&Path) -> Result<ConversationList>) -> i32 {
-    let (code, output) = match run(list) {
-        Ok(Outcome::Success(value)) => (0, value),
-        Ok(Outcome::Uncertain(value)) => (2, value),
-        Err(error) => (1, json!({"error":error.to_string()})),
-    };
-    let mut stdout = io::stdout().lock();
-    if writeln!(stdout, "{output}")
-        .and_then(|_| stdout.flush())
-        .is_err()
-    {
-        return 2;
-    }
-    code
-}
 
 fn whoami_daemon_error(error: anyhow::Error) -> anyhow::Error {
     // Verify passes socket errors through but wraps peer and handshake failures.
@@ -139,17 +124,15 @@ fn verify_caller(link: &Bound) -> Result<()> {
     Ok(())
 }
 
-fn run(list: fn(&Path) -> Result<ConversationList>) -> Result<Outcome> {
-    let args = env::args_os()
-        .skip(1)
-        .map(|s| s.into_string().map_err(|_| anyhow::anyhow!(USAGE)))
-        .collect::<Result<Vec<_>>>()?;
-    let args: Vec<_> = args.iter().map(String::as_str).collect();
-    let args = match args.as_slice() {
+pub fn conversation_cli(
+    args: &[&str],
+    list: fn(&Path) -> Result<ConversationList>,
+) -> Result<Outcome> {
+    let args = match args {
         ["whoami"] => return whoami(None),
         ["whoami", "--profile", dir] if !dir.is_empty() => return whoami(Some(Path::new(dir))),
         ["conversation", args @ ..] => args,
-        _ => bail!("Usage: rig whoami [--profile DIR]"),
+        _ => bail!(WHOAMI_USAGE),
     };
     let (profile, id, op) = match args {
         [

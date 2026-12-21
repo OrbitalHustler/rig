@@ -1,53 +1,142 @@
 mod core;
+mod page_cli;
 mod wake;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
+use rig_pages::{Outcome, transport::Failure};
 use serde_json::{Value, json};
 use std::{
     env,
+    fmt::Display,
     io::{self, Write},
     path::Path,
 };
 
-fn command(run: fn(&[&str]) -> Result<(i32, Value)>) -> i32 {
-    let args: Vec<_> = env::args_os().skip(1).collect();
-    let args: Vec<_> = args
-        .iter()
-        .map(|s| s.to_str().unwrap_or_default())
-        .collect();
-    let (code, output) = run(&args).unwrap_or_else(|e| (1, json!({"error":e.to_string()})));
+const USAGE: &str =
+    "rig page|conversation|whoami|wake|core [ARGS]\nRun rig COMMAND --help for usage.";
+const CORE_USAGE: &str = "rig core status --profile DIR";
+
+enum Reply {
+    Success(Value),
+    Failed(Failure, Value),
+    Help(&'static str),
+}
+
+// Attach at the point where an I/O error can no longer prove nothing happened.
+#[derive(Debug)]
+struct Unconfirmed(&'static str);
+
+impl Display for Unconfirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl Reply {
+    fn error(outcome: Failure, error: impl Display) -> Self {
+        Self::Failed(outcome, json!({"error":error.to_string()}))
+    }
+
+    fn print(self) -> i32 {
+        match self {
+            Self::Help(usage) => write_stdout(0, usage),
+            Self::Success(value) => write_stdout(0, value),
+            Self::Failed(outcome, mut value) => {
+                let code = match outcome {
+                    Failure::Unknown => 2,
+                    Failure::NotDispatched | Failure::Rejected => 1,
+                };
+                value["outcome"] = json!(outcome);
+                write_stdout(code, value)
+            }
+        }
+    }
+}
+
+fn write_stdout(code: i32, line: impl Display) -> i32 {
     let mut out = io::stdout().lock();
-    if writeln!(out, "{output}").and_then(|_| out.flush()).is_err() {
+    if writeln!(out, "{line}").and_then(|_| out.flush()).is_err() {
         return 2;
     }
     code
 }
 
-pub fn conversation_cli() -> i32 {
-    rig_pages::conversation_cli(core::list::client)
+pub fn startup_result(result: Result<Value>) -> i32 {
+    report(result.map(Reply::Success))
+}
+
+fn report(result: Result<Reply>) -> i32 {
+    match result {
+        Ok(reply) => reply,
+        Err(error) if error.is::<Unconfirmed>() => {
+            Reply::error(Failure::Unknown, format!("{error:#}"))
+        }
+        Err(error) => Reply::error(Failure::NotDispatched, error),
+    }
+    .print()
+}
+
+fn command(run: fn(&[&str]) -> Result<Reply>) -> i32 {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let args = args
+        .iter()
+        .map(|s| s.to_str().context("Expected UTF-8 arguments"))
+        .collect::<Result<Vec<_>>>();
+    report(args.and_then(|args| run(&args)))
 }
 
 pub fn cli() -> i32 {
     command(|args| match *args {
+        ["--help"] => Ok(Reply::Help(USAGE)),
+        ["page", "--help"] | ["page", _, "--help"] => Ok(Reply::Help(page_cli::USAGE)),
+        ["conversation", "--help"] | ["conversation", _, "--help"] => {
+            Ok(Reply::Help(rig_pages::CONVERSATION_USAGE))
+        }
+        ["whoami", "--help"] => Ok(Reply::Help(rig_pages::WHOAMI_USAGE)),
+        ["wake", "--help"] | ["wake", _, "--help"] => Ok(Reply::Help(wake::USAGE)),
+        ["core", "--help"] | ["core", "status", "--help"] => Ok(Reply::Help(CORE_USAGE)),
+        ["page", ref rest @ ..] => {
+            let (profile, request) = page_cli::parse(rest)?;
+            Ok(match rig_pages::page_command(&profile, request) {
+                Ok(value) => Reply::Success(value),
+                Err((outcome, error)) => Reply::error(outcome, error),
+            })
+        }
+        ["conversation" | "whoami", ..] => Ok(
+            match rig_pages::conversation_cli(args, core::list::client)? {
+                Outcome::Success(value) => Reply::Success(value),
+                Outcome::Uncertain(mut value) => {
+                    value["error"] = value.get("message").cloned().unwrap_or_else(|| {
+                        json!("Could not confirm delivery. Check the queue and history before retrying.")
+                    });
+                    Reply::Failed(Failure::Unknown, value)
+                }
+            },
+        ),
         ["wake", ref rest @ ..] => wake::watch(rest),
-        ["core", "status", "--profile", dir] => core::status(Path::new(dir)),
-        _ => bail!("rig core status --profile DIR"),
+        ["core", "status", "--profile", dir] if !dir.is_empty() => {
+            core::status(Path::new(dir)).map(Reply::Success)
+        }
+        ["core", ..] => bail!(CORE_USAGE),
+        _ => bail!(USAGE),
     })
 }
 
 pub fn core_main() -> i32 {
     command(|args| match *args {
+        ["--sidebar"] => rig_pages::sidebar(None).map(Reply::Success),
+        ["--sidebar", db] => rig_pages::sidebar(Some(db)).map(Reply::Success),
         [mode @ ("verify-read" | "verify-write"), dev, ino] => {
             core::admission::verify([dev.parse()?, ino.parse()?], mode == "verify-write")?;
-            Ok((0, Value::Null))
+            Ok(Reply::Success(Value::Null))
         }
         ["serve", "--profile", dir] => {
             core::serve(Path::new(dir), None)?;
-            Ok((0, json!({"status":"stopped"})))
+            Ok(Reply::Success(json!({"status":"stopped"})))
         }
         ["serve", "--profile", dir, "--session", generation] => {
             core::serve(Path::new(dir), Some(generation))?;
-            Ok((0, json!({"status":"stopped"})))
+            Ok(Reply::Success(json!({"status":"stopped"})))
         }
         _ => bail!("rig-core serve --profile DIR"),
     })

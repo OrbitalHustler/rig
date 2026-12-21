@@ -390,12 +390,22 @@ main()
 
     def test_recover(self):
         self.call(self.installer)
+        def refused():
+            result = subprocess.run([self.bin / "rig", "core", "status"], env=self.env,
+                                    capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stderr, b"")
+            reply = json.loads(result.stdout)
+            self.assertTrue(reply["error"])
+            self.assertEqual(reply["outcome"], "notDispatched")
+
+        refused()
         self.build("good")
         bad = self.build("bad")
         self.manage("restore", "bad")
         cli = bad / "target/debug/rig"
         cli.write_text("broken")
-        self.call(self.bin / "rig", code=1)
+        refused()
         self.assertIn("Health unknown", self.manage("status"))
         self.manage("restore", "good")
         self.call(self.bin / "rig", code=7)

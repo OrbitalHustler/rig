@@ -152,12 +152,12 @@ fi
         show(keys[1])
         before = read(APP, "status")["focused_pane"]
         original = db.execute("SELECT pin FROM conversations WHERE rig=?", (keys[0],)).fetchone()[0]
-        assert len(read("./rig-core", "--sidebar", DB)) == 2
+        assert len(read("./rig-core", "--sidebar", DB)["rows"]) == 2
         stale = json.loads(original)
         stale["start"] = "earlier-boot:123"
         db.execute("UPDATE conversations SET pin=? WHERE rig=?", (json.dumps(stale), keys[0]))
         db.commit()
-        assert [r["key"] for r in read("./rig-core", "--sidebar", DB)] == [keys[1]]
+        assert [r["key"] for r in read("./rig-core", "--sidebar", DB)["rows"]] == [keys[1]]
         assert "Attachment ended" in conversation("open", key=keys[0])["message"]
         assert read(APP, "status")["focused_pane"] == before
         assert len(read(APP, "ls")["spaces"]) == 3
@@ -172,7 +172,7 @@ fi
         until(lambda: "agents" in read("hc", "get", replacement).get("foreground", {}).get("argv", []))
         show(keys[1])
         before = read(APP, "status")["focused_pane"]
-        assert [r["key"] for r in read("./rig-core", "--sidebar", DB)] == [keys[1]]
+        assert [r["key"] for r in read("./rig-core", "--sidebar", DB)["rows"]] == [keys[1]]
         assert "unverified" in conversation("open", key=keys[0])["message"]
         assert read(APP, "status")["focused_pane"] == before
         assert len(read(APP, "ls")["spaces"]) == 3
@@ -278,7 +278,7 @@ trust_level = "trusted"
     assert order[0] == original[2][0]
     if custom:
         from sidebar.preview import clone
-        assert len(read("./rig-core", "--sidebar", DB)) == 2
+        assert len(read("./rig-core", "--sidebar", DB)["rows"]) == 2
         command("tab.rename", id=spaces()[0]["tabs"][0]["id"], name="Shader compilation")
         clone(command, output, read, until)
     capture("idle")
@@ -328,7 +328,7 @@ trust_level = "trusted"
             legacy = json.loads(saved)
             del legacy["selector"]
             db.execute("UPDATE conversations SET pin=? WHERE rig=?", (json.dumps(legacy), keys[1]))
-        assert len(read("./rig-core", "--sidebar", DB)) == 1
+        assert len(read("./rig-core", "--sidebar", DB)["rows"]) == 1
         assert show(1) == original[1]
         time.sleep(2.4)
         capture("legacy")
@@ -343,7 +343,7 @@ trust_level = "trusted"
         command("tab.rename", id=tab["id"], name="")
         with sqlite3.connect(DB) as db:
             db.execute("UPDATE conversations SET pin=? WHERE rig=?", (saved, keys[1]))
-        assert len(read("./rig-core", "--sidebar", DB)) == 2
+        assert len(read("./rig-core", "--sidebar", DB)["rows"]) == 2
         time.sleep(2.4)
         # Read failure must clear prior decoration without writing to the profile.
         before = DB.stat()
@@ -381,7 +381,7 @@ trust_level = "trusted"
     assert len(read("ccam", "run", "beta", "agents", "--json")) == 2
     if custom:
         time.sleep(2.5)
-        assert len(read("./rig-core", "--sidebar", DB)) == 2
+        assert len(read("./rig-core", "--sidebar", DB)["rows"]) == 2
     capture("reattached")
     if custom:
         mixed = command("tab.new", space=new, folder=str(game), name="Physics",
@@ -479,7 +479,7 @@ def codex():
         return json.loads(record(key)[1])
 
     def sidebar_keys():
-        return {r["key"] for r in read("./rig-core", "--sidebar", DB)}
+        return {r["key"] for r in read("./rig-core", "--sidebar", DB)["rows"]}
 
     def show(key):
         message = conversation("open", key=key)["message"]

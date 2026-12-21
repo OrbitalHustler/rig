@@ -1,7 +1,9 @@
 pub(crate) mod background;
-use crate::core::Profile;
+use crate::{Reply, Unconfirmed, core::Profile};
 use anyhow::{Context, Result, bail, ensure};
-use rig_pages::{Bindings, Bound, MessageOperation as Operation, Outcome, uuid, valid_uuid};
+use rig_pages::{
+    Bindings, Bound, MessageOperation as Operation, Outcome, transport::Failure, uuid, valid_uuid,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -13,7 +15,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-const USAGE: &str = "rig wake serve --profile DIR | rig wake inspect WORKER --client-id TASK --profile DIR | rig wake [submit] WORKER --client-id TASK --coordinator ID --profile DIR --timeout SECONDS (1..86400) | rig wake list --profile DIR | rig wake reconcile WORKER --client-id TASK --profile DIR";
+pub(super) const USAGE: &str = "rig wake serve --profile DIR | rig wake inspect WORKER --client-id TASK --profile DIR | rig wake [submit] WORKER --client-id TASK --coordinator ID --profile DIR --timeout SECONDS (1..86400) | rig wake list --profile DIR | rig wake reconcile WORKER --client-id TASK --profile DIR";
 
 #[derive(Debug, PartialEq)]
 enum Task<'a> {
@@ -109,8 +111,12 @@ fn publish(path: &Path, record: &impl Serialize, exclusive: bool) -> Result<()> 
     } else {
         file.persist(path).map_err(|e| e.error)?;
     }
-    fs::File::open(dir)?.sync_all()?;
-    Ok(())
+    // Core can already see a new registration even if directory sync fails.
+    fs::File::open(dir)
+        .and_then(|dir| dir.sync_all())
+        .context(Unconfirmed(
+            "Could not confirm publication. Inspect the saved wait",
+        ))
 }
 
 struct Files {
@@ -147,7 +153,7 @@ fn load(path: &Path) -> Result<Wait> {
     Ok(w)
 }
 
-pub(crate) fn watch(args: &[&str]) -> Result<(i32, Value)> {
+pub(crate) fn watch(args: &[&str]) -> Result<Reply> {
     match *args {
         ["serve", "--profile", _] => {
             use std::os::unix::process::CommandExt;
@@ -189,7 +195,7 @@ pub(crate) fn watch(args: &[&str]) -> Result<(i32, Value)> {
                 }
             }
             waits.sort_by_key(|w| w.deadline_ms);
-            Ok((0, json!({"waits":waits})))
+            Ok(Reply::Success(json!({"waits":waits})))
         }
         _ => {
             let (profile, worker, task, start) = registration(args)?;
@@ -273,22 +279,20 @@ fn register(
         let (pid, owner) = crate::core::owner_status(profile)?;
         rig_pages::transport::verify_owner(&owner, pid, profile)?;
     }
-    const UNCONFIRMED: &str =
-        "Could not confirm registration. Inspect the saved wait before continuing.";
     if let Some(wait) = new {
         match publish(&files.wait, &wait, true) {
             Ok(()) => return Ok(()),
             Err(e)
                 if e.downcast_ref::<io::Error>()
                     .is_some_and(|e| e.kind() == io::ErrorKind::AlreadyExists) => {}
-            Err(e) => return Err(e).context(UNCONFIRMED),
+            Err(e) => return Err(e),
         }
     }
     // Another writer can exit between publishing the name and syncing it.
     ensure!(files.wait.try_exists()?, "Unknown wait");
     fs::File::open(&profile.path)
         .and_then(|dir| dir.sync_all())
-        .context(UNCONFIRMED)
+        .context("Cannot sync the saved wait")
 }
 
 fn key_lock(files: &Files) -> Result<fs::File> {
@@ -301,12 +305,7 @@ fn key_lock(files: &Files) -> Result<fs::File> {
         .open(files.wait.with_extension("lock"))?)
 }
 
-fn reconcile(
-    profile: &Path,
-    worker: &str,
-    task: &str,
-    start: Option<Start>,
-) -> Result<(i32, Value)> {
+fn reconcile(profile: &Path, worker: &str, task: &str, start: Option<Start>) -> Result<Reply> {
     let store = Profile::open(profile)?;
     let bindings = Bindings::Client(&store);
     let files = Files::new(profile, worker, task);
@@ -328,7 +327,10 @@ fn reconcile(
         let update = next.and_then(|state| w.record(&files, state));
         if !confirmed && let Err(e) = update {
             if files.claim.try_exists()? {
-                return Ok((2, json!({"delivery":"uncertain","error":e.to_string()})));
+                return Ok(Reply::Failed(
+                    Failure::Unknown,
+                    json!({"delivery":"uncertain","error":e.to_string()}),
+                ));
             }
             return Err(e);
         }
@@ -340,15 +342,15 @@ fn reconcile(
                 ));
                 continue;
             }
-            State::Pending { .. } => return Ok((0, json!(w))),
-            State::Stopped { .. } => return Ok((1, json!(w))),
+            State::Pending { .. } => return Ok(Reply::Success(json!(w))),
+            State::Stopped { .. } => return Ok(Reply::Failed(Failure::NotDispatched, json!(w))),
             State::Uncertain => {
-                return Ok((2, {
-                    let mut output = w.claim_on_disk(&files).unwrap_or_else(|_| json!({}));
-                    output["delivery"] = json!("uncertain");
-                    output["wait"] = json!(w);
-                    output
-                }));
+                let mut output = w.claim_on_disk(&files).unwrap_or_else(|_| json!({}));
+                output["delivery"] = json!("uncertain");
+                output["error"] =
+                    json!("Could not confirm wake delivery. Check coordinator history.");
+                output["wait"] = json!(w);
+                return Ok(Reply::Failed(Failure::Unknown, output));
             }
             State::Observed => json!(w),
             State::Queued { turn, queue_id } => {
@@ -363,7 +365,7 @@ fn reconcile(
             receipt["warning"] =
                 json!("Could not confirm saving the local wait record. Do not resend.");
         }
-        return Ok((0, receipt));
+        return Ok(Reply::Success(receipt));
     }
 }
 

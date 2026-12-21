@@ -1238,5 +1238,15 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, RuntimeError, sqlite3.Error, subprocess.SubprocessError, ValueError, KeyError) as error:
+    except (SystemExit, OSError, RuntimeError, sqlite3.Error, subprocess.SubprocessError, ValueError, KeyError) as error:
+        # On successful exec the selected CLI owns stdout, including --help.
+        if Path(sys.argv[0]).name == "rig":
+            reply = json.dumps({"error": str(error), "outcome": "notDispatched"})
+            try:
+                os.write(1, (reply + "\n").encode())
+            except OSError:
+                sys.exit(2)
+            sys.exit(1)
+        if isinstance(error, SystemExit):
+            raise
         sys.exit(f"Rig: {error}")

@@ -62,6 +62,7 @@ function fixture(t) {
 		);
 		assert.ifError(result.error);
 		assert.equal(result.status, status, result.stderr || result.stdout);
+		assert.equal(result.stderr, "");
 		const value = JSON.parse(result.stdout);
 		if (status) assert.ok(value.error);
 		return value;
@@ -75,6 +76,13 @@ function fixture(t) {
 
 const ids = (tree) => tree.pages.map((page) => page.id);
 const version = (tree) => ["--tree-version", tree.treeVersion];
+
+test("a literal --help title is data", (t) => {
+	const { invoke } = fixture(t);
+	const page = invoke(["create", "--title", "--help"], "one\ntwo");
+	assert.equal(page.title, "--help");
+	assert.equal(invoke(["read", page.id]).body, "one\ntwo");
+});
 
 test("page validates arguments and UTF-8 before dispatch", (t) => {
 	const { invoke, flags } = fixture(t);

@@ -4,7 +4,10 @@ fn main() -> anyhow::Result<()> {
         .as_deref()
         .and_then(|s| s.to_str())
     {
-        Some("serve" | "verify-read" | "verify-write") => std::process::exit(rig::core_main()),
+        Some("serve" | "--sidebar" | "verify-read" | "verify-write") => {
+            rig_pages::install_cli_diagnostics();
+            std::process::exit(rig::core_main())
+        }
         // Client helpers own their output, including the bridge's JSON lines.
         _ => rig_pages::desktop(),
     }

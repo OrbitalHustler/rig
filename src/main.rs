@@ -1,5 +1,4 @@
 mod chat;
-mod page_cli;
 
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -91,17 +90,28 @@ async fn connect(mut socket: WebSocket, mut app: App) {
     tracing::info!(connection, "close");
 }
 
-fn main() -> Result<()> {
-    match env::args_os().nth(1).as_deref().and_then(|s| s.to_str()) {
-        Some("wake" | "core") => std::process::exit(rig::cli()),
-        Some("conversation" | "whoami") => std::process::exit(rig::conversation_cli()),
-        Some("page") => std::process::exit(page_cli::run()),
-        _ => legacy(),
+fn main() {
+    rig_pages::install_cli_diagnostics();
+    let mut args = env::args_os().skip(1);
+    let live = match args.next() {
+        None => false,
+        Some(arg) if arg == "--live" && args.next().is_none() => true,
+        _ => std::process::exit(rig::cli()),
+    };
+    let mut announced = false;
+    if let Err(error) =
+        rig_pages::runtime().and_then(|rt| rt.block_on(legacy(live, &mut announced)))
+    {
+        if announced {
+            // The startup receipt is already on stdout.
+            eprintln!("{error}");
+            std::process::exit(2);
+        }
+        std::process::exit(rig::startup_result(Err(error)));
     }
 }
 
-#[tokio::main(flavor = "current_thread")]
-async fn legacy() -> Result<()> {
+async fn legacy(live: bool, announced: &mut bool) -> Result<()> {
     let mut term = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let data = tempfile::Builder::new().prefix("rig-").tempdir_in(
@@ -110,12 +120,14 @@ async fn legacy() -> Result<()> {
             .unwrap_or_else(env::temp_dir),
     )?;
     let root = data.path().canonicalize()?;
+    root.to_str().context("Expected a UTF-8 data directory")?;
     let instance = root.file_name().unwrap().to_string_lossy();
     let workspace = env::var_os("RIG_WORKSPACE")
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join("workspace"));
     fs::create_dir_all(&workspace)?;
     let workspace = workspace.canonicalize()?;
+    workspace.to_str().context("Expected a UTF-8 workspace")?;
     let reservation = fs::File::open(&workspace)?;
     reservation
         .try_lock()
@@ -137,7 +149,6 @@ async fn legacy() -> Result<()> {
         .parse::<u16>()?;
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
     let host = listener.local_addr()?.to_string();
-    let live = env::args().nth(1).as_deref() == Some("--live");
     let agent = if live { "Claude" } else { "Simulator" };
     let mut process = if live {
         let mut p = Process::new(env::current_dir()?.join("node_modules/.bin/claude-agent-acp"));
@@ -168,10 +179,11 @@ async fn legacy() -> Result<()> {
         .kill_on_drop(true)
         .spawn()?;
     let pid = child.id().unwrap();
-    println!(
-        "{}",
-        serde_json::json!({"url":format!("http://{host}"),"instance":instance,"data":root,"workspace":workspace,"log":log,"agent":agent,"pid":pid})
-    );
+    *announced = true;
+    let code = rig::startup_result(Ok(
+        serde_json::json!({"url":format!("http://{host}"),"instance":instance,"data":root,"workspace":workspace,"log":log,"agent":agent,"pid":pid}),
+    ));
+    ensure!(code == 0, "Cannot write startup receipt");
     let (state, rx) = watch::channel(Chat::new(&workspace, agent.into()));
     let (commands, input) = mpsc::channel(32);
     let app = Router::new()

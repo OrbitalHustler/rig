@@ -3630,7 +3630,13 @@ test("Rig sidebar selects an existing desktop profile without writes", (t) => {
 			timeout: 5000,
 		});
 		assert.equal(result.status, ok ? 0 : 1, result.stderr);
-		assert.equal(result.stdout, ok ? "[]\n" : "");
+		assert.equal(result.stderr, "");
+		const reply = JSON.parse(result.stdout);
+		if (ok) assert.deepEqual(reply, { rows: [] });
+		else {
+			assert.ok(reply.error);
+			assert.equal(reply.outcome, "notDispatched");
+		}
 	};
 	run();
 	assert.deepEqual(readdirSync(home), []);
@@ -3717,7 +3723,7 @@ test("Rig sidebar requires the current local attachment, including its selector"
 	const match = (r = row, terminal = t, agent = a, s = space, p = pane) =>
 		associations(
 			source,
-			sidebarRows(JSON.stringify([r])),
+			sidebarRows(JSON.stringify({ rows: [r] })),
 			[terminal],
 			[agent],
 			[s],
@@ -3731,7 +3737,7 @@ test("Rig sidebar requires the current local attachment, including its selector"
 	const display = (argv, rows = [codex]) =>
 		associations(
 			installed,
-			sidebarRows(JSON.stringify(rows)),
+			sidebarRows(JSON.stringify({ rows })),
 			[{ ...terminal, argv }],
 			[agent],
 			[space],

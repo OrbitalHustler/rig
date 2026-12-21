@@ -32,7 +32,7 @@ def restart():
         app.wait(timeout=8)
 
     def pins():
-        return {r["key"]: r["terminal"] for r in read("./rig-core", "--sidebar", DB)}
+        return {r["key"]: r["terminal"] for r in read("./rig-core", "--sidebar", DB)["rows"]}
 
     def applications():
         return {
@@ -117,7 +117,7 @@ def restart():
     preview = default_conversation("preview", provider="codex")["preview"]
     default_conversation("start", preview=preview, confirmed=False)
     assert default_conversation("open", key=preview["key"])["message"].startswith("Pane selected")
-    (default_row,) = read("./rig-core", "--sidebar", default)
+    (default_row,) = read("./rig-core", "--sidebar", default)["rows"]
     default_terminal = default_row["terminal"]
     until(lambda: applications().get(default_terminal) == "codex")
     for terminal in [live[keys["claude"]], codex, ordinary, default_terminal]:
@@ -128,7 +128,7 @@ def restart():
     with sqlite3.connect(DB) as db:
         db.executemany("INSERT INTO conversation_names VALUES (?,?)",
                        [(keys["claude"], "Shader compiler"), (keys["codex"], "Review lighting")])
-    labels = read("./rig-core", "--sidebar", DB)
+    labels = read("./rig-core", "--sidebar", DB)["rows"]
     assert {(r["pageId"], r["name"]) for r in labels} == {
         ("1", "Shader compiler"), ("1", "Review lighting")
     }
@@ -139,7 +139,7 @@ def restart():
         try:
             until(lambda: sp.run([binaries / "rig", "core", "status", "--profile", ROOT],
                                  capture_output=True, timeout=2).returncode == 0)
-            assert read("./rig-core", "--sidebar", DB) == labels
+            assert read("./rig-core", "--sidebar", DB)["rows"] == labels
             app = launch()
             assert pins() == live
             capture("named", 2)

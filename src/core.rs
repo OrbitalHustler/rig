@@ -40,29 +40,30 @@ enum Control {
     Status { profile: Profile },
 }
 
-#[tokio::main(flavor = "current_thread")]
-pub(crate) async fn owner_status(profile: &Profile) -> Result<(Option<i32>, Owner)> {
+pub(crate) fn owner_status(profile: &Profile) -> Result<(Option<i32>, Owner)> {
+    rig_pages::runtime()?
+        .block_on(async { timeout(Duration::from_secs(4), query_owner(profile)).await? })
+}
+
+async fn query_owner(profile: &Profile) -> Result<(Option<i32>, Owner)> {
     let request = Control::Status {
         profile: profile.clone(),
     };
-    timeout(Duration::from_secs(4), async {
-        let mut stream = UnixStream::connect(profile.address())
-            .await
-            .context("Cannot reach wait executor")?;
-        let pid = peer(&stream)?;
-        stream.write_all(&serde_json::to_vec(&request)?).await?;
-        stream.shutdown().await?;
-        let reply: Result<Owner, String> = read(&mut stream).await?;
-        Ok((pid, reply.map_err(anyhow::Error::msg)?))
-    })
-    .await?
+    let mut stream = UnixStream::connect(profile.address())
+        .await
+        .context("Cannot reach wait executor")?;
+    let pid = peer(&stream)?;
+    stream.write_all(&serde_json::to_vec(&request)?).await?;
+    stream.shutdown().await?;
+    let reply: Result<Owner, String> = read(&mut stream).await?;
+    Ok((pid, reply.map_err(anyhow::Error::msg)?))
 }
 
-pub(crate) fn status(dir: &Path) -> Result<(i32, Value)> {
+pub(crate) fn status(dir: &Path) -> Result<Value> {
     let profile = Profile::open(dir)?;
     let (pid, owner) = owner_status(&profile)?;
     owner.verify(pid, &profile)?;
-    Ok((0, json!({"pid":owner.pid,"profile":profile})))
+    Ok(json!({"pid":owner.pid,"profile":profile}))
 }
 
 async fn exchange(owner: &Owner, mut stream: UnixStream) -> Result<()> {
@@ -118,18 +119,15 @@ pub(super) fn serve(dir: &Path, generation: Option<&str>) -> Result<()> {
     }
     let reader = Arc::new(RollbackReader::open_owner(&profile.path)?);
     // Keep the directory lock through every drain and runtime destruction.
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?
-        .block_on(run_executor(
-            Owner {
-                profile,
-                pid: std::process::id(),
-                fd: owner.as_raw_fd(),
-            },
-            session.as_ref(),
-            &reader,
-        ))?;
+    rig_pages::runtime()?.block_on(run_executor(
+        Owner {
+            profile,
+            pid: std::process::id(),
+            fd: owner.as_raw_fd(),
+        },
+        session.as_ref(),
+        &reader,
+    ))?;
     if let Some(service) = session {
         service.event(dir, "stop")
     }
@@ -187,9 +185,11 @@ async fn run_executor(
             list::listen(reads, &owner, reader, &checks, &stop, &storage_stop)
         ),
     );
-    accepted?;
-    listed?;
-    swept?;
-    polled?;
-    Ok(())
+    accepted
+        .and(listed)
+        .and(swept)
+        .and(polled)
+        .context(crate::Unconfirmed(
+            "Core stopped after startup. Check pending work before retrying",
+        ))
 }

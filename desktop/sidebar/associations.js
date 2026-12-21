@@ -28,7 +28,7 @@ export function candidate(t, source) {
 // Only a complete helper reply can supply evidence. An older dispatcher
 // target can fail or return a different protocol during a release switch.
 export function sidebarRows(stdout) {
-	const rows = JSON.parse(stdout);
+	const rows = JSON.parse(stdout)?.rows;
 	if (!Array.isArray(rows)) return [];
 	return rows.filter(
 		(row) =>

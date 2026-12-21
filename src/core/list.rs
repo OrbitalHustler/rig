@@ -128,29 +128,29 @@ async fn write_reply(mut socket: UnixStream, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-#[tokio::main(flavor = "current_thread")]
-pub(crate) async fn client(dir: &Path) -> Result<ConversationList> {
+pub(crate) fn client(dir: &Path) -> Result<ConversationList> {
+    let runtime = rig_pages::runtime()?;
     let profile = Profile::open(dir).context("Cannot open profile")?;
     let reader = RollbackReader::open(&profile.path).context("Cannot open profile")?;
     let mut local = false;
-    transport::exchange(
-        Header::ListV1(profile),
-        "conversation_list_v1",
-        reader.file(),
-        (),
-        |()| {
-            local = true;
-            reader.conversation_list(usize::MAX)
-        },
-    )
-    .await
-    .map_err(|(_, e)| {
-        if local {
-            e
-        } else {
-            e.context("Cannot list conversations through Core")
-        }
-    })
+    runtime
+        .block_on(transport::exchange(
+            Header::ListV1(profile),
+            "conversation_list_v1",
+            reader.file(),
+            (),
+            |()| {
+                local = true;
+                reader.conversation_list(usize::MAX)
+            },
+        ))
+        .map_err(|(_, e)| {
+            if local {
+                e
+            } else {
+                e.context("Cannot list conversations through Core")
+            }
+        })
 }
 
 #[tokio::test]

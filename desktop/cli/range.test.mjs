@@ -165,7 +165,9 @@ test("discover and replay a verified inclusive turn range", async (t) => {
 	const refused = (promise) =>
 		assert.rejects(promise, (error) => {
 			assert.equal(error.code, 1);
-			assert.deepEqual(Object.keys(JSON.parse(error.stdout)), ["error"]);
+			const reply = JSON.parse(error.stdout);
+			assert.deepEqual(Object.keys(reply), ["error", "outcome"]);
+			assert.equal(reply.outcome, "notDispatched");
 			return true;
 		});
 	const expected = headers();

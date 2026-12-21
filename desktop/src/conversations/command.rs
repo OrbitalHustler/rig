@@ -6,11 +6,7 @@ use std::{
     process::{Child, Command, Output, Stdio},
     time::{Duration, Instant},
 };
-use tokio::{
-    io::AsyncReadExt,
-    runtime::{Builder, Runtime},
-    time::timeout,
-};
+use tokio::{io::AsyncReadExt, runtime::Runtime, time::timeout};
 
 pub fn home() -> Result<PathBuf> {
     let home = PathBuf::from(env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("Missing home"))?);
@@ -81,7 +77,7 @@ impl Budget {
     }
     pub fn with_limits(total: Duration, per_call: Duration) -> Result<Self> {
         Ok(Self {
-            runtime: Builder::new_current_thread().enable_all().build()?,
+            runtime: crate::runtime()?,
             end: Instant::now() + total,
             per_call,
         })

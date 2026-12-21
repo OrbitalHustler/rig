@@ -59,7 +59,7 @@ class Status(unittest.TestCase):
         db.close()
         before = snapshot()
         self.assertEqual(set(before), {"pages.sqlite"})
-        self.assertEqual(listing(1), {"error": "Cannot open profile"})
+        self.assertEqual(listing(1), {"error": "Cannot open profile", "outcome": "notDispatched"})
         self.assertEqual(snapshot(), before)
 
     def test_socket_alone_cannot_prove_ownership(self):
@@ -90,7 +90,7 @@ class Status(unittest.TestCase):
                         peer.sendall(json.dumps({"Ok": reply}).encode())
                     output, _ = child.communicate(timeout=5)
                     self.assertEqual(child.returncode, 1)
-                    self.assertEqual(json.loads(output), {"error": error})
+                    self.assertEqual(json.loads(output), {"error": error, "outcome": "notDispatched"})
 
     def test_wait_inspection_and_replay_require_live_owner(self):
         worker, task, recipient, other, client = (str(uuid.uuid4()) for _ in range(5))
@@ -128,6 +128,7 @@ class Status(unittest.TestCase):
                     self.assertEqual(child.returncode, code, output)
                     result = json.loads(output)
                     if code:
+                        self.assertEqual(result.pop("outcome"), "notDispatched")
                         self.assertEqual(set(result), {"error"})
                     return result
 
@@ -177,6 +178,7 @@ class Status(unittest.TestCase):
                     core.kill()
                     raise
             self.assertEqual(core.returncode, 0)
+            self.assertEqual(json.load(core.stdout), {"status": "stopped"})
         self.assertEqual(list(self.root.iterdir()), [self.db])
 
 

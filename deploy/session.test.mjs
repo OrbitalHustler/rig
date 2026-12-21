@@ -207,7 +207,7 @@ exec "$0" "$@"`);
 	assert.deepEqual(cli("conversation", "list", "--profile", profile), {
 		conversations: [],
 	});
-	assert.deepEqual(cli("--sidebar"), []);
+	assert.deepEqual(cli("--sidebar"), { rows: [] });
 	assert.equal(owner(), first);
 	assert.equal(readFileSync(join(home, "attempts"), "utf8"), "started\n");
 

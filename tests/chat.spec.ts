@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
 import { expect, file, read, send, test } from "./rig";
 
 test("two disposable conversations, approval, denial and reset", async ({
@@ -315,18 +316,21 @@ test("concurrent launches reserve a shared empty directory until shutdown", asyn
 			child.stderr.on("data", (data) => {
 				error += data;
 			});
-			const ready = Promise.race([
-				once(child.stdout, "data").then(() => true),
-				done.then(() => false),
-			]);
-			return { child, done, ready, error: () => error };
+			const lines = createInterface({ input: child.stdout });
+			const reply = once(lines, "line", {
+				signal: AbortSignal.timeout(5000),
+			}).then(([line]) => JSON.parse(line));
+			return { child, done, reply, stderr: () => error };
 		});
 		try {
-			const results = await Promise.all(launches.map((l) => l.ready));
-			expect(results.filter(Boolean)).toHaveLength(1);
+			const results = await Promise.all(launches.map((l) => l.reply));
+			expect(results.filter((result) => result.url)).toHaveLength(1);
 			for (const [i, launch] of launches.entries()) {
-				if (!results[i])
-					expect(launch.error()).toContain("workspace is in use");
+				if (results[i].url) continue;
+				expect(await launch.done).toEqual([1, null]);
+				expect(launch.stderr()).toBe("");
+				expect(results[i].error).toContain("workspace is in use");
+				expect(results[i].outcome).toBe("notDispatched");
 			}
 		} finally {
 			for (const launch of launches) launch.child.kill();

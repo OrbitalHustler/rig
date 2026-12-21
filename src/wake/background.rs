@@ -2,17 +2,18 @@ use super::*;
 use rig_pages::RollbackReader;
 use std::sync::Arc;
 
-pub(super) fn request(
-    dir: &Path,
-    worker: &str,
-    task: &str,
-    start: Option<Start>,
-) -> Result<(i32, Value)> {
+pub(super) fn request(dir: &Path, worker: &str, task: &str, start: Option<Start>) -> Result<Reply> {
     let files = Files::new(dir, worker, task);
     let profile = Profile::open(dir)?;
     register(&files, worker, task, start.as_ref(), &profile, true)?;
-    let saved = load(&files.wait)
-        .context("Could not confirm the saved wait. Inspect before continuing.")?;
+    let saved = load(&files.wait);
+    let saved = if start.is_some() {
+        saved.context(Unconfirmed(
+            "Could not confirm registration. Inspect the saved wait",
+        ))?
+    } else {
+        saved?
+    };
     ensure!(
         saved.executor.is_some(),
         "Not registered with this executor"
@@ -23,7 +24,7 @@ pub(super) fn request(
             "Coordinator changed"
         );
     }
-    Ok((0, json!(saved)))
+    Ok(Reply::Success(json!(saved)))
 }
 
 pub(crate) async fn poll(

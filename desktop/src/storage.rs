@@ -214,11 +214,11 @@ pub(super) fn connect(path: &Path, mode: Mode) -> Result<Profile> {
     Ok(profile)
 }
 
-#[tokio::main(flavor = "current_thread")]
-pub(super) async fn request(profile: &Profile, operation: PageOperation) -> Outcome<Value> {
+pub(super) fn request(profile: &Profile, operation: PageOperation) -> Outcome<Value> {
     operation
         .validate_input()
         .map_err(|e| (Failure::Rejected, e))?;
+    let runtime = crate::runtime().map_err(|e| (Failure::NotDispatched, e))?;
     let file = fs::File::options()
         .read(true)
         .write(true)
@@ -226,14 +226,13 @@ pub(super) async fn request(profile: &Profile, operation: PageOperation) -> Outc
         .open(profile.path.join("pages.sqlite"))
         .map_err(|e| (Failure::NotDispatched, e.into()))?;
     let kind = operation.kind();
-    let value: Value = transport::exchange(
+    let value: Value = runtime.block_on(transport::exchange(
         Header::Pages(profile.clone()),
         kind,
         &file,
         operation,
         |operation| operation.apply(&RollbackReader::open(&profile.path)?, None),
-    )
-    .await?;
+    ))?;
     if kind == "save" && !matches!(value["status"].as_str(), Some("saved" | "conflict")) {
         return Err((Failure::Unknown, anyhow::anyhow!("Invalid save receipt")));
     }

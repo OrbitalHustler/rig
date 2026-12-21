@@ -283,7 +283,10 @@ assert.equal(
 );
 assert.deepEqual(inspect(suspended), registered);
 await cli(worker, "send", duplicate, "RIGduplicate");
-assert.equal((await wake(duplicate)).error, "ambiguous");
+const ambiguous = await wake(duplicate);
+assert.equal(ambiguous.code, 1);
+assert.equal(ambiguous.error, "ambiguous");
+assert.equal(ambiguous.outcome, "notDispatched");
 await cli(worker, "send", moving, "RIGmoving");
 const attempts = adds.length;
 // Hold the first history result while a pending duplicate moves into history.
@@ -433,6 +436,8 @@ drop = lost;
 const uncertain = await wake(lost);
 drop = false;
 assert.equal(uncertain.code, 2);
+assert.ok(uncertain.error);
+assert.equal(uncertain.outcome, "unknown");
 assert.equal(uncertain.delivery, "uncertain");
 const saved = JSON.parse(readFileSync(path(lost)));
 assert.equal(saved.clientId, uncertain.clientId);
@@ -577,7 +582,7 @@ const disconnected = spawn(
 	submitArgs("/fixture", unconfirmed, coordinator, 2),
 );
 disconnected.stdout.destroy();
-await once(disconnected, "close");
+assert.deepEqual(await once(disconnected, "close"), [2, null]);
 const persisted = await probe("/fixture", unconfirmed);
 assert.equal(persisted.task, unconfirmed);
 assert.equal(persisted.coordinator, coordinator.id);
@@ -618,7 +623,10 @@ assert.equal((await probe()).code, 1);
 assert.equal(spawnSync("flock", ["-n", "/fixture", "true"]).status, 1);
 holdSweep = false;
 resumeSweep.resolve();
-assert.match((await draining).error, /Too many open files/);
+const interruptedService = await draining;
+assert.equal(interruptedService.code, 2);
+assert.equal(interruptedService.outcome, "unknown");
+assert.match(interruptedService.error, /Too many open files/);
 background.resolve();
 const completed = await finished(worker, bg);
 assert.equal(adds.length, initialAdds);

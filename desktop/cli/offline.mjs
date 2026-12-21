@@ -132,7 +132,16 @@ function launch(args, code = 0) {
 						JSON.stringify({ args, stdout, stderr, error }),
 					);
 					assert.equal(stderr, "");
-					resolve(JSON.parse(stdout));
+					const reply = JSON.parse(stdout);
+					if (code) {
+						assert.ok(reply.error);
+						assert.equal(
+							reply.outcome,
+							code === 2 ? "unknown" : "notDispatched",
+						);
+						if (reply.creation) assert.equal(reply.error, reply.message);
+					}
+					resolve(reply);
 				} catch (e) {
 					reject(e);
 				}
@@ -339,6 +348,9 @@ for (fault of ["drop", "timeout", "mismatch"]) {
 		threadId: session,
 		clientId,
 		delivery: "uncertain",
+		error:
+			"Could not confirm delivery. Check the queue and history before retrying.",
+		outcome: "unknown",
 	});
 }
 fault = "";

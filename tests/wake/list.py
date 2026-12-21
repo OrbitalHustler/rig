@@ -82,7 +82,8 @@ class Listing(unittest.TestCase):
         self.assertEqual(result.stderr, b"")
         value = json.loads(result.stdout)
         if code:
-            self.assertEqual(set(value), {"error"})
+            self.assertEqual(set(value), {"error", "outcome"})
+            self.assertEqual(value["outcome"], "notDispatched")
             self.assertNotIn(b"Title", result.stdout)
         return value
 
@@ -284,7 +285,7 @@ os._exit(0)
         original = self.db.read_bytes()
 
         def helpers(allowed):
-            for args, expected in [(["--sidebar", self.db], []),
+            for args, expected in [(["--sidebar", self.db], {"rows": []}),
                                    (["--activity", self.db, "1"], {})]:
                 result = subprocess.run([BIN / "rig-core", *args], env=self.env,
                                         capture_output=True, timeout=6)
@@ -293,7 +294,12 @@ os._exit(0)
                     self.assertEqual(json.loads(result.stdout), expected)
                 else:
                     self.assertNotEqual(result.returncode, 0, args)
-                    self.assertFalse(result.stdout)
+                    if args[0] == "--sidebar":
+                        error = json.loads(result.stdout)
+                        self.assertTrue(error["error"])
+                        self.assertEqual(error["outcome"], "notDispatched")
+                    else:
+                        self.assertFalse(result.stdout)
 
         helpers(True)
         self.db.chmod(0)
@@ -627,14 +633,56 @@ os._exit(0)
             self.assertEqual(read("Sidebar"), {"Sidebar": []})
             self.assertEqual(read(activity)["Activity"][0]["key"], KEY)
 
-    def test_registration_requires_caller_read_access(self):
+    def wake_pair(self):
         self.populate()
-        other, task = str(uuid.uuid4()), str(uuid.uuid4())
+        other = str(uuid.uuid4())
         (self.root / "nodes/1").mkdir(parents=True)
         with self.writer as db:
             db.execute("UPDATE conversations SET cwd='nodes/1' WHERE rig=?", (KEY,))
             db.execute("""INSERT INTO conversations(rig,page,cwd,account,root,session,provider)
                        VALUES(?,1,'nodes/1','','',?,'codex')""", (other, str(uuid.uuid4())))
+        return other
+
+    def test_submit_reports_unknown_only_after_publication(self):
+        other = self.wake_pair()
+        # Fail the CLI's file sync before publication, then the directory sync after.
+        fixture = self.root / "fsync.so"
+        subprocess.run(["cc", "-shared", "-fPIC", "-x", "c", "-", "-o", fixture],
+                       check=True, input=b"""
+            #include <errno.h>
+            #include <stdlib.h>
+            #include <sys/stat.h>
+            #include <sys/syscall.h>
+            #include <unistd.h>
+            int fsync(int fd) {
+                struct stat st;
+                if (fstat(fd, &st) == 0 && !!S_ISDIR(st.st_mode) == !!getenv("FAIL_DIR")) {
+                    errno = EIO;
+                    return -1;
+                }
+                return syscall(SYS_fsync, fd);
+            }
+        """)
+        task = str(uuid.uuid4())
+        ids = [KEY, "--client-id", task]
+        submit = [BIN / "rig", "wake", "submit", *ids, "--coordinator", other,
+                  *self.args, "--timeout", "20"]
+        with self.core():
+            for code, outcome, extra in [(1, "notDispatched", {}), (2, "unknown", {"FAIL_DIR": "1"})]:
+                result = subprocess.run(submit, env=dict(self.env, LD_PRELOAD=str(fixture), **extra),
+                                        capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, code, result)
+                self.assertEqual(result.stderr, b"")
+                reply = json.loads(result.stdout)
+                self.assertTrue(reply["error"])
+                self.assertEqual(reply["outcome"], outcome)
+                self.assertEqual((self.root / f".wait-{KEY}-{task}.json").exists(), code == 2)
+            saved = subprocess.check_output([BIN / "rig", "wake", "inspect", *ids, *self.args],
+                                            env=self.env, timeout=5)
+            self.assertEqual(json.loads(saved)["task"], task)
+
+    def test_registration_requires_caller_read_access(self):
+        other, task = self.wake_pair(), str(uuid.uuid4())
 
         def args(client):
             return [KEY, "--client-id", client, "--coordinator", other, *self.args, "--timeout", "20"]
@@ -677,7 +725,7 @@ os._exit(0)
                 denied = subprocess.run(restricted + submit + args(denied_task), env=self.env,
                                         capture_output=True, timeout=5)
                 self.assertEqual(denied.returncode, 1, denied)
-                self.assertEqual(set(json.loads(denied.stdout)), {"error"})
+                self.assertEqual(set(json.loads(denied.stdout)), {"error", "outcome"})
                 # A lost receipt alone does not prove registration was refused.
                 self.assertFalse((self.root / f".wait-{KEY}-{denied_task}.json").exists())
         lock = os.open(self.root, os.O_DIRECTORY)
@@ -1021,7 +1069,7 @@ os._exit(0)
             self.assertEqual(self.listing(), expected)
             self.db.chmod(0)
             try:
-                self.assertEqual(self.listing(1), {"error": "Cannot open profile"})
+                self.assertEqual(self.listing(1), {"error": "Cannot open profile", "outcome": "notDispatched"})
             finally:
                 self.db.chmod(0o600)
             wrong = self.root / "copy"
@@ -1092,7 +1140,7 @@ os._exit(0)
                             fcntl.flock(fd, fcntl.LOCK_UN)
                     output, _ = child.communicate(timeout=6)
                     self.assertEqual(child.returncode, 1)
-                    self.assertEqual(set(json.loads(output)), {"error"})
+                    self.assertEqual(set(json.loads(output)), {"error", "outcome"})
         self.assertEqual(self.listing(), expected)
 
     def test_silent_request_and_wake_separation(self):
@@ -1127,7 +1175,7 @@ os._exit(0)
                 inspect = subprocess.run([BIN / "rig", "wake", "inspect", KEY, "--client-id", THREAD,
                                           *self.args], env=self.env, capture_output=True, timeout=1)
                 self.assertEqual(inspect.returncode, 1)
-                self.assertEqual(json.loads(inspect.stdout), {"error": "Unknown wait"})
+                self.assertEqual(json.loads(inspect.stdout), {"error": "Unknown wait", "outcome": "notDispatched"})
                 self.assertEqual(self.listing()["conversations"][0]["title"], "changed")
             for text in ["x" * (1024**2 + 1), "\n" * (512 * 1024)]:
                 title(text)

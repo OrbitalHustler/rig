@@ -78,18 +78,18 @@ impl Query {
         }
     }
 
-    #[tokio::main(flavor = "current_thread")]
-    pub(super) async fn read(self, store: &Store) -> Result<Snapshot> {
+    pub(super) fn read(self, store: &Store) -> Result<Snapshot> {
+        let runtime = crate::runtime()?;
         let reader = RollbackReader::open(&store.path)?;
-        transport::exchange(
-            Header::Read(store.clone()),
-            self.kind(),
-            reader.file(),
-            self,
-            |query| query.execute(&reader, query.role()),
-        )
-        .await
-        .map_err(|(_, error)| error)
+        runtime
+            .block_on(transport::exchange(
+                Header::Read(store.clone()),
+                self.kind(),
+                reader.file(),
+                self,
+                |query| query.execute(&reader, query.role()),
+            ))
+            .map_err(|(_, error)| error)
     }
 
     pub fn execute(&self, reader: &RollbackReader, role: StoragePeer) -> Result<Snapshot> {

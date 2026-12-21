@@ -1,4 +1,20 @@
-# Create and use Codex conversations
+# Rig command line
+
+## Output contract
+
+Every `rig` command writes exactly one JSON object to stdout, including on failure. Only `--help` prints plain text. Parse stdout as a single document. A list and its metadata belong to one snapshot, so `page tree` returns `pages`, `treeVersion` and `undo` together. JSON Lines is reserved for future streaming watch commands.
+
+| Exit | Meaning | What to do |
+| --- | --- | --- |
+| 0 | The requested action succeeded. | Use the result. A queue receipt confirms acceptance. Check history for completion. |
+| 1 | The requested action definitely did not happen in this invocation. | Read the error and correct the problem. |
+| 2 | The outcome is unknown. | Check the saved state or provider receipt before retrying. Never resend automatically. |
+
+Errors contain `error` and `outcome`. Exit 1 uses `notDispatched` or `rejected`. Exit 2 uses `unknown`. Keep any returned IDs for reconciliation. If the process is killed or the output pipe breaks, treat missing or incomplete output as unknown.
+
+The exit code describes the command you ran. A successful [`wake inspect`](WAKE.md#keep-a-wait-running-with-the-desktop-closed) can report a stopped wait and its saved error. After an unconfirmed `wake submit`, inspect the same worker and task ID. Herdr reads `rows` from the installed `rig --sidebar` result.
+
+## Choose a profile
 
 Run `cargo build --locked` at the repository root. You can list saved conversations with the desktop open or closed. Set `profile` to the existing desktop profile directory containing `pages.sqlite`. Use the [desktop profile](../README.md#try-the-desktop) you actually opened. Conversation and wake commands take an explicit profile.
 
@@ -21,7 +37,7 @@ printf '\n- Review\n' | "$rig" page append "$page" --profile "$profile"
 "$rig" page write "$page" --profile "$profile" --revision "$revision" < plan.md
 ```
 
-Set `page` to the returned `id` and `revision` to the version of the text you edited. Each success prints one JSON object. Read, create, append and write return `id`, `parent` (null for roots), `title`, `body` and `revision`. Create, append and write take exact UTF-8 on stdin through EOF. Append adds no separator. Empty input clears the body on write. Create accepts `--parent ID`. Write preserves the title unless you supply `--title TEXT` and rejects stale revisions even for identical text.
+Set `page` to the returned `id` and `revision` to the version of the text you edited. Read, create, append and write return `id`, `parent` (null for roots), `title`, `body` and `revision`. Create, append and write take exact UTF-8 on stdin through EOF. Append adds no separator. Empty input clears the body on write. Create accepts `--parent ID`. Write preserves the title unless you supply `--title TEXT` and rejects stale revisions even for identical text.
 
 Tree, move, delete and restore return `pages`, `undo` and `treeVersion`. Pages appear in depth-first order. Each parent is followed by its descendants before the next sibling, with siblings in sidebar order. Each row contains only `id`, `title` and `parent` (null for top-level pages). Use `page read ID` for the body and revision.
 
@@ -39,7 +55,7 @@ Use the move result's `treeVersion` as `movedVersion`. Delete hides a whole subt
 "$rig" page restore "$undo" --profile "$profile" --tree-version "$deletedVersion"
 ```
 
-Exit 1 returns `error` and an `outcome` of `notDispatched` or `rejected`. Exit 2 means `unknown` or failure to deliver output. After a stale version, unknown outcome or missing reply, read the page or tree again and reconcile before acting. Never replay a mutation automatically.
+After a stale version, unknown outcome or missing reply, read the page or tree again and reconcile before acting.
 
 ## Link a running coordinator
 
@@ -151,7 +167,7 @@ After queue confirmation the response includes the coordinator’s Rig UUID in `
 
 ## Interpret the JSON
 
-Each invocation writes one JSON object on stdout. Exit 0 means verified creation, a requested snapshot or a queue receipt was obtained. Exit 1 returns an `error` and no queue add was attempted. Exit 2 indicates uncertainty or output failure. **If a send receipt is missing, do not resend automatically.** Codex can run the same client ID multiple times. A killed command or broken pipe can leave no usable output.
+Follow the [output contract](#output-contract). Keep the client ID if a send receipt is missing. Codex can run the same client ID multiple times.
 
 - `list` reads committed local associations on active pages, including the saved title, page ID, conversation number and optional `name` beside the Rig UUID in `id`. It uses [Core when running](#listing-through-core) and requires your own read access to a current rollback-journal database. It refuses WAL databases and stray `pages.sqlite-wal` files to avoid creating SQLite sidecars. It never contacts Codex or starts a service. A saved link makes no claim about reachability.
 - `status` returns the verified `threadId`, native `status` and pending `queue` entries with `queueId` and `clientId`. A busy thread can accept more work. A saved `notLoaded` thread stays asleep.

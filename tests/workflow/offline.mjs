@@ -251,7 +251,8 @@ async function rejectsIdentity(thread, session = thread, cwd = node) {
 		(e) => {
 			assert.equal(e.code, 1);
 			const result = JSON.parse(e.stdout);
-			assert.deepEqual(Object.keys(result), ["error"]);
+			assert.deepEqual(Object.keys(result), ["error", "outcome"]);
+			assert.equal(result.outcome, "notDispatched");
 			assert.ok(result.error);
 			assert.notEqual(result.error, "Rig Core process is not visible");
 			assert.notEqual(
@@ -454,6 +455,7 @@ async function respond(input, threadId) {
 			assert.match(last.output, /Process exited with code 1\n/);
 			assert.deepEqual(JSON.parse(last.output.split("Output:\n")[1]), {
 				error: "Rig Core process is not visible",
+				outcome: "notDispatched",
 			});
 			const cmd = worker.probe;
 			delete worker.probe;

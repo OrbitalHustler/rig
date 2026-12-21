@@ -15,12 +15,42 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    cell::Cell,
     env,
     io::{self, BufRead, Write},
+    panic,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
+
+thread_local! {
+    static BUILDING_RUNTIME: Cell<bool> = const { Cell::new(false) };
+}
+
+// Tokio's Unix signal driver can panic on socket exhaustion instead of returning
+// an I/O error. Only CLI binaries suppress that diagnostic, only during build.
+pub fn install_cli_diagnostics() {
+    let previous = panic::take_hook();
+    panic::set_hook(Box::new(move |info| {
+        if !BUILDING_RUNTIME.get() {
+            previous(info);
+        }
+    }));
+}
+
+pub fn runtime() -> Result<tokio::runtime::Runtime> {
+    BUILDING_RUNTIME.set(true);
+    let result = panic::catch_unwind(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+    });
+    BUILDING_RUNTIME.set(false);
+    result
+        .map_err(|_| anyhow::anyhow!("Cannot initialize the async runtime"))?
+        .context("Cannot initialize the async runtime")
+}
 
 #[derive(Deserialize)]
 struct Request {
@@ -57,11 +87,19 @@ fn handle(profile: &transport::Profile, operation: Operation) -> transport::Outc
 
 pub use conversations::{
     RollbackReader,
-    cli::{Bound, ConversationList, conversation_cli},
+    cli::{Bound, ConversationList, USAGE as CONVERSATION_USAGE, WHOAMI_USAGE, conversation_cli},
     codex::{Operation as MessageOperation, Outcome},
     reads::{Bindings, Query as ReadQuery},
     uuid, valid_uuid,
 };
+
+pub fn sidebar(path: Option<&str>) -> Result<Value> {
+    let db = match path {
+        Some(path) => PathBuf::from(path),
+        None => sidebar_database()?,
+    };
+    Ok(json!({"rows": conversations::sidebar(&db)?}))
+}
 
 fn sidebar_database() -> Result<PathBuf> {
     let exe = env::current_exe()?;
@@ -114,14 +152,6 @@ pub fn desktop() -> Result<()> {
         (Some("--activity"), [db, page]) => {
             let page = page.to_str().context("Invalid page")?.parse()?;
             println!("{}", conversations::activity(db.as_ref(), page)?);
-            Ok(())
-        }
-        (Some("--sidebar"), [] | [_]) => {
-            let db = match args.first() {
-                Some(path) => PathBuf::from(path),
-                None => sidebar_database()?,
-            };
-            println!("{}", conversations::sidebar(&db)?);
             Ok(())
         }
         _ => anyhow::bail!("Invalid rig-core command"),
