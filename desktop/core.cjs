@@ -4,12 +4,8 @@ const { resolve } = require("node:path");
 
 // Send values through Electron. Rejected IPC promises lose custom fields.
 function saveResult(reply) {
-	if (reply.value === null && Object.keys(reply).length === 2) return null;
-	if (
-		reply.error === true &&
-		Object.keys(reply).length === 3 &&
-		(reply.outcome === "notDispatched" || reply.outcome === "rejected")
-	)
+	if (reply.value === null) return null;
+	if (reply.outcome === "notDispatched" || reply.outcome === "rejected")
 		return reply.outcome;
 	return "unknown";
 }

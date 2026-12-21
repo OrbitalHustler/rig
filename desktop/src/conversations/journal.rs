@@ -1,16 +1,15 @@
 pub(crate) mod auto;
 pub(crate) mod links;
-use super::{Profile, has_table, load, valid_uuid};
+use super::{Profile, has_table, load};
 use anyhow::{Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 #[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Commit {
     rig: String,
-    thread_id: String,
     attempt: String,
     expected: i64,
     from: i64,
@@ -28,28 +27,20 @@ fn thread(db: &Connection, rig: &str) -> Result<String> {
     let (Profile::Codex { .. }, Some(id)) = (link.profile, link.session) else {
         bail!("Expected a bound Codex conversation");
     };
-    ensure!(
-        valid_uuid(rig) && valid_uuid(&id) && !rig.eq_ignore_ascii_case(&id),
-        "Invalid Codex link"
-    );
     Ok(id)
 }
 
 // Every range starts at the previous publication, including consecutive quiet runs.
-fn positions(db: &Connection, rig: &str, thread: &str) -> Result<(i64, i64)> {
-    let latest = db
+fn positions(db: &Connection, rig: &str) -> Result<(i64, i64)> {
+    Ok(db
         .query_row(
-            "SELECT thread, stop, CASE WHEN body IS NULL THEN start ELSE stop END
-             FROM journal WHERE rig=? ORDER BY stop DESC LIMIT 1",
+            "SELECT stop, CASE WHEN body IS NULL THEN start ELSE stop END
+         FROM journal WHERE rig=? ORDER BY stop DESC LIMIT 1",
             [rig],
-            |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .optional()?;
-    let Some((saved, observed, published)) = latest else {
-        return Ok((0, 0));
-    };
-    ensure!(saved == thread, "Journal binding changed");
-    Ok((observed, published))
+        .optional()?
+        .unwrap_or_default())
 }
 
 fn entry(row: &rusqlite::Row) -> Result<Value> {
@@ -74,7 +65,7 @@ pub(crate) fn list(db: &mut Connection, rig: &str) -> Result<Value> {
         while let Some(row) = rows.next()? {
             entries.push(entry(row)?);
         }
-        positions(&tx, rig, &id)?
+        positions(&tx, rig)?
     } else {
         (0, 0)
     };
@@ -82,10 +73,8 @@ pub(crate) fn list(db: &mut Connection, rig: &str) -> Result<Value> {
 }
 
 pub(crate) fn append(db: &mut Connection, commit: Commit) -> Result<Value> {
-    const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
     let Commit {
         rig,
-        thread_id,
         attempt,
         expected,
         from,
@@ -95,15 +84,8 @@ pub(crate) fn append(db: &mut Connection, commit: Commit) -> Result<Value> {
         fingerprint,
         body,
     } = commit;
-    ensure!(
-        !first_turn_id.trim().is_empty()
-            && !last_turn_id.trim().is_empty()
-            && !fingerprint.trim().is_empty()
-            && body.as_ref().is_none_or(|s| !s.trim().is_empty()),
-        "Empty journal evidence or entry"
-    );
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    ensure!(thread(&tx, &rig)? == thread_id, "Wrong journal thread");
+    let thread_id = thread(&tx, &rig)?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS journal (
             rig TEXT NOT NULL REFERENCES conversations(rig),
@@ -118,9 +100,9 @@ pub(crate) fn append(db: &mut Connection, commit: Commit) -> Result<Value> {
             PRIMARY KEY(rig,stop)
         ) STRICT;",
     )?;
-    let (observed, published) = positions(&tx, &rig, &thread_id)?;
+    let (observed, published) = positions(&tx, &rig)?;
     ensure!(
-        expected == observed && from == published && to > observed && to <= MAX_SAFE_INTEGER,
+        expected == observed && from == published && to > observed,
         "Stale or invalid journal range"
     );
     ensure!(

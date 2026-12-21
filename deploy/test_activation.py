@@ -20,30 +20,34 @@ import test_launcher
 
 # Replace only the expensive build. Keep selection, process control and storage.
 SWITCH = """
-import os, runpy, sys
+import json, os, runpy, sys
+from pathlib import Path
 tool, name = sys.argv[1:]
 g = runpy.run_path(tool)["deploy"].__globals__
 g["stage"] = lambda activate: name
 g["STARTUP"] = 1
 g["DRAIN"] = 1
-if name == "unconfirmed":
-    save = g["Selection"].save
-    def fail(selection):
-        if not selection.pending:
+if name in ("unconfirmed", "pending-sync", "rollback-sync"):
+    sync = os.fsync
+    def fail_sync(fd):
+        path = Path(os.readlink(f"/proc/self/fd/{fd}"))
+        if path == g["ROOT"]:
+            pending = g["selection"]().pending
+            if (pending and name == "pending-sync") or (not pending and name == "rollback-sync"):
+                raise OSError("selection directory sync failed")
+        elif name == "unconfirmed" and not json.loads(path.read_bytes())["pending"]:
             raise OSError("confirmation failed")
-        save(selection)
-    g["Selection"].save = fail
+        return sync(fd)
+    os.fsync = fail_sync
 if name == "interrupt":
     g["subprocess"].Popen = lambda *a, **kw: os._exit(44)
-g["deploy"]([] if name != "interrupt" else ["rollback"])
+g["deploy"](["rollback"] if name in ("interrupt", "rollback-sync") else [])
 """
 
 PEER = r'''#!/usr/bin/python3 -I
 import json, os, socket, sqlite3, subprocess, sys, uuid, time
 from pathlib import Path
 
-if os.environ.get("ELECTRON_RUN_AS_NODE"):
-    os.execv("/usr/bin/node", ["node", sys.argv[1]])
 p = Path(os.environ["RIG_PROFILE_DIR"])
 tree = Path(sys.argv[1]).parent.parent
 mode = (tree / "mode").read_text()
@@ -298,20 +302,6 @@ test "$value" != invalid
         self.assertEqual(main.read_text(), "fixed")
         self.assertIn("Active: A", self.manage("status"))
 
-    def test_removed_command_cannot_relocate_profile(self):
-        self.profile.mkdir(parents=True)
-        subprocess.run([self.fixture.env["TEST_CORE"], "bridge", self.profile / "pages.sqlite"],
-                       check=True, stdin=subprocess.DEVNULL, env=self.fixture.env)
-        target = self.fixture.home / "other"
-        result = subprocess.run([self.tool, "move-profile", self.profile, target],
-                                env=self.fixture.env, capture_output=True, text=True, timeout=5)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("Usage:", result.stderr)
-        self.assertNotIn("move-profile", result.stderr)
-        self.assertFalse(self.profile.is_symlink())
-        self.assertFalse(os.path.lexists(target))
-        self.assertEqual(list(self.profile.iterdir()), [self.profile / "pages.sqlite"])
-
     def test_upgrade_and_rollback(self):
         a = self.install("A")
         database = self.profile / "pages.sqlite"
@@ -351,6 +341,16 @@ test "$value" != invalid
         self.assertIn("Active: A", self.manage("status"))
         self.assertTrue(a.exists())
         preserved(database)
+
+    def test_selection_sync_failure(self):
+        self.install("pending-sync", code=1)
+        self.assertFalse((self.profile / "starts").exists())
+        self.assertIn("Pending: pending-sync", self.manage("status", code=1))
+        result = self.fixture.call("/usr/bin/python3", "-I", "-c", SWITCH, self.tool,
+                                   "rollback-sync", code=1)
+        self.assertIn("Starting rollback", result)
+        self.assertNotIn("Confirmed:", result)
+        self.assertEqual((self.profile / "starts").read_text().split(), ["pending-sync"])
 
     def test_core_handoff(self):
         a = self.install("A")
@@ -483,15 +483,6 @@ os.execv(sys.argv[1], [sys.argv[1], "bridge", sys.argv[2]])
 
     def test_managed_open_recovers_interrupted_growth(self):
         tree, committed = self.interrupt_growth()
-        shutil.copy(Path(__file__).resolve().parents[1] / "desktop/profile.cjs", tree / "desktop")
-        marker = self.profile / ".rig-profile.json"
-        record = dict(version=1, id="12345678-1234-4234-8234-123456789abc", inode="0")
-        marker.write_text(json.dumps(record))
-        marker.chmod(0o600)
-        self.assert_hot_refusal("Cannot verify profile")
-        self.assertEqual(json.loads(marker.read_text()), record)
-        record["inode"] = str(self.profile.stat().st_ino)
-        marker.write_text(json.dumps(record))
         self.assert_recovered(tree, committed)
 
     def test_managed_open_recovers_spilled_save(self):
@@ -533,11 +524,6 @@ os._exit(0)
             refused()
         finally:
             os.close(fd)
-        journal.write_bytes(b"unrelated")
-        self.fixture.call(launch, code=1)
-        self.assertEqual(journal.read_bytes(), b"unrelated")
-        journal.write_bytes(hot)
-
         self.assert_recovered(tree, committed)
 
     def assert_recovered(self, tree, committed):

@@ -2,7 +2,6 @@
 
 import json
 import os
-import shutil
 import sqlite3
 import subprocess as sp
 import sys
@@ -197,21 +196,7 @@ def restart():
     os.environ["RIG_PROFILE_DIR"] = str(ROOT)
     app = launch()
     capture("installed", 2)
-    alias = ROOT / "other"
-    alias.mkdir()
-    extra = alias / DB.name
-    extra.hardlink_to(DB)
-    assert sp.run(["./rig-core", "--sidebar", extra], capture_output=True, timeout=5).returncode != 0
-    extra.unlink()
     assert pins() == live
-    # Copy at exactly the same name. The saved terminal argv still matches,
-    # but only the original database inode may identify the live clients.
-    parked = ROOT / "parked.sqlite"
-    DB.rename(parked)
-    shutil.copyfile(parked, DB)
-    capture("foreign", 0)
-    parked.replace(DB)
-    capture("original", 2)
     # Clear cached matches before testing both original helper bindings under B.
     active.write_text("unknown\n")
     capture("unavailable", 0)

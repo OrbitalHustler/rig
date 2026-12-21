@@ -5,9 +5,7 @@ use nix::{
     unistd::Pid,
 };
 use serde::Deserialize;
-use std::{
-    cell::RefCell, collections::HashMap, env, path::PathBuf, process::Stdio, time::Duration,
-};
+use std::{collections::HashMap, env, path::PathBuf, process::Stdio, sync::Mutex, time::Duration};
 use tokio::{
     io::AsyncReadExt,
     process::Command,
@@ -17,11 +15,15 @@ use tokio_util::sync::CancellationToken;
 
 // Only a hint for the open panel. SQLite owns eligibility and recovery.
 #[derive(Default)]
-pub(super) struct Checks(RefCell<HashMap<String, String>>);
+pub(super) struct Checks(Mutex<HashMap<String, String>>);
 
 impl Checks {
-    pub(super) fn failure(&self, rig: &str) -> Option<String> {
-        self.0.borrow().get(rig).cloned()
+    pub(super) fn failed(&self, rig: &str, version: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .get(rig)
+            .is_some_and(|v| v == version)
     }
 
     pub(super) async fn poll(
@@ -32,14 +34,9 @@ impl Checks {
     ) -> Result<()> {
         let mut after = String::new();
         loop {
-            let p = profile.clone();
             let cursor = after.clone();
             let reader = Arc::clone(reader);
-            let candidate = tokio::task::spawn_blocking(move || {
-                p.verify(&p.path)?;
-                reader.next(&cursor)
-            })
-            .await?;
+            let candidate = tokio::task::spawn_blocking(move || reader.next(&cursor)).await?;
             if stop.is_cancelled() {
                 return Ok(());
             }
@@ -49,9 +46,9 @@ impl Checks {
                     // Once launched, drain even on supervisor disconnect.
                     if review(profile, &rig, &version).await.is_err() {
                         eprintln!("Journal check failed");
-                        self.0.borrow_mut().insert(rig, version);
+                        self.0.lock().unwrap().insert(rig, version);
                     } else {
-                        self.0.borrow_mut().remove(&rig);
+                        self.0.lock().unwrap().remove(&rig);
                     }
                     1
                 }
@@ -75,8 +72,7 @@ async fn review(profile: &Profile, rig: &str, version: &str) -> Result<()> {
     let exe = env::current_exe()?;
     let release = exe.ancestors().nth(3).context("Missing release")?;
     let home = PathBuf::from(env::var_os("HOME").context("Missing home")?);
-    ensure!(home.is_absolute() && rig_pages::valid_uuid(rig) && rig_pages::valid_uuid(version));
-    profile.verify(&profile.path)?;
+    ensure!(home.is_absolute());
     let mut command = Command::new(release.join("node_modules/electron/dist/electron"));
     command
         .current_dir(release)

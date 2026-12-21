@@ -15,9 +15,6 @@ impl Page {
     pub(crate) fn invalid_title(&self) -> bool {
         self.title.contains(['\r', '\n'])
     }
-    pub(crate) fn parent(&self) -> Option<i64> {
-        self.parent
-    }
 }
 
 fn page(row: &Row<'_>) -> rusqlite::Result<Page> {
@@ -64,7 +61,7 @@ pub struct Pages(pub(crate) Connection);
 impl Pages {
     pub(crate) fn current(path: &Path) -> Result<Self> {
         let db = Connection::open_with_flags(
-            crate::profile::database(path)?,
+            path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .context("Cannot open profile")?;
@@ -76,7 +73,7 @@ impl Pages {
 
     pub fn open(path: &Path) -> Result<Self> {
         Self::initialize(Connection::open_with_flags(
-            crate::profile::database(path)?,
+            path,
             rusqlite::OpenFlags::default() | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?)
     }
@@ -86,44 +83,23 @@ impl Pages {
         let tx = db.transaction()?;
         let version = tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
         ensure!(
-            (0..=6).contains(&version),
+            matches!(version, 0 | 6),
             "unsupported pages database version {version}"
         );
         if version == 0 {
             tx.execute_batch(
-                "CREATE TABLE IF NOT EXISTS pages (
+                "CREATE TABLE pages (
                     id INTEGER PRIMARY KEY,
                     token TEXT UNIQUE NOT NULL,
                     title TEXT NOT NULL DEFAULT '',
-                    body TEXT NOT NULL DEFAULT ''
+                    body TEXT NOT NULL DEFAULT '',
+                    parent_id INTEGER REFERENCES pages(id) CHECK (parent_id IS NULL OR parent_id != id),
+                    position INTEGER NOT NULL DEFAULT 0,
+                    deleted INTEGER
                 ) STRICT;
-                ALTER TABLE pages ADD COLUMN parent_id INTEGER REFERENCES pages(id)
-                    CHECK (parent_id IS NULL OR parent_id != id);",
-            )?;
-        }
-        if version < 2 {
-            tx.execute_batch(
-                "ALTER TABLE pages ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
-            UPDATE pages SET position=id;
-            ALTER TABLE pages ADD COLUMN deleted INTEGER;
-            CREATE INDEX siblings ON pages(parent_id,position);",
-            )?;
-        }
-        if version < 3 {
-            tx.execute_batch(
-                "CREATE TABLE workspace (id INTEGER PRIMARY KEY CHECK(id=1), layout TEXT NOT NULL) STRICT;
-                 PRAGMA user_version=3;",
-            )?;
-        }
-        if version == 4 {
-            tx.execute_batch("ALTER TABLE pages DROP COLUMN folder;")?;
-        }
-        if version < 6 {
-            if version >= 4 {
-                tx.execute_batch("ALTER TABLE conversations RENAME TO legacy_conversations;")?;
-            }
-            tx.execute_batch(
-                "CREATE TABLE conversations (
+                CREATE INDEX siblings ON pages(parent_id,position);
+                CREATE TABLE workspace (id INTEGER PRIMARY KEY CHECK(id=1), layout TEXT NOT NULL) STRICT;
+                CREATE TABLE conversations (
                     number INTEGER PRIMARY KEY,
                     rig TEXT UNIQUE NOT NULL,
                     page INTEGER NOT NULL REFERENCES pages(id),
@@ -139,11 +115,6 @@ impl Pages {
                     UNIQUE(provider,root,session)
                 ) STRICT;",
             )?;
-            if version >= 4 {
-                tx.execute_batch("INSERT INTO conversations(number,rig,page,cwd,account,root,session,nonce,pin)
-                    SELECT number,rig,page,cwd,account,root,session,nonce,pin FROM legacy_conversations;
-                    DROP TABLE legacy_conversations;")?;
-            }
             tx.pragma_update(None, "user_version", 6)?;
         }
         tx.commit()?;
@@ -206,7 +177,6 @@ impl Pages {
     }
 
     pub fn create(&self, token: &str, parent: Option<i64>) -> Result<Page> {
-        ensure!(!token.is_empty(), "missing creation token");
         // A waiting insert must check the parent after acquiring the writer lock.
         self.0.execute(
             "INSERT INTO pages(token, parent_id, position)
@@ -223,7 +193,6 @@ impl Pages {
     }
 
     pub fn save(&mut self, draft: &Page) -> Result<()> {
-        ensure!(!draft.invalid_title(), "invalid title");
         let tx = self
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -278,7 +247,6 @@ fn read_tree(db: &Connection) -> Result<Tree> {
 }
 
 fn delete_pages(db: &Connection, roots: &[i64], expected: &BTreeSet<i64>) -> Result<bool> {
-    ensure!(!roots.is_empty(), "missing roots");
     let requested = roots.iter().copied().collect::<BTreeSet<_>>();
     if !requested.is_subset(expected) {
         return Ok(false);
@@ -324,10 +292,7 @@ fn move_pages(
     before: Option<i64>,
 ) -> Result<()> {
     let moving = roots.iter().copied().collect::<BTreeSet<_>>();
-    ensure!(
-        !roots.is_empty() && moving.len() == roots.len(),
-        "invalid move roots"
-    );
+    ensure!(moving.len() == roots.len(), "invalid move roots");
     if let Some(parent) = parent {
         ensure!(visible(db, parent)?, "missing parent");
     }
@@ -364,6 +329,16 @@ fn move_pages(
     )?;
     for (index, page) in siblings.into_iter().enumerate() {
         update.execute(params![parent, index as i64 + 1, page])?;
+    }
+    Ok(())
+}
+
+#[test]
+fn bootstrap_rejects_unsupported_versions() -> Result<()> {
+    for version in [1, 2, 3, 4, 5, 7] {
+        let db = Connection::open_in_memory()?;
+        db.pragma_update(None, "user_version", version)?;
+        assert!(Pages::initialize(db).is_err());
     }
     Ok(())
 }

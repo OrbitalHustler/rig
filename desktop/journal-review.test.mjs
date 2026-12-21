@@ -78,6 +78,13 @@ async function setup(t) {
 			const reply = (result) => socket.send(JSON.stringify({ id, result }));
 			if (method === "initialize") return reply({ codexHome: root });
 			if (method === "initialized") return;
+			if (method === "thread/read" && params.threadId !== threadId)
+				return socket.send(
+					JSON.stringify({
+						id,
+						error: { code: -32000, message: "Thread unavailable" },
+					}),
+				);
 			assert.equal(params.threadId, threadId);
 			if (method === "thread/read")
 				return reply({
@@ -124,11 +131,17 @@ async function setup(t) {
 	});
 	http.listen(join(control, "app-server-control.sock"));
 	await once(http, "listening");
-	const status = () => store("journalAuto", { rig, action: "status" });
-	const set = (mode) => {
-		const { version, attempt } = status();
-		return store("journalAuto", { rig, action: "set", mode, version, attempt })
-			.version;
+	const status = (target = rig) =>
+		store("journalAuto", { rig: target, action: "status" });
+	const set = (mode, target = rig) => {
+		const { version, attempt } = status(target);
+		return store("journalAuto", {
+			rig: target,
+			action: "set",
+			mode,
+			version,
+			attempt,
+		}).version;
 	};
 	const launch = (
 		versions = [status().version],
@@ -207,11 +220,15 @@ test("packaged one-shot uses real history, claim, keeper and SQLite publication"
 		],
 	);
 	assert.equal(f.status().held, false);
-	f.turns.push({ ...f.turns[0], id: "c" });
-	const version = f.status().version;
-	f.db.exec("UPDATE conversations SET root='other'");
-	await f.expect("unavailable", f.launch([version]));
+	// Duplicate IDs must fail in the provider reader before keeper admission.
+	f.turns.push({ ...f.turns[0] });
+	await f.expect("unavailable");
 	assert.deepEqual(f.inputs(), [["a"], ["a", "b"]]);
+	f.turns.at(-1).id = "c";
+	f.answer(" ");
+	await f.expect("unavailable");
+	assert.equal(f.status().held, true);
+	assert.equal(f.journal().published, 2);
 });
 
 test("TERM during keeper leaves a durable hold and blocks overlapping or later work", async (t) => {
@@ -286,14 +303,7 @@ process.stdout.write(output);
 	return { task, pid };
 }
 
-for (const phase of [
-	"claim",
-	"commit",
-	"lost",
-	"resolve",
-	"rebind",
-	"timeout",
-]) {
+for (const phase of ["claim", "commit", "lost", "resolve", "timeout"]) {
 	test(`one-shot storage boundary during ${phase}`, async (t) => {
 		const f = await setup(t);
 		f.set("enable");
@@ -309,8 +319,6 @@ for (const phase of [
 				assert.equal(f.status().running, true);
 				assert.throws(() => f.set("resolve"));
 			}
-			if (phase === "rebind")
-				f.db.exec("UPDATE conversations SET root='changed'");
 			if (phase === "commit") worker.kill("SIGTERM");
 			process.kill(pid, "SIGCONT");
 		}
@@ -319,8 +327,6 @@ for (const phase of [
 			task,
 		);
 		assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
-		if (phase === "rebind")
-			f.db.prepare("UPDATE conversations SET root=?").run(f.root);
 		const committed =
 			phase === "commit" || phase === "lost" || phase === "resolve";
 		assert.equal(f.journal().observed, committed ? 1 : 0);

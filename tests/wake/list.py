@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import resource
 import shutil
 import signal
 import time
@@ -166,14 +167,29 @@ class Listing(unittest.TestCase):
             self.db.chmod(0)
             helpers(False)
             self.db.chmod(0o400)
-            wal = self.root / "pages.sqlite-wal"
-            wal.write_bytes(b"untouched")
-            helpers(False)
-            self.assertFalse((self.root / "pages.sqlite-shm").exists())
-            self.assertEqual(wal.read_bytes(), b"untouched")
-            wal.unlink()
         helpers(True)
         self.assertEqual(self.db.read_bytes(), original)
+
+    def test_core_recovers_interrupted_bridge_save_before_first_read(self):
+        expected = self.populate()
+        self.writer.close()
+        size = self.db.stat().st_size
+
+        def stop_on_growth():
+            resource.setrlimit(resource.RLIMIT_FSIZE, (size, size))
+            signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
+
+        page = dict(id=1, title="incomplete", body="abc" * 200000)
+        result = subprocess.run([BIN / "rig-core", "bridge", self.db], env=self.env,
+                                input=json.dumps(dict(id=1, op="save", page=page)).encode(),
+                                preexec_fn=stop_on_growth, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, -signal.SIGXFSZ)
+        journal = self.root / "pages.sqlite-journal"
+        self.assertTrue(journal.exists())
+        with self.supervised() as (_, control):
+            self.assertFalse(journal.exists())
+            control.sendall(b"G")
+            self.assertEqual(self.listing(), expected)
 
     def test_offline_online_and_restart(self):
         self.assertEqual(self.listing(), {"conversations": []})
@@ -206,26 +222,6 @@ class Listing(unittest.TestCase):
                                 input=json.dumps(dict(id=1, op=op, **fields)).encode(),
                                 capture_output=True, check=True)
         return json.loads(result.stdout)
-
-    def test_bootstrap_refuses_replacement_during_sqlite_open(self):
-        copy = self.root / "copy"
-        shutil.copy(self.db, copy)
-        self.writer.execute("BEGIN EXCLUSIVE")
-        with subprocess.Popen([BIN / "rig-core", "bridge", self.db], env=self.env, stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
-            try:
-                # The exclusive lock stalls schema inspection on the original file.
-                deadline = time.monotonic() + .8
-                while "nanosleep" not in Path(f"/proc/{child.pid}/wchan").read_text():
-                    self.assertLess(time.monotonic(), deadline)
-                    time.sleep(.002)
-                self.db.rename(self.root / "original")
-                copy.rename(self.db)
-            finally:
-                self.writer.rollback()
-            out, _ = child.communicate(b'{"op":"list","id":1}\n', timeout=5)
-            self.assertEqual(out, b"")
-            self.assertNotEqual(child.returncode, 0)
 
     def test_save_outcomes_and_exact_retry(self):
         draft = dict(id=1, title="Saved", body="content")
@@ -299,8 +295,8 @@ class Listing(unittest.TestCase):
             server.bind(self.address)
             server.listen()
             server.settimeout(5)
-            for fault in ["greeting", "spelling", "empty", "prefix", "surplus", "id", "kind", "owner", "value",
-                          "rejection", "timeout", "replacement", "valid"]:
+            for fault in ["greeting", "spelling", "empty", "prefix", "id", "kind", "owner",
+                          "rejection", "timeout", "valid"]:
                 with self.subTest(fault=fault), subprocess.Popen(
                     [bridge, "bridge", self.db], env=self.env, stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -339,21 +335,13 @@ class Listing(unittest.TestCase):
                             receipt.update(kind="remember")
                         if fault == "owner":
                             receipt.update(owner=dict(owner, fd=lock+1))
-                        if fault == "value":
-                            receipt.update(result=dict(Ok=True))
                         if fault == "rejection":
                             receipt.update(result=dict(Err="InvalidTitle"))
-                        if fault == "replacement":
-                            self.db.rename(self.root / "original")
-                            shutil.copy(self.root / "original", self.db)
                         encoded = frame(receipt)[2:]
-                        peer.sendall({"empty": b"", "prefix": encoded[:-1],
-                                      "surplus": encoded+b" "}.get(fault, encoded))
+                        peer.sendall({"empty": b"", "prefix": encoded[:-1]}.get(fault, encoded))
                         if fault != "timeout":
                             peer.shutdown(socket.SHUT_WR)
                         out, _ = child.communicate(timeout=6)
-                        if fault == "replacement":
-                            (self.root / "original").replace(self.db)
                         expected = dict(id=17, value=None) if fault == "valid" else dict(
                             id=17, error=True, outcome="unknown")
                         self.assertEqual(json.loads(out), expected)
@@ -382,7 +370,7 @@ class Listing(unittest.TestCase):
                        VALUES(?,3,'nodes/3','','',?,'codex')""", (other, second))
         binary = self.root / "fixture-server"
         shutil.copy(BIN / "rig-core", binary)
-        binding = dict(Binding=dict(key=KEY, unique=True))
+        binding = dict(Binding=dict(key=KEY))
         activity = dict(Activity=dict(page=1, root=""))
         with self.core() as self.pid, self.connect(request(read=self.profile)) as peer:
             self.assertFalse(peer.recv(1))
@@ -399,23 +387,12 @@ class Listing(unittest.TestCase):
             self.assertFalse(read(activity))
             self.assertFalse(read("Sidebar"))
             self.assertFalse(read(dict(op="create", token="wrong")))
-            self.assertFalse(read(frame(binding)[2:] + b" "))
             self.assertEqual(read(binding)["Binding"]["thread"], THREAD)
             pair = dict(Pair=dict(worker=other, coordinator=KEY))
             self.assertEqual([link["page"] for link in read(pair)["Pair"]], [3, 1])
             caller = dict(root="", thread=THREAD, worker=None)
             self.assertEqual(read(dict(Caller=caller))["Caller"]["id"], KEY)
             self.assertFalse(read(dict(Caller=dict(caller, worker=other))))
-            with self.writer as db:
-                db.execute("UPDATE conversations SET session=? WHERE rig='hidden'", (THREAD.upper(),))
-            self.assertFalse(read(binding))
-            self.assertFalse(read(pair))
-            self.assertFalse(read(dict(Caller=caller)))
-            self.assertEqual(read(dict(Binding=dict(key=KEY, unique=False)))["Binding"]["thread"], THREAD)
-            with self.writer as db:
-                db.execute("UPDATE conversations SET session='hidden' WHERE rig='hidden'")
-            self.assertEqual(read(binding)["Binding"]["thread"], THREAD)
-            self.assertEqual([link["page"] for link in read(pair)["Pair"]], [3, 1])
         sibling.unlink()
         (self.root / "rig-core").symlink_to(sys.executable)
         with self.core(binary) as self.pid, self.db.open("rb") as file:
@@ -425,7 +402,7 @@ class Listing(unittest.TestCase):
             self.assertEqual(read("Sidebar"), {"Sidebar": []})
             self.assertEqual(read(activity)["Activity"][0]["key"], KEY)
 
-    def test_core_registration_stays_local_while_foreground_needs_storage(self):
+    def test_registration_requires_caller_read_access(self):
         self.populate()
         other, task = str(uuid.uuid4()), str(uuid.uuid4())
         (self.root / "nodes/1").mkdir(parents=True)
@@ -433,15 +410,51 @@ class Listing(unittest.TestCase):
             db.execute("UPDATE conversations SET cwd='nodes/1' WHERE rig=?", (KEY,))
             db.execute("""INSERT INTO conversations(rig,page,cwd,account,root,session,provider)
                        VALUES(?,1,'nodes/1','','',?,'codex')""", (other, str(uuid.uuid4())))
-        args = [KEY, "--client-id", task, "--coordinator", other, *self.args, "--timeout", "20"]
+
+        def args(client):
+            return [KEY, "--client-id", client, "--coordinator", other, *self.args, "--timeout", "20"]
+
+        submit = [BIN / "rig", "wake", "submit"]
         with self.core() as self.pid, self.connect() as held:
-            result = subprocess.run([BIN / "rig", "wake", "submit", *args], env=self.env,
-                                    capture_output=True, timeout=1.5)
-            self.assertEqual(result.returncode, 0, result.stdout)
-            self.assertEqual(json.loads(result.stdout)["worker"], KEY)
-            with self.db.open("rb") as file:
-                prove(held, file.fileno())
-                self.assertTrue(json.loads(held.makefile("rb").read())["result"]["Ok"])
+            with subprocess.Popen(submit + args(task), env=self.env, stdout=subprocess.PIPE) as child:
+                with self.db.open("rb") as file:
+                    prove(held, file.fileno())
+                    self.assertTrue(json.loads(held.makefile("rb").read())["result"]["Ok"])
+                out, _ = child.communicate(timeout=1.5)
+                self.assertEqual(child.returncode, 0, out)
+                wait = json.loads(out)
+                self.assertEqual((wait["worker"], wait["task"], wait["coordinator"], wait["state"]),
+                                 (KEY, task, other, "pending"))
+
+            # Change only the database permission while owner status remains available.
+            denied_task = str(uuid.uuid4())
+            self.db.chmod(0)
+            try:
+                status = subprocess.check_output([BIN / "rig", "core", "status", *self.args],
+                                                 env=self.env, timeout=5)
+                self.assertEqual(json.loads(status)["pid"], self.pid)
+                denied = subprocess.run(submit + args(denied_task), env=self.env,
+                                        capture_output=True, timeout=5)
+                self.assertEqual(denied.returncode, 1, denied)
+                self.assertFalse((self.root / f".wait-{KEY}-{denied_task}.json").exists())
+            finally:
+                self.db.chmod(0o600)
+            saved = subprocess.check_output(submit + args(denied_task), env=self.env, timeout=5)
+            self.assertEqual(json.loads(saved)["task"], denied_task)
+
+            # Restrict the CLI alone. chmod would deny Core's SQLite open too.
+            restricted = [shutil.which("setpriv"), "--no-new-privs", "--landlock-access", "fs:read-file",
+                          "--landlock-rule=path-beneath:read-file:/usr",
+                          "--landlock-rule=path-beneath:read-file:/proc",
+                          f"--landlock-rule=path-beneath:read-file:{BIN}"]
+            denied_task = str(uuid.uuid4())
+            with self.subTest("submit without database access"):
+                denied = subprocess.run(restricted + submit + args(denied_task), env=self.env,
+                                        capture_output=True, timeout=5)
+                self.assertEqual(denied.returncode, 1, denied)
+                self.assertEqual(set(json.loads(denied.stdout)), {"error"})
+                # A lost receipt alone does not prove registration was refused.
+                self.assertFalse((self.root / f".wait-{KEY}-{denied_task}.json").exists())
         lock = os.open(self.root, os.O_DIRECTORY)
         self.addCleanup(os.close, lock)
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -467,11 +480,11 @@ class Listing(unittest.TestCase):
                     self.assertEqual(peer.recv(1), b"R")
                 out, _ = child.communicate(timeout=5)
                 self.assertEqual(json.loads(out)["state"], "pending")
-        args[2] = str(uuid.uuid4())
-        result = subprocess.run([BIN / "rig", "wake", *args], env=self.env,
+        fresh = str(uuid.uuid4())
+        result = subprocess.run([BIN / "rig", "wake", *args(fresh)], env=self.env,
                                 capture_output=True, timeout=3)
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertFalse((self.root / f".wait-{KEY}-{args[2]}.json").exists())
+        self.assertFalse((self.root / f".wait-{KEY}-{fresh}.json").exists())
 
     def test_pages_require_both_release_peer_and_writable_database(self):
         header = request(pages=self.profile)
@@ -527,9 +540,7 @@ class Listing(unittest.TestCase):
                 wrong = dict(Reserve=dict(preview=dict(preview, profile=provider), origin=origin))
                 self.assertFalse(self.submit(dict(op="state", request=wrong), proof))
             self.assertFalse(self.submit(dict(op="state", request="Rows"), proof))
-            self.assertFalse(self.submit(frame(reserve)[2:] + b" ", proof))
             self.assertFalse(self.submit(frame(reserve)[2:-1], proof))
-            self.assertFalse(self.submit(frame(reserve)[2:] + b"{}", proof))
 
             def reserve_cli(key, name):
                 request = dict(Reserve=dict(preview=dict(preview, key=key), origin=dict(Cli=dict(name=name))))
@@ -538,21 +549,11 @@ class Listing(unittest.TestCase):
             def inspect(key):
                 return self.submit(dict(op="state", request=dict(Inspect=dict(page=1, key=key))), proof)
 
-            for invalid in ["broken", "", KEY.upper()]:
-                self.assertFalse(inspect(invalid))
-                self.assertFalse(reserve_cli(invalid, None))
             for key in [KEY, None]:
                 self.assertIs(json.loads(inspect(key))["result"]["Ok"], False)
             label = "界" * 93 + "  é"
-            for bad in ["", "\u3000", "a\nb", "a\t", "\x85a", "\u202ea", "\u2028a", "b\u2029", label + "x"]:
-                self.assertFalse(reserve_cli(KEY, bad), repr(bad))
-            self.assertEqual(self.writer.execute("SELECT count(*) FROM conversations").fetchone(), (0,))
-            self.assertIsNone(self.writer.execute("SELECT 1 FROM sqlite_schema WHERE name='conversation_names'").fetchone())
-            self.assertEqual(json.loads(reserve_cli(KEY, "\u00a0" + label + "\u3000"))["result"]["Ok"], "Fresh")
+            self.assertEqual(json.loads(reserve_cli(KEY, label))["result"]["Ok"], "Fresh")
             self.assertIs(json.loads(inspect(KEY))["result"]["Ok"], True)
-            for invalid in ["broken", "", KEY.upper()]:
-                self.assertFalse(inspect(invalid))
-            self.assertFalse(reserve_cli(KEY, "a\nb"))
             self.assertEqual(json.loads(reserve_cli(KEY, "Changed"))["result"]["Ok"], "Existing")
             self.assertEqual(json.loads(self.submit(reserve, proof))["result"]["Ok"], "Existing")
             self.assertEqual(self.writer.execute("SELECT rig,name FROM conversation_names").fetchall(), [(KEY, label)])
@@ -560,9 +561,6 @@ class Listing(unittest.TestCase):
             def bind(key, session):
                 return self.submit(dict(op="state", request=dict(Bind=dict(provider="codex", key=key, session=session))), proof)
 
-            self.assertFalse(bind(KEY, ""))
-            self.assertFalse(bind("broken", THREAD))
-            self.assertEqual(self.writer.execute("SELECT rig,session FROM conversations").fetchall(), [(KEY, None)])
             for _ in range(2):
                 self.assertIsNone(json.loads(bind(KEY, THREAD))["result"]["Ok"])
             self.assertFalse(bind(KEY, str(uuid.uuid4())))
@@ -575,17 +573,12 @@ class Listing(unittest.TestCase):
         with self.writer as writer:
             writer.execute("""INSERT INTO conversations(rig,page,cwd,account,root,session,provider)
                               VALUES(?,1,'nodes/1','Local','synthetic',?,'codex')""", (worker, session))
-        pair = [dict(page=1, cwd=str(cwd), root="synthetic", thread=thread, imported=False)
-                for thread in (session, THREAD)]
-        delegate = dict(coordinator=KEY, worker=worker, client=client, expected=pair)
+        delegate = dict(coordinator=KEY, worker=worker, client=client)
         payload = dict(op="state", request=dict(Delegate=delegate))
         (self.root / "rig").unlink()
         (self.root / "rig-core").symlink_to(sys.executable)
         with self.core(binary) as self.pid, self.db.open("r+b") as db:
             self.assertFalse(self.submit(reserve, db.fileno()))
-            invalid = dict(Import=dict(page=1, root="synthetic", id="bad", cwd=str(cwd), label=None))
-            self.assertFalse(self.submit(dict(op="state", request=invalid), db.fileno()))
-            self.assertEqual(self.writer.execute("SELECT count(*) FROM conversations").fetchone(), (2,))
             self.assertFalse(self.submit(payload, db.fileno()))
             self.assertTrue(self.submit(dict(op="state", request="Rows"), db.fileno()))
         self.assertIsNone(self.writer.execute(
@@ -594,14 +587,9 @@ class Listing(unittest.TestCase):
         (self.root / "rig").symlink_to(sys.executable)
         with self.core(binary) as self.pid, self.db.open("r+b") as db:
             self.assertIsNone(json.loads(self.submit(payload, db.fileno()))["result"]["Ok"])
-            delegate["client"] = "invalid"
-            self.assertFalse(self.submit(payload, db.fileno()))
             delegate["client"] = str(uuid.uuid4())
-            (self.root / "nodes/2").mkdir()
             with self.writer as writer:
-                writer.execute("UPDATE pages SET deleted=NULL WHERE id=2")
-                writer.execute("UPDATE conversations SET page=2,cwd='nodes/2' WHERE rig=?", (worker,))
-            pair[0].update(page=2, cwd=str(self.root / "nodes/2"))
+                writer.execute("UPDATE pages SET deleted=2 WHERE id=1")
             self.assertFalse(self.submit(payload, db.fileno()))
         self.assertEqual(self.writer.execute("SELECT client FROM delegations").fetchall(), [(client,)])
 
@@ -638,10 +626,7 @@ class Listing(unittest.TestCase):
             return dict(Bind=dict(provider=provider, key=key, session=session))
 
         with peer("rig-core") as state:
-            for key in ["", "bad"]:
-                self.assertIsNone(state(Inspect=dict(page=1, key=key)))
-            for key in [KEY.upper(), None]:
-                self.assertEqual(state(Inspect=dict(page=1, key=key)), {"Ok": False})
+            self.assertEqual(state(Inspect=dict(page=1, key=None)), {"Ok": False})
             self.assertIsNone(state(Import=link(THREAD.upper())))
         with self.writer as writer:
             writer.execute("UPDATE pages SET deleted=1 WHERE id=2")
@@ -653,7 +638,6 @@ class Listing(unittest.TestCase):
             self.assertIs(state(**bind("codex", KEY, THREAD)), False)
         with peer("rig-core") as state:
             self.assertEqual(state(Inspect=dict(page=1, key=KEY)), {"Ok": True})
-            self.assertIsNone(state(Inspect=dict(page=1, key="bad")))
             self.assertIs(state(Discard=dict(key=KEY)), False)
             self.assertIs(state(**bind("claude", KEY, session)), False)
         with self.writer as writer:
@@ -690,9 +674,7 @@ class Listing(unittest.TestCase):
 
         boot = "aaaaaaaa-1111-2222-3333-444444444444"
         ticket = str(uuid.uuid4())
-        info = self.db.stat()
-        binding = dict(database=str(self.db), db_dev=str(info.st_dev), db_ino=str(info.st_ino),
-                       key=KEY, nonce=nonce, launch_exe=str(BIN / "rig-core"))
+        binding = dict(database=str(self.db), key=KEY, nonce=nonce, launch_exe=str(BIN / "rig-core"))
         first = dict(terminal="t1", created=1, pid=42, start=boot + ":123", binding=binding)
         daemon = dict(pid=43, start=boot + ":100")
         selector = dict(thread=THREAD, daemon=daemon)
@@ -717,14 +699,9 @@ class Listing(unittest.TestCase):
 
             bridge.symlink_to(sys.executable)
             with self.core(binary) as self.pid:
-                self.assertFalse(state("Attempt", session=THREAD, nonce=""))
                 self.assertTrue(state("Attempt", session=THREAD, nonce=nonce))
-                self.assertFalse(state("Claim", nonce=nonce, previous=None, session=THREAD, pin="bad"))
-                for change in [dict(terminal=""), dict(terminal="t!"), dict(pid=0), dict(created=0),
-                               dict(binding=dict(binding, nonce=KEY)), dict(selector=selector),
-                               dict(start=boot.upper() + ":123"), dict(start=boot + ":0123"),
-                               dict(start=boot + ":+1"), dict(start=boot + ":18446744073709551616")]:
-                    self.assertFalse(claim(dict(first, **change)), change)
+                self.assertFalse(state("Claim", nonce=KEY, previous=None, session=THREAD, pin=encode(first)))
+                self.assertFalse(state("Claim", nonce=nonce, previous=None, session=KEY, pin=encode(first)))
             bridge.unlink()
             cli.symlink_to(sys.executable)
             with self.core(binary) as self.pid:
@@ -742,12 +719,7 @@ class Listing(unittest.TestCase):
                 for change in [dict(terminal="t2"), dict(created=2), dict(pid=44), dict(start=boot + ":124"),
                                dict(binding=dict(binding, database="/other"))]:
                     self.assertFalse(enrich(encode(dict(first, **change))))
-                for bad in ["", "bad", KEY.upper()]:
-                    self.assertFalse(enrich(original, selector, bad))
-                for bad in ["", "1234abcd", dict(selector, thread=KEY),
-                            dict(selector, daemon=dict(daemon, pid=0)),
-                            dict(selector, daemon=dict(daemon, start=boot + ":01"))]:
-                    self.assertFalse(enrich(original, bad))
+                self.assertFalse(enrich(original, dict(selector, thread=KEY)))
             with self.core(binary) as self.pid:
                 self.assertEqual(saved(), original)
                 self.assertTrue(enrich(original, selector, ticket))
@@ -758,15 +730,14 @@ class Listing(unittest.TestCase):
                 self.assertEqual(row["pin"], dict(first, selector=selector))
                 self.assertNotIn(ticket.encode(), projection)
                 self.assertEqual(saved(), previous)
-                self.assertFalse(enrich(previous))
+                self.assertFalse(enrich(original))
                 self.assertFalse(state("Release", nonce=nonce, pin=original))
             for ticks in [124, 125]:
                 with self.core(binary) as self.pid:
                     restored = dict(first, restored=True, binding=dict(binding, launch_exe=None),
                                     start=f"{boot}:{ticks}")
-                    for change in [dict(terminal="t2"), dict(created=2), dict(start=boot + ":01"),
-                                   dict(binding=dict(restored["binding"], db_ino="0"))]:
-                        self.assertFalse(claim(dict(restored, **change), previous))
+                    for change in [dict(terminal="t2"), dict(created=2)]:
+                        self.assertFalse(claim(restored, encode(dict(json.loads(previous), **change))))
                     self.assertEqual(saved(), previous)
                     self.assertTrue(claim(restored, previous))
                     self.assertFalse(claim(restored, previous))
@@ -779,7 +750,7 @@ class Listing(unittest.TestCase):
                     self.assertEqual(json.loads(previous), dict(restored, selector=selector,
                                      **({"ticket": ticket} if ticket else {})))
             with self.core(binary) as self.pid:
-                self.assertFalse(claim(dict(restored, pid=45), previous))  # No recovery ticket
+                self.assertNotIn("ticket", json.loads(previous))
                 self.assertEqual(saved(), previous)
                 self.assertTrue(state("Release", nonce=nonce, pin=previous))
                 self.assertIsNone(saved())
@@ -836,9 +807,6 @@ class Listing(unittest.TestCase):
                 with self.connect(bad) as peer:
                     self.assertEqual(peer.recv(1), b"")
             self.assertEqual(self.listing(), expected)
-            self.db.rename(self.root / "original")
-            wrong.rename(self.db)
-            self.listing(1)
 
     def test_disappearing_impostor_cannot_redirect_a_save(self):
         with socket.socket(socket.AF_UNIX) as server:
@@ -916,26 +884,14 @@ class Listing(unittest.TestCase):
                 status = subprocess.check_output([BIN / "rig", "core", "status", *self.args],
                                                  env=self.env, timeout=1)
                 self.assertEqual(json.loads(status)["pid"], self.pid)
-                with socket.socket(socket.AF_UNIX) as wake:
-                    wake.settimeout(1)
-                    wake.connect("\0rig-wake-%s-%s" % tuple(self.profile["directory"]))
-                    wake.sendall(json.dumps(dict(profile=self.profile, worker=KEY,
-                                                 task=THREAD)).encode())
-                    wake.shutdown(socket.SHUT_WR)
-                    self.assertEqual(json.loads(wake.makefile("rb").read()), {"Err": "Unknown wait"})
+                inspect = subprocess.run([BIN / "rig", "wake", "inspect", KEY, "--client-id", THREAD,
+                                          *self.args], env=self.env, capture_output=True, timeout=1)
+                self.assertEqual(inspect.returncode, 1)
+                self.assertEqual(json.loads(inspect.stdout), {"error": "Unknown wait"})
                 self.assertEqual(self.listing()["conversations"][0]["title"], "changed")
             for text in ["x" * (1024**2 + 1), "\n" * (512 * 1024)]:
                 title(text)
                 self.listing(1)
-            title("Title")
-            wal = self.root / "pages.sqlite-wal"
-            before = self.db.read_bytes()
-            wal.write_bytes(b"stray")
-            self.listing(1)
-            self.assertEqual(self.db.read_bytes(), before)
-            self.assertEqual(wal.read_bytes(), b"stray")
-            self.assertFalse((self.root / "pages.sqlite-shm").exists())
-            wal.unlink()
 
 
 if __name__ == "__main__":

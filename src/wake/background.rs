@@ -1,17 +1,6 @@
 use super::*;
-use crate::core;
 use rig_pages::RollbackReader;
-use rig_pages::transport::{Owner, verify_owner};
 use std::sync::Arc;
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Request {
-    pub(crate) profile: Profile,
-    worker: String,
-    task: String,
-    start: Option<Start>,
-}
 
 pub(super) fn request(
     dir: &Path,
@@ -19,59 +8,22 @@ pub(super) fn request(
     task: &str,
     start: Option<Start>,
 ) -> Result<(i32, Value)> {
+    let files = Files::new(dir, worker, task);
     let profile = Profile::open(dir)?;
-    let request = Request {
-        profile,
-        worker: worker.into(),
-        task: task.into(),
-        start,
-    };
-    let (pid, (owner, reply)): (_, (Owner, Wait)) = core::call(&request.profile, &request)?;
-    verify_owner(&owner, pid, &request.profile)?;
-    let files = Files::new(&request.profile.path, worker, task)?;
-    let saved = request.saved(&files)?;
-    // A sweep can advance state or publish a claim while the reply is in flight.
+    register(&files, worker, task, start.as_ref(), &profile, true)?;
+    let saved = load(&files.wait)
+        .context("Could not confirm the saved wait. Inspect before continuing.")?;
     ensure!(
-        reply.worker == saved.worker
-            && reply.task == saved.task
-            && reply.coordinator == saved.coordinator
-            && reply.executor == saved.executor
-            && reply.links == saved.links
-            && reply.deadline_ms == saved.deadline_ms
-            && reply.client_id == saved.client_id,
-        "Wrong executor reply"
+        saved.executor.is_some(),
+        "Not registered with this executor"
     );
-    request.profile.verify(dir)?;
-    Ok((0, json!(saved)))
-}
-
-impl Request {
-    pub(crate) fn handle(&self, owner: &Owner, reader: &RollbackReader) -> Result<Value> {
-        let files = Files::new(&owner.profile.path, &self.worker, &self.task)?;
-        if let Some(start) = &self.start {
-            register(
-                &files,
-                &self.worker,
-                &self.task,
-                start,
-                Bindings::Core(&owner.profile, reader),
-            )?;
-        }
-        Ok(json!((owner, self.saved(&files)?)))
-    }
-
-    fn saved(&self, files: &Files<'_>) -> Result<Wait> {
-        ensure!(files.wait.try_exists()?, "Unknown wait");
-        let w = load(&files.wait)?;
+    if let Some(start) = start {
         ensure!(
-            w.executor.as_ref() == Some(&self.profile),
-            "Not registered with this executor"
+            saved.coordinator == start.coordinator,
+            "Coordinator changed"
         );
-        if let Some(start) = &self.start {
-            ensure!(w.coordinator == start.coordinator, "Coordinator changed");
-        }
-        Ok(w)
     }
+    Ok((0, json!(saved)))
 }
 
 pub(crate) async fn poll(
@@ -92,7 +44,6 @@ pub(crate) async fn poll(
 }
 
 fn sweep(profile: &Profile, reader: &RollbackReader) -> Result<()> {
-    profile.verify(&profile.path)?;
     for entry in fs::read_dir(&profile.path)? {
         let path = entry?.path();
         if wait_record(&path) && check(profile, reader, &path).is_err() {
@@ -103,13 +54,12 @@ fn sweep(profile: &Profile, reader: &RollbackReader) -> Result<()> {
 }
 
 fn check(profile: &Profile, reader: &RollbackReader, path: &Path) -> Result<()> {
-    let pending =
-        |w: &Wait| w.executor.as_ref() == Some(profile) && matches!(w.state, State::Pending { .. });
+    let pending = |w: &Wait| w.executor.is_some() && matches!(w.state, State::Pending { .. });
     let w = load(path)?;
     if !pending(&w) {
         return Ok(());
     }
-    let files = Files::new(&profile.path, &w.worker, &w.task)?;
+    let files = Files::new(&profile.path, &w.worker, &w.task);
     let lock = key_lock(&files)?;
     match lock.try_lock() {
         Ok(()) => (),

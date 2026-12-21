@@ -69,7 +69,7 @@ declare global {
 				page: number,
 				change: import("./journal-links").Membership,
 			): Promise<boolean>;
-			journalAuto?(
+			journalAuto(
 				id: string,
 				change?: {
 					mode: "enable" | "pause" | "resolve";

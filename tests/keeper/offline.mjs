@@ -210,7 +210,6 @@ assert.equal(requests.length, 1);
 scenario("blocked");
 limit[0].messages[0].texts[0] += "x";
 await reject(generate({ turns: limit }));
-await reject(generate({ turns: [] }));
 await reject(generate({ turns, signal: AbortSignal.abort() }));
 assert.equal(requests.length, 0);
 

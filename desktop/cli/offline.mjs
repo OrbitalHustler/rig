@@ -203,24 +203,6 @@ slow.child.stdin.end();
 await slow.done;
 assert.deepEqual((await list()).conversations, []);
 db.exec("UPDATE pages SET deleted=NULL");
-for (const change of [
-	"provider='claude'",
-	"root='/wrong'",
-	"session=NULL",
-	"cwd='/wrong'",
-	"cwd='nodes/2'",
-	"cwd='nodes/../nodes/1'",
-	`cwd='${profile}/nodes/1'`,
-]) {
-	db.exec(`UPDATE conversations SET ${change}`);
-	if (change === "provider='claude'" || change === "session=NULL") {
-		assert.deepEqual((await list()).conversations, []);
-	}
-	await send("RIGbad", 1);
-	db.prepare(
-		"UPDATE conversations SET provider='codex',root=?,session=?,cwd=?",
-	).run(root, session, "nodes/1");
-}
 db.exec("BEGIN EXCLUSIVE");
 await send("RIGlocked", 1);
 db.exec("ROLLBACK; BEGIN IMMEDIATE; UPDATE pages SET title='editing'");

@@ -2,7 +2,7 @@ use crate::conversations::{Provider, SavedName, State, Store};
 use crate::profile::directory;
 // Listing never loads turns. A listing is a hint, not authority to bind.
 use super::{Budget, Client, ThreadKind, home, rollout_path, verify_file};
-use crate::conversations::{bind, label_control, native_selector, save_name, uuid, valid_uuid};
+use crate::conversations::{bind, label_control, native_selector, save_name, uuid};
 use crate::pages::visible;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -115,7 +115,7 @@ pub(crate) fn excluded(db: &Connection, root: &str) -> Result<HashSet<String>> {
 
 pub(crate) fn link(store: &Store, b: &Budget, page: i64, selection: Selection) -> Result<()> {
     let Selection { root, id, cwd } = selection;
-    ensure!(valid_uuid(&id) && directory(&cwd), "Invalid selection");
+    ensure!(directory(&cwd), "Invalid selection");
     let metadata =
         Client::interactive(b, &root)?.metadata(b, &root, &cwd, &id, ThreadKind::Existing)?;
     let label = text(&metadata["name"], SavedName::LIMIT)
@@ -138,7 +138,6 @@ pub(crate) fn record(
     cwd: &str,
     label: Option<&str>,
 ) -> Result<()> {
-    let label = label.map(SavedName::imported).transpose()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     ensure!(visible(&tx, page)?, "Page unavailable");
     let existing = tx
@@ -168,7 +167,7 @@ pub(crate) fn record(
     )?;
     tx.execute("INSERT INTO codex_imports VALUES(?)", [&key])?;
     if let Some(name) = label {
-        save_name(&tx, &key, name)?;
+        save_name(&tx, &key, SavedName(name))?;
     }
     tx.commit()?;
     Ok(())
@@ -187,12 +186,9 @@ mod tests {
         pages.create("one", None)?;
         let id = "BBBBBBBB-1111-2222-3333-444444444444";
         let save = |db: &mut Connection, name| record(db, 1, "root", id, "/fixture", Some(name));
-        assert!(save(&mut pages.0, "bad\nlabel").is_err());
-        assert!(list(&pages.0)?.is_empty());
         let title = "界".repeat(95);
         let snapshot = text(&json!(format!(" {title}\t\u{202e} end")), SavedName::LIMIT).unwrap();
         save(&mut pages.0, &snapshot)?;
-        assert!(save(&mut pages.0, " ").is_err());
         assert_eq!(list(&pages.0)?[0].name, Some(format!("{title} ")));
         Ok(())
     }

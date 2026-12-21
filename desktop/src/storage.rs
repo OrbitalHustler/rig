@@ -2,15 +2,12 @@ use crate::{
     RollbackReader,
     conversations::{self, journal},
     pages::{Change, Layout, Page, Pages},
-    transport::{self, Failure, Header, Outcome, Profile, Rejection},
+    transport::{self, Failure, Header, Outcome, Profile},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{fs, os::unix::fs::OpenOptionsExt, path::Path};
-mod receipt;
-use receipt::Kind;
-pub(crate) use receipt::shape;
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
@@ -45,44 +42,53 @@ pub enum PageOperation {
 }
 
 impl PageOperation {
-    fn expected(&self) -> Kind {
+    pub fn kind(&self) -> &'static str {
         use journal::auto::Request::*;
         match self {
-            Self::State { request } => Kind::State(request.expected()),
-            Self::JournalLinks { .. } => Kind::JournalLinks,
-            Self::SetJournalLink(_) => Kind::SetJournalLink,
-            Self::JournalAuto(Next { .. }) => Kind::Next,
-            Self::JournalAuto(Status { .. }) => Kind::Status,
-            Self::JournalAuto(Set { .. }) => Kind::Set,
-            Self::JournalAuto(Claim { .. }) => Kind::Claim,
-            Self::Journal { .. } => Kind::Journal,
-            Self::JournalCommit(_) => Kind::JournalCommit,
-            Self::List => Kind::List,
-            Self::Summaries => Kind::Summaries,
-            Self::Remember { .. } => Kind::Remember,
+            Self::State { request } => request.kind(),
+            Self::JournalLinks { .. } => "journalLinks",
+            Self::SetJournalLink(_) => "setJournalLink",
+            Self::JournalAuto(Next { .. }) => "next",
+            Self::JournalAuto(Status { .. }) => "status",
+            Self::JournalAuto(Set { .. }) => "set",
+            Self::JournalAuto(Claim { .. }) => "claim",
+            Self::Journal { .. } => "journal",
+            Self::JournalCommit(_) => "journalCommit",
+            Self::List => "list",
+            Self::Summaries => "summaries",
+            Self::Remember { .. } => "remember",
             Self::Change {
                 change: Change::Move { .. },
-            } => Kind::Move,
+            } => "move",
             Self::Change {
                 change: Change::Delete { .. },
-            } => Kind::Delete,
+            } => "delete",
             Self::Change {
                 change: Change::Restore { .. },
-            } => Kind::Restore,
-            Self::Create { parent, .. } => Kind::Create(*parent),
-            Self::Save { .. } => Kind::Save,
+            } => "restore",
+            Self::Create { .. } => "create",
+            Self::Save { .. } => "save",
         }
     }
 
-    pub fn kind(&self) -> &'static str {
-        self.expected().name()
+    fn validate_input(&self) -> Result<()> {
+        match self {
+            Self::Save { page } => ensure!(!page.invalid_title(), "invalid title"),
+            Self::Create { token, .. } => ensure!(!token.is_empty(), "missing creation token"),
+            Self::Change {
+                change: Change::Move { roots, .. } | Change::Delete { roots, .. },
+            } => ensure!(!roots.is_empty(), "missing roots"),
+            _ => (),
+        }
+        Ok(())
     }
 
     pub fn execute(
         self,
         reader: &RollbackReader,
         role: transport::StoragePeer,
-    ) -> Result<Result<Value, Rejection>> {
+        failed: journal::auto::FailureCheck,
+    ) -> Result<Value> {
         use transport::StoragePeer;
         ensure!(
             match &self {
@@ -91,19 +97,16 @@ impl PageOperation {
             },
             "Unauthorized storage operation"
         );
-        self.apply(reader)
+        self.apply(reader, failed)
     }
 
-    fn apply(self, reader: &RollbackReader) -> Result<Result<Value, Rejection>> {
+    fn apply(self, reader: &RollbackReader, failed: journal::auto::FailureCheck) -> Result<Value> {
         let pages = &mut reader.writer()?;
-        Ok(Ok(match self {
+        Ok(match self {
             Self::State { request } => request.apply(&mut pages.0)?,
-            Self::Save { ref page } if page.invalid_title() => {
-                return Ok(Err(Rejection::InvalidTitle));
-            }
             Self::JournalLinks { page } => journal::links::list(&mut pages.0, page)?,
             Self::SetJournalLink(change) => journal::links::set(&mut pages.0, change)?,
-            Self::JournalAuto(request) => journal::auto::handle(&mut pages.0, request)?,
+            Self::JournalAuto(request) => journal::auto::handle(&mut pages.0, request, failed)?,
             Self::Journal { rig } => journal::list(&mut pages.0, &rig)?,
             Self::JournalCommit(commit) => journal::append(&mut pages.0, commit)?,
             Self::Change { change } => json!(pages.change(change)?),
@@ -119,114 +122,84 @@ impl PageOperation {
             Self::Remember { layout } => json!(pages.remember(layout)?),
             Self::Create { token, parent } => json!(pages.create(&token, parent)?),
             Self::Save { page } => json!(pages.save(&page)?),
-        }))
-    }
-}
-
-// Keep both inodes live through native waits. O_PATH grants no data access
-// and closing it cannot release another SQLite connection's record locks.
-pub struct Pinned {
-    pub(crate) store: Profile,
-    _directory: fs::File,
-    _database: fs::File,
-}
-
-impl Pinned {
-    pub fn open(dir: &Path) -> Result<Self> {
-        let store = Profile::open(dir)?;
-        let hold = |path: &Path| {
-            fs::File::options()
-                .read(true)
-                .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-                .open(path)
-        };
-        let directory = hold(&store.path)?;
-        let database = hold(&store.path.join("pages.sqlite"))?;
-        store.verify_directory(&directory)?;
-        store.verify_database(&database)?;
-        store.verify(&store.path)?;
-        Ok(Self {
-            store,
-            _directory: directory,
-            _database: database,
         })
     }
-
-    pub(crate) fn verify(&self) -> Result<()> {
-        self.store.verify(&self.store.path)
-    }
 }
 
-pub(super) fn open(path: &Path) -> Result<Pinned> {
-    let path = crate::profile::database(path)?;
+pub(super) fn open(path: &Path) -> Result<Profile> {
+    let path = std::path::absolute(path)?;
     let dir = path.parent().context("Missing profile")?;
     ensure!(
         path == dir.join("pages.sqlite"),
         "Expected profile database"
     );
+    let directory = crate::profile::validate_root(dir)?;
     let lock = fs::File::open(dir)?;
-    // Only desktop bootstrap may create or upgrade.
+    // Only bootstrap may create the database, under the shared lock.
     let bootstrap = match lock.try_lock_shared() {
         Ok(()) => true,
         Err(fs::TryLockError::WouldBlock) => false,
         Err(e) => return Err(e.into()),
     };
-    // Give first creation the same identity checks as existing databases.
-    // Keep the original file pinned across SQLite open and migration.
-    use rustix::fs::{Mode, OFlags, openat};
-    let mut flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     if bootstrap {
-        flags |= OFlags::CREATE;
+        use rustix::fs::{Mode, OFlags, openat};
+        openat(
+            &lock,
+            "pages.sqlite",
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::CREATE,
+            Mode::RUSR | Mode::WUSR,
+        )?;
     }
-    let pin = fs::File::from(openat(
-        &lock,
-        "pages.sqlite",
-        flags,
-        Mode::RUSR | Mode::WUSR,
-    )?);
-    let profile = Profile::open(dir)?;
-    profile.verify_directory(&lock)?;
-    profile.verify_database(&pin)?;
+    let profile = Profile::from_root(dir.to_owned(), directory)?;
     if bootstrap {
         Pages::open(&path)?;
     }
-    profile.verify(dir)?;
-    if bootstrap {
-        lock.unlock()?;
-    }
-    Ok(Pinned {
-        store: profile,
-        _directory: lock,
-        _database: pin,
-    })
+    Ok(profile)
 }
 
 #[tokio::main(flavor = "current_thread")]
 pub(super) async fn request(profile: &Profile, operation: PageOperation) -> Outcome<Value> {
-    profile
-        .verify(&profile.path)
-        .map_err(|e| (Failure::NotDispatched, e))?;
+    operation
+        .validate_input()
+        .map_err(|e| (Failure::Rejected, e))?;
     let file = fs::File::options()
         .read(true)
         .write(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(profile.path.join("pages.sqlite"))
         .map_err(|e| (Failure::NotDispatched, e.into()))?;
-    let expected = operation.expected();
-    let invalid = matches!(&operation,PageOperation::Save{page} if page.invalid_title());
-    transport::exchange(
+    let kind = operation.kind();
+    let value = transport::exchange(
         Header::Pages(profile.clone()),
-        expected.name(),
+        kind,
         &file,
         operation,
-        |operation| operation.apply(&RollbackReader::open(&profile.path)?),
-        |result| match result {
-            Err(Rejection::InvalidTitle) if invalid => Ok(()),
-            Ok(value) if !invalid => expected.validate(value),
-            _ => anyhow::bail!("Invalid page decision"),
-        },
+        |operation| operation.apply(&RollbackReader::open(&profile.path)?, None),
     )
-    .await
+    .await?;
+    if kind == "save" && !value.is_null() {
+        return Err((Failure::Unknown, anyhow::anyhow!("Invalid save receipt")));
+    }
+    Ok(value)
+}
+
+#[test]
+fn reject_invalid_page_inputs_before_dispatch() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let profile = open(&dir.path().join("pages.sqlite"))?;
+    for operation in [
+        json!({"op":"save","page":{"id":1,"title":"a\rb","body":"draft"}}),
+        json!({"op":"save","page":{"id":1,"title":"a\nb","body":"draft"}}),
+        json!({"op":"create","token":""}),
+        json!({"op":"change","change":{"kind":"move","roots":[]}}),
+        json!({"op":"change","change":{"kind":"delete","roots":[],"expected":[]}}),
+    ] {
+        assert!(matches!(
+            request(&profile, serde_json::from_value(operation)?),
+            Err((Failure::Rejected, _))
+        ));
+    }
+    Ok(())
 }
 
 #[test]

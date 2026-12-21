@@ -93,7 +93,6 @@ fn launch_name(key: &str) -> String {
 }
 
 pub fn prepare(b: &Budget, cwd: &str, profile: &Profile, key: &str) -> Result<Command> {
-    ensure!(super::valid_uuid(key), "Invalid Rig ID");
     ensure!(
         resolve(b, cwd, Some(&profile.name))? == *profile,
         "Account changed"
@@ -104,14 +103,7 @@ pub fn prepare(b: &Budget, cwd: &str, profile: &Profile, key: &str) -> Result<Co
     Ok(cmd)
 }
 
-pub fn start(
-    store: &super::Store,
-    b: &Budget,
-    cwd: &str,
-    key: &str,
-    profile: &Profile,
-    command: Command,
-) -> Launch {
+pub fn start(b: &Budget, cwd: &str, key: &str, profile: &Profile, command: Command) -> Launch {
     let Some(nodes) = Path::new(cwd).parent().and_then(Path::to_str) else {
         return Launch::Refused("Missing nodes directory.".into());
     };
@@ -121,9 +113,7 @@ pub fn start(
             profile.name, profile.root
         ));
     }
-    if resolve(b, cwd, Some(&profile.name)).as_ref().ok() != Some(profile)
-        || store.verify(&store.path).is_err()
-    {
+    if resolve(b, cwd, Some(&profile.name)).as_ref().ok() != Some(profile) {
         return Launch::Refused(
             "Could not recheck the CCAM account. Nothing was launched. Review the launch again."
                 .into(),
@@ -236,7 +226,6 @@ fn select(agents: &[Agent], full: &str, cwd: &str) -> Result<Selector> {
     let a = found.next().context("Missing session")?;
     ensure!(
         found.next().is_none()
-            && super::valid_uuid(full)
             && a.cwd.as_deref() == Some(cwd)
             && a.kind == "background"
             && a.pid.is_some_and(|p| p > 0)
@@ -265,10 +254,6 @@ fn select(agents: &[Agent], full: &str, cwd: &str) -> Result<Selector> {
 impl Selector {
     fn valid_id(id: &str) -> bool {
         id.len() == 8 && id.bytes().all(|c| c.is_ascii_hexdigit())
-    }
-
-    pub(super) fn valid(&self) -> bool {
-        Self::valid_id(&self.0)
     }
 
     pub fn attach(&self, p: &Profile) -> Result<Command> {

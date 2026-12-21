@@ -8,7 +8,6 @@ package = (Path.home() / ".local/bin/codex").resolve(strict=True).parents[1]
 if not (package / "codex-package.json").is_file():
     raise SystemExit("Expected standalone Codex package")
 target = Path(os.getenv("CARGO_TARGET_DIR", "target")).resolve()
-old = os.getenv("RIG_OLD_BINARY")
 subprocess.run(
     [
         "/usr/bin/bwrap", "--unshare-all", "--die-with-parent",
@@ -22,7 +21,6 @@ subprocess.run(
         "--ro-bind", here.parents[1] / "deploy/rig-deploy", "/dispatcher",
         "--ro-bind", target / "debug/rig-core", "/rig-core",
         "--ro-bind", here, "/wake", "--ro-bind", target / "debug/rig", "/rig",
-        *(["--ro-bind", Path(old).resolve(strict=True), "/old"] if old else []),
         "--chdir", "/fixture/work", "node", "/wake/offline.mjs",
     ],
     env=dict(

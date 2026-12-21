@@ -62,12 +62,7 @@ async function discard(id: string, draft: Draft) {
 }
 
 async function send(id: string, draft: Draft) {
-	if (
-		drafts.get(id) !== draft ||
-		draft.state !== "editing" ||
-		!draft.text.trim()
-	)
-		return;
+	if (drafts.get(id) !== draft || draft.state !== "editing") return;
 	const client = crypto.randomUUID();
 	const text = draft.text;
 	update(id, { state: "sending", client, text });

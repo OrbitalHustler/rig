@@ -60,6 +60,7 @@ impl CoreTray {
         let profile = &self.owner.profile.path;
         let mut marker = tempfile::NamedTempFile::new_in(profile)?;
         marker.write_all(rig_pages::uuid()?.as_bytes())?;
+        marker.as_file().sync_all()?;
         marker.persist(profile.join(".core-quit"))?;
         Ok(())
     }

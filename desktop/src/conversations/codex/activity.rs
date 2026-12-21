@@ -1,4 +1,4 @@
-use super::{Budget, Client, Purpose, ThreadKind, home, valid_uuid};
+use super::{Budget, Client, Purpose, ThreadKind, home};
 use crate::conversations::{
     check_path,
     reads::{self, Query, Snapshot, Target},
@@ -9,12 +9,12 @@ use std::{path::Path, time::Duration};
 
 pub(crate) fn activity(path: &Path, page: i64) -> Result<Value> {
     let root = home()?;
-    let held = reads::helper(path)?;
+    let store = reads::helper(path)?;
     let Snapshot::Activity(targets) = (Query::Activity {
         page,
         root: root.clone(),
     })
-    .read(&held.store)?
+    .read(&store)?
     else {
         anyhow::bail!("Expected activity")
     };
@@ -33,11 +33,7 @@ pub(crate) fn activity(path: &Path, page: i64) -> Result<Value> {
         if b.remaining().is_zero() {
             break;
         }
-        if !valid_uuid(&key)
-            || !valid_uuid(&thread)
-            || key == thread
-            || check_path(&held.store.path, page, &cwd, imported).is_err()
-        {
+        if check_path(&store.path, page, &cwd, imported).is_err() {
             continue;
         }
         let mut client = match connection.take() {
@@ -60,6 +56,5 @@ pub(crate) fn activity(path: &Path, page: i64) -> Result<Value> {
             _ => continue,
         };
     }
-    held.verify()?;
     Ok(states)
 }

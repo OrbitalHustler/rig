@@ -137,13 +137,13 @@ function desktop(t, main = "desktop/main.cjs") {
 			.toEqual([width, height]);
 	}
 	return {
-		mainPid: () => app.process().pid,
 		home,
 		database,
 		profile,
 		launch,
 		close,
 		pid,
+		evaluateHandle: (fn) => app.evaluateHandle(fn),
 		requestClose,
 		probe: (instance) =>
 			JSON.parse(
@@ -184,6 +184,8 @@ function desktopCheckout(t) {
 		"main.cjs",
 		"core.cjs",
 		"profile.cjs",
+		"journal.cjs",
+		"journal-keeper.cjs",
 		"preload.cjs",
 		"rig.png",
 	])
@@ -213,7 +215,6 @@ test("desktop uses the physical default independently of checkout files", async 
 	await expect(d.title()).toHaveValue("Before");
 	await d.close();
 	assert.equal(readFileSync(join(legacy, "pages.sqlite"), "utf8"), "untouched");
-	renameSync(original, d.profile);
 	function refused(env, reason) {
 		const result = spawnSync(
 			resolve("node_modules/electron/dist/electron"),
@@ -231,9 +232,9 @@ test("desktop uses the physical default independently of checkout files", async 
 		);
 		assert.equal(result.status, 1, result.stderr);
 		assert.match(result.stderr, reason);
-		assert.ok(!existsSync(original));
+		assert.ok(!existsSync(d.profile));
 	}
-	symlinkSync(d.profile, join(d.home, "alias"));
+	symlinkSync(original, join(d.home, "alias"));
 	refused(
 		{ RIG_PROFILE_DIR: `${d.home}/alias/../profile` },
 		/without \.\. components/,
@@ -244,18 +245,18 @@ test("desktop uses the physical default independently of checkout files", async 
 		{ RIG_PROFILE: legacy, RIG_PROFILE_DIR: original },
 		/Unset RIG_PROFILE /,
 	);
-	await d.launch(d.profile, data);
+	await d.launch(original, data);
 	await expect(d.title()).toHaveValue("Before");
 	assert.equal(
-		readFileSync(join(d.profile, node, "note"), "utf8"),
+		readFileSync(join(original, node, "note"), "utf8"),
 		"local file",
 	);
 	await d.title().fill("After");
 	await d.close();
-	await d.launch();
+	await d.launch(original);
 	await expect(d.title()).toHaveValue("After");
 	await d.close();
-	assert.ok(!existsSync(original));
+	assert.ok(!existsSync(d.profile));
 
 	// A parent component hidden inside a link can also change which notes open.
 	const nested = join(d.home, "nested");
@@ -268,26 +269,12 @@ test("desktop uses the physical default independently of checkout files", async 
 	symlinkSync(join(nested, "sub"), join(d.home, "link"));
 	const ambiguous = join(d.home, "rig");
 	symlinkSync("link/../profile", ambiguous);
-	const marker = join(second, ".rig-profile.json");
-	writeFileSync(
-		marker,
-		JSON.stringify({
-			version: 1,
-			id: crypto.randomUUID(),
-			inode: String(statSync(d.profile, { bigint: true }).ino),
-		}),
-		{ mode: 0o600 },
-	);
-	const before = readFileSync(join(second, "pages.sqlite"));
-	refused({ RIG_PROFILE_DIR: second }, /Cannot verify profile/);
-	assert.deepEqual(readFileSync(join(second, "pages.sqlite")), before);
-	rmSync(marker);
-	const snapshots = [d.profile, second].map((dir) =>
+	const snapshots = [original, second].map((dir) =>
 		readFileSync(join(dir, "pages.sqlite")),
 	);
 	refused({ RIG_PROFILE_DIR: ambiguous }, /physical directory/);
 	refused({ XDG_DATA_HOME: d.home }, /physical directory/);
-	for (const [index, dir] of [d.profile, second].entries()) {
+	for (const [index, dir] of [original, second].entries()) {
 		assert.deepEqual(readFileSync(join(dir, "pages.sqlite")), snapshots[index]);
 		await d.launch(dir);
 		await expect(d.title()).toHaveValue(index === 0 ? "After" : "Separate");
@@ -388,12 +375,10 @@ test("local pages", { timeout: 60000 }, async (t) => {
 	assert.deepEqual(stored(), expected);
 	db.close();
 	db = undefined;
-	renameSync(database, `${database}.bak`);
-	mkdirSync(database);
+	chmodSync(database, 0);
 	win = await launch();
 	await expect(win.getByRole("alert")).toContainText("open");
-	rmSync(database, { recursive: true });
-	renameSync(`${database}.bak`, database);
+	chmodSync(database, 0o600);
 	await retry();
 	await expect(rows()).toHaveText(["Release notes", "Release notes"]);
 	await expect(body()).toContainText("v2! final");
@@ -450,47 +435,6 @@ test("local pages", { timeout: 60000 }, async (t) => {
 		ratio: 1,
 	});
 	await close();
-});
-
-test("upgrade flat pages atomically and reopen", {
-	timeout: 30000,
-}, async (t) => {
-	const { profile, database, launch, rows, close, retry, body } = desktop(t);
-	mkdirSync(profile);
-	const db = fixtureDatabase(database);
-	t.after(() => db.close());
-	db.exec(`CREATE TABLE pages (
- id INTEGER PRIMARY KEY, token TEXT UNIQUE NOT NULL,
- title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT ''
- ) STRICT`);
-	const original = [
-		[3, "a", "Design", "  α\n\n## Plan\n"],
-		[9, "b", "Design", "東京  "],
-	];
-	for (const row of original)
-		db.prepare("INSERT INTO pages VALUES (?,?,?,?)").run(...row);
-	const data = () =>
-		db.prepare("SELECT * FROM pages ORDER BY id").all().map(Object.values);
-	const version = () => db.prepare("PRAGMA user_version").get().user_version;
-	db.exec("BEGIN IMMEDIATE");
-	const win = await launch();
-	await expect(win.getByRole("alert")).toContainText("open");
-	db.exec("ROLLBACK");
-	assert.equal(version(), 0);
-	assert.deepEqual(data(), original);
-	await retry();
-	for (let i = 0; i < 2; i++) {
-		if (i) await launch();
-		await expect(rows()).toHaveText(["Design", "Design"]);
-		assert.equal(version(), 6);
-		assert.deepEqual(
-			data(),
-			original.map((row) => [...row, null, row[0], null]),
-		);
-		await rows().last().click();
-		await expect(body()).toContainText("東京");
-		await close();
-	}
 });
 
 test("nested editing, retries and independent profiles", {
@@ -659,16 +603,22 @@ test("nested editing, retries and independent profiles", {
 
 function seedTree(t, profile, database, pages) {
 	mkdirSync(profile);
+	fixtureRequest(dirname(profile), database, { op: "list" });
 	const db = fixtureDatabase(database);
 	t.after(() => db.close());
-	db.exec(`CREATE TABLE pages (
- id INTEGER PRIMARY KEY, token TEXT UNIQUE NOT NULL,
- title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '',
- parent_id INTEGER REFERENCES pages(id) CHECK (parent_id IS NULL OR parent_id != id)
- ) STRICT;
- PRAGMA user_version=1;`);
-	for (const row of pages)
-		db.prepare("INSERT INTO pages VALUES (?,?,?,?,?)").run(...row);
+	const insert = db.prepare(
+		"INSERT INTO pages (id,token,title,body,parent_id,position,deleted) VALUES (?,?,?,?,?,?,?)",
+	);
+	for (const [
+		id,
+		token,
+		title,
+		body,
+		parent,
+		position = id,
+		deleted = null,
+	] of pages)
+		insert.run(id, token, title, body, parent, position, deleted);
 	return db;
 }
 
@@ -1261,10 +1211,8 @@ function scriptedSaves(t, replies) {
 	mkdirSync(join(root, "target/debug"), { recursive: true });
 	symlinkSync(resolve("target/desktop"), join(root, "target/desktop"));
 	const d = desktop(t, join(root, "desktop/main.cjs"));
-	mkdirSync(d.profile);
-	writeFileSync(d.database, "");
 	// Script only the bridge boundary. The same main, preload and renderer
-	// must distinguish definitive failures from a missing or invalid receipt.
+	// must distinguish definitive failures from a missing receipt.
 	writeFileSync(
 		join(root, "target/debug/rig-core"),
 		`#!/usr/bin/python3
@@ -1283,10 +1231,8 @@ for line in sys.stdin:
     if op["op"]=="save":
         with open(log,"a") as f: print(op["page"]["title"],file=f)
         if replies: reply=replies.pop(0)
-    if reply is None:
-        print("invalid\\n"+json.dumps(dict(id=op["id"],value=None)),flush=True)
-    else:
-        print(json.dumps(dict(id=op["id"],**reply)),flush=True)
+    if reply is None: sys.exit(1)
+    print(json.dumps(dict(id=op["id"],**reply)),flush=True)
 `,
 		{ mode: 0o700 },
 	);
@@ -1326,9 +1272,6 @@ test("save outcomes survive Electron IPC and require explicit retry", async (t) 
 		[{ error: true, outcome: "notDispatched" }, "not sent"],
 		[{ error: true, outcome: "rejected" }, "rejected"],
 		[{ error: true, outcome: "unknown" }, "unconfirmed"],
-		[{ error: true }, "unconfirmed"],
-		[{ error: true, outcome: "rejected", value: null }, "unconfirmed"],
-		[{ value: false }, "unconfirmed"],
 		[null, "unconfirmed"],
 	];
 	const d = scriptedSaves(
@@ -1410,54 +1353,17 @@ test("interrupted save keeps a late edit across page switches and offline retry"
 	await d.close();
 });
 
-function addMarker(profile) {
-	const marker = join(profile, ".rig-profile.json");
-	writeFileSync(
-		marker,
-		JSON.stringify({
-			version: 1,
-			id: crypto.randomUUID(),
-			inode: String(statSync(profile, { bigint: true }).ino),
-		}),
-		{ mode: 0o600 },
-	);
-	return marker;
-}
-
-test("save confirmation requires the original profile through completion", async (t) => {
-	const d = desktop(t);
-	const db = seedTree(t, d.profile, d.database, [[1, "one", "One", "", null]]);
-	const marker = addMarker(d.profile);
-	const original = readFileSync(marker);
-	const win = await d.launch();
-	await expect(d.title()).toBeEditable();
-	db.exec("BEGIN IMMEDIATE");
-	try {
-		await d.title().fill("Committed");
-		await waitingForLock(d.pid());
-		await d.title().fill("Still editing");
-		addMarker(d.profile);
-	} finally {
-		db.exec("ROLLBACK");
-	}
-	await expect(win.getByRole("alert")).toContainText("Last save unconfirmed");
-	assert.equal(db.prepare("SELECT title FROM pages").get().title, "Committed");
-	await expect(d.title()).toHaveValue("Still editing");
-	writeFileSync(marker, original);
-	await d.retry();
-	await d.saved();
-	await d.close();
-	assert.equal(
-		db.prepare("SELECT title FROM pages").get().title,
-		"Still editing",
-	);
-});
-
-test("bridge restart refuses a substituted profile until the original returns", async (t) => {
+test("bridge restart saves the unconfirmed edit on explicit retry", async (t) => {
 	const d = desktop(t);
 	const win = await d.launch();
 	await d.create();
 	await expect(d.title()).toBeEditable();
+	assert.equal(
+		await win.evaluate(() =>
+			window.pages.save({ id: 1, title: "Two\nlines", body: "" }),
+		),
+		"rejected",
+	);
 	const db = fixtureDatabase(d.database);
 	try {
 		db.exec("BEGIN IMMEDIATE");
@@ -1468,43 +1374,11 @@ test("bridge restart refuses a substituted profile until the original returns", 
 	} finally {
 		db.close();
 	}
-	// Main keeps both inodes alive after the bridge exits.
-	const fds = `/proc/${d.mainPid()}/fd`;
-	const held = readdirSync(fds).map((fd) =>
-		statSync(join(fds, fd), { bigint: true, throwIfNoEntry: false }),
-	);
-	for (const path of [d.profile, d.database]) {
-		const { dev, ino } = statSync(path, { bigint: true });
-		assert.ok(held.some((stat) => stat?.dev === dev && stat.ino === ino));
-	}
-	const original = join(d.home, "original");
-	const blocked = async () => {
-		await d.retry();
-		await expect(win.getByRole("alert")).toContainText("Last save not sent");
-		await expect(d.title()).toHaveValue("Private");
-		assert.equal(d.pid(), undefined);
-	};
-	renameSync(d.database, original);
-	await blocked();
-	assert.equal(existsSync(d.database), false);
-	copyFileSync(original, d.database);
-	await blocked();
-	assert.deepEqual(readFileSync(d.database), readFileSync(original));
-	renameSync(original, d.database);
-	const marker = addMarker(d.profile);
-	await blocked();
-	rmSync(marker);
-	renameSync(d.profile, original);
-	mkdirSync(d.profile);
-	const moved = join(original, "pages.sqlite");
-	renameSync(moved, d.database);
-	try {
-		await blocked();
-	} finally {
-		renameSync(d.database, moved);
-		rmSync(d.profile, { recursive: true });
-		renameSync(original, d.profile);
-	}
+	chmodSync(d.database, 0);
+	await d.retry();
+	await expect(win.getByRole("alert")).toContainText("Last save not sent");
+	await expect(d.title()).toHaveValue("Private");
+	chmodSync(d.database, 0o600);
 	await d.retry();
 	await d.saved();
 	await d.close();
@@ -1653,25 +1527,19 @@ require(${JSON.stringify(resolve("desktop/main.cjs"))});
 	await normal.close();
 });
 
-test("layout upgrade, close veto and failed startup preserve prior session", async (t) => {
+test("close veto and failed startup preserve prior layout", async (t) => {
 	const { launch, profile, database, rows, body, close, requestClose, retry } =
 		desktop(t);
-	mkdirSync(profile);
-	const db = fixtureDatabase(database);
-	db.exec(`CREATE TABLE pages (
- id INTEGER PRIMARY KEY, token TEXT UNIQUE NOT NULL,
- title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '',
- parent_id INTEGER REFERENCES pages(id) CHECK (parent_id IS NULL OR parent_id != id),
- position INTEGER NOT NULL DEFAULT 0,deleted INTEGER
- ) STRICT;
- CREATE INDEX siblings ON pages(parent_id,position);
- INSERT INTO pages VALUES(8,'a','Atlas','Original',NULL,1,NULL),(1,'b','Plan','Later',NULL,2,NULL),(4,'c','Child','Draft',8,1,NULL),(3,'d','Lost','Undo',8,2,1);
- PRAGMA user_version=2;`);
+	const db = seedTree(t, profile, database, [
+		[8, "a", "Atlas", "Original", null, 1],
+		[1, "b", "Plan", "Later", null, 2],
+		[4, "c", "Child", "Draft", 8, 1],
+		[3, "d", "Lost", "Undo", 8, 2, 1],
+	]);
 	const data = () => db.prepare("SELECT * FROM pages ORDER BY id").all();
 	const before = data();
 	let win = await launch();
 	await expect(body()).toHaveText("Original");
-	assert.equal(db.prepare("PRAGMA user_version").get().user_version, 6);
 	await rows().nth(1).click();
 	db.exec("BEGIN IMMEDIATE");
 	await requestClose();
@@ -1688,13 +1556,10 @@ test("layout upgrade, close veto and failed startup preserve prior session", asy
 	);
 	await close();
 	assert.deepEqual(data(), before);
-	db.close();
-	renameSync(database, `${database}.bak`);
-	mkdirSync(database);
+	chmodSync(database, 0);
 	win = await launch();
 	await expect(win.getByRole("alert")).toContainText("open");
-	rmSync(database, { recursive: true });
-	renameSync(`${database}.bak`, database);
+	chmodSync(database, 0o600);
 	await close(false, true);
 	win = await launch();
 	await expect(win.getByRole("tab")).toHaveText(["Atlas", "Child", "Plan"]);
@@ -2065,7 +1930,6 @@ async function sharedDaemon(t, home) {
 				case "thread/list":
 					return send({ data: [], nextCursor: null });
 				case "config/read":
-					fixture.onConfig?.();
 					return send({
 						config:
 							fixture.fault === "config"
@@ -2347,8 +2211,7 @@ async function holdWatch(
 	await button("Notify on completion…").click();
 	await win.getByRole("combobox").selectOption(recipient);
 
-	// Hold the actual submit receipt so neither the click nor preflight can
-	// use up a parked connection's deadline.
+	// Only wake submit reads the pair. Pause its reply after preflight.
 	const gate = preflight ? undefined : receiptGate(home);
 	const { inspect, executor } = await startExecutor(
 		home,
@@ -2358,7 +2221,7 @@ async function holdWatch(
 		gate,
 	);
 	if (preflight) daemon.hold = source.id;
-	else writeFileSync(gate.CUT_RECEIPT, `"task":"${task}"`);
+	else writeFileSync(gate.CUT_RECEIPT, '"kind":"pair"');
 	await button("Notify once").click();
 	if (preflight)
 		await expect.poll(() => typeof daemon.release).toBe("function");
@@ -3413,7 +3276,7 @@ function fixtureRequest(home, database, op) {
 	).value;
 }
 
-test("managed paths refuse redirected databases, links, files and changed previews", (t) => {
+test("managed paths refuse redirected databases, links and files", (t) => {
 	const { home, profile, database } = desktop(t);
 	account(home);
 	mkdirSync(profile);
@@ -3441,13 +3304,6 @@ test("managed paths refuse redirected databases, links, files and changed previe
 		rmSync(location);
 		mkdirSync(location);
 	}
-	const { preview } = run({ action: "preview" });
-	renameSync(path, join(nodes, "saved"));
-	symlinkSync(other, path);
-	assert.match(
-		run({ action: "start", preview, confirmed: false }).message,
-		/changed/,
-	);
 	assert.ok(!existsSync(join(other, "1")));
 	assert.ok(!existsSync(join(home, "inventory.json")));
 });
@@ -3480,56 +3336,6 @@ test("Claude trust lookalikes, missing inventory and conflicting jobs stay uncer
 		flag(reason, false);
 	}
 	assert.equal(inventory().length, 1);
-});
-
-test("upgrade retains the original Claude record but refuses an absolute managed path", (t) => {
-	const { home, profile, database } = desktop(t);
-	mkdirSync(profile);
-	const { inventory } = account(home);
-	const run = (request) =>
-		fixtureRequest(home, database, { op: "conversation", page: 1, request });
-	fixtureRequest(home, database, { op: "create", token: "legacy" });
-	const start = () =>
-		run({
-			action: "start",
-			preview: run({ action: "preview" }).preview,
-			confirmed: false,
-		});
-	const legacy = start().rows[0];
-	const external = join(home, "original");
-	renameSync(legacy.cwd, external);
-	const jobs = inventory();
-	jobs[0].cwd = external;
-	writeFileSync(join(home, "inventory.json"), JSON.stringify(jobs));
-	const db = fixtureDatabase(database);
-	db.exec("ALTER TABLE pages ADD COLUMN folder TEXT; PRAGMA user_version=4;");
-	db.prepare("UPDATE pages SET folder=?,body='note'").run(external);
-	db.prepare("UPDATE conversations SET cwd=?").run(external);
-	db.close();
-	const result = start();
-	assert.deepEqual(
-		result.rows.map((r) => r.cwd),
-		[external, join(profile, "nodes", "1")],
-	);
-	assert.match(
-		run({ action: "check", key: legacy.key }).message,
-		/Could not verify/,
-	);
-	assert.match(
-		run({ action: "check", key: result.rows[1].key }).message,
-		/Live session found/,
-	);
-	const reopened = fixtureDatabase(database);
-	assert.equal(reopened.prepare("SELECT body FROM pages").get().body, "note");
-	assert.equal(
-		reopened
-			.prepare("SELECT session FROM conversations WHERE rig=?")
-			.get(legacy.key).session,
-		jobs[0].sessionId,
-	);
-	assert.throws(() => reopened.prepare("SELECT folder FROM pages"));
-	reopened.close();
-	assert.equal(inventory().length, 2);
 });
 
 test("Claude grants trust only on admitted Start and preserves account settings", (t) => {
@@ -3737,17 +3543,6 @@ test("Rig sidebar selects an existing desktop profile without writes", (t) => {
 	run({ XDG_DATA_HOME: home });
 	run({ RIG_PROFILE_DIR: join(home, "rig") });
 	assert.deepEqual(readFileSync(db), snapshot);
-	// Even with a rollback header SQLite can create -shm from a stray WAL.
-	const wal = Buffer.alloc(512);
-	writeFileSync(`${db}-wal`, wal);
-	run();
-	assert.deepEqual(readdirSync(profile).sort(), [
-		"pages.sqlite",
-		"pages.sqlite-wal",
-	]);
-	assert.deepEqual(readFileSync(`${db}-wal`), wal);
-	assert.deepEqual(readFileSync(db), snapshot);
-	rmSync(`${db}-wal`);
 	for (const sql of [
 		"PRAGMA user_version=5",
 		"PRAGMA user_version=6; PRAGMA journal_mode=WAL",
@@ -3822,29 +3617,12 @@ test("Rig sidebar requires the current local attachment, including its selector"
 			[pane],
 		);
 	assert.equal(display(["shell", ...t.argv]).byAddress.size, 1);
-	// The same page can have both a retained and a fresh terminal. Group
-	// by current profile, but still require the exact original launch.
-	const database = "/moved/pages.sqlite";
-	const retained = { ...codex, database, pageId: "1" };
-	const fresh = { ...retained, launch: t.argv.with(2, database) };
+	const retained = { ...codex, database: source.database, pageId: "1" };
+	const fresh = { ...retained, launch: t.argv.with(0, "/current/rig-core") };
 	const group = (r) => display(r.launch, [r]).byAddress.get("t7").group;
 	assert.equal(group(retained), group(fresh));
-	assert.equal(group({ ...fresh, database: undefined }), group(fresh));
-	assert.notEqual(
-		group(retained),
-		group({ ...retained, database: source.database }),
-	);
 	assert.notEqual(group(retained), group({ ...retained, pageId: "2" }));
 	assert.equal(display(fresh.launch, [retained]).byAddress.size, 0);
-	for (const rows of [
-		null,
-		{},
-		[null],
-		[{ ...codex, launch: null }],
-		[{ ...codex, codex: {} }],
-	]) {
-		assert.equal(display(t.argv, rows).byAddress.size, 0);
-	}
 	for (const index of t.argv.keys()) {
 		const changed = t.argv.with(index, "/untrusted");
 		assert.equal(display(changed).byAddress.size, 0);
@@ -4475,10 +4253,23 @@ function nameConversations(database, name) {
 	return db;
 }
 
+function failNextDirectorySync(evaluateHandle) {
+	return evaluateHandle(() => {
+		const fs = process.getBuiltinModule("fs");
+		const sync = fs.fsyncSync;
+		fs.fsyncSync = (fd) => {
+			if (!fs.fstatSync(fd).isDirectory()) return sync(fd);
+			fs.fsyncSync = sync;
+			throw new Error("Directory sync failed");
+		};
+	});
+}
+
 test("Codex panel keeps drafts and receipts with their original conversation", async (t) => {
 	const {
 		home,
 		profile,
+		evaluateHandle,
 		probe,
 		launch,
 		database,
@@ -4684,12 +4475,8 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 		.get(a.id);
 	const copy = join(profile, `.chat-${rig}.json`);
 	assert.equal(statSync(copy).mode & 0o777, 0o600);
-	// The same Rig UUID in another profile must not recover the original send.
-	const other = join(home, "other");
-	mkdirSync(other);
-	copyFileSync(database, join(other, "pages.sqlite"));
-	async function reopen(dir = profile) {
-		const page = await launch(dir);
+	async function reopen() {
+		const page = await launch();
 		await page.locator(".session-open").first().click();
 		return {
 			page,
@@ -4697,11 +4484,6 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 			reply: page.getByRole("textbox", { name: "Reply to Codex" }),
 		};
 	}
-	const separate = await reopen(other);
-	await expect(separate.reply).toBeEditable();
-	await expect(separate.reply).toHaveValue("");
-	await expect(separate.composer).not.toContainText(client);
-	await close();
 	const stale = await reopen();
 	await expect(stale.page.locator(".history")).toContainText(
 		"Only one request",
@@ -4736,11 +4518,16 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 		window.confirm = () => true;
 	});
 	const discard = page.getByRole("button", { name: "Discard draft" });
-	chmodSync(copy, 0o400);
+	chmodSync(profile, 0o500);
 	await discard.click();
 	await expect(composer).toContainText("Could not discard");
 	await expect(reply).not.toBeEditable();
-	chmodSync(copy, 0o600);
+	chmodSync(profile, 0o700);
+	await failNextDirectorySync(evaluateHandle);
+	await discard.click();
+	await expect.poll(() => existsSync(copy)).toBe(false);
+	await expect(reply).not.toBeEditable();
+	await expect(reply).toHaveValue(text);
 	await discard.click();
 	await expect(reply).toBeEditable();
 	await expect(reply).toHaveValue("");
@@ -4751,57 +4538,6 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 	await expect(clean.reply).toHaveValue("");
 	await close();
 	assert.equal(adds().length, 2);
-});
-
-test("Codex send stays with the open database across a matching conversation ID", async (t) => {
-	const d = desktop(t);
-	const daemon = await sharedDaemon(t, d.home);
-	const win = await d.launch();
-	const button = (name) => win.getByRole("button", { name, exact: true });
-	await d.create();
-	await button("New Codex").click();
-	await button("Start Codex").click();
-	await win.locator(".session-open").click();
-	const draft = win.getByRole("textbox", { name: "Reply to Codex" });
-	const text = "  Only here\nΔ  ";
-	await draft.fill(text);
-	await expect(button("Refresh")).toBeEnabled();
-
-	const [original] = daemon.threads.values();
-	const id = crypto.randomUUID();
-	const path = original.path.replace(original.id, id);
-	daemon.threads.set(id, { ...original, id, sessionId: id, path });
-	writeFileSync(path, JSON.stringify({ id }));
-	const adds = [];
-	daemon.add = (params, reply) => {
-		adds.push([params.threadId, params.input[0].text]);
-		reply({ queuedSubmission: { ...params, id: "accepted" } });
-	};
-	const saved = join(d.home, "original");
-	renameSync(d.database, saved);
-	copyFileSync(saved, d.database);
-	const other = fixtureDatabase(d.database);
-	try {
-		assert.equal(
-			other.prepare("UPDATE conversations SET session=?").run(id).changes,
-			1,
-		);
-		await button("Send").click();
-		await expect(win.locator(".composer")).toContainText("Not sent");
-		await expect(draft).toBeEditable();
-		await expect(draft).toHaveValue(text);
-		assert.deepEqual(adds, []);
-		assert.ok(
-			!readdirSync(d.profile).some((name) => name.startsWith(".chat-")),
-		);
-	} finally {
-		other.close();
-		renameSync(saved, d.database);
-	}
-	await button("Send").click();
-	await expect(win.locator(".composer")).toContainText("Queued");
-	assert.deepEqual(adds, [[original.id, text]]);
-	await d.close();
 });
 
 test("Codex send requires a private recovery copy and preserves acceptance on cleanup failure", async (t) => {
@@ -4819,10 +4555,8 @@ test("Codex send requires a private recovery copy and preserves acceptance on cl
 	const draft = win.getByRole("textbox", { name: "Reply to Codex" });
 	const composer = win.locator(".composer");
 	const copy = join(d.profile, `.chat-${rig}.json`);
-	const target = join(d.home, "sentinel");
-	writeFileSync(target, "private");
 	await draft.fill("Keep this");
-	symlinkSync(target, copy);
+	chmodSync(d.profile, 0o500);
 	const adds = () =>
 		daemon.calls.filter((c) => c.method === "thread/queue/add");
 	await button("Send").click();
@@ -4830,21 +4564,41 @@ test("Codex send requires a private recovery copy and preserves acceptance on cl
 	await expect(draft).toBeEditable();
 	await expect(draft).toHaveValue("Keep this");
 	assert.equal(adds().length, 0);
-	assert.equal(readFileSync(target, "utf8"), "private");
-	rmSync(copy);
+	assert.ok(!existsSync(copy));
+	chmodSync(d.profile, 0o700);
+	// A definite refusal permits explicit retry even when cleanup failed.
+	daemon.onMetadata = (thread) => {
+		chmodSync(d.profile, 0o500);
+		thread.status = { type: "notLoaded" };
+	};
+	await button("Send").click();
+	await expect(composer).toContainText("Could not clear");
+	await expect(draft).toHaveValue("Keep this");
+	assert.equal(adds().length, 0);
+	chmodSync(d.profile, 0o700);
+	daemon.onMetadata = undefined;
 	daemon.add = (params, reply) => {
 		assert.equal(
 			JSON.parse(readFileSync(copy, "utf8")).client,
 			params.clientUserMessageId,
 		);
-		chmodSync(copy, 0o400);
+		chmodSync(d.profile, 0o500);
 		reply({ queuedSubmission: { ...params, id: "accepted" } });
 	};
+	// Fail publication after rename, leaving a visible but unsent copy.
+	const refused = readFileSync(copy, "utf8");
+	await failNextDirectorySync(d.evaluateHandle);
+	await button("Send").click();
+	await expect(composer).toContainText("Not sent · Cannot save recovery copy");
+	await expect(draft).toBeEditable();
+	await expect(draft).toHaveValue("Keep this");
+	assert.notEqual(readFileSync(copy, "utf8"), refused);
+	assert.equal(adds().length, 0);
 	await button("Send").click();
 	await expect(composer).toContainText("Queued");
 	await expect(composer).toContainText("Could not clear");
 	await expect(draft).toHaveValue("");
-	chmodSync(copy, 0o600);
+	chmodSync(d.profile, 0o700);
 	await draft.fill("Another");
 	await button("Send").click();
 	await expect(composer).toContainText("Not sent");
@@ -4854,8 +4608,17 @@ test("Codex send requires a private recovery copy and preserves acceptance on cl
 
 test("notify once for the selected Codex assignment", async (t) => {
 	const startExecutor = executorFixture(t);
-	const { home, profile, database, launch, create, resize, shot, close } =
-		desktop(t);
+	const {
+		home,
+		profile,
+		database,
+		launch,
+		create,
+		resize,
+		shot,
+		close,
+		evaluateHandle,
+	} = desktop(t);
 	const daemon = await sharedDaemon(t, home);
 	let win = await launch();
 	const button = (name) => win.getByRole("button", { name, exact: true });
@@ -4923,17 +4686,20 @@ test("notify once for the selected Codex assignment", async (t) => {
 	await expect(dialog).toContainText("Registration unknown");
 	await button("Close").click();
 	assert.deepEqual(records(), []);
-	// Drop both replies. A second submit could be hidden by key deduplication.
-	const calls = [];
-	const listener = socketServer((socket) => {
-		let data = "";
-		socket.on("data", (chunk) => {
-			data += chunk;
-		});
-		socket.on("end", () => {
-			calls.push(JSON.parse(data));
-		});
+	// Both operations ask for owner status. Observe the CLI arguments to
+	// distinguish a safe inspection from a second submission after reply loss.
+	const calls = await evaluateHandle(() => {
+		const actions = [];
+		process
+			.getBuiltinModule("diagnostics_channel")
+			.subscribe("tracing:child_process.spawn:start", ({ process: child }) => {
+				const [, command, action, ...args] = child.spawnargs;
+				if (command === "wake" && ["submit", "inspect"].includes(action))
+					actions.push([action, ...args]);
+			});
+		return actions;
 	});
+	const listener = socketServer((socket) => socket.resume());
 	const { dev, ino } = statSync(profile, { bigint: true });
 	listener.listen(`\0rig-wake-${dev}-${ino}`);
 	await once(listener, "listening");
@@ -4942,13 +4708,20 @@ test("notify once for the selected Codex assignment", async (t) => {
 		await confirm.click();
 		await expect(dialog).toContainText("Registration unknown");
 		await button("Close").click();
-		assert.deepEqual(
-			calls.map((c) => [c.worker, c.task, c.start]),
+		const key = [worker, "--client-id", task];
+		assert.deepEqual(await calls.jsonValue(), [
 			[
-				[worker, task, { coordinator: recipient, seconds: 1200 }],
-				[worker, task, null],
+				"submit",
+				...key,
+				"--coordinator",
+				recipient,
+				"--profile",
+				profile,
+				"--timeout",
+				"1200",
 			],
-		);
+			["inspect", ...key, "--profile", profile],
+		]);
 	} finally {
 		listener.close();
 		await once(listener, "close");
@@ -5076,28 +4849,6 @@ async function dispatchFixture(t) {
 			"--request-id",
 			key,
 		]);
-	function replaceDatabase() {
-		const bytes = readFileSync(database);
-		rmSync(database);
-		writeFileSync(database, bytes);
-	}
-	function unlinkProfile() {
-		const originals = [profile, database].map((p) =>
-			statSync(p, { bigint: true }),
-		);
-		const bytes = readFileSync(database);
-		rmSync(profile, { recursive: true });
-		const dir = `/proc/${pid}/fd`;
-		const held = readdirSync(dir).map((fd) =>
-			statSync(join(dir, fd), { bigint: true }),
-		);
-		for (const { dev, ino } of originals)
-			assert.ok(
-				held.some((f) => f.dev === dev && f.ino === ino && f.nlink === 0n),
-			);
-		mkdirSync(join(profile, "nodes/1"), { recursive: true });
-		writeFileSync(database, bytes);
-	}
 	function inspect(fn) {
 		const db = new DatabaseSync(database);
 		try {
@@ -5116,8 +4867,6 @@ async function dispatchFixture(t) {
 			return pid;
 		},
 		create,
-		replaceDatabase,
-		unlinkProfile,
 		inspect,
 	};
 }
@@ -5367,48 +5116,6 @@ test("CLI checks creation input before preparing or replaying a launch", async (
 	);
 });
 
-test("CLI creation replay rechecks the original profile after history lookup", async (t) => {
-	const { daemon, create, unlinkProfile } = await dispatchFixture(t);
-	const first = await create();
-	assert.equal(first.code, 0);
-	daemon.onMetadata = () => {
-		unlinkProfile();
-		return false;
-	};
-	const replay = await create(first.id);
-	assert.equal(replay.code, 2);
-	assert.equal(replay.creation, "uncertain");
-	assert.equal(replay.id, first.id);
-	assert.equal(
-		daemon.calls.filter((c) => c.method === "thread/start").length,
-		1,
-	);
-});
-
-for (const phase of ["config", "started"])
-	test(`CLI launch pins profile during ${phase}`, async (t) => {
-		const { daemon, create, unlinkProfile, inspect } = await dispatchFixture(t);
-		if (phase === "config") daemon.onConfig = unlinkProfile;
-		else
-			daemon.onMetadata = () => {
-				unlinkProfile();
-				return false;
-			};
-		const result = await create();
-		assert.equal(result.code, phase === "config" ? 1 : 2);
-		assert.equal(
-			daemon.calls.filter((c) => c.method === "thread/start").length,
-			phase === "config" ? 0 : 1,
-		);
-		const rows = inspect((db) =>
-			db.prepare("SELECT session FROM conversations").all(),
-		);
-		assert.deepEqual(
-			rows.map((r) => r.session),
-			phase === "config" ? [] : [null],
-		);
-	});
-
 for (const phase of ["before", "after"])
 	test(`imported workspace removed ${phase} delegation`, async (t) => {
 		const d = await dispatchFixture(t);
@@ -5466,25 +5173,14 @@ for (const action of ["send", "delegate"]) {
 		["online", 0],
 		["read-only", 0],
 		["online read-only", 0],
-		["missing", 1],
 		["not accepted", 2],
 		["dropped", 2],
 		["mismatch", 2],
 		["unavailable", 1],
 		["denied", 1],
-		["database", 1],
-		["directory", 1],
-		["unlink", 1],
 		["deleted", 1],
-		["rebound", 1],
-		["after queue", 0],
 		["deleted after queue", 0],
-		...(delegate
-			? [
-					["caller wait", 1],
-					["source changed", 1],
-				]
-			: []),
+		...(delegate ? [["caller wait", 1]] : []),
 	])
 		test(`CLI dispatch ${action} / ${scenario}`, async (t) => {
 			const d = await dispatchFixture(t);
@@ -5529,37 +5225,9 @@ for (const action of ["send", "delegate"]) {
 				if (thread.id === source.id && scenario !== "caller wait") return false;
 				checkpoint = true;
 				switch (scenario) {
-					case "missing":
-						rmSync(database);
-						break;
-					case "database":
-						d.replaceDatabase();
-						break;
-					case "directory": {
-						const old = join(d.home, "old");
-						renameSync(profile, old);
-						mkdirSync(profile);
-						for (const name of ["pages.sqlite", "nodes"])
-							renameSync(join(old, name), join(profile, name));
-						break;
-					}
-					case "unlink":
-						d.unlinkProfile();
-						break;
+					case "caller wait":
 					case "deleted":
 						edit("UPDATE pages SET deleted=1");
-						break;
-					case "caller wait":
-					case "source changed":
-					case "rebound":
-						inspect((db) =>
-							db
-								.prepare("UPDATE conversations SET session=? WHERE rig=?")
-								.run(
-									crypto.randomUUID(),
-									scenario === "source changed" ? lead.id : worker.id,
-								),
-						);
 						break;
 					case "unavailable":
 						thread.status = { type: "notLoaded" };
@@ -5571,7 +5239,6 @@ for (const action of ["send", "delegate"]) {
 				if (scenario === "not accepted") return drop();
 				accepted.push(params);
 				if (scenario === "dropped") return drop();
-				if (scenario === "after queue") d.unlinkProfile();
 				if (scenario === "deleted after queue")
 					edit("UPDATE pages SET deleted=1");
 				if (scenario === "accepted") edit("UPDATE pages SET title=title||'y'");
@@ -5625,8 +5292,6 @@ for (const action of ["send", "delegate"]) {
 				}
 			}
 			if (core) await core.stopCore();
-			if (scenario === "missing")
-				return assert.equal(existsSync(database), false);
 			if (scenario === "deleted after queue")
 				edit("UPDATE pages SET deleted=NULL");
 			chmodSync(database, 0o600);
@@ -5983,12 +5648,12 @@ test("saved watches identify assignments without contacting workers", async (t) 
 	await expect(watches.last()).toContainText("Notice in history");
 	await expect(watches.last().getByRole("button")).toHaveCount(0);
 	await shot("watches");
-	const bad = join(profile, ".wait-invalid.json");
-	writeFileSync(bad, "{");
+	const wait = join(profile, `.wait-${b}-${first}.json`);
+	chmodSync(wait, 0);
 	await button("Refresh watches").click();
 	await expect(dialog).toContainText("Saved watches unavailable");
 	await expect(watches).toHaveCount(0);
-	rmSync(bad);
+	chmodSync(wait, 0o600);
 	await win.keyboard.press("Escape");
 	await expect(sessions.first()).toBeFocused();
 	await resize(560, 360);
@@ -6068,7 +5733,6 @@ test("journal links survive restart and hide deleted sources until undo", async 
 				input: `${JSON.stringify({ id: 1, ...request })}\n`,
 			}),
 		).value;
-	send({ op: "list" });
 	db.prepare(
 		"INSERT INTO conversations(rig,page,cwd,account,root,session,provider) VALUES(?,1,'nodes/1','Local',?,?,'codex')",
 	).run(rig, join(d.home, ".codex"), threadId);
@@ -6162,10 +5826,6 @@ test("journal controls save offline, detect Core and reopen paused", async (t) =
 	const db = seedTree(t, d.profile, d.database, [
 		[1, "one", "Notes", "", null],
 	]);
-	execFileSync(resolve("target/debug/rig-core"), ["bridge", d.database], {
-		env: { HOME: d.home },
-		input: '{"id":1,"op":"list"}\n',
-	});
 	db.prepare(
 		"INSERT INTO conversations(rig,page,cwd,account,root,session,provider) VALUES(?,1,'nodes/1','Local',?,?,'codex')",
 	).run(crypto.randomUUID(), join(d.home, ".codex"), crypto.randomUUID());
@@ -6615,6 +6275,10 @@ test("page writes follow Core across interruption and lost receipts", {
 		"move",
 		() => row(2).press("Alt+ArrowRight"),
 		() => count("move") === 1,
+	);
+	await expect(win.getByRole("navigation")).toHaveAttribute(
+		"aria-busy",
+		"false",
 	);
 	assert.equal(count("move"), 1);
 	assert.equal(

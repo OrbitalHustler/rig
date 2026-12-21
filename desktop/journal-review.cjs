@@ -1,12 +1,8 @@
 const { execFile } = require("node:child_process");
 const { lstatSync } = require("node:fs");
 const { join, isAbsolute } = require("node:path");
-const { reviewAutomatic } = require("./journal.cjs");
+const { reviewAutomatic, validUUID: valid } = require("./journal.cjs");
 const profileDirectory = require("./profile.cjs");
-
-const valid = (id) =>
-	typeof id === "string" &&
-	/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);
 
 function run(binary, args, input, signal) {
 	return new Promise((resolve, reject) => {
@@ -53,7 +49,7 @@ async function main(args) {
 	process.on("SIGTERM", stop);
 	process.on("SIGINT", stop);
 	return reviewAutomatic(
-		{ profile, run, valid, signal: controller.signal },
+		{ profile, run, signal: controller.signal },
 		rig,
 		version,
 	);

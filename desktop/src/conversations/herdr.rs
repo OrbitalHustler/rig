@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     env, fs,
-    os::unix::{fs::MetadataExt, process::CommandExt},
+    os::unix::process::CommandExt,
     process::{self, Stdio},
     thread,
     time::Duration,
@@ -139,8 +139,6 @@ pub struct Pin {
 #[derive(PartialEq, Serialize, Deserialize)]
 struct LaunchBinding {
     database: String,
-    db_dev: String,
-    db_ino: String,
     key: String,
     nonce: String,
     launch_exe: Option<String>,
@@ -177,18 +175,6 @@ fn local_terminal(terminal: &str) -> bool {
         && terminal[1..].bytes().all(|c| c.is_ascii_alphanumeric())
 }
 
-// ended() compares the exact spelling emitted by identity().
-fn decimal(value: &str) -> bool {
-    value.parse::<u64>().is_ok_and(|n| n.to_string() == value)
-}
-
-pub(super) fn valid_process(pid: u32, start: &str) -> bool {
-    (1..=i32::MAX as u32).contains(&pid)
-        && start
-            .split_once(':')
-            .is_some_and(|(boot, ticks)| super::lowercase_uuid(boot) && decimal(ticks))
-}
-
 fn inspect(b: &Budget, terminal: &str, codex: bool) -> Result<Value> {
     ensure!(local_terminal(terminal), "Not a local terminal");
     // A copied terminal environment must not choose the evidence source.
@@ -216,114 +202,21 @@ fn check_command(info: &Value, args: &[String]) -> Result<()> {
 }
 
 impl LaunchBinding {
-    fn capture(args: &[String], restored: bool) -> Result<Self> {
-        let db =
-            crate::profile::database_metadata(args[2].as_ref())?.context("Missing database")?;
-        Ok(Self {
+    fn capture(args: &[String], restored: bool) -> Self {
+        Self {
             database: args[2].clone(),
-            db_dev: db.dev().to_string(),
-            db_ino: db.ino().to_string(),
             key: args[3].clone(),
             nonce: args[4].clone(),
             launch_exe: (!restored).then(|| args[0].clone()),
-        })
+        }
     }
 }
 
 impl Pin {
-    // Storage checks evidence shape. Only the helper observes live processes.
-    fn validate_identity(&self, key: &str, nonce: &str) -> Result<&LaunchBinding> {
-        let binding = self.binding.as_ref().context("Missing launch binding")?;
-        ensure!(
-            local_terminal(&self.terminal)
-                && self.created > 0
-                && valid_process(self.pid, &self.start),
-            "Invalid terminal identity"
-        );
-        ensure!(
-            super::valid_uuid(key)
-                && super::valid_uuid(nonce)
-                && binding.key == key
-                && binding.nonce == nonce
-                && std::path::Path::new(&binding.database).is_absolute()
-                && decimal(&binding.db_dev)
-                && decimal(&binding.db_ino)
-                && match &binding.launch_exe {
-                    Some(exe) => !self.restored && std::path::Path::new(exe).is_absolute(),
-                    None => self.restored,
-                },
-            "Invalid launch binding"
-        );
-        Ok(binding)
-    }
-
-    pub(super) fn bare(data: &str, key: &str, nonce: &str) -> Result<Self> {
-        let pin: Self = serde_json::from_str(data)?;
-        pin.validate_identity(key, nonce)?;
-        ensure!(
-            pin.selector.is_none() && pin.ticket.is_none(),
-            "Already enriched"
-        );
-        Ok(pin)
-    }
-
-    pub(super) fn validate_evidence(&self) -> Result<Option<&str>> {
-        match self.selector.as_ref().context("Missing selector")? {
-            super::Selector::Claude(c) => {
-                ensure!(
-                    !self.restored && self.ticket.is_none() && c.valid(),
-                    "Invalid Claude evidence"
-                );
-                Ok(None)
-            }
-            super::Selector::Codex(c) => {
-                ensure!(
-                    self.ticket.as_deref().is_none_or(super::lowercase_uuid),
-                    "Invalid ticket"
-                );
-                Ok(Some(c.saved_thread()?))
-            }
-        }
-    }
-
-    pub(super) fn validate_claim(
-        data: &str,
-        key: &str,
-        nonce: &str,
-        session: &str,
-        previous: Option<&str>,
-    ) -> Result<()> {
-        let pin = Self::bare(data, key, nonce)?;
-        ensure!(pin.restored == previous.is_some(), "Wrong attachment mode");
-        if let Some(previous) = previous {
-            let old: Self = serde_json::from_str(previous)?;
-            let prior = old.validate_identity(key, nonce)?;
-            let current = pin.binding.as_ref().context("Missing launch binding")?;
-            ensure!(
-                old.ticket.is_some()
-                    && old.validate_evidence()? == Some(session)
-                    && old.terminal == pin.terminal
-                    && old.created == pin.created
-                    && (old.pid != pin.pid || old.start != pin.start)
-                    && prior.db_dev == current.db_dev
-                    && prior.db_ino == current.db_ino,
-                "Wrong recovery claim"
-            );
-        }
-        Ok(())
-    }
-
-    // Core exposes only shell arguments after recovery. A ticket alone
-    // cannot distinguish the original database from an imported link copy.
     fn check_binding(&self, args: &[String]) -> Result<&LaunchBinding> {
         let binding = self.binding.as_ref().context("Missing launch binding")?;
-        let db =
-            crate::profile::database_metadata(args[2].as_ref())?.context("Missing database")?;
         ensure!(
-            binding.db_dev == db.dev().to_string()
-                && binding.db_ino == db.ino().to_string()
-                && args[3] == binding.key
-                && args[4] == binding.nonce,
+            args[3] == binding.key && args[4] == binding.nonce,
             "Changed attachment"
         );
         Ok(binding)
@@ -341,7 +234,10 @@ impl Pin {
         if !restored {
             check_command(&info, args)?;
         }
-        let created = info["created_ms"].as_u64().context("Missing creation")?;
+        let created = info["created_ms"]
+            .as_u64()
+            .filter(|&time| time > 0)
+            .context("Invalid terminal creation time")?;
         let pid = process::id();
         let proc = identity(pid)?;
         ensure!(proc.foreground, "Not foreground");
@@ -371,7 +267,7 @@ impl Pin {
             ticket: None,
             restored,
             // attach already matched this helper's argv[0] to current_exe.
-            binding: Some(LaunchBinding::capture(args, restored)?),
+            binding: Some(LaunchBinding::capture(args, restored)),
         })
     }
     pub(super) fn sidebar(&self, provider: &str, session: &str, root: &str) -> Result<Value> {
@@ -522,14 +418,13 @@ fn only_verified_launch_executables_survive_a_release_change() -> Result<()> {
     let db = tempfile::NamedTempFile::new()?;
     let current = argv(db.path().to_str().unwrap(), "key", "nonce")?;
     let original = json!({"argv":["shell", "/A/rig-core", "--attach", current[2], "key", "nonce"]});
-    // Even the exact command can match a backup at the original pathname.
     for codex in [false, true] {
         assert!(pin.launch_args(&current, codex).is_err());
     }
     pin.restored = true;
     assert!(pin.launch_args(&current, true).is_err());
     pin.restored = false;
-    let mut binding = LaunchBinding::capture(&current, false)?;
+    let mut binding = LaunchBinding::capture(&current, false);
     binding.launch_exe = Some("/A/rig-core".into());
     pin.binding = Some(binding);
     assert_eq!(
@@ -549,32 +444,11 @@ fn only_verified_launch_executables_survive_a_release_change() -> Result<()> {
     pin.restored = true;
     pin.binding.as_mut().unwrap().launch_exe = None;
     assert!(pin.launch_args(&current, true)?.is_none());
-    for index in 2..=4 {
+    for index in 3..=4 {
         let mut changed = current.clone();
         changed[index].push('x');
         assert!(pin.launch_args(&changed, true).is_err());
     }
     assert!(pin.launch_args(&current, false).is_err());
-    Ok(())
-}
-
-#[test]
-fn launch_evidence_survives_rename_but_never_a_copy() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let old = dir.path().join("old");
-    let new = dir.path().join("new");
-    fs::write(&old, "db")?;
-    let original = argv(old.to_str().unwrap(), "key", "nonce")?;
-    let current = argv(new.to_str().unwrap(), "key", "nonce")?;
-    let mut pin: Pin =
-        serde_json::from_value(json!({"terminal":"t1","created":1,"pid":2,"start":"boot:3"}))?;
-    pin.binding = Some(LaunchBinding::capture(&original, false)?);
-    fs::rename(&old, &new)?;
-    assert_eq!(pin.launch_args(&current, true)?.unwrap(), original);
-    fs::copy(&new, &old)?;
-    assert!(pin.launch_args(&original, true).is_err());
-    pin.restored = true;
-    assert!(pin.launch_args(&current, true)?.is_none());
-    assert!(pin.launch_args(&original, true).is_err());
     Ok(())
 }

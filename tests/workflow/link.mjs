@@ -447,17 +447,10 @@ export async function testLink({
 		[id, id],
 	);
 	assert.deepEqual((await read(parentId)).turns, parentBefore.turns);
-	// Managed launch and a linked conversation can coexist even when
-	// the managed directory subsequently goes missing.
 	await button("New Codex").click();
 	await button("Start Codex").click();
 	await expect(win.getByText(/Conversation added/)).toBeVisible();
-	const managed = `${profile}/nodes/2`;
-	renameSync(managed, `${managed}.held`);
-	await expect
-		.poll(() => win.evaluate(() => window.pages.activity(2)))
-		.toEqual({ [linked.id]: "Idle" });
-	renameSync(`${managed}.held`, managed);
+	await expect(win.locator(".session")).toHaveCount(2);
 	await button("New page").click();
 	await browse();
 	await expect(options).toHaveCount(3);

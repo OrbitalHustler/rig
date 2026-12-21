@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { constants, copyFileSync, readFileSync } from "node:fs";
+import {
+	chmodSync,
+	constants,
+	copyFileSync,
+	readFileSync,
+	statSync,
+} from "node:fs";
 import { open } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { join, resolve } from "node:path";
@@ -48,7 +54,7 @@ async function start(t, f) {
 	});
 	assert.equal(String(ready), "1");
 	control.write("G");
-	await wait(t, () => cli(f, "core", "journal", f.rig).rig === f.rig);
+	await wait(t, () => cli(f, "core", "status").pid === child.pid);
 	return {
 		child,
 		async stop() {
@@ -88,7 +94,7 @@ async function gatedReview(t, f) {
 export function coreScenarios(setup) {
 	test("only the verified bridge can read and change journals with Core online", async (t) => {
 		const f = await setup(t);
-		const { rig, threadId } = f;
+		const { rig } = f;
 		const copy = join(f.home, "rig-core");
 		copyFileSync(core, copy);
 		const service = await start(t, f);
@@ -126,7 +132,6 @@ export function coreScenarios(setup) {
 		assert.deepEqual(verified("journalAuto", claim), { attempt });
 		const commit = {
 			rig,
-			threadId,
 			expected: 0,
 			from: 0,
 			to: 1,
@@ -201,6 +206,7 @@ export function coreScenarios(setup) {
 		f.set("pause");
 		const stopped = service.stop();
 		await wait(t, () => !!cli(f, "core", "status").error);
+		assert.equal(f.status().online, false);
 		assert.equal(
 			spawnSync(core, ["serve", "--profile", f.home], options(f)).status,
 			1,
@@ -260,22 +266,18 @@ export function coreScenarios(setup) {
 		assert.equal(f.status().held, false);
 	});
 
-	test("Core passes a stale binding and skips a deleted page until undo", async (t) => {
+	test("Core skips a deleted page and continues past an unavailable thread after undo", async (t) => {
 		const f = await setup(t);
 		batch(f, "later");
 		f.answer("Restored");
 		f.set("enable");
-		const stale = "00000000-0000-0000-0000-000000000001";
+		const unavailable = "00000000-0000-4000-8000-000000000001";
 		f.db
 			.prepare(
 				"INSERT INTO conversations(rig,page,cwd,provider,root,session,account) VALUES(?,1,'nodes/1','codex',?,?,'Local')",
 			)
-			.run(stale, f.root, crypto.randomUUID());
-		f.db
-			.prepare(
-				"INSERT INTO journal_auto SELECT ?,binding,version,enabled,NULL FROM journal_auto WHERE rig=?",
-			)
-			.run(stale, f.rig);
+			.run(unavailable, f.root, crypto.randomUUID());
+		const version = f.set("enable", unavailable);
 		f.db.exec("UPDATE pages SET deleted=1");
 		const first = await start(t, f);
 		await first.stop();
@@ -285,7 +287,30 @@ export function coreScenarios(setup) {
 		await wait(t, () => f.journal().published === f.turns.length, {
 			timeout: 8000,
 		});
-		assert.equal(cli(f, "core", "journal", stale).failed, f.status().version);
+		const state = f.status(unavailable);
+		assert.equal(state.version, version);
+		assert.equal(state.online, true);
+		assert.equal(state.failed, true);
+		const db = join(f.home, "pages.sqlite");
+		const mode = statSync(db).mode & 0o777;
+		chmodSync(db, 0);
+		try {
+			assert.ok(cli(f, "core", "status").pid);
+			assert.ok(cli(f, "core", "journal", unavailable).error);
+			assert.deepEqual(
+				f.request("journalAuto", { action: "status", rig: unavailable }),
+				{
+					id: 1,
+					error: true,
+					outcome: "notDispatched",
+				},
+			);
+		} finally {
+			chmodSync(db, mode);
+		}
+		assert.equal(f.status(unavailable).failed, true);
+		f.set("pause", unavailable);
+		assert.equal(f.status(unavailable).failed, false);
 		await second.stop();
 		assert.deepEqual(f.inputs(), [ids(f)]);
 	});

@@ -402,13 +402,8 @@ pub struct Evidence {
 }
 
 impl Selector {
-    pub(super) fn saved_thread(&self) -> Result<&str> {
-        ensure!(
-            valid_uuid(&self.thread)
-                && super::herdr::valid_process(self.daemon.pid, &self.daemon.start),
-            "Invalid Codex evidence"
-        );
-        Ok(&self.thread)
+    pub(super) fn saved_thread(&self) -> &str {
+        &self.thread
     }
 
     pub fn matches(&self, session: &str, root: &str) -> bool {

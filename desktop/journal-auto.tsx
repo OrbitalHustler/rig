@@ -32,7 +32,7 @@ export function Automatic({
 		);
 	const uncertain = state.held && !state.running;
 	async function set(mode: "enable" | "pause" | "resolve") {
-		if (!state || saving || !window.pages.journalAuto) return;
+		if (!state || saving) return;
 		if (mode === "enable" && !window.confirm(consent)) return;
 		if (
 			mode === "resolve" &&

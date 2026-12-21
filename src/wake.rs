@@ -113,22 +113,16 @@ fn publish(path: &Path, record: &impl Serialize, exclusive: bool) -> Result<()> 
     Ok(())
 }
 
-struct Files<'a> {
-    profile: &'a Path,
+struct Files {
     wait: PathBuf,
     claim: PathBuf,
 }
-impl<'a> Files<'a> {
-    fn new(profile: &'a Path, worker: &str, task: &str) -> Result<Self> {
-        ensure!(
-            valid_uuid(worker) && valid_uuid(task) && !profile.as_os_str().is_empty(),
-            USAGE
-        );
-        Ok(Self {
-            profile,
+impl Files {
+    fn new(profile: &Path, worker: &str, task: &str) -> Self {
+        Self {
             wait: profile.join(format!(".wait-{worker}-{task}.json")),
             claim: profile.join(format!(".wake-{worker}-{task}.json")),
-        })
+        }
     }
 }
 
@@ -139,19 +133,11 @@ fn wait_record(path: &Path) -> bool {
 }
 
 fn load(path: &Path) -> Result<Wait> {
-    ensure!(path.symlink_metadata()?.is_file(), "Invalid wait");
     let mut w: Wait = serde_json::from_reader(fs::File::open(path)?)?;
     let files = Files::new(
         path.parent().context("Missing profile")?,
         &w.worker,
         &w.task,
-    )?;
-    ensure!(
-        files.wait == path
-            && valid_uuid(&w.coordinator)
-            && valid_uuid(&w.client_id)
-            && !w.worker.eq_ignore_ascii_case(&w.coordinator),
-        "Invalid wait"
     );
     // A crash can leave the wait pending after permanent publication.
     if files.claim.try_exists()? && matches!(w.state, State::Pending { .. } | State::Stopped { .. })
@@ -169,14 +155,30 @@ pub(crate) fn watch(args: &[&str]) -> Result<(i32, Value)> {
             Err(std::process::Command::new(core).args(args).exec())
                 .context("Cannot start sibling rig-core")
         }
-        ["inspect", worker, "--client-id", task, "--profile", dir] => {
-            background::request(Path::new(dir), worker, task, None)
+        [
+            op @ ("inspect" | "reconcile"),
+            worker,
+            "--client-id",
+            task,
+            "--profile",
+            dir,
+        ] => {
+            ensure!(
+                !dir.is_empty() && valid_uuid(worker) && valid_uuid(task),
+                USAGE
+            );
+            if op == "inspect" {
+                background::request(Path::new(dir), worker, task, None)
+            } else {
+                reconcile(Path::new(dir), worker, task, None)
+            }
         }
         ["submit", ref rest @ ..] => {
             let (profile, worker, task, start) = registration(rest)?;
             background::request(profile, worker, task, Some(start))
         }
         ["list", "--profile", dir] => {
+            ensure!(!dir.is_empty(), USAGE);
             let profile = Path::new(dir);
             rig_pages::validate_profile(&std::path::absolute(profile)?)?;
             let mut waits = Vec::new();
@@ -189,9 +191,6 @@ pub(crate) fn watch(args: &[&str]) -> Result<(i32, Value)> {
             waits.sort_by_key(|w| w.deadline_ms);
             Ok((0, json!({"waits":waits})))
         }
-        ["reconcile", worker, "--client-id", task, "--profile", dir] => {
-            reconcile(Path::new(dir), worker, task, None)
-        }
         _ => {
             let (profile, worker, task, start) = registration(args)?;
             reconcile(profile, worker, task, Some(start))
@@ -199,8 +198,6 @@ pub(crate) fn watch(args: &[&str]) -> Result<(i32, Value)> {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Start {
     coordinator: String,
     seconds: u64,
@@ -217,15 +214,27 @@ fn registration<'a>(args: &[&'a str]) -> Result<(&'a Path, &'a str, &'a str, Sta
             dir,
             "--timeout",
             seconds,
-        ] => Ok((
-            Path::new(dir),
-            worker,
-            task,
-            Start {
-                coordinator: dest.into(),
-                seconds: seconds.parse().context(USAGE)?,
-            },
-        )),
+        ] => {
+            let seconds = seconds.parse().context(USAGE)?;
+            ensure!(
+                !dir.is_empty()
+                    && valid_uuid(worker)
+                    && valid_uuid(task)
+                    && valid_uuid(dest)
+                    && (1..=86400).contains(&seconds),
+                USAGE
+            );
+            ensure!(!worker.eq_ignore_ascii_case(dest), "Self wake");
+            Ok((
+                Path::new(dir),
+                worker,
+                task,
+                Start {
+                    coordinator: dest.into(),
+                    seconds,
+                },
+            ))
+        }
         _ => bail!(USAGE),
     }
 }
@@ -234,46 +243,55 @@ fn register(
     files: &Files,
     worker: &str,
     task: &str,
-    start: &Start,
-    bindings: Bindings,
+    start: Option<&Start>,
+    profile: &Profile,
+    background: bool,
 ) -> Result<()> {
-    let dest = &start.coordinator;
-    ensure!(
-        valid_uuid(dest) && (1..=86400).contains(&start.seconds),
-        USAGE
-    );
-    ensure!(!worker.eq_ignore_ascii_case(dest), "Self wake");
-    if !files.wait.try_exists()? {
-        let deadline_ms = now()? + start.seconds * 1000;
+    // Only the first registration reads the pair, always with the caller's
+    // permissions. Replay keeps the original recipient and deadline.
+    let new = if let Some(start) = start
+        && !files.wait.try_exists()?
+    {
         ensure!(!files.claim.try_exists()?, "claimed");
-
-        let w = Wait {
+        Some(Wait {
             worker: worker.into(),
             task: task.into(),
-            coordinator: dest.clone(),
-            executor: match bindings {
-                Bindings::Core(profile, _) => Some(profile.clone()),
-                Bindings::Client(_) => None,
-            },
-            links: bindings.pair(worker, dest)?,
-            deadline_ms,
+            coordinator: start.coordinator.clone(),
+            deadline_ms: now()? + start.seconds * 1000,
+            links: Bindings::Client(profile).pair(worker, &start.coordinator)?,
+            executor: background.then(|| profile.clone()),
             client_id: uuid()?,
             state: State::Pending {
                 reason: "registered".into(),
             },
-        };
-        if let Err(e) = publish(&files.wait, &w, true)
-            && e.downcast_ref::<io::Error>()
-                .is_none_or(|e| e.kind() != io::ErrorKind::AlreadyExists)
-        {
-            return Err(e);
+        })
+    } else {
+        None
+    };
+    // Verify the live owner after any storage wait and before publication.
+    if background {
+        let (pid, owner) = crate::core::owner_status(profile)?;
+        rig_pages::transport::verify_owner(&owner, pid, profile)?;
+    }
+    const UNCONFIRMED: &str =
+        "Could not confirm registration. Inspect the saved wait before continuing.";
+    if let Some(wait) = new {
+        match publish(&files.wait, &wait, true) {
+            Ok(()) => return Ok(()),
+            Err(e)
+                if e.downcast_ref::<io::Error>()
+                    .is_some_and(|e| e.kind() == io::ErrorKind::AlreadyExists) => {}
+            Err(e) => return Err(e).context(UNCONFIRMED),
         }
     }
-    Ok(())
+    // Another writer can exit between publishing the name and syncing it.
+    ensure!(files.wait.try_exists()?, "Unknown wait");
+    fs::File::open(&profile.path)
+        .and_then(|dir| dir.sync_all())
+        .context(UNCONFIRMED)
 }
 
 fn key_lock(files: &Files) -> Result<fs::File> {
-    ensure!(files.wait.try_exists()?, "Unknown wait");
     // Replacement changes the wait's inode. Lock a stable sibling per key.
     Ok(fs::File::options()
         .write(true)
@@ -289,12 +307,10 @@ fn reconcile(
     task: &str,
     start: Option<Start>,
 ) -> Result<(i32, Value)> {
-    let pin = rig_pages::Pinned::open(profile)?;
-    let bindings = Bindings::Client(&pin);
-    let files = Files::new(profile, worker, task)?;
-    if let Some(start) = &start {
-        register(&files, worker, task, start, bindings)?;
-    }
+    let store = Profile::open(profile)?;
+    let bindings = Bindings::Client(&store);
+    let files = Files::new(profile, worker, task);
+    register(&files, worker, task, start.as_ref(), &store, false)?;
     let lock = key_lock(&files)?;
     loop {
         lock.lock()?;
@@ -395,9 +411,7 @@ impl Wait {
     }
 
     fn snapshot(&self, p: Bindings, worker: bool, op: Operation<'_>) -> Result<Value> {
-        let Outcome::Success(v) =
-            Bound::pinned(p, &self.worker, &self.coordinator, &self.links, worker, op)?
-        else {
+        let Outcome::Success(v) = p.execute(&self.worker, &self.coordinator, worker, op)? else {
             bail!("Unexpected read outcome")
         };
         Ok(v)
@@ -440,9 +454,6 @@ impl Wait {
     }
 
     fn step(&self, files: &Files, bindings: Bindings) -> Result<State> {
-        if let Some(owner) = &self.executor {
-            owner.verify(files.profile)?;
-        }
         match self.state {
             State::Uncertain => {
                 return Ok(if self.confirm(files, bindings).unwrap_or(false) {
@@ -470,6 +481,7 @@ impl Wait {
             Observation::Stopped(error) => return Ok(State::Stopped { error }),
             Observation::Completed(turn) => turn,
         };
+        let claim_failed = std::cell::Cell::new(false);
         let op = Operation::Send {
             client: &self.client_id,
             text: notice(self, &turn),
@@ -479,27 +491,19 @@ impl Wait {
                     "Conversation changed"
                 );
                 ensure!(!expired()?, "timeout");
-                if let Some(owner) = &self.executor {
-                    owner.verify(files.profile)?;
-                }
-                publish(&files.claim, &self.claim(&turn), true)?;
+                publish(&files.claim, &self.claim(&turn), true)
+                    .inspect_err(|_| claim_failed.set(true))?;
                 ensure!(!expired()?, "timeout after claim");
                 Ok(())
             },
         };
-        match Bound::pinned(
-            bindings,
-            &self.worker,
-            &self.coordinator,
-            &self.links,
-            false,
-            op,
-        ) {
+        match bindings.execute(&self.worker, &self.coordinator, false, op) {
             Ok(Outcome::Success(v)) => Ok(State::Queued {
                 turn,
                 queue_id: v["queueId"].as_str().context("Missing queue ID")?.into(),
             }),
             Ok(Outcome::Uncertain(_)) => Ok(State::Uncertain),
+            Err(e) if claim_failed.get() => Err(e).context("Could not save the local wake claim"),
             Err(_) if files.claim.try_exists()? => Ok(State::Uncertain),
             Err(_) if expired()? => Ok(timeout()),
             Err(_) => Ok(State::Pending {

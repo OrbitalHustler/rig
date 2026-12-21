@@ -5,7 +5,6 @@ use super::{
     reads::{Bindings, Query, Snapshot},
     start, valid_uuid,
 };
-use crate::storage::Pinned;
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::Connection;
 use serde_json::json;
@@ -32,14 +31,6 @@ pub fn conversation_cli(list: fn(&Path) -> Result<ConversationList>) -> i32 {
         return 2;
     }
     code
-}
-
-fn validate_ids(id: &str, thread: &str) -> Result<()> {
-    ensure!(
-        valid_uuid(id) && valid_uuid(thread) && !thread.eq_ignore_ascii_case(id),
-        "Invalid Codex link"
-    );
-    Ok(())
 }
 
 fn whoami_daemon_error(error: anyhow::Error) -> anyhow::Error {
@@ -74,10 +65,9 @@ struct Caller {
 }
 
 fn whoami(explicit: Option<&Path>) -> Result<Outcome> {
-    let pin = Pinned::open(&caller_profile(explicit)?)?;
-    let (caller, link, _) = caller(&pin, None)?;
+    let store = Store::open(&caller_profile(explicit)?)?;
+    let (caller, link, _) = caller(&store, None)?;
     verify_caller(&link)?;
-    pin.verify()?;
     Ok(Outcome::Success(serde_json::to_value(caller)?))
 }
 
@@ -93,7 +83,7 @@ fn caller_profile(explicit: Option<&Path>) -> Result<std::path::PathBuf> {
         .to_owned())
 }
 
-fn caller(pin: &Pinned, worker: Option<&str>) -> Result<(Caller, Bound, Option<Bound>)> {
+fn caller(store: &Store, worker: Option<&str>) -> Result<(Caller, Bound, Option<Bound>)> {
     let thread = env::var("CODEX_THREAD_ID").context("Run inside a Rig Codex thread")?;
     ensure!(
         valid_uuid(&thread) && env::var("CODEX_SESSION_ID").as_ref() == Ok(&thread),
@@ -109,32 +99,27 @@ fn caller(pin: &Pinned, worker: Option<&str>) -> Result<(Caller, Bound, Option<B
         thread: thread.clone(),
         worker: worker.map(str::to_owned),
     })
-    .read(&pin.store)?
+    .read(store)?
     else {
         bail!("Expected caller")
     };
-    link.check(&pin.store, &id)?;
+    link.check(store)?;
     ensure!(
         link.root == root && link.thread == thread && Path::new(&link.cwd) == env::current_dir()?,
         "Invalid Codex link"
     );
     match (worker, &target) {
-        (Some(key), Some(w)) => {
-            w.check(&pin.store, key)?;
-            ensure!(
-                w.same_page(&link) && !w.thread.eq_ignore_ascii_case(&link.thread),
-                "Delegate within the same page"
-            );
+        (Some(_), Some(w)) => {
+            w.check(store)?;
         }
         (None, None) => (),
         _ => bail!("Unexpected worker"),
     }
-    pin.verify()?;
     Ok((
         Caller {
             id,
             page: link.page,
-            profile: pin.store.path.clone(),
+            profile: store.path.clone(),
             executable: codex::executable(&env::current_exe()?)?,
         },
         link,
@@ -228,8 +213,8 @@ fn run(list: fn(&Path) -> Result<ConversationList>) -> Result<Outcome> {
             dir,
             "--client-id",
             client,
-        ] if valid_uuid(client) && !dir.is_empty() => {
-            let pin = Pinned::open(Path::new(dir))?;
+        ] if valid_uuid(id) && valid_uuid(client) && !dir.is_empty() => {
+            let store = Store::open(Path::new(dir))?;
             let mut text = String::new();
             io::stdin()
                 .take(MAX_INPUT as u64 + 1)
@@ -239,59 +224,42 @@ fn run(list: fn(&Path) -> Result<ConversationList>) -> Result<Outcome> {
                 text.len() <= MAX_INPUT && !text.trim().is_empty(),
                 "Expected nonblank text up to 64 KiB"
             );
-            return dispatch(&pin, id, client, text, *action == "delegate");
+            return dispatch(&store, id, client, text, *action == "delegate");
         }
         _ => bail!(USAGE),
     };
-    ensure!(!profile.is_empty(), USAGE);
-    let history = matches!(
-        op,
-        Operation::Usage | Operation::Turns | Operation::Range { .. }
-    );
-    let pin = Pinned::open(Path::new(profile))?;
-    let link = binding(&pin, id, history)?;
-    let result = codex::execute(&link.root, &link.cwd, id, &link.thread, link.kind(), op)?;
-    pin.verify()?;
-    Ok(result)
+    ensure!(!profile.is_empty() && valid_uuid(id), USAGE);
+    let store = Store::open(Path::new(profile))?;
+    let link = binding(&store, id)?;
+    codex::execute(&link.root, &link.cwd, id, &link.thread, link.kind(), op)
 }
 
-fn binding(pin: &Pinned, id: &str, unique: bool) -> Result<Bound> {
-    let Snapshot::Binding(link) = (Query::Binding {
-        key: id.into(),
-        unique,
-    })
-    .read(&pin.store)?
-    else {
+fn binding(store: &Store, id: &str) -> Result<Bound> {
+    let Snapshot::Binding(link) = (Query::Binding { key: id.into() }).read(store)? else {
         bail!("Expected binding")
     };
-    link.check(&pin.store, id)?;
-    pin.verify()?;
+    link.check(store)?;
     Ok(link)
 }
 
 fn dispatch(
-    pin: &Pinned,
+    store: &Store,
     worker: &str,
     client: &str,
     text: String,
     delegate: bool,
 ) -> Result<Outcome> {
-    pin.verify()?;
     let (link, coordinator) = if delegate {
-        let (caller, source, target) = caller(pin, Some(worker))?;
+        let (caller, source, target) = caller(store, Some(worker))?;
         (target.context("Missing worker")?, Some((caller, source)))
     } else {
-        (binding(pin, worker, true)?, None)
+        (binding(store, worker)?, None)
     };
     let verify = || {
-        if let Some((caller, source)) = &coordinator {
-            let [current, original] = Bindings::Client(pin).pair(worker, &caller.id)?;
-            ensure!(
-                current == link && original == *source,
-                "Conversation changed"
-            );
+        if let Some((caller, _)) = &coordinator {
+            Bindings::Client(store).pair(worker, &caller.id)?;
         } else {
-            ensure!(binding(pin, worker, true)? == link, "Conversation changed");
+            binding(store, worker)?;
         }
         Ok(())
     };
@@ -312,14 +280,13 @@ fn dispatch(
         },
     )?;
     // A local write failure after acceptance must never turn into a send refusal.
-    if let (Some((caller, source)), Outcome::Success(receipt)) = (coordinator, &mut outcome) {
+    if let (Some((caller, _)), Outcome::Success(receipt)) = (coordinator, &mut outcome) {
         let saved = State::Delegate {
             coordinator: caller.id.clone(),
             worker: worker.into(),
             client: client.into(),
-            expected: Box::new([link, source]),
         }
-        .write(&pin.store);
+        .write(store);
         receipt["coordinator"] = json!(caller.id);
         receipt["delegationSaved"] = json!(saved.is_ok());
         if saved.is_err() {
@@ -344,8 +311,7 @@ impl Bound {
         ThreadKind::for_link(self.imported)
     }
 
-    pub(super) fn check(&self, store: &Store, key: &str) -> Result<()> {
-        validate_ids(key, &self.thread)?;
+    pub(super) fn check(&self, store: &Store) -> Result<()> {
         super::check_path(&store.path, self.page, &self.cwd, self.imported)
     }
 
@@ -353,31 +319,30 @@ impl Bound {
         self.page == other.page
     }
 
-    // Receipt storage compares the authorized snapshot without accessing
-    // provider workspaces under the SQLite writer lock.
+    // Directory availability is checked outside the SQLite transaction.
     pub(super) fn saved_pair(
         tx: &Connection,
         worker: &str,
         coordinator: &str,
     ) -> Result<[Self; 2]> {
-        let pair = [unique_saved(tx, worker)?, unique_saved(tx, coordinator)?];
+        let pair = [saved_bound(tx, worker)?, saved_bound(tx, coordinator)?];
         ensure!(
             !pair[0].thread.eq_ignore_ascii_case(&pair[1].thread),
             "Expected two distinct Codex threads"
         );
         Ok(pair)
     }
+}
 
-    pub fn pinned(
-        bindings: Bindings,
+impl Bindings<'_> {
+    pub fn execute(
+        self,
         worker: &str,
         coordinator: &str,
-        expected: &[Self; 2],
         target_worker: bool,
         op: Operation<'_>,
     ) -> Result<Outcome> {
-        let pair = bindings.pair(worker, coordinator)?;
-        ensure!(&pair == expected, "Conversation changed");
+        let pair = self.pair(worker, coordinator)?;
         let (id, link) = if target_worker {
             (worker, &pair[0])
         } else {
@@ -387,22 +352,11 @@ impl Bound {
     }
 }
 
-pub(super) fn unique_saved(tx: &Connection, id: &str) -> Result<Bound> {
-    let link = saved_bound(tx, id)?;
-    ensure!(
-        unique_binding(tx, &link.root, &link.thread)? == id,
-        "Ambiguous binding"
-    );
-    Ok(link)
-}
-
 pub(super) fn saved_bound(tx: &Connection, id: &str) -> Result<Bound> {
-    ensure!(valid_uuid(id), "Invalid conversation");
     let link = load(tx, None, id).context("No active conversation")?;
     let (Profile::Codex { root }, Some(thread)) = (link.profile, link.session) else {
         bail!("Expected a bound Codex conversation");
     };
-    validate_ids(id, &thread)?;
     Ok(Bound {
         page: link.page,
         cwd: link.cwd,
@@ -413,8 +367,7 @@ pub(super) fn saved_bound(tx: &Connection, id: &str) -> Result<Bound> {
 }
 
 fn create(profile: &Path, page: i64, key: &str, name: Option<&str>) -> Result<Outcome> {
-    let pin = Pinned::open(profile)?;
-    let store = &pin.store;
+    let store = &Store::open(profile)?;
     let preview = Preview {
         key: key.into(),
         page,
@@ -432,7 +385,6 @@ fn create(profile: &Path, page: i64, key: &str, name: Option<&str>) -> Result<Ou
     let result = start(
         store,
         &b,
-        page,
         &preview,
         super::Origin::Cli {
             name: name.map(String::from),
@@ -455,13 +407,11 @@ fn create(profile: &Path, page: i64, key: &str, name: Option<&str>) -> Result<Ou
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ConversationList {
     pub conversations: Vec<ListItem>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ListItem {
     pub id: String,
     pub number: i64,
@@ -478,16 +428,15 @@ impl super::RollbackReader {
         check_schema(&tx)?;
         let source = super::named_rows(&tx)?;
         let mut query = tx.prepare(&format!(
-            "SELECT rig,number,page,title,session,name FROM {source} JOIN pages ON pages.id=page
+            "SELECT rig,number,page,title,name FROM {source} JOIN pages ON pages.id=page
          WHERE provider='codex' AND session IS NOT NULL AND deleted IS NULL ORDER BY number"
         ))?;
         let mut rows = query.query([])?;
         let mut conversations = Vec::new();
         while let Some(row) = rows.next()? {
             let id = row.get_ref(0)?.as_str()?;
-            validate_ids(id, row.get_ref(4)?.as_str()?)?;
             let title = row.get_ref(3)?.as_str()?;
-            let name = row.get_ref(5)?.as_str_or_null()?;
+            let name = row.get_ref(4)?.as_str_or_null()?;
             budget = budget
                 .checked_sub(id.len() + title.len() + name.map_or(0, str::len))
                 .context("Conversation list too large")?;
@@ -546,7 +495,7 @@ except sqlite3.OperationalError as exc:
             .arg(&path)
             .status()
     };
-    drop(Pinned::open(dir.path())?);
+    drop(Store::open(dir.path())?);
     assert_eq!(writer()?.code(), Some(2));
     db.execute_batch("ROLLBACK")?;
     assert!(writer()?.success());
