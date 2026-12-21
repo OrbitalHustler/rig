@@ -3,7 +3,11 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, path::Path, time::Duration};
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::Path,
+    time::Duration,
+};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Page {
@@ -468,13 +472,27 @@ fn read_tree(db: &Connection) -> Result<Tree> {
 }
 
 fn read_outline(db: &Connection) -> Result<Tree<PageSummary>> {
-    query_tree(db, "id,title,parent_id", |row| {
+    let mut tree = query_tree(db, "id,title,parent_id", |row| {
         Ok(PageSummary {
             id: row.get(0)?,
             title: row.get(1)?,
             parent: row.get(2)?,
         })
-    })
+    })?;
+    // Positions are local to each parent. Stack siblings in reverse query
+    // order so each pop visits the next child before the parent's sibling.
+    let mut children = HashMap::<_, Vec<_>>::new();
+    for page in tree.pages.drain(..).rev() {
+        children.entry(page.parent).or_default().push(page);
+    }
+    let mut stack = children.remove(&None).unwrap_or_default();
+    while let Some(page) = stack.pop() {
+        if let Some(branch) = children.remove(&Some(page.id)) {
+            stack.extend(branch);
+        }
+        tree.pages.push(page);
+    }
+    Ok(tree)
 }
 
 fn query_tree<T>(

@@ -108,6 +108,35 @@ test("page validates arguments and UTF-8 before dispatch", (t) => {
 });
 
 for (const online of [false, true]) {
+	test(`tree keeps each branch together ${online ? "with Core" : "offline"}`, async (t) => {
+		const { invoke, start } = fixture(t);
+		if (online) await start();
+		const root = () => invoke(["create"]).id;
+		const child = (parent) => invoke(["create", "--parent", parent]).id;
+		const ids = (tree) => tree.pages.map((page) => page.id);
+		const a = root();
+		const b = root();
+		const a1 = child(a);
+		const b1 = child(b);
+		const a2 = child(a);
+		const leaf = child(a1);
+		const tree = invoke(["tree"]);
+		assert.deepEqual(ids(tree), [a, a1, leaf, a2, b, b1]);
+
+		const moved = invoke([
+			"move",
+			a2,
+			"--parent",
+			a,
+			"--before",
+			a1,
+			"--tree-version",
+			tree.treeVersion,
+		]);
+		assert.deepEqual(ids(moved), [a, a2, a1, leaf, b, b1]);
+		assert.deepEqual(invoke(["tree"]), moved);
+	});
+
 	test(`page lifecycle ${online ? "with Core" : "offline"}`, async (t) => {
 		const { invoke, start, bridge } = fixture(t);
 		const owner = online && (await start());
