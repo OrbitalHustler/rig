@@ -58,7 +58,7 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 - [ ] Saved watch inspection reads the entire profile through wake list. A malformed record or a list exceeding three seconds or 8 MiB makes the snapshot unavailable. Revisit when retained history interferes with inspection. Verify bounded access to a late match and distinguish incomplete results from absence.
 
-- [ ] [Wait supervision](WAKE.md#supervise-a-disposable-profile-on-linux) requires manual startup and reload. Before unattended use, verify logout and crash recovery with a disposable user manager and confirm one notice after restart.
+- [ ] [Wait supervision](WAKE.md#supervise-a-disposable-profile-on-linux) starts on installed desktop launch. Before unattended use, verify logout and crash recovery with a disposable user manager and confirm one notice after restart.
 
 - [ ] The [wait executor](WAKE.md) scans retained waits and checks pending work serially. Revisit if slow reads or profile growth delay short waits. Verify a healthy assignment still gets its notice before deadline during a stalled read on another worker.
 
@@ -109,7 +109,7 @@ Keep live Herdr App settings untouched. Keep the old chat off the desktop startu
 - [ ] After Herdr App updates, periodically review upstream `sheet-side` changes against [Rig’s sidebar](../desktop/sidebar/README.md). Record the version checked and port useful changes selectively. Recheck live reload, terminal focus, grouping and the native restart scenario.
 
 - [x] [Stage and activate committed local main](LAUNCHER.md) with independent recovery. Check storage and renderer readiness, back up compatible data and preserve newer notes through rollback. Verify with disposable releases and keep live installation separate.
-- [x] [Recover exact assignments](WAKE.md) with the desktop closed. Save wait intent, retain uncertain claims and verify one notice after downtime. Supervision and executor reload are opt-in on Linux. Desktop switching leaves the current executor running.
+- [x] [Recover exact assignments](WAKE.md) with the desktop closed. Save wait intent, retain uncertain claims and verify one notice after downtime. On Linux the [installed launcher](LAUNCHER.md#start-and-check-core) starts Core on demand and managed desktop switches replace it.
 
 ## 2. Start and find conversations
 
@@ -163,6 +163,8 @@ The desktop can close or restart without ending accepted work. Keep intent and p
 - [ ] Add remote hosts. Keep local work usable through disconnections. Verify host changes, reconnection and identical provider IDs on different machines. Decide sharing separately.
 
 ## Review history
+
+During #52 review, closing a loaded window before the first launcher health response could leave Core offline. The initial session test waited for Core before closing. The [installed Electron test](../deploy/session.test.mjs) now holds the probe until after normal close and verifies the owner survives reopening. Ordinary startup can verify an initialized profile after exit. Managed activation still requires a healthy live desktop.
 
 The combined #45, #46 and #49 review covered background ownership, journal recovery and adjacent waits. The current-version beta scope excludes mixed releases. The integrated build passed 43 journal, history and control tests and 63 desktop tests. Isolated Codex with a simulated model confirmed the real five-minute idle threshold, quiet coverage, window-free publication, restart during generation, saved pause and retained entries after source loss. A competing writer test covers the database lock that a short-lived format probe previously released during discovery.
 

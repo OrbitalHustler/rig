@@ -35,7 +35,7 @@ A loaded coordinator can accept a notice. A busy coordinator queues the notice b
 
 ## Keep a wait running with the desktop closed
 
-On Linux, start one core in an independent shell with an existing disposable profile. The desktop can stay closed. The core runs until stopped. No service is installed or started automatically.
+On Linux, [opening the installed app](LAUNCHER.md#start-and-check-core) starts Core on demand. For a checkout, start one Core in an independent shell with an existing disposable profile. The desktop can stay closed.
 
 ```sh
 ./target/debug/rig-core serve --profile "$profile"
@@ -71,13 +71,11 @@ Use a trusted profile and trusted clients under the same Linux user and network 
 
 ## Supervise a disposable profile on Linux
 
-**Before staging the first core release**, [update the stable dispatcher](LAUNCHER.md) using the existing bootstrap maintenance procedure. An older dispatcher omits `target/debug/rig-core` during staging. Rebuild any incomplete releases with the updated dispatcher. The installer refuses to overwrite a differing dispatcher.
-
-The updated supervisor launches the selected release’s `rig-core supervised --profile DIR` directly. For retained releases without that file it uses `rig wake supervised`. A running older supervisor can also use that entry point to reload a correctly staged new release. Use a new CLI to check status once a new core is running. Staging leaves the dispatcher unchanged. Both retained releases must have the schema 6 preflight marker, support the private version 1 startup handshake and understand the same wait and claim files. Use the same user, home and physical absolute profile path throughout. Keep both releases in place.
+The [installed dispatcher](LAUNCHER.md) launches the selected release’s `rig-core supervised --profile DIR` directly. Staging leaves the dispatcher unchanged. Both retained releases must have the schema 6 preflight marker, support the private version 1 startup handshake and understand the same wait and claim files. Use the same user, home and physical absolute profile path throughout. Keep both releases in place.
 
 Run `~/.local/bin/rig-deploy supervise "$profile"` in a dedicated user session instead of serve. It stays in the foreground and prints the supervisor PID, ready release and child PID. Check the release and inspect your wait. Ready means the executor acquired the profile and bound its listener. Codex can still be unavailable.
 
-- **Manual switch.** Finish selecting the desired release first. Check `rig-deploy status`. Send SIGHUP to the running supervisor only. Wait for the next ready line before another switch. The supervisor reads one selection per request. Invalid, pending or mismatched selection leaves the old executor running. Desktop deployment and rollback never signal the supervisor. For closed-window trials, manual restore selects a retained build without starting Electron and clears managed history.
+- **Manual switch.** Finish selecting the desired release first. Check `rig-deploy status`. Send SIGHUP to the running supervisor only. Wait for the next ready line before another switch. The supervisor reads one selection per request. Invalid, pending or mismatched selection leaves the old executor running. Managed deployment and rollback drain Core and start a new supervisor automatically. For closed-window trials, manual restore selects a retained build without starting Electron and clears managed history.
 - **Automatic handoff.** The supervisor closes its private channel and waits for the executor to finish the current sweep, drain any journal worker within its 150-second launch budget and exit. This can take a long time. Registration replies can be lost during shutdown. Inspect after restart. Each new child has five seconds to signal readiness before admission. A failed change gets one recovery attempt with the last running release, leaving desktop selection unchanged. Check stderr and the next ready line for divergence. Resolve the selection manually before restarting the supervisor.
 - **Stop and recover.** Send TERM or INT to the supervisor only. Avoid group signals and forced stop timeouts. Initial startup failure, failed recovery or unexpected executor exit requires manual intervention. Check list and inspect, especially for uncertain delivery. No automatic resend, restart after a crash, login startup or logout survival is provided. No user unit is installed.
 
