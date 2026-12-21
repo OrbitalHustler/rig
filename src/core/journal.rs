@@ -43,7 +43,7 @@ impl Checks {
             let delay = match candidate {
                 Ok(Some((rig, version))) => {
                     after.clone_from(&rig);
-                    // Once launched, drain even on supervisor disconnect.
+                    // Drain an admitted review on orderly shutdown.
                     if review(profile, &rig, &version).await.is_err() {
                         eprintln!("Journal check failed");
                         self.0.lock().unwrap().insert(rig, version);

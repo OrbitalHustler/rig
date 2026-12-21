@@ -40,42 +40,17 @@ async function checkpoint(name) {
 }
 async function drain(win) {
 	const title = win.getByRole("textbox", { name: "Page title" });
-	await expect(title).toBeEditable();
-	await checkpoint("ready");
-	await title.fill("During drain");
-	await expect(win.getByRole("status")).toHaveText("Saved");
-	await close();
-	const reopened = await launch();
-	const current = reopened.getByRole("textbox", { name: "Page title" });
-	await expect(current).toHaveValue("During drain");
-	if (process.argv[3] === "open") {
-		await checkpoint("offline");
-	} else {
-		// Keep periodic reads from occupying the bridge ahead of this save.
-		const pid = await app.evaluate(({ ipcMain }) => {
-			ipcMain.removeHandler("summaries");
-			ipcMain.handle("summaries", () => undefined);
-			return process.pid;
-		});
-		db.exec(`CREATE TABLE updates(title);
-			CREATE TRIGGER saved AFTER UPDATE OF title ON pages
-			BEGIN INSERT INTO updates VALUES(new.title); END`);
-		await checkpoint(String(pid));
-		await current.fill("Queued");
-		await expect(reopened.getByRole("status")).toHaveText("Saved");
-		await close();
-		await expect(
-			(await launch()).getByRole("textbox", { name: "Page title" }),
-		).toHaveValue("Queued");
-		assert.deepEqual(
-			db
-				.prepare("SELECT title FROM updates")
-				.all()
-				.map((row) => row.title),
-			["Queued"],
-		);
-	}
-	await close();
+	await title.fill("Before Quit");
+	const exited = once(app.process(), "exit", {
+		signal: AbortSignal.timeout(12000),
+	});
+	console.log("ready");
+	assert.deepEqual(await exited, [0, null]);
+	assert.equal(
+		db.prepare("SELECT title FROM pages").get().title,
+		"Before Quit",
+	);
+	app = undefined;
 }
 async function draft(win) {
 	const body = win.getByRole("textbox", { name: "Markdown" });

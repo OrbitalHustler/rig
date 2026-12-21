@@ -49,8 +49,11 @@ module.exports = function windowState(directory, screen) {
 	}
 
 	function attach(app, win, closing) {
-		function activate() {
-			if (closing() || win.isDestroyed()) return;
+		let handoff;
+		function activate(_event, _argv, _cwd, data) {
+			const accepted = !closing() && !win.isDestroyed();
+			if (data?.request) handoff = { request: data.request, accepted };
+			if (!accepted) return;
 			if (win.isMinimized()) win.restore();
 			// Wayland may not report minimization. Electron consumes the launch
 			// token from second-instance when requesting activation.
@@ -102,6 +105,7 @@ module.exports = function windowState(directory, screen) {
 				win.on(event, capture);
 			capture();
 		});
+		return () => handoff;
 	}
 
 	return { options: optionsFor(screen, saved?.bounds), attach };

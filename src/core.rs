@@ -2,6 +2,7 @@ pub(super) mod admission;
 pub(super) mod list;
 
 mod journal;
+mod session;
 mod tray;
 use crate::wake::background;
 use anyhow::{Context, Result, ensure};
@@ -10,6 +11,7 @@ pub(crate) use rig_pages::transport::Profile;
 use rig_pages::transport::{self, Owner, peer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use session::Session;
 use std::sync::Arc;
 use std::{
     fs, io,
@@ -86,21 +88,17 @@ async fn listen(listener: UnixListener, owner: &Owner, stop: &CancellationToken)
     }
 }
 
-pub(super) enum Exit {
-    Stopped,
-    TrayQuit,
-}
-
-pub(super) fn serve(dir: &Path, supervised: bool) -> Result<Exit> {
+pub(super) fn serve(dir: &Path, generation: Option<&str>) -> Result<()> {
+    let session = generation.map(|_| Session::new()).transpose()?;
     let profile = Profile::open(dir)?;
     let owner = fs::File::open(&profile.path)?;
     // Offline operations hold shared locks through SQLite. Wait only for
-    // those readers, within the supervisor's five-second admission budget.
+    // those readers, leaving room for status verification.
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         match owner.try_lock() {
             Ok(()) => break,
-            Err(fs::TryLockError::WouldBlock) if supervised && Instant::now() < deadline => {
+            Err(fs::TryLockError::WouldBlock) if session.is_some() && Instant::now() < deadline => {
                 owner
                     .try_lock_shared()
                     .context("Cannot acquire wait executor lock")?;
@@ -109,6 +107,12 @@ pub(super) fn serve(dir: &Path, supervised: bool) -> Result<Exit> {
             }
             Err(error) => return Err(error).context("Cannot acquire wait executor lock"),
         }
+    }
+    if let (Some(service), Some(expected)) = (&session, generation) {
+        if !service.selected(&profile.path, expected)? {
+            return Ok(());
+        }
+        service.event(dir, "start");
     }
     let reader = Arc::new(RollbackReader::open_owner(&profile.path)?);
     // Keep the directory lock through every drain and runtime destruction.
@@ -121,53 +125,35 @@ pub(super) fn serve(dir: &Path, supervised: bool) -> Result<Exit> {
                 pid: std::process::id(),
                 fd: owner.as_raw_fd(),
             },
-            supervised,
+            session.as_ref(),
             &reader,
-        ))
+        ))?;
+    if let Some(service) = session {
+        service.event(dir, "stop")
+    }
+    Ok(())
 }
 
 async fn run_executor(
     owner: Owner,
-    supervised: bool,
+    session: Option<&Session>,
     reader: &Arc<RollbackReader>,
-) -> Result<Exit> {
+) -> Result<()> {
     let listener = UnixListener::bind(owner.profile.address())?;
     let reads = UnixListener::bind(transport::address(&owner.profile))?;
-    let mut control = if supervised {
-        use std::os::fd::AsFd;
-        let fd = io::stdin().as_fd().try_clone_to_owned()?;
-        let socket = std::os::unix::net::UnixStream::from(fd);
-        socket.peer_addr()?;
-        socket.set_nonblocking(true)?;
-        let mut stream = UnixStream::from_std(socket)?;
-        // No sweep or client admission until the parent accepts this startup.
-        stream.write_all(b"1").await?;
-        ensure!(stream.read_u8().await? == b'G', "Startup declined");
-        Some(stream)
-    } else {
-        None
-    };
     use tokio::signal::unix::{SignalKind, signal};
     let mut term = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let checks = Arc::new(journal::Checks::default());
     let stop = CancellationToken::new();
-    let quit = CancellationToken::new();
-    if supervised {
-        tray::start(&owner, &stop, &quit);
+    if let Some(session) = session {
+        tray::start(&owner, &stop, session);
+        session.event(&owner.profile.path, "ready");
     }
     let shutdown = async {
-        let disconnect = async {
-            if let Some(stream) = &mut control {
-                let _ = stream.read_u8().await;
-            } else {
-                std::future::pending().await
-            }
-        };
         tokio::select! {
             _ = term.recv() => (),
             _ = interrupt.recv() => (),
-            _ = disconnect => (),
             _ = stop.cancelled() => (),
         }
         stop.cancel();
@@ -203,9 +189,5 @@ async fn run_executor(
     listed?;
     swept?;
     polled?;
-    Ok(if quit.is_cancelled() {
-        Exit::TrayQuit
-    } else {
-        Exit::Stopped
-    })
+    Ok(())
 }

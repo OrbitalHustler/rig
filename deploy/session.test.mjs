@@ -25,10 +25,23 @@ test("installed Rig keeps one Core across windows and recovers in the open journ
 	const rig = join(bin, "Rig");
 	const tree = join(home, ".local/opt/rig/releases/current");
 	const profile = join(home, ".local/share/rig");
-	const env = { HOME: home, PATH: "/usr/bin", TMPDIR: home };
+	const manager = join(home, "manager");
+	mkdirSync(manager);
+	for (const name of ["systemctl", "systemd-run"])
+		cpSync("deploy/fixture-manager.py", join(manager, name));
+	const env = {
+		HOME: home,
+		PATH: `${manager}:/usr/bin`,
+		TMPDIR: home,
+		DBUS_SYSTEM_BUS_ADDRESS: "unix:path=/nonexistent",
+	};
 	const args = ["--ozone-platform=headless", "--disable-gpu"];
 	const core = join(tree, "target/debug/rig-core");
-	const click = () => promisify(execFile)(rig, args, { env, timeout: 12000 });
+	const click = () =>
+		promisify(execFile)(rig, args, {
+			env: { ...env, XDG_ACTIVATION_TOKEN: "fixture-token" },
+			timeout: 12000,
+		});
 	function owner() {
 		const result = spawnSync(
 			join(bin, "rig"),
@@ -44,13 +57,16 @@ test("installed Rig keeps one Core across windows and recovers in the open journ
 		if (pid) {
 			process.kill(pid, "SIGTERM");
 			await expect.poll(() => existsSync(`/proc/${pid}`)).toBe(false);
+			await expect
+				.poll(() => existsSync(join(home, "service.json")))
+				.toBe(false);
 		}
 	}
 	let app;
-	async function launch(executablePath = rig) {
+	async function launch() {
 		app = await _electron.launch({
-			executablePath,
-			args,
+			executablePath: join(tree, "node_modules/electron/dist/electron"),
+			args: [...args, join(tree, "desktop/main.cjs")],
 			env,
 			chromiumSandbox: true,
 			timeout: 10000,
@@ -59,14 +75,14 @@ test("installed Rig keeps one Core across windows and recovers in the open journ
 		win.setDefaultTimeout(5000);
 		return win;
 	}
-	async function close(code = 0) {
+	async function close() {
 		const exit = once(app.process(), "exit", {
 			signal: AbortSignal.timeout(8000),
 		});
 		await app.evaluate(({ BrowserWindow }) =>
 			BrowserWindow.getAllWindows()[0].close(),
 		);
-		assert.deepEqual(await exit, [code, null]);
+		assert.deepEqual(await exit, [0, null]);
 		app = undefined;
 	}
 	const release = join(home, "release");
@@ -92,41 +108,38 @@ test("installed Rig keeps one Core across windows and recovers in the open journ
 	]) {
 		cpSync(path, join(tree, path), { recursive: true });
 	}
+	const launcher = join(tree, "launcher");
+	cpSync("deploy/rig-deploy", launcher);
 	execFileSync(join(bin, "rig-deploy"), ["restore", "current"], { env });
 	assert.equal(owner(), null);
-	// Count every supervisor attempt in the disposable dispatcher, including
-	// launches after the executable gate has been removed.
-	const dispatcher = join(bin, "rig-deploy");
-	writeFileSync(
-		dispatcher,
-		readFileSync(dispatcher, "utf8").replace(
-			"def deploy(args):",
-			`def deploy(args):
-    if args[:1] == ["_session"]:
-        with (Path.home() / "attempts").open("a") as log:
-            print("started", file=log)`,
-		),
-	);
 	// Gate the real executable so the second click overlaps the first admission.
-	function gateSupervisor(script) {
+	function gateService(script) {
 		renameSync(core, `${core}.real`);
 		writeFileSync(
 			core,
 			`#!/bin/sh
-if [ "$1" != supervised ]; then exec "$0.real" "$@"; fi
+if [ "$1" != serve ]; then exec "$0.real" "$@"; fi
 ${script}
 `,
 			{ mode: 0o700 },
 		);
 	}
-	gateSupervisor(`echo $$ > "$HOME/candidate"
+	gateService(`echo $$ > "$HOME/candidate"
 while ! test -e "$HOME/release"; do sleep 0.02; done
 exec "$0" "$@"`);
 	let win = await launch();
+	await app.evaluate(({ app }) => {
+		globalThis.reopens = [];
+		app.on("second-instance", (_event, _argv, _cwd, data) =>
+			globalThis.reopens.push(data?.activationToken),
+		);
+	});
+	const firstOpen = click();
+	secondDone = Promise.allSettled([firstOpen]);
 	await expect.poll(() => existsSync(join(home, "candidate"))).toBe(true);
 	const second = click();
 	// Observe rejection immediately, but require success below on the normal path.
-	secondDone = Promise.allSettled([second]);
+	secondDone = Promise.allSettled([firstOpen, second]);
 	const waiting = (pid) => readFileSync(`/proc/${pid}/wchan`, "utf8");
 	await expect.poll(() => waiting(second.child.pid)).toMatch(/lock/);
 	const electron = await app.evaluate(() => process.pid);
@@ -147,7 +160,7 @@ exec "$0" "$@"`);
 	await expect(initialTitle).toBeEditable();
 	const db = new DatabaseSync(join(profile, "pages.sqlite"), { timeout: 1000 });
 	t.after(() => db.close());
-	// Hold a real offline autosave across the supervised child's lock attempt.
+	// Hold a real offline autosave across the managed child's lock attempt.
 	const candidate = Number(readFileSync(join(home, "candidate"), "utf8"));
 	const fast = { intervals: [10, 20, 30], timeout: 1500 };
 	db.exec("BEGIN IMMEDIATE");
@@ -158,12 +171,16 @@ exec "$0" "$@"`);
 		releaseCandidate();
 		await expect
 			.poll(() => readFileSync(`/proc/${candidate}/cmdline`, "utf8"), fast)
-			.toBe(`${core}\0supervised\0--profile\0${profile}\0`);
+			.toBe(`${core}\0serve\0--profile\0${profile}\0--session\0\0`);
 		await expect.poll(() => waiting(candidate), fast).toContain("nanosleep");
 	} finally {
 		db.exec("ROLLBACK");
 	}
-	await second;
+	await Promise.all([firstOpen, second]);
+	assert.deepEqual(await app.evaluate(() => globalThis.reopens), [
+		"fixture-token",
+		"fixture-token",
+	]);
 	await expect(win.getByRole("status")).toHaveText("Saved");
 	assert.equal(db.prepare("SELECT title FROM pages").get().title, "Session");
 	const first = owner();
@@ -184,40 +201,52 @@ exec "$0" "$@"`);
 	// Expire a real incumbent probe, then let its read complete. The
 	// launcher must obtain a fresh healthy response before starting Core.
 	await stop();
-	const probe = join(home, "Rig");
+	const original = readFileSync(launcher, "utf8");
 	writeFileSync(
-		probe,
-		`#!/usr/bin/python3 -I
-import os, runpy, signal
-main = runpy.run_path(os.environ["HOME"] + "/.local/bin/Rig")["main"]
-g = main.__globals__
-exchange = g["exchange"]
+		launcher,
+		original +
+			`
+original = exchange
 def observe(*args):
+    global exchange
     os.kill(${bridge}, signal.SIGSTOP)
     try:
-        reply = exchange(*args)
+        reply = original(*args)
     finally:
         os.kill(${bridge}, signal.SIGCONT)
     if reply and "status" not in reply:
         print("expired", flush=True)
-        g["exchange"] = exchange
+        exchange = original
     return reply
-g["exchange"] = observe
-main()
+exchange = observe
 `,
-		{ mode: 0o700 },
 	);
 	try {
-		const result = await promisify(execFile)(probe, args, {
-			env,
-			timeout: 10000,
-		});
+		const result = await click();
 		assert.equal(result.stdout.trim(), "expired");
 	} finally {
+		writeFileSync(launcher, original);
 		process.kill(bridge, "SIGCONT");
 	}
 	const recovered = owner();
 	assert.ok(recovered && recovered !== first);
+	// Explicit activation must surface a live window even if its storage
+	// bridge has just exited. Passive probes must never activate it.
+	await app.evaluate(({ BrowserWindow }) =>
+		BrowserWindow.getAllWindows()[0].hide(),
+	);
+	process.kill(bridge, "SIGKILL");
+	await expect.poll(() => existsSync(`/proc/${bridge}`)).toBe(false);
+	await click();
+	await expect
+		.poll(() =>
+			app.evaluate(({ BrowserWindow }) =>
+				BrowserWindow.getAllWindows()[0].isVisible(),
+			),
+		)
+		.toBe(true);
+	await expect(initialTitle).toHaveValue("Session");
+
 	await close();
 	assert.equal(owner(), recovered);
 	db.prepare(
@@ -237,7 +266,7 @@ main()
 	);
 	await stop();
 	await expect(status).toContainText("Core unavailable");
-	gateSupervisor("exit 3");
+	gateService("exit 3");
 	await assert.rejects(click(), {
 		code: 1,
 		stderr: /Core startup unconfirmed/,
@@ -271,6 +300,7 @@ main()
 	await expect(win.getByRole("button", { name: "Retry" })).toBeVisible();
 	process.kill(replacement, "SIGKILL");
 	await expect.poll(() => existsSync(`/proc/${replacement}`)).toBe(false);
+	await expect.poll(owner, { timeout: 8000 }).toBeGreaterThan(0);
 	await Promise.all([click(), click()]);
 	const resumed = owner();
 	assert.ok(resumed && resumed !== replacement);
@@ -278,56 +308,128 @@ main()
 	db.exec("DROP TRIGGER fail");
 	await win.getByRole("button", { name: "Retry" }).click();
 	await expect(win.getByRole("status")).toHaveText("Saved");
-	await close();
+	// Keep an ordinary close in flight until the editor sees the later open.
+	for (const veto of [true, false]) {
+		await app.evaluate(({ BrowserWindow }) => {
+			const contents = BrowserWindow.getAllWindows()[0].webContents;
+			const send = contents.send.bind(contents);
+			contents.send = (channel, ...args) => {
+				if (channel !== "close") return send(channel, ...args);
+				contents.send = send;
+				globalThis.releaseClose = () => send("close");
+			};
+			BrowserWindow.getAllWindows()[0].close();
+		});
+		const next = click();
+		secondDone = Promise.allSettled([next]);
+		await new Promise((r) => setTimeout(r, 650));
+		assert.equal(next.child.exitCode, null, "reopen confirmed during close");
+		if (veto)
+			db.exec(
+				"CREATE TRIGGER hold BEFORE UPDATE ON pages BEGIN SELECT RAISE(ABORT,'hold'); END",
+			);
+		if (veto) await title.fill("Save veto");
+		const gone = veto
+			? null
+			: once(app.process(), "exit", { signal: AbortSignal.timeout(8000) });
+		await app.evaluate(() => globalThis.releaseClose());
+		await next;
+		if (veto) {
+			await expect(win.getByRole("button", { name: "Retry" })).toBeVisible();
+			db.exec("DROP TRIGGER hold");
+			await win.getByRole("button", { name: "Retry" }).click();
+			await expect(win.getByRole("status")).toHaveText("Saved");
+			await title.fill("Held draft");
+			await expect(win.getByRole("status")).toHaveText("Saved");
+		} else {
+			assert.deepEqual(await gone, [0, null]);
+			app = undefined;
+			execFileSync(launcher, ["close", profile, String(resumed)], {
+				env,
+				timeout: 10000,
+			});
+		}
+	}
 	assert.equal(owner(), resumed);
 	await stop();
-	// Failed cold admission must not prevent a save or report success on close.
-	gateSupervisor('touch "$HOME/failed"\nexit 3');
+	// A short-lived cold launcher leaves a usable editor and service.
+	await click();
+	const early = owner();
+	assert.ok(early);
+	execFileSync(launcher, ["close", profile, String(early)], {
+		env,
+		timeout: 10000,
+	});
+	assert.equal(owner(), early);
 	win = await launch();
-	await expect.poll(() => existsSync(join(home, "failed"))).toBe(true);
-	assert.equal(owner(), null);
+	await expect(body()).toHaveText("First save and recovery");
 	await expect(win.getByRole("textbox", { name: "Page title" })).toHaveValue(
 		"Held draft",
 	);
-	await win.getByRole("textbox", { name: "Page title" }).fill("Saved offline");
-	await expect(win.getByRole("status")).toHaveText("Saved");
-	await close(1);
-	renameSync(`${core}.real`, core);
-	// Force a normal close before the launcher's first successful probe.
-	const delayed = join(home, "Rig");
-	writeFileSync(
-		delayed,
-		`#!/usr/bin/python3 -I
-import os, runpy, time
-main = runpy.run_path(os.environ["HOME"] + "/.local/bin/Rig")["main"]
-g = main.__globals__
-ready = g["ready"]
-def after_close(profile, tree, pid, exited, deadline):
-    while not exited() and time.monotonic() < deadline:
-        time.sleep(0.02)
-    ready(profile, tree, pid, exited, deadline)
-g["ready"] = after_close
-main()
-`,
-		{ mode: 0o700 },
-	);
-	win = await launch(delayed);
-	await expect(body()).toHaveText("First save and recovery");
 	await close();
-	const early = owner();
-	assert.ok(early);
-	win = await launch();
-	await expect(body()).toHaveText("First save and recovery");
-	assert.equal(owner(), early);
-	await close();
-	assert.equal(owner(), early);
+	// A failed primary is different from an intentional early close and from
+	// an incoming activation passed to an existing editor.
+	const main = join(tree, "desktop/main.cjs");
+	const originalMain = readFileSync(main, "utf8");
 	await stop();
-	// First launch in a new session with a saved profile.
-	win = await launch();
-	await expect(body()).toHaveText("First save and recovery");
-	await expect(win.getByRole("textbox", { name: "Page title" })).toHaveValue(
-		"Saved offline",
-	);
-	await expect.poll(owner).toBeGreaterThan(0);
-	await close();
+	try {
+		// The original primary owns the singleton before its socket exists.
+		writeFileSync(
+			main,
+			originalMain.replace(
+				"function listen(dispatch) {",
+				`function listen(dispatch) {
+			fs.writeFileSync(process.env.HOME+"/binding","1");
+			if(!fs.existsSync(process.env.HOME+"/bind-now")){
+				const wait=setInterval(()=>{
+					if(!fs.existsSync(process.env.HOME+"/bind-now"))return;
+					clearInterval(wait);
+					listen(dispatch);
+				},10);return;
+			}`,
+			),
+		);
+		const first = click();
+		const killed = Promise.allSettled([first]);
+		await expect.poll(() => existsSync(join(home, "binding"))).toBe(true);
+		first.child.kill("SIGKILL");
+		await killed;
+		const fresh = click();
+		secondDone = Promise.allSettled([fresh]);
+		await new Promise((r) => setTimeout(r, 450));
+		writeFileSync(join(home, "bind-now"), "");
+		await fresh;
+		const admitted = owner();
+		assert.ok(admitted);
+		execFileSync(launcher, ["close", profile, String(admitted)], {
+			env,
+			timeout: 10000,
+		});
+		await stop();
+		for (const fault of [
+			"app.requestSingleInstanceLock = () => false;",
+			'app.on("browser-window-created",(_,win)=>win.webContents.once("dom-ready",()=>process.kill(win.webContents.getOSProcessId(),"SIGKILL")));',
+		]) {
+			writeFileSync(
+				main,
+				originalMain.replace(
+					'app.setName("Rig");',
+					`${fault}\napp.setName("Rig");`,
+				),
+			);
+			await assert.rejects(click(), { code: 1 });
+			assert.equal(owner(), null);
+		}
+		writeFileSync(
+			main,
+			originalMain.replace(
+				'app.setName("Rig");',
+				'app.on("browser-window-created",(_,win)=>win.once("ready-to-show",()=>win.close()));\napp.setName("Rig");',
+			),
+		);
+		await click();
+		assert.ok(owner());
+	} finally {
+		writeFileSync(main, originalMain);
+	}
 });

@@ -34,7 +34,8 @@ pub(crate) async fn poll(
     while !stop.is_cancelled() {
         let p = profile.clone();
         let reader = Arc::clone(reader);
-        tokio::task::spawn_blocking(move || sweep(&p, &reader)).await??;
+        let cancelled = stop.clone();
+        tokio::task::spawn_blocking(move || sweep(&p, &reader, &cancelled)).await??;
         tokio::select! {
             _ = stop.cancelled() => break,
             _ = tokio::time::sleep(Duration::from_secs(1)) => (),
@@ -43,8 +44,16 @@ pub(crate) async fn poll(
     Ok(())
 }
 
-fn sweep(profile: &Profile, reader: &RollbackReader) -> Result<()> {
+fn sweep(
+    profile: &Profile,
+    reader: &RollbackReader,
+    stop: &tokio_util::sync::CancellationToken,
+) -> Result<()> {
     for entry in fs::read_dir(&profile.path)? {
+        // Drain an admitted delivery and its receipt, never the entire backlog.
+        if stop.is_cancelled() {
+            break;
+        }
         let path = entry?.path();
         if wait_record(&path) && check(profile, reader, &path).is_err() {
             eprintln!("Could not reconcile a wait");
