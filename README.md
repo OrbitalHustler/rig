@@ -10,7 +10,7 @@ With the Linux tools below and a working Chromium sandbox, run `npm ci` once and
 
 Use `RIG_PROFILE_DIR` to choose another physical directory. The desktop never searches the checkout. A managed conversation uses `nodes/<page-id>` inside that profile. Imported conversations keep their absolute working directories.
 
-Profiles with older absolute managed paths require manual migration before upgrading. Keep a backup and avoid launching older builds against converted data. Native sessions, Git worktrees and registered waits need separate verification before changing the physical directory. See [profile location](docs/ARCHITECTURE.md#profile-location).
+Do not modify, move or restore the [profile](docs/ARCHITECTURE.md#profile-location) while Rig runs.
 
 To try a fresh profile and reopen it after closing the window, use the same directory both times.
 
