@@ -1,4 +1,11 @@
 const { contextBridge, ipcRenderer } = require("electron");
+contextBridge.exposeInMainWorld("diagnostics", {
+	loaded: (ok) => ipcRenderer.send("diagnostics:loaded", ok === true),
+	snapshot: () => ipcRenderer.invoke("diagnostics:snapshot"),
+	dismiss: (id) => ipcRenderer.invoke("diagnostics:dismiss", id),
+	openFolder: () => ipcRenderer.invoke("diagnostics:openFolder"),
+	retry: () => ipcRenderer.invoke("diagnostics:retry"),
+});
 contextBridge.exposeInMainWorld("pages", {
 	conversation: (request) => ipcRenderer.invoke("conversation", request),
 	notify: (request) => ipcRenderer.invoke("notify", request),

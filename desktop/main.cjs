@@ -1,13 +1,21 @@
 const { spawn } = require("node:child_process");
-const { app, BrowserWindow, Menu, ipcMain, screen } = require("electron");
+const {
+	app,
+	BrowserWindow,
+	Menu,
+	ipcMain,
+	screen,
+	shell,
+} = require("electron");
 const fs = require("node:fs");
 const { randomUUID } = require("node:crypto");
 const { createServer } = require("node:net");
 const { isDeepStrictEqual } = require("node:util");
 const { mkdirSync, realpathSync } = fs;
-const { join, dirname } = require("node:path");
+const { join, dirname, basename } = require("node:path");
 const { pathToFileURL } = require("node:url");
 const start = require("./core.cjs");
+const createDiagnostics = require("./diagnostics.cjs");
 const windowState = require("./window.cjs");
 const profileDirectory = require("./profile.cjs");
 const createJournal = require("./journal.cjs");
@@ -25,7 +33,26 @@ app.setName("Rig");
 app.setDesktopName("dev.rig.Rig.desktop");
 app.setPath("userData", directory);
 if (!app.requestSingleInstanceLock()) app.quit();
-else app.whenReady().then(openWindow);
+else {
+	const release = dirname(__dirname);
+	const diagnostics = createDiagnostics(
+		directory,
+		shell,
+		basename(dirname(release)) === "releases"
+			? basename(release)
+			: "development",
+		(message) => {
+			// The installed editor has no terminal. Do not hold the drain open.
+			const notice = spawn("notify-send", ["Rig", message], {
+				stdio: "ignore",
+				detached: true,
+			});
+			notice.on("error", () => console.error(message));
+			notice.unref();
+		},
+	);
+	app.whenReady().then(() => openWindow(diagnostics));
+}
 
 const database = join(directory, "pages.sqlite");
 const validPage = (page) => Number.isSafeInteger(page) && page > 0;
@@ -76,7 +103,7 @@ function boundedJob(binary, args, timeout, input, signal) {
 	return { child, closed };
 }
 
-function openWindow() {
+function openWindow(diagnostics) {
 	Menu.setApplicationMenu(null);
 	const state = windowState(directory, screen);
 	const win = new BrowserWindow({
@@ -107,6 +134,14 @@ function openWindow() {
 		);
 	}
 
+	// Keep log reads and acknowledgments out of the page save queue.
+	for (const method of ["snapshot", "dismiss", "retry", "openFolder"]) {
+		ipcMain.handle(`diagnostics:${method}`, (event, id) => {
+			if (!trusted(event) || stopping)
+				throw new Error("Diagnostics unavailable");
+			return diagnostics[method](id);
+		});
+	}
 	let core;
 	let stopping = false;
 	// Activity never enters the foreground child or its request queue.
@@ -412,7 +447,7 @@ function openWindow() {
 	});
 	let registered;
 	let acknowledge;
-	async function stop(drained = false) {
+	async function stop(drained = false, failed = false) {
 		if (stopping) return;
 		stopping = true;
 		probe?.child.kill("SIGKILL");
@@ -426,12 +461,21 @@ function openWindow() {
 			journal.stop(),
 			...jobs.keys(),
 		]);
+		if (openFailed) diagnostics.fail("startup");
+		else diagnostics.stop();
 		if (drained) acknowledge?.("drained");
 		if (!win.isDestroyed()) win.destroy();
-		app.quit();
+		if (failed) app.exit(1);
+		else app.quit();
 	}
 	ipcMain.on("close-handler", (event) => {
 		if (trusted(event)) registered = Symbol();
+	});
+	let openFailed = false;
+	ipcMain.on("diagnostics:loaded", (event, ok) => {
+		if (!trusted(event) || stopping) return;
+		openFailed = !ok;
+		if (ok) diagnostics.ready();
 	});
 	contents.on("did-start-navigation", (details) => {
 		if (details.isMainFrame && !details.isSameDocument) registered = undefined;
@@ -462,8 +506,13 @@ function openWindow() {
 		process.on("SIGINT", () => {
 			if (!win.isDestroyed()) win.close();
 		});
-	contents.on("render-process-gone", () => void stop());
-	win.loadFile(file).catch(() => void stop());
+	function lost(reason) {
+		if (stopping) return;
+		diagnostics.fail(reason);
+		void stop(false, true);
+	}
+	contents.on("render-process-gone", () => lost("renderer"));
+	win.loadFile(file).catch(() => lost("load"));
 
 	// A paused renderer may outlive a connection. Never queue more checks
 	// behind it or let its eventual answer authorize a later request.
