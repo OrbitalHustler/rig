@@ -1,10 +1,15 @@
-mod storage;
-pub mod transport;
-pub use storage::PageOperation;
 mod conversations;
+#[cfg(test)]
+mod page_tests;
 mod pages;
 mod profile;
+mod storage;
+pub mod transport;
+mod versions;
+
+pub use pages::PageCommand;
 pub use profile::validate_profile;
+pub use storage::{PageOperation, page_command};
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -13,6 +18,8 @@ use std::{
     env,
     io::{self, BufRead, Write},
     path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
 };
 
 #[derive(Deserialize)]
@@ -40,7 +47,7 @@ fn handle(profile: &transport::Profile, operation: Operation) -> transport::Outc
                 json!({"message":"Could not verify the operation. Refresh the list before continuing."})
             }))
         }
-        Operation::Storage(PageOperation::State { .. }) => Err((
+        Operation::Storage(PageOperation::State { .. } | PageOperation::Command { .. }) => Err((
             transport::Failure::NotDispatched,
             anyhow::anyhow!("Internal storage operation"),
         )),
@@ -75,12 +82,28 @@ fn sidebar_database() -> Result<PathBuf> {
     Ok(profile.join("pages.sqlite"))
 }
 
+use storage::Mode;
 pub fn desktop() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let mode = args.next();
     let args: Vec<_> = args.collect();
     match (mode.as_deref().and_then(|s| s.to_str()), args.as_slice()) {
-        (Some("bridge"), [path]) => bridge(path.as_ref()),
+        (Some("bridge"), [path]) => bridge(path.as_ref(), Mode::Standalone),
+        (Some("bridge"), [path, flag]) if flag == "--subscribe" => {
+            bridge(path.as_ref(), Mode::Subscribe)
+        }
+        (Some("bridge"), [path, flag]) if flag == "--client" => bridge(path.as_ref(), Mode::Client),
+        (Some("schema"), []) => {
+            println!("{}", versions::LATEST);
+            Ok(())
+        }
+        (Some("schema"), [flag, current, copy]) if flag == "--prepare-restore" => {
+            println!(
+                "{}",
+                versions::prepare_restore(current.as_ref(), copy.as_ref())?
+            );
+            Ok(())
+        }
         (Some("--attach"), [_, _, _]) | (Some("--restore-codex"), [_, _, _, _]) => {
             conversations::attach().map_err(|_| {
                 anyhow::anyhow!(
@@ -105,20 +128,91 @@ pub fn desktop() -> Result<()> {
     }
 }
 
-fn bridge(path: &std::path::Path) -> Result<()> {
-    let profile = storage::open(path)?;
-    let mut out = io::stdout().lock();
+fn bridge(path: &std::path::Path, mode: Mode) -> Result<()> {
+    let subscribe = mode == Mode::Subscribe;
+    let profile = storage::connect(path, mode)?;
+    let gate = Arc::new(Mutex::new(()));
+    if subscribe {
+        let profile = profile.clone();
+        let gate = gate.clone();
+        std::thread::spawn(move || observe(profile, gate));
+    }
     for line in io::stdin().lock().lines() {
         let Request { id, operation } = serde_json::from_str(&line?)?;
-        let reply = match handle(&profile, operation) {
+        if subscribe
+            && matches!(
+                operation,
+                Operation::Storage(PageOperation::Create {
+                    tree_version: None,
+                    ..
+                })
+            )
+        {
+            anyhow::bail!("Missing treeVersion");
+        }
+        let result = dispatch(&gate, &profile, operation);
+        let reply = match result {
             Ok(value) => json!({"id":id,"value":value}),
             Err((outcome, error)) => {
                 eprintln!("page request {id} failed: {error}");
                 json!({"id":id,"error":true,"outcome":outcome})
             }
         };
+        let mut out = io::stdout().lock();
         writeln!(out, "{reply}")?;
         out.flush()?;
     }
     Ok(())
+}
+
+// Closing any descriptor for this database releases process-wide record
+// locks. Both dispatch and subscription proof use this gate through drop.
+fn dispatch(
+    gate: &Mutex<()>,
+    profile: &transport::Profile,
+    operation: Operation,
+) -> transport::Outcome<Value> {
+    let _guard = gate.lock().unwrap();
+    handle(profile, operation)
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn observe(profile: transport::Profile, gate: Arc<Mutex<()>>) {
+    use tokio::io::AsyncReadExt;
+    use transport::Subscription;
+    let mut last = None;
+    let mut publish = |sequence: i64| -> io::Result<()> {
+        if last != Some(sequence) {
+            let mut out = io::stdout().lock();
+            writeln!(out, "{}", json!({"event":"change","sequence":sequence}))?;
+            out.flush()?;
+            last = Some(sequence);
+        }
+        Ok(())
+    };
+    loop {
+        match transport::subscribe(&profile, &gate).await {
+            Ok(Subscription::Online(mut stream)) => {
+                if let Ok(Ok(first)) =
+                    tokio::time::timeout(Duration::from_secs(2), stream.read_i64()).await
+                {
+                    if publish(first).is_err() {
+                        return;
+                    }
+                    while let Ok(n) = stream.read_i64().await {
+                        if publish(n).is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+            Ok(Subscription::Offline(n)) => {
+                if publish(n).is_err() {
+                    return;
+                }
+            }
+            Err(_) => (),
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
 }

@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 def restart():
-    from native import APP, DB, ROOT, conversation, output, read, request, until
+    from native import APP, DB, ROOT, conversation, output, read, request, save, until
     from sidebar.preview import clone
 
     def command(action, **args):
@@ -84,7 +84,7 @@ def restart():
     output("codex", "app-server", "daemon", "start")
     app = launch()
     request(op="create", token="root")
-    request(op="save", page={"id": 1, "title": "Rendering", "body": ""})
+    save(1, "Rendering")
     keys = {}
     for provider in ("claude", "codex"):
         preview = conversation("preview", provider=provider)["preview"]
@@ -107,7 +107,7 @@ def restart():
     default = ROOT / ".local/share/rig/pages.sqlite"
     default.parent.mkdir(parents=True)
     request(database=default, op="create", token="default")
-    request(database=default, op="save", page={"id": 1, "title": "Default", "body": ""})
+    save(1, "Default", database=default)
 
     def default_conversation(action, **params):
         return request(
@@ -126,7 +126,6 @@ def restart():
     close()
     home = ROOT / ".config/herdr-app"
     with sqlite3.connect(DB) as db:
-        db.execute("CREATE TABLE conversation_names (rig TEXT PRIMARY KEY, name TEXT NOT NULL)")
         db.executemany("INSERT INTO conversation_names VALUES (?,?)",
                        [(keys["claude"], "Shader compiler"), (keys["codex"], "Review lighting")])
     labels = read("./rig-core", "--sidebar", DB)

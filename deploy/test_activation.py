@@ -13,6 +13,7 @@ import subprocess
 import time
 import unittest
 from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -36,7 +37,8 @@ if name in ("unconfirmed", "pending-sync", "rollback-sync"):
             pending = g["selection"]().pending
             if (pending and name == "pending-sync") or (not pending and name == "rollback-sync"):
                 raise OSError("selection directory sync failed")
-        elif name == "unconfirmed" and not json.loads(path.read_bytes())["pending"]:
+        elif (name == "unconfirmed" and path.name.startswith("tmp")
+              and not json.loads(path.read_bytes())["pending"]):
             raise OSError("confirmation failed")
         return sync(fd)
     os.fsync = fail_sync
@@ -83,7 +85,8 @@ if mode in ("before-bridge", "empty-bridge", "partial-bridge"):
     sys.exit(3)
 subprocess.run([os.environ["TEST_CORE"], "bridge", database], stdin=subprocess.DEVNULL, check=True)
 db = sqlite3.connect(database)
-db.execute("PRAGMA journal_mode=WAL")
+# Match the real bridge so the managed owner can open this profile.
+assert db.execute("PRAGMA journal_mode").fetchone() == ("delete",)
 if mode == "exit":
     sys.exit(3)
 folder = p / ".control"
@@ -197,9 +200,9 @@ class Activation(unittest.TestCase):
             shutil.copy(Path(self.fixture.env["TEST_CORE"]).with_name(binary),
                         tree / "target/debug" / binary)
         if mode == "broken-core":
-            (tree / "target/debug/rig-core").write_text("#!/bin/sh\nexit 3\n")
+            (tree / "target/debug/rig-core").write_text(
+                '#!/bin/sh\nif [ "$1" = schema ]; then exec "$TEST_CORE" "$@"; fi\nexit 3\n')
         self.write_sidebar(tree / "desktop/sidebar", name)
-        (tree / "schema").write_text("6\n")
         (tree / "mode").write_text(mode)
         (tree / "node_modules/electron/dist/electron").write_text(PEER)
         return tree
@@ -440,14 +443,6 @@ test "$value" != invalid
     def test_pending_partial_bridge(self):
         self.retry_first_launch("partial-bridge")
 
-    def test_pending_growth_refuses_unsupported_layout(self):
-        self.interrupt_growth(unsupported=True, pending=True)
-        result = subprocess.run([self.tool, "rollback"], env=self.fixture.env,
-                                capture_output=True, text=True, timeout=5)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("Unsupported schema 6 layout for pages", result.stderr)
-        self.assertEqual((self.profile / "starts").read_text().split(), ["unconfirmed"])
-
     def test_pending_desktop_lock_without_control(self):
         tree = self.install("unconfirmed", code=1)
         self.stop()
@@ -472,20 +467,19 @@ test "$value" != invalid
             with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
                 self.assertEqual(db.execute("SELECT * FROM pages").fetchall(), committed)
 
-    def interrupt_growth(self, *, unsupported=False, pending=False):
+    def interrupt_growth(self, *, pending=False):
         tree = self.install("unconfirmed", code=1) if pending else self.install("A")
         self.stop()
         path = self.profile / "pages.sqlite"
         with closing(sqlite3.connect(path)) as db:
             self.assertEqual(db.execute("PRAGMA journal_mode=DELETE").fetchone(), ("delete",))
-            if unsupported:
-                db.execute("ALTER TABLE pages ADD COLUMN extra TEXT")
             committed = db.execute("SELECT * FROM pages").fetchall()
+            revision, = db.execute("SELECT revision FROM pages WHERE id=42").fetchone()
             pages, = db.execute("PRAGMA page_count").fetchone()
 
         # Stop only the real writer on its first append, after page 1 changed.
         size = path.stat().st_size
-        save = dict(id=1, op="save", page=dict(id=42, title="Growing", body="x" * 131072))
+        save = dict(id=1, op="save", page=dict(id=42, revision=revision, title="Growing", body="x" * 131072))
         result = subprocess.run(["/usr/bin/python3", "-I", "-c", """
 import os, resource, signal, sys
 size = os.stat(sys.argv[2]).st_size
@@ -498,20 +492,6 @@ os.execv(sys.argv[1], [sys.argv[1], "bridge", sys.argv[2]])
         self.assertEqual(path.stat().st_size, size)
         self.assertGreater(int.from_bytes(path.read_bytes()[28:32], "big"), pages)
         return tree, committed
-
-    def assert_hot_refusal(self, message):
-        files = [self.profile / name for name in ("pages.sqlite", "pages.sqlite-journal")]
-        before = [file.read_bytes() for file in files]
-        result = subprocess.run([self.fixture.bin / "Rig"], env=self.fixture.env,
-                                capture_output=True, text=True, timeout=5)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn(message, result.stderr)
-        self.assertEqual([file.read_bytes() for file in files], before)
-        self.assertEqual((self.profile / "starts").read_text().split(), ["A"])
-
-    def test_hot_unsupported_layout(self):
-        self.interrupt_growth(unsupported=True)
-        self.assert_hot_refusal("Unsupported schema 6 layout for pages")
 
     def test_managed_open_recovers_interrupted_growth(self):
         tree, committed = self.interrupt_growth()
@@ -829,37 +809,15 @@ exec "$0" "$@"
         self.assertIn("Active: A", self.manage("status"))
         self.assertEqual((self.profile / "starts").read_text().split(), list("ABA"))
 
-    def test_incompatible_layout_before_close(self):
-        self.install("A")
-        self.install("B")
-        original = self.record.read_bytes()
-        backups = set(self.fixture.root.glob("backup-*.sqlite"))
-        changes = [
-            ("ALTER TABLE pages ADD COLUMN required TEXT NOT NULL",
-             "ALTER TABLE pages DROP COLUMN required"),
-            ("ALTER TABLE conversations ADD COLUMN required TEXT NOT NULL",
-             "ALTER TABLE conversations DROP COLUMN required"),
-            ("ALTER TABLE workspace ADD COLUMN extra TEXT",
-             "ALTER TABLE workspace DROP COLUMN extra"),
-            ("ALTER TABLE pages RENAME COLUMN parent_id TO other",
-             "ALTER TABLE pages RENAME COLUMN other TO parent_id"),
-            ("CREATE UNIQUE INDEX wrong ON pages(title)", "DROP INDEX wrong"),
-        ]
-        with closing(sqlite3.connect(self.profile / "pages.sqlite")) as db, db:
-            db.execute("DELETE FROM pages")
-            db.commit()
-            for i, (change, undo) in enumerate(changes):
-                with self.subTest(change=change):
-                    db.execute(change)
-                    try:
-                        self.manage("rollback", code=1)
-                        self.install(f"C{i}", code=1)
-                        self.assertEqual(self.record.read_bytes(), original)
-                        self.assertEqual(set(self.fixture.root.glob("backup-*.sqlite")), backups)
-                        self.assertEqual((self.profile / "closes").read_text().split(), ["A"])
-                        self.assertEqual((self.profile / "starts").read_text().split(), ["A", "B"])
-                    finally:
-                        db.execute(undo)
+    def test_missing_version_proof_keeps_active_editor(self):
+        original = self.install("A")
+        prior = self.owner(original)
+        target = self.prepare("B", "ok")
+        (target / "target/debug/rig-core").write_text("#!/bin/sh\nexit 12\n")
+        self.fixture.call("/usr/bin/python3", "-I", "-c", SWITCH, self.tool, "B", code=1)
+        self.assertEqual(self.owner(original), prior)
+        self.assertFalse((self.profile / "closes").exists())
+        self.assertFalse(list(self.fixture.root.glob("backup-*.sqlite")))
 
     def test_no_exit(self):
         self.install("A")
@@ -878,14 +836,86 @@ exec "$0" "$@"
         self.manage("rollback")
         self.assertIn("Active: A", self.manage("status"))
 
+    def previous_release(self):
+        tree = self.install("A")
+        self.stop()
+        # Freeze the previous data shape, retaining a real desktop save. Only
+        # its version query is needed. Interrupt before spawning the old app.
+        database = self.profile / "pages.sqlite"
+        with closing(sqlite3.connect(database)) as db, db:
+            triggers = db.execute("SELECT name FROM sqlite_schema WHERE type='trigger'").fetchall()
+            for (name,) in triggers:
+                db.execute(f'DROP TRIGGER "{name}"')
+            db.executescript("""
+                DROP TABLE versions;
+                ALTER TABLE pages DROP COLUMN revision;
+                UPDATE pages SET body='Before λ' WHERE id=42;
+                INSERT INTO pages(id,token,title) VALUES(43,'keep','Retained');
+                PRAGMA user_version=6;
+            """)
+        (tree / "target/debug/rig-core").write_text('#!/bin/sh\ntest "$1" = schema && echo 6\n')
+        return database
+
+    def test_rollback_requires_consent_for_the_exact_backup(self):
+        database = self.previous_release()
+        self.install("B")
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("UPDATE pages SET body='Unsent thought',deleted=1 WHERE id=43")
+            db.execute("INSERT INTO pages(id,token,title) VALUES(44,'new','New')")
+        saved = self.record.read_bytes()
+        backup = self.fixture.root / json.loads(saved)["migration"]["backup"]
+        when = datetime.fromtimestamp(backup.stat().st_mtime, timezone.utc).isoformat(timespec="seconds")
+        for refusal in ("", "RESTORE another.sqlite\n"):
+            prompt = self.manage("rollback", input=refusal, code=1)
+            for detail in (when, "Pages removed: #44", "Pages reverted: #42, #43",
+                           "Pages reinstated: #43", "RESTORE " + backup.name):
+                self.assertIn(detail, prompt)
+            self.assertEqual(self.record.read_bytes(), saved)
+
+        def contents(path):
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+                return (db.execute("PRAGMA user_version").fetchone()[0],
+                        db.execute("SELECT id,body,deleted FROM pages ORDER BY id").fetchall())
+
+        latest = contents(database)
+        self.assertEqual(latest, (7, [(42, "Dirty Ω", None), (43, "Unsent thought", 1), (44, "", None)]))
+        old = set(self.fixture.root.glob("backup-*.sqlite"))
+        self.fixture.call("/usr/bin/python3", "-I", "-c", SWITCH, self.tool, "interrupt",
+                          input="RESTORE " + backup.name + "\n", code=44)
+        self.assertIn("Pending: A rollback", self.manage("status", code=1))
+        denied = self.fixture.call(self.fixture.bin / "rig", "wake", "serve",
+                                   "--profile", self.profile, code=1)
+        self.assertIn("activation is pending", denied)
+        self.assertEqual(contents(database), (6, [(42, "Before λ", None), (43, "", None)]))
+        self.assertEqual(contents(database), contents(backup))
+        retained, = set(self.fixture.root.glob("backup-*.sqlite")) - old
+        self.assertEqual(contents(retained), latest)
+
+    def test_failed_candidate_never_restores_automatically(self):
+        self.install("earlier")
+        database = self.previous_release()
+        self.install("B", "exit", code=1)
+        self.assertIn("Pending: B upgrade", self.manage("status", code=1))
+        self.assertIn("Type RESTORE", self.manage("rollback", input="", code=1))
+        with closing(sqlite3.connect(database)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (7,))
+        backup = json.loads(self.record.read_bytes())["migration"]["backup"]
+        for consent in ("RESTORE " + backup + "\n", ""):
+            self.fixture.call("/usr/bin/python3", "-I", "-c", SWITCH, self.tool, "interrupt",
+                              input=consent, code=44)
+            self.assertIn("Pending: A rollback", self.manage("status", code=1))
+        with closing(sqlite3.connect(database)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (6,))
+
     def test_schema_and_profile(self):
-        self.install("A")
+        supported = self.dispatcher["schema"](self.install("A"))
         self.stop()
         with closing(sqlite3.connect(self.profile / "pages.sqlite")) as db, db:
-            db.execute("PRAGMA user_version=7")
+            db.execute(f"PRAGMA user_version={supported + 1}")
             self.install("B", code=1)
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (7,))
-            db.execute("PRAGMA user_version=6")
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (supported + 1,))
+            db.execute(f"PRAGMA user_version={supported}")
         alias = self.fixture.home / "alias"
         alias.symlink_to(self.profile)
         for value in (alias, alias / "../rig", self.fixture.home / "other"):

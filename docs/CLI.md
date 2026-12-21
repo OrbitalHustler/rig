@@ -8,6 +8,30 @@ profile="/absolute/path/to/your/open/profile"
 "$rig" conversation list --profile "$profile"
 ```
 
+## Page commands
+
+Use `"$rig" page` with an explicit `--profile` pointing to an existing absolute profile directory. The commands work with Core running or stopped. Use numeric page IDs from `tree` or the `page` field of [whoami](#identify-a-running-agent).
+
+```sh
+"$rig" page tree --profile "$profile"
+printf '# Plan\n' | "$rig" page create --profile "$profile" --title Plan
+"$rig" page read "$page" --profile "$profile"
+printf '\n- Review\n' | "$rig" page append "$page" --profile "$profile"
+"$rig" page write "$page" --profile "$profile" --revision "$revision" < plan.md
+```
+
+Set `page` to the returned `id` and `revision` to the version of the text you edited. Each success prints one JSON object. Read, create, append and write return `id`, `parent` (null for roots), `title`, `body` and `revision`. Create, append and write take exact UTF-8 on stdin through EOF. Append adds no separator. Empty input clears the body on write. Create accepts `--parent ID`. Write preserves the title unless you supply `--title TEXT` and rejects stale revisions even for identical text.
+
+Tree, move, delete and restore return ordered `pages`, `undo` and `treeVersion`. Use `version` from tree, `movedVersion` from move and `deletedVersion` from delete. Move defaults to the end of the root list. Use `--parent ID` for a child and `--before ID` to insert before a destination sibling. Delete hides a whole subtree. To undo, take both the non-null `undo` ID and `treeVersion` from the same result.
+
+```sh
+"$rig" page move "$page" --profile "$profile" --tree-version "$version" --parent "$parent" --before "$sibling"
+"$rig" page delete "$page" --profile "$profile" --tree-version "$movedVersion"
+"$rig" page restore "$undo" --profile "$profile" --tree-version "$deletedVersion"
+```
+
+Exit 1 returns `error` and an `outcome` of `notDispatched` or `rejected`. Exit 2 means `unknown` or failure to deliver output. After a stale version, unknown outcome or missing reply, read the page or tree again and reconcile before acting. Never replay a mutation automatically.
+
 ## Link a running coordinator
 
 On the destination page choose **Link existing Codex**. Search by name, short preview, folder or native UUID. Use the arrow keys and Enter, or click a result. Compare folders and ID endings when names repeat. Hover the title for the full ID. Escape cancels. Reopen to refresh.
@@ -120,7 +144,7 @@ After queue confirmation the response includes the coordinator’s Rig UUID in `
 
 Each invocation writes one JSON object on stdout. Exit 0 means verified creation, a requested snapshot or a queue receipt was obtained. Exit 1 returns an `error` and no queue add was attempted. Exit 2 indicates uncertainty or output failure. **If a send receipt is missing, do not resend automatically.** Codex can run the same client ID multiple times. A killed command or broken pipe can leave no usable output.
 
-- `list` reads committed local associations on active pages, including the saved title, page ID, conversation number and optional `name` beside the Rig UUID in `id`. It uses [Core when running](#listing-through-core) and requires your own read access to the existing schema 6 rollback database. It refuses WAL databases and stray `pages.sqlite-wal` files to avoid creating SQLite sidecars. It never contacts Codex or starts a service. A saved link makes no claim about reachability.
+- `list` reads committed local associations on active pages, including the saved title, page ID, conversation number and optional `name` beside the Rig UUID in `id`. It uses [Core when running](#listing-through-core) and requires your own read access to a current rollback-journal database. It refuses WAL databases and stray `pages.sqlite-wal` files to avoid creating SQLite sidecars. It never contacts Codex or starts a service. A saved link makes no claim about reachability.
 - `status` returns the verified `threadId`, native `status` and pending `queue` entries with `queueId` and `clientId`. A busy thread can accept more work. A saved `notLoaded` thread stays asleep.
 - `send` attempts one queue add on an idle or active thread. A matching receipt gives `delivery: "queued"` and a `queueId`. A lost, failed or mismatched add response gives `delivery: "uncertain"`. Both include `id`, `threadId` and `clientId`. This command never starts a daemon, resumes, replaces, interrupts or steers the thread.
 - `read` returns turns with their IDs, native status and ordered user and assistant messages. It projects text only and skips tools, reasoning and attachments. A matching user `clientId` shows the input in thread history. It cannot prove model receipt. A turn has `answered: true` only when completed with one user message and a last assistant message carrying nonblank `final_answer` text. Unphased replies remain visible. Inspect the messages when several inputs share a turn.

@@ -107,6 +107,8 @@ impl Owner {
 pub enum Header {
     #[serde(rename = "conversation_list_v1")]
     ListV1(Profile),
+    #[serde(rename = "subscribe")]
+    Subscribe(Profile),
     #[serde(rename = "pages")]
     Pages(Profile),
     #[serde(rename = "read")]
@@ -133,6 +135,33 @@ pub async fn frame<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> R
     Ok(serde_json::from_slice(&bytes)?)
 }
 
+fn send_proof(
+    stream: &UnixStream,
+    file: &fs::File,
+    deadline: Instant,
+    phase: &mut Failure,
+) -> io::Result<usize> {
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = SendAncillaryBuffer::new(&mut space);
+    let files = [file.as_fd()];
+    if !control.push(SendAncillaryMessage::ScmRights(&files)) {
+        return Err(io::Error::other("Cannot attach database"));
+    }
+    if Instant::now() >= deadline {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    // Waiting for writable readiness cannot dispatch. Once attempted,
+    // even an error or a subsequent failed half-close stays unknown.
+    *phase = Failure::Unknown;
+    sendmsg(
+        stream,
+        &[IoSlice::new(b"R")],
+        &mut control,
+        SendFlags::NOSIGNAL,
+    )
+    .map_err(Into::into)
+}
+
 async fn prove(
     stream: &mut UnixStream,
     file: &fs::File,
@@ -142,29 +171,11 @@ async fn prove(
     // A large page can fill the send buffer immediately before the proof.
     let sent = stream
         .async_io(Interest::WRITABLE, || {
-            let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-            let mut control = SendAncillaryBuffer::new(&mut space);
-            let files = [file.as_fd()];
-            if !control.push(SendAncillaryMessage::ScmRights(&files)) {
-                return Err(io::Error::other("Cannot attach database"));
-            }
-            if Instant::now() >= deadline {
-                return Err(io::ErrorKind::TimedOut.into());
-            }
-            // Waiting for writable readiness cannot dispatch. Once attempted,
-            // even an error or a subsequent failed half-close stays unknown.
-            *phase = Failure::Unknown;
-            sendmsg(
-                &*stream,
-                &[IoSlice::new(b"R")],
-                &mut control,
-                SendFlags::NOSIGNAL,
-            )
-            .map_err(Into::into)
+            send_proof(stream, file, deadline, phase)
         })
         .await?;
     ensure!(sent == 1);
-    stream.shutdown().await?;
+
     Ok(())
 }
 
@@ -173,7 +184,10 @@ pub const PAGE_LIMIT: usize = 64 * 1024 * 1024;
 impl Header {
     pub fn profile(&self) -> &Profile {
         match self {
-            Self::ListV1(profile) | Self::Pages(profile) | Self::Read(profile) => profile,
+            Self::Subscribe(profile)
+            | Self::ListV1(profile)
+            | Self::Pages(profile)
+            | Self::Read(profile) => profile,
         }
     }
 }
@@ -368,7 +382,7 @@ pub const READ_LIMIT: usize = 8 * 1024 * 1024;
 impl Header {
     pub fn payload_limit(&self) -> Option<usize> {
         match self {
-            Self::ListV1(_) => None,
+            Self::Subscribe(_) | Self::ListV1(_) => None,
             Self::Read(_) => Some(64 * 1024),
             Self::Pages(_) => Some(PAGE_LIMIT),
         }
@@ -376,6 +390,7 @@ impl Header {
 
     fn limit(&self) -> usize {
         match self {
+            Self::Subscribe(_) => 8,
             Self::ListV1(_) => LIST_LIMIT,
             Self::Pages(_) => TREE_LIMIT,
             Self::Read(_) => READ_LIMIT,
@@ -480,6 +495,7 @@ pub async fn exchange<P: Serialize, T: serde::de::DeserializeOwned>(
                 }
 
                 prove(&mut socket, file, deadline, &mut phase).await?;
+                socket.shutdown().await?;
                 let limit = request.header.limit();
                 let mut bytes = Vec::new();
                 let mut input = socket.take(limit as u64 + 1);
@@ -500,6 +516,50 @@ pub async fn exchange<P: Serialize, T: serde::de::DeserializeOwned>(
         .await
         .unwrap_or_else(|e| Err(e.into()))
         .map_err(|e| (phase, e))
+}
+
+pub(crate) enum Subscription {
+    Offline(i64),
+    Online(UnixStream),
+}
+
+// Serialize setup with foreground work, releasing the gate whenever socket
+// I/O yields. Proof acquisition through final drop is one synchronous step.
+pub(crate) async fn subscribe(
+    profile: &Profile,
+    gate: &std::sync::Mutex<()>,
+) -> Result<Subscription> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let request = Request {
+        id: crate::uuid()?,
+        header: Header::Subscribe(profile.clone()),
+    };
+    let mut connection = std::pin::pin!(connect(&request));
+    let setup = std::future::poll_fn(|cx| {
+        let _guard = gate
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("Foreground request active"))?;
+        let route = std::task::ready!(connection.as_mut().poll(cx))?;
+        std::task::Poll::Ready(attach(route, profile, deadline))
+    });
+    tokio::time::timeout_at(deadline, setup).await?
+}
+
+fn attach(connection: Connection, profile: &Profile, deadline: Instant) -> Result<Subscription> {
+    let reader = crate::RollbackReader::open(&profile.path)?;
+    match connection {
+        Connection::Offline(_lock) => {
+            if profile.path.join("pages.sqlite-journal").try_exists()? {
+                reader.writer()?;
+            }
+            Ok(Subscription::Offline(reader.sequence()?))
+        }
+        Connection::Online(socket, _) => {
+            let mut phase = Failure::NotDispatched;
+            ensure!(send_proof(&socket, reader.file(), deadline, &mut phase)? == 1);
+            Ok(Subscription::Online(socket))
+        }
+    }
 }
 
 #[tokio::test]

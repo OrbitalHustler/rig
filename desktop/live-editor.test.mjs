@@ -1,0 +1,616 @@
+import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import test from "node:test";
+import { expect } from "@playwright/test";
+import { runnerImport } from "vite";
+import { start, supervise } from "./core.cjs";
+import { openRenderer } from "./renderer-fixture.mjs";
+
+test("subscription events interleave with a save without consuming its receipt", async (t) => {
+	const child = Object.assign(new EventEmitter(), {
+		stdin: new PassThrough(),
+		stdout: new PassThrough(),
+	});
+	t.mock.method(childProcess, "spawn", (_, args) => {
+		assert.deepEqual(args, ["bridge", "fixture", "--subscribe"]);
+		return child;
+	});
+	const sequences = [];
+	const storage = start("fixture", (n) => sequences.push(n));
+	const write = (value) => child.stdout.write(`${JSON.stringify(value)}\n`);
+	write({ event: "change", sequence: 4 });
+	assert.equal(await storage.ready, true);
+	const saved = storage.request({ op: "save", page: first });
+	const { id } = JSON.parse(child.stdin.read());
+	write({ event: "change", sequence: 5 });
+	write({ id, value: { status: "saved", revision: 2 } });
+	write({ event: "change", sequence: 8 });
+	assert.deepEqual(await saved, { status: "saved", revision: 2 });
+	assert.deepEqual(sequences, [4, 5, 8]);
+	const interrupted = storage.request({ op: "save", page: second });
+	child.emit("close");
+	await assert.rejects(interrupted, /storage stopped/);
+	await storage.closed;
+});
+
+test("one handshake for idle and foreground recovery, paused through close and resumed on veto", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const children = [];
+	const bridge = supervise(
+		"fixture",
+		() => {},
+		() => {
+			const handshake = Promise.withResolvers();
+			const exit = Promise.withResolvers();
+			const child = {
+				ready: handshake.promise,
+				closed: exit.promise,
+				attach: () => handshake.resolve(true),
+				die: () => {
+					handshake.resolve(false);
+					exit.resolve();
+				},
+			};
+			children.push(child);
+			return child;
+		},
+	);
+	const first = bridge.acquire();
+	children[0].attach();
+	assert.equal(await first, children[0]);
+	children[0].die();
+	await Promise.resolve();
+	assert.equal(bridge.current, undefined);
+	t.mock.timers.tick(100);
+	const recovery = bridge.acquire();
+	const second = bridge.acquire();
+	assert.equal(children.length, 2);
+	children[1].attach();
+	assert.equal(await recovery, children[1]);
+	assert.equal(await second, children[1]);
+	bridge.pause();
+	children[1].die();
+	await Promise.resolve();
+	t.mock.timers.tick(5000);
+	await assert.rejects(bridge.acquire());
+	assert.equal(children.length, 2);
+	bridge.resume();
+	for (let i = 2; i < 10; i++) {
+		t.mock.timers.tick(2000);
+		assert.equal(children.length, i + 1);
+		children[i].die();
+		await Promise.resolve();
+	}
+	bridge.pause();
+});
+
+const first = { id: 1, parent: null, title: "First", body: "", revision: 1 };
+const second = { ...first, id: 2, title: "Second" };
+function snapshot(
+	sequence = 0,
+	pages = [first, second],
+	treeVersion = 0,
+	undo = null,
+) {
+	return { sequence, tree: { treeVersion, undo, pages }, rows: [] };
+}
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+async function fixture(t, overrides = {}) {
+	const {
+		module: { Workspace },
+	} = await runnerImport("./desktop/workspace.ts");
+	const api = {
+		onChange(fn) {
+			this.notify = fn;
+		},
+		onClose(fn) {
+			this.close = fn;
+		},
+		list: async () => ({ ...snapshot(), layout: null }),
+		...overrides,
+	};
+	const timers = [];
+	globalThis.window = {
+		pages: api,
+		setTimeout(fn, ms) {
+			timers.push({ fn, ms });
+			return timers.length;
+		},
+	};
+	t.after(() => {
+		delete globalThis.window;
+	});
+	const workspace = new Workspace(() => {});
+	await settle();
+	assert.ok(workspace.loaded);
+	return {
+		workspace,
+		api,
+		timers,
+		async tick() {
+			const timer = timers.shift();
+			assert.ok(timer);
+			timer.fn();
+			await settle();
+		},
+	};
+}
+
+test("attach during list, coalesced changes during a read and failed snapshots retain demand", async (t) => {
+	let read = Promise.withResolvers();
+	let calls = 0;
+	const {
+		workspace: w,
+		api,
+		timers,
+		tick,
+	} = await fixture(t, {
+		async list() {
+			this.notify(2);
+			return { ...snapshot(), layout: null };
+		},
+		snapshot() {
+			calls++;
+			return read.promise;
+		},
+	});
+	await tick();
+	api.notify(4);
+	api.notify(5);
+	assert.equal(calls, 1);
+	read.resolve(snapshot(3, [second]));
+	await settle();
+	assert.equal(w.active.id, 1);
+	read = Promise.withResolvers();
+	await tick();
+	read.reject(Error());
+	await settle();
+	assert.ok(timers[0].ms > 0 && timers[0].ms <= 2000);
+	read = Promise.withResolvers();
+	await tick();
+	read.resolve({ ...snapshot(5, [second], 3, 1), rows: [{ key: "updated" }] });
+	await settle();
+	assert.equal(w.active.id, 2);
+	assert.equal(w.conversations[0].key, "updated");
+	assert.equal(w.undo, 1);
+	api.notify(5);
+	assert.equal(timers.length, 0);
+});
+
+test("late snapshots cannot undo a save or deletion, and edits in flight inherit only confirmed revisions", async (t) => {
+	const save = Promise.withResolvers();
+	let read = Promise.withResolvers();
+	const writes = [];
+	const {
+		workspace: w,
+		api,
+		tick,
+		timers,
+	} = await fixture(t, {
+		snapshot: () => read.promise,
+		save(page) {
+			writes.push(page);
+			return writes.length === 1
+				? save.promise
+				: Promise.resolve({ status: "saved", revision: 9 });
+		},
+		change: async () => ({
+			status: "changed",
+			tree: snapshot(6, [second], 1, 1).tree,
+		}),
+	});
+	api.notify(1);
+	await tick();
+	w.edit(1, { title: "Earlier" });
+	const writing = w.drafts.flush();
+	w.edit(1, { title: "Later" });
+	w.select(2);
+	save.resolve({ status: "saved", revision: 5 });
+	await writing;
+	read.resolve(snapshot(1));
+	await settle();
+	assert.deepEqual(
+		writes.map((p) => [p.title, p.revision]),
+		[
+			["Earlier", 1],
+			["Later", 5],
+		],
+	);
+	assert.equal(w.pages[0].revision, 9);
+	assert.equal(w.pages[0].title, "Later");
+	read = Promise.withResolvers();
+	// Skip the cleared autosave timer in this test clock.
+	assert.equal(timers.shift().ms, 300);
+	await tick();
+	w.change({ kind: "delete", roots: [1], expected: [1] });
+	await settle();
+	read.resolve(snapshot(4));
+	await settle();
+	assert.deepEqual(w.pages, [second]);
+});
+
+test("an unconfirmed save stays paused after identical durable text, and Retry cannot overwrite a competing edit", async (t) => {
+	const attempts = [];
+	const {
+		workspace: w,
+		api,
+		timers,
+		tick,
+	} = await fixture(t, {
+		save: async (page) => {
+			attempts.push(page);
+			return attempts.length === 1
+				? "unknown"
+				: { status: "conflict", page: { ...first, revision: 3 } };
+		},
+		snapshot: async () =>
+			snapshot(2, [{ ...first, title: "Local", revision: 2 }, second]),
+	});
+	w.edit(1, { title: "Local" });
+	await tick();
+	api.notify(2);
+	await tick();
+	assert.equal(w.drafts.failed.get(1), "unknown");
+	assert.equal(timers.length, 0);
+	w.edit(1, { body: "new text" });
+	w.retry();
+	await settle();
+	assert.deepEqual(
+		attempts.map((p) => p.revision),
+		[1, 1],
+	);
+	assert.equal(w.drafts.conflicts.get(1).revision, 3);
+	w.retry();
+	assert.equal(attempts.length, 2);
+	assert.equal(await api.close(), false);
+	assert.equal(w.active.body, "new text");
+});
+
+test("failed reload or copy preserves the exact draft and leaves other saves independent", async (t) => {
+	const remote = { ...first, body: "remote", revision: 2 };
+	const creates = [];
+	const attempts = [];
+	const {
+		workspace: w,
+		api,
+		tick,
+	} = await fixture(t, {
+		snapshot: async () => snapshot(1, [remote, second]),
+		save: async (page) => {
+			attempts.push(page);
+			return page.id === 3 ? "unknown" : { status: "saved", revision: 2 };
+		},
+		create: async (command) => {
+			creates.push(command);
+			throw Error("lost receipt");
+		},
+	});
+	const text = "  local\r\n  ✓  \n";
+	api.notify(1);
+	w.edit(1, { body: text });
+	await tick();
+	assert.equal(w.drafts.conflicts.get(1).body, "remote");
+	w.select(2);
+	w.edit(2, { title: "Other" });
+	await w.drafts.flush();
+	assert.deepEqual(
+		attempts.map((p) => p.id),
+		[2],
+	);
+	api.snapshot = async () => undefined;
+	w.resolve(1, false);
+	await settle();
+	assert.equal(w.drafts.get(1).body, text);
+	assert.equal(w.failure, "refresh");
+	api.snapshot = async () =>
+		snapshot(2, [remote, { ...second, title: "Other", revision: 2 }]);
+	w.resolve(1, true);
+	await settle();
+	assert.equal(w.drafts.conflicts.get(1).body, "remote");
+	assert.equal(w.drafts.get(1).body, text);
+	assert.equal(await api.close(), false);
+	assert.equal(creates.length, 1);
+	assert.deepEqual(creates[0].copy, { title: "First", body: text });
+	const changed = { ...first, id: 3, body: "Changed later", revision: 2 };
+	const current = snapshot(4, [remote, second, changed], 3);
+	api.snapshot = async () => current;
+	api.create = async (command) => {
+		creates.push(command);
+		return { status: "changed", page: changed, tree: current.tree };
+	};
+	w.resolve(1, true);
+	await settle();
+	assert.equal(creates[1].treeVersion, 3);
+	assert.equal(creates[1].token, creates[0].token);
+	assert.equal(w.drafts.get(1).body, text);
+	assert.equal(w.changedCopies.has(1), true);
+	assert.equal(w.pages[2].body, "Changed later");
+	assert.deepEqual(
+		attempts.map((p) => p.id),
+		[2],
+	);
+});
+
+test("lost restore or move cannot override a newer tree, even with the same undo ID", async (t) => {
+	const actions = [];
+	let current = snapshot(2, [second], 2, 1);
+	const { workspace: w, api } = await fixture(t, {
+		list: async () => ({ ...current, layout: null }),
+		async change(command) {
+			actions.push(command);
+			throw Error();
+		},
+		snapshot: async () => current,
+	});
+	w.restore();
+	await settle();
+	assert.equal(w.canNavigate, true);
+	current = snapshot(6, [second], 6, 1);
+	w.retryCommand();
+	await settle();
+	assert.equal(actions.length, 1);
+	assert.equal(w.treeVersion, 6);
+	const move = { kind: "move", roots: [2], parent: null, before: 1 };
+	current = snapshot(8, [first, second], 8);
+	w.change(move);
+	await settle();
+	assert.equal(actions[1].treeVersion, 6);
+	current = snapshot(9, [second, first], 9);
+	w.retryCommand();
+	await settle();
+	assert.equal(actions.length, 2);
+	assert.deepEqual(w.pages, [second, first]);
+	api.change = async (command) => {
+		actions.push(command);
+		return { status: "stale" };
+	};
+	api.snapshot = async () => undefined;
+	w.change(move);
+	await settle();
+	assert.equal(w.failure, "refresh");
+	assert.equal(w.canNavigate, true);
+	api.snapshot = async () => snapshot(10, [second], 10);
+	w.retry();
+	await settle();
+	assert.equal(w.canManage, true);
+	assert.equal(actions.length, 3);
+});
+
+test("explicit retry on unchanged topology reads first and reuses the creation token", async (t) => {
+	const calls = [];
+	const { workspace: w } = await fixture(t, {
+		async create(command) {
+			calls.push(command);
+			if (calls.length === 1) throw Error();
+			const page = { ...first, id: 3 };
+			return {
+				status: "changed",
+				tree: snapshot(2, [first, second, page], 1).tree,
+				page,
+			};
+		},
+		async snapshot() {
+			calls.push("read");
+			return snapshot();
+		},
+	});
+	w.create(null);
+	await settle();
+	assert.equal(w.canManage, true);
+	w.retryCommand();
+	await settle();
+	assert.deepEqual(calls, [calls[0], "read", "read", calls[0]]);
+	assert.equal(w.active.id, 3);
+});
+
+function renderer({ first, second }) {
+	window.state = {
+		sequence: 0,
+		tree: { pages: [first, second], treeVersion: 1, undo: null },
+		rows: [],
+	};
+	window.writes = [];
+	window.publish = (pages) => {
+		window.state.tree.pages = pages;
+		window.pages.notify(++window.state.sequence);
+	};
+	window.pages = {
+		onClose(fn) {
+			this.close = fn;
+		},
+		onChange(fn) {
+			this.notify = fn;
+		},
+		list: async () => ({ ...structuredClone(window.state), layout: null }),
+		snapshot: async () => structuredClone(window.state),
+		journalLinks: async () => ({ incoming: [], outgoing: [] }),
+		activity: async () => ({}),
+		async save(page) {
+			window.writes.push(page);
+			if (window.held) return window.held.promise;
+			const next = { ...page, revision: page.revision + 1 };
+			window.publish(
+				window.state.tree.pages.map((p) => (p.id === page.id ? next : p)),
+			);
+			return { status: "saved", revision: next.revision };
+		},
+		async create({ treeVersion, parent, copy }) {
+			if (treeVersion !== window.state.tree.treeVersion)
+				return { status: "stale" };
+			const page = { id: 3, parent, revision: 1, ...copy };
+			window.state.tree.treeVersion++;
+			window.publish([...window.state.tree.pages, page]);
+			return {
+				status: "changed",
+				tree: structuredClone(window.state.tree),
+				page,
+			};
+		},
+	};
+}
+
+test("live editor keeps focus, resets stale history and resolves hidden drafts by keyboard", async (t) => {
+	const { page, errors } = await openRenderer(
+		t,
+		{ width: 580, height: 420 },
+		renderer,
+		{ first, second },
+	);
+	const body = page.getByLabel("Markdown", { exact: true });
+	const title = page.getByLabel("Page title");
+	const button = (name) => page.getByRole("button", { name, exact: true });
+	await body.focus();
+	await page.keyboard.insertText("old");
+	await expect(page.locator("footer")).toContainText("Saved");
+	await page.evaluate(() =>
+		window.publish([
+			{
+				...window.state.tree.pages[0],
+				revision: 3,
+				title: "Changed",
+				body: "Newest",
+			},
+			window.state.tree.pages[1],
+		]),
+	);
+	await expect(body).toHaveText("Newest");
+	await expect(body).toBeFocused();
+	await body.press("Control+z");
+	await expect(body).toHaveText("Newest");
+	await page.keyboard.insertText("!");
+	await expect(body).toHaveText("New!est");
+	await body.press("Control+z");
+	await expect(body).toHaveText("Newest");
+	await expect(page.locator("footer")).toContainText("Saved");
+	await page.evaluate(() => {
+		window.held = Promise.withResolvers();
+	});
+	await title.fill("  Local  ");
+	await expect.poll(() => page.evaluate(() => window.writes.length)).toBe(3);
+	await body.press("Control+End");
+	await page.keyboard.insertText("  ✓");
+	await page.locator("#page-2").click();
+	await page.evaluate(() => {
+		window.state.tree.treeVersion++;
+		window.publish([window.state.tree.pages[1]]);
+		window.held.resolve({ status: "conflict", page: null });
+		delete window.held;
+	});
+	await expect(page.locator("#page-1")).toHaveCount(0);
+	await expect(title).toHaveValue("Second");
+	await expect(page.locator("#new-page")).toBeDisabled();
+	assert.equal(await page.evaluate(() => window.pages.close()), false);
+	await page.keyboard.press("Control+Shift+d");
+	const dialog = page.getByRole("dialog", { name: "Review local draft" });
+	await expect(dialog).toBeVisible();
+	await expect(dialog.getByLabel("Local title")).toHaveValue("  Local  ");
+	await expect(dialog.getByLabel("Local Markdown")).toHaveValue("Newest  ✓");
+	await expect(button("Keep as new page")).toBeInViewport({ ratio: 1 });
+	if (process.env.RIG_EDITOR_SHOT)
+		await page.screenshot({ path: process.env.RIG_EDITOR_SHOT });
+	await button("Keep as new page").press("Enter");
+	await expect(title).toHaveValue("  Local  ");
+	await expect(body).toHaveText("Newest  ✓");
+	await expect(page.locator("footer")).toContainText("Saved");
+	assert.deepEqual(await page.evaluate(() => window.state.tree.pages.at(-1)), {
+		id: 3,
+		parent: null,
+		title: "  Local  ",
+		body: "Newest  ✓",
+		revision: 1,
+	});
+	await title.fill("discard");
+	await page.evaluate(() =>
+		window.publish([
+			window.state.tree.pages[0],
+			{
+				...window.state.tree.pages[1],
+				title: "Remote",
+				revision: 3,
+				body: "Durable",
+			},
+		]),
+	);
+	await expect(
+		page.getByRole("button", { name: /Review drafts/ }),
+	).toBeVisible();
+	await expect(title).toHaveValue("discard");
+	await page.getByRole("button", { name: /Review drafts/ }).click();
+	await button("Discard and reload").click();
+	await expect(title).toHaveValue("Remote");
+	await expect(body).toHaveText("Durable");
+	await body.press("Control+z");
+	await expect(body).toHaveText("Durable");
+	assert.equal(await page.evaluate(() => window.writes.length), 3);
+	await title.press("Home");
+	await title.press("ArrowRight");
+	await page.evaluate(() =>
+		window.publish([
+			window.state.tree.pages[0],
+			{ ...window.state.tree.pages[1], title: "Updated", revision: 4 },
+		]),
+	);
+	await expect(title).toHaveValue("Updated");
+	assert.equal(await title.evaluate((el) => el.selectionStart), 1);
+	await body.press("Control+End");
+	await page.locator("#page-2").click();
+	await page.evaluate(() =>
+		window.publish([
+			window.state.tree.pages[0],
+			{
+				...window.state.tree.pages[1],
+				title: "Moved on",
+				revision: 5,
+				body: "Durable plus",
+			},
+		]),
+	);
+	await expect(page.locator("#page-3")).toHaveText("Moved on");
+	await page.locator("#page-3").click();
+	await body.focus();
+	await page.keyboard.insertText("!");
+	await expect(body).toHaveText("Durable! plus");
+	assert.deepEqual(errors, []);
+});
+
+for (const cached of [true, false])
+	test(`adopting a newer matching revision resets ${cached ? "cached" : "active"} history without losing typing`, async (t) => {
+		const { page, errors } = await openRenderer(
+			t,
+			{ width: 850, height: 600 },
+			renderer,
+			{ first, second },
+		);
+		const body = page.getByLabel("Markdown", { exact: true });
+		await body.focus();
+		await page.keyboard.insertText("Keep");
+		await expect(page.locator("footer")).toContainText("Saved");
+		await page.evaluate(() => {
+			window.held = Promise.withResolvers();
+		});
+		await page.getByLabel("Page title").fill("Equal");
+		await expect.poll(() => page.evaluate(() => window.writes.length)).toBe(2);
+		await body.press("Control+End");
+		await page.keyboard.insertText(" typing");
+		if (cached) await page.locator("#page-2").click();
+		await page.evaluate(() => {
+			window.publish([
+				{ ...window.writes.at(-1), revision: 3 },
+				window.state.tree.pages[1],
+			]);
+			window.held.resolve({ status: "saved", revision: 3, adopted: true });
+			delete window.held;
+		});
+		await expect(page.locator("footer")).toContainText("Saved");
+		if (cached) await page.locator("#page-1").click();
+		await expect(body).toHaveText("Keep typing");
+		assert.equal(await page.evaluate(() => window.writes.at(-1).revision), 3);
+		await body.press("Control+z");
+		await body.press("Control+y");
+		await expect(body).toHaveText("Keep typing");
+		await body.press("Control+z");
+		await expect(body).toHaveText("Keep typing");
+		assert.deepEqual(errors, []);
+	});

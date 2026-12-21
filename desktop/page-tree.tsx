@@ -72,10 +72,11 @@ export function PageTree({ workspace }: { workspace: Workspace }) {
 	const { pages, active, collapsed, failure, busy } = workspace;
 	const tree = indexTree(pages, collapsed);
 	const [dialog, setDialog] = useState<
-		Menu | { action: Deletion; names: string[] }
+		Menu | { action: Deletion; names: string[]; treeVersion: number }
 	>();
 	const menu = dialog && "x" in dialog ? dialog : undefined;
 	const confirmation = dialog && "action" in dialog ? dialog : undefined;
+	const dragVersion = useRef(0);
 	const source = useRef<number | Branches | null>(null);
 	const visible = [...tree.visible()];
 	const [selection, setSelection] = useState<{
@@ -134,7 +135,11 @@ export function PageTree({ workspace }: { workspace: Workspace }) {
 		if (!workspace.canManage || (ids?.size === 0 && anchor === page.id)) return;
 		const branches = tree.branches(ids?.size ? ids : new Set([page.id]));
 		const names = branches.roots.map((id) => nameOf(tree.byId.get(id) ?? page));
-		setDialog({ action: { kind: "delete", ...branches }, names });
+		setDialog({
+			treeVersion: workspace.treeVersion,
+			action: { kind: "delete", ...branches },
+			names,
+		});
 	}
 	function key(event: KeyboardEvent, page: Page) {
 		if (event.nativeEvent.isComposing || event.ctrlKey || event.metaKey) return;
@@ -238,6 +243,7 @@ export function PageTree({ workspace }: { workspace: Workspace }) {
 									draggable={enabled}
 									onDragStart={(e) => {
 										if (!ids?.has(page.id)) setSelection({ anchor: page.id });
+										dragVersion.current = workspace.treeVersion;
 										source.current =
 											ids?.has(page.id) && ids.size > 1
 												? tree.branches(ids)
@@ -361,7 +367,7 @@ export function PageTree({ workspace }: { workspace: Workspace }) {
 					e.preventDefault();
 					const drop = destination(e);
 					endDrag();
-					if (drop) workspace.change(drop.move);
+					if (drop) workspace.change(drop.move, dragVersion.current);
 				}}
 			>
 				{branch(null, 0)}
@@ -404,7 +410,7 @@ export function PageTree({ workspace }: { workspace: Workspace }) {
 							className="delete"
 							onClick={() => {
 								dismiss();
-								workspace.change(confirmation.action);
+								workspace.change(confirmation.action, confirmation.treeVersion);
 							}}
 						>
 							Delete

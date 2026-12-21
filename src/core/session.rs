@@ -8,6 +8,38 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+// A foreground "rig wake serve" can be dispatched before rollback and obtain
+// the profile lock after it. Standalone development builds have no launcher.
+pub(super) fn check_foreground(profile: &Path) -> Result<()> {
+    let exe = env::current_exe()?;
+    if let Some(tree) = exe.ancestors().nth(3)
+        && tree.join("launcher").try_exists()?
+    {
+        ensure!(
+            selected_tree(tree, profile)?,
+            "Core release changed or activation is pending"
+        );
+    }
+    Ok(())
+}
+
+fn selected_tree(tree: &Path, profile: &Path) -> Result<bool> {
+    let root = tree.ancestors().nth(2).context("Missing release root")?;
+    let active = fs::read_to_string(root.join("active"))?;
+    let name = tree.file_name().unwrap().to_str().unwrap();
+    if !active.ends_with('\n') {
+        return Ok(false);
+    }
+    if active.starts_with('{') {
+        let state: Value = serde_json::from_str(&active)?;
+        Ok(state["active"] == name
+            && state["pending"].is_null()
+            && state["profile"] == profile.to_str().unwrap())
+    } else {
+        Ok(active.trim_end() == name)
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Session {
     pub tree: PathBuf,
@@ -39,20 +71,7 @@ impl Session {
     // A restart can outlive the launcher that requested it. Check only
     // after excluding deployment under the physical profile lock.
     pub fn selected(&self, profile: &Path, generation: &str) -> Result<bool> {
-        let active = fs::read_to_string(self.root().join("active"))?;
-        let name = self.tree.file_name().unwrap().to_str().unwrap();
-        if !active.ends_with('\n') {
-            return Ok(false);
-        }
-        if active.starts_with('{') {
-            let state: Value = serde_json::from_str(&active)?;
-            if state["active"] != name
-                || !state["pending"].is_null()
-                || state["profile"] != profile.to_str().unwrap()
-            {
-                return Ok(false);
-            }
-        } else if active.trim_end() != name {
+        if !selected_tree(&self.tree, profile)? {
             return Ok(false);
         }
         let current = match fs::read_to_string(profile.join(".core-quit")) {

@@ -1,0 +1,265 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+
+const rig = resolve("target/debug/rig");
+const core = resolve("target/debug/rig-core");
+
+function fixture(t) {
+	const profile = mkdtempSync(join(tmpdir(), "rig-pages-"));
+	const flags = ["--profile", profile];
+	const options = {
+		env: { HOME: profile },
+		cwd: profile,
+		encoding: "utf8",
+		timeout: 8000,
+	};
+	let owner;
+	let exited;
+	t.after(async () => {
+		if (owner?.kill("SIGKILL")) await exited;
+		rmSync(profile, { recursive: true, force: true });
+	});
+	function bridge(request) {
+		const reply = execFileSync(
+			core,
+			["bridge", join(profile, "pages.sqlite")],
+			{
+				...options,
+				input: `${JSON.stringify({ id: 1, ...request })}\n`,
+			},
+		);
+		const { value, error } = JSON.parse(reply);
+		assert.ok(!error, reply);
+		return value;
+	}
+	bridge({ op: "list" });
+
+	async function start(extra = {}) {
+		owner = spawn(core, ["serve", ...flags], {
+			cwd: profile,
+			env: { ...options.env, ...extra },
+			stdio: ["ignore", "ignore", "inherit"],
+		});
+		exited = once(owner, "exit");
+		await t.waitFor(() => {
+			const result = spawnSync(rig, ["core", "status", ...flags], options);
+			assert.equal(result.status, 0);
+			assert.equal(JSON.parse(result.stdout).pid, owner.pid);
+		});
+		return owner;
+	}
+
+	function invoke(args, input = "", status = 0, explicit = true) {
+		const result = spawnSync(
+			rig,
+			["page", ...args.map(String), ...(explicit ? flags : [])],
+			{ ...options, input },
+		);
+		assert.ifError(result.error);
+		assert.equal(result.status, status, result.stderr || result.stdout);
+		const value = JSON.parse(result.stdout);
+		if (status) assert.ok(value.error);
+		return value;
+	}
+	return { profile, options, flags, start, invoke, bridge };
+}
+
+test("page validates arguments and UTF-8 before dispatch", (t) => {
+	const { invoke, flags } = fixture(t);
+	const initial = invoke(["tree"]);
+	for (const args of [
+		[],
+		["list"],
+		["read"],
+		["read", 0],
+		["read", -1],
+		["read", "1.5"],
+		["tree", 1],
+		["tree", ...flags],
+		["create", "--parent", 0],
+		["create", "--title", "a", "--title", "b"],
+		["append", 1, "--title", "a"],
+		["write", 1],
+		["write", 1, "--revision", 0],
+		["write", 1, "--revision", "9007199254740992"],
+		["move", 1],
+		["delete", 1],
+		["restore", 1],
+		["restore", 1, "--tree-version", -1],
+		["move", 1, "--tree-version", 0, "--before", "bad"],
+	])
+		assert.equal(invoke(args, "", 1).outcome, "notDispatched", args.join(" "));
+	for (const args of [
+		["tree"],
+		["tree", "--profile", ""],
+		["create", ...flags, "--title"],
+	])
+		assert.equal(invoke(args, "", 1, false).outcome, "notDispatched");
+	assert.equal(
+		invoke(["create"], Buffer.from([0xff]), 1).outcome,
+		"notDispatched",
+	);
+	assert.deepEqual(invoke(["tree"]), initial);
+});
+
+for (const online of [false, true]) {
+	test(`page lifecycle ${online ? "with Core" : "offline"}`, async (t) => {
+		const { invoke, start } = fixture(t);
+		const owner = online && (await start());
+		const tree = () => invoke(["tree"]);
+		const read = (id) => invoke(["read", id]);
+		const version = (snapshot) => ["--tree-version", snapshot.treeVersion];
+		const reject = (args, input) =>
+			assert.equal(invoke(args, input, 1).outcome, "rejected");
+		const initial = tree();
+		assert.deepEqual(initial, { pages: [], undo: null, treeVersion: 0 });
+		const title = "Résumé 🌱";
+		const body = "  \t東京\r\n\n";
+		const root = invoke(["create", "--title", title], body);
+		assert.ok(Number.isSafeInteger(root.id) && root.id > 0);
+		assert.deepEqual(root, {
+			id: root.id,
+			parent: null,
+			title,
+			body,
+			revision: 1,
+		});
+		assert.deepEqual(read(root.id), root);
+		const first = tree();
+		assert.ok(first.treeVersion > initial.treeVersion);
+		const suffix = "🦀\n\t ";
+		const appended = invoke(["append", root.id], suffix);
+		assert.equal(appended.body, body + suffix);
+		assert.ok(appended.revision > root.revision);
+		const write = (page) => ["write", page.id, "--revision", page.revision];
+		reject(write(root), appended.body);
+		reject(write(root), "obsolete");
+		assert.deepEqual(read(root.id), appended);
+		const empty = invoke(write(appended), "");
+		assert.equal(empty.title, title);
+		assert.equal(empty.body, "");
+		assert.ok(empty.revision > appended.revision);
+		const renamed = invoke([...write(empty), "--title", "Next"], body);
+		assert.equal(renamed.title, "Next");
+		assert.equal(renamed.body, body);
+		assert.ok(renamed.revision > empty.revision);
+		assert.equal(tree().treeVersion, first.treeVersion);
+
+		const child = invoke(["create", "--parent", root.id]);
+		assert.equal(child.parent, root.id);
+		assert.equal(child.body, "");
+		const other = invoke(["create"]);
+		const current = tree();
+		const move = ["move", other.id, "--parent", root.id, "--before", child.id];
+		reject([...move, ...version(first)]);
+		reject(["delete", root.id, ...version(first)]);
+		reject(["move", root.id, "--parent", child.id, ...version(current)]);
+		reject(["move", other.id, "--before", child.id, ...version(current)]);
+		assert.deepEqual(tree(), current);
+		const moved = invoke([...move, ...version(current)]);
+		assert.ok(moved.treeVersion > current.treeVersion);
+		assert.deepEqual(
+			moved.pages.filter((p) => p.parent === root.id),
+			[{ ...other, parent: root.id }, child],
+		);
+		assert.deepEqual(tree(), moved);
+		const remove = (snapshot) =>
+			invoke(["delete", root.id, ...version(snapshot)]);
+		const deleted = remove(moved);
+		assert.deepEqual(deleted.pages, []);
+		assert.equal(deleted.undo, root.id);
+		reject(["read", child.id]);
+		reject(["restore", child.id, ...version(deleted)]);
+		const restore = (snapshot) => [
+			"restore",
+			snapshot.undo,
+			...version(snapshot),
+		];
+		const restored = invoke(restore(deleted));
+		assert.deepEqual(restored.pages, moved.pages);
+		assert.equal(restored.undo, null);
+		const extra = invoke(["create", "--parent", root.id], "keep");
+		const again = remove(tree());
+		reject(restore(deleted));
+		assert.deepEqual(tree(), again);
+		invoke(restore(again));
+		assert.deepEqual(read(extra.id), extra);
+		assert.deepEqual(read(root.id), renamed);
+		if (online) assert.equal(owner.exitCode, null);
+	});
+}
+
+test("CLI and editor protect each other’s pending edits", async (t) => {
+	const { start, invoke, bridge } = fixture(t);
+	await start();
+	const original = invoke(["create"], "start");
+	const draft = { ...original, body: "local" };
+	const appended = invoke(["append", original.id], " remote");
+	assert.deepEqual(bridge({ op: "save", page: draft }), {
+		status: "conflict",
+		page: appended,
+	});
+	const merged = { ...appended, body: "local remote" };
+	const saved = bridge({ op: "save", page: merged });
+	assert.equal(saved.status, "saved");
+	const stale = invoke(
+		["write", original.id, "--revision", appended.revision],
+		"other",
+		1,
+	);
+	assert.equal(stale.outcome, "rejected");
+	assert.deepEqual(invoke(["read", original.id]), {
+		...merged,
+		revision: saved.revision,
+	});
+});
+
+test("page append reports a lost receipt without replay", async (t) => {
+	const { invoke, start, profile, options, flags } = fixture(t);
+	const page = invoke(["create"]);
+	const gate = join(profile, "cut");
+	const library = join(profile, "cut.so");
+	execFileSync("cc", [
+		"-shared",
+		"-fPIC",
+		"desktop/cut-receipt.c",
+		"-o",
+		library,
+	]);
+	const owner = await start({ LD_PRELOAD: library, CUT_RECEIPT: gate });
+	const marker = "append-once";
+	writeFileSync(gate, marker);
+	const writer = spawn(
+		rig,
+		["page", "append", String(page.id), ...flags],
+		options,
+	);
+	const closed = once(writer, "close");
+	let output = "";
+	writer.stdout.setEncoding("utf8").on("data", (chunk) => {
+		output += chunk;
+	});
+	writer.stdin.end(marker);
+	try {
+		await t.waitFor(() =>
+			assert.match(
+				readFileSync(`/proc/${owner.pid}/status`, "utf8"),
+				/State:\s+T/,
+			),
+		);
+		const exited = once(owner, "exit");
+		owner.kill("SIGKILL");
+		await exited;
+		assert.deepEqual(await closed, [2, null]);
+		assert.equal(JSON.parse(output).outcome, "unknown");
+		assert.equal(invoke(["read", page.id]).body, marker);
+	} finally {
+		writer.kill("SIGKILL");
+		await closed;
+	}
+});

@@ -70,8 +70,11 @@ export async function recovery({ win, root, daemon, cli, button, setModel }) {
 	const options = win.locator(".matches button");
 	async function browse() {
 		await button("Link existing Codex").click();
+		// The picker mounts while the desktop is still inert. Wait for the
+		// cold daemon lookup to populate it before testing the search input.
+		await expect(options.first()).toBeVisible({ timeout: 13_000 });
 		await search.fill(id);
-		await expect(options).toHaveCount(1, { timeout: 8000 });
+		await expect(options).toHaveCount(1);
 		await expect(options.first()).toContainText("Codex CLI");
 	}
 	await browse();

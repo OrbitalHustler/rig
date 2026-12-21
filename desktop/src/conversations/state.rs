@@ -311,14 +311,7 @@ fn save_delegation(
 ) -> Result<()> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     cli::Bound::saved_pair(&tx, worker, coordinator)?;
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS delegations (
-        coordinator TEXT NOT NULL REFERENCES conversations(rig) ON DELETE CASCADE,
-        worker TEXT NOT NULL REFERENCES conversations(rig) ON DELETE CASCADE,
-        client TEXT NOT NULL,
-        PRIMARY KEY(coordinator, worker)
-    ) STRICT;",
-    )?;
+
     tx.execute(
         "INSERT INTO delegations(coordinator,worker,client) VALUES(?,?,?)
         ON CONFLICT(coordinator,worker) DO UPDATE SET client=excluded.client",

@@ -1,6 +1,6 @@
 pub(crate) mod auto;
 pub(crate) mod links;
-use super::{Profile, has_table, load};
+use super::{Profile, load};
 use anyhow::{Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -56,7 +56,7 @@ pub(crate) fn list(db: &mut Connection, rig: &str) -> Result<Value> {
     let tx = db.transaction()?;
     let id = thread(&tx, rig)?;
     let mut entries = Vec::new();
-    let (observed, published) = if has_table(&tx, "journal")? {
+    let (observed, published) = {
         let mut statement = tx.prepare(
             "SELECT start,stop,fingerprint,timestamp_ms,body,first_turn_id,last_turn_id
              FROM journal WHERE rig=? ORDER BY stop",
@@ -66,8 +66,6 @@ pub(crate) fn list(db: &mut Connection, rig: &str) -> Result<Value> {
             entries.push(entry(row)?);
         }
         positions(&tx, rig)?
-    } else {
-        (0, 0)
     };
     Ok(json!({"rig":rig,"threadId":id,"observed":observed,"published":published,"entries":entries}))
 }
@@ -86,20 +84,7 @@ pub(crate) fn append(db: &mut Connection, commit: Commit) -> Result<Value> {
     } = commit;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let thread_id = thread(&tx, &rig)?;
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS journal (
-            rig TEXT NOT NULL REFERENCES conversations(rig),
-            thread TEXT NOT NULL,
-            start INTEGER NOT NULL,
-            stop INTEGER NOT NULL,
-            first_turn_id TEXT NOT NULL,
-            last_turn_id TEXT NOT NULL,
-            fingerprint TEXT NOT NULL,
-            timestamp_ms INTEGER NOT NULL,
-            body TEXT,
-            PRIMARY KEY(rig,stop)
-        ) STRICT;",
-    )?;
+
     let (observed, published) = positions(&tx, &rig)?;
     ensure!(
         expected == observed && from == published && to > observed,

@@ -171,7 +171,7 @@ fn charge(budget: &mut usize, fields: &[&str]) -> Result<()> {
 
 fn targets(db: &Connection, page: i64, root: &str) -> Result<Vec<Target>> {
     ensure!(visible(db, page)?, "Missing page");
-    let imported = imported_sql(db)?;
+    let imported = IMPORTED;
     let mut query = db.prepare(&format!(
         "SELECT rig,session,cwd,{imported} FROM conversations WHERE page=? AND provider='codex'
          AND root=? AND session IS NOT NULL ORDER BY number"
@@ -196,7 +196,7 @@ fn targets(db: &Connection, page: i64, root: &str) -> Result<Vec<Target>> {
 }
 
 fn attachments(db: &rusqlite::Transaction<'_>) -> Result<Vec<Attachment>> {
-    let source = named_rows(db)?;
+    let source = NAMED_ROWS;
     let mut query = db.prepare(&format!(
         "SELECT number,title,rig,nonce,pin,provider,session,root,page,name FROM {source} JOIN pages ON pages.id=page
          WHERE session IS NOT NULL AND pin IS NOT NULL AND deleted IS NULL",

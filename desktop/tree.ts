@@ -1,6 +1,6 @@
 import type { Page } from "./workspace";
 
-export type Tree = { pages: Page[]; undo: number | null };
+export type Tree = { treeVersion: number; pages: Page[]; undo: number | null };
 export type Move = {
 	kind: "move";
 	roots: number[];

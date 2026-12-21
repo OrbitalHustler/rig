@@ -45,7 +45,12 @@ pub(crate) fn verify(database: [u64; 2], write: bool) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn admit(stream: &mut UnixStream, database: [u64; 2], write: bool) -> Result<()> {
+pub(super) async fn admit(
+    stream: &mut UnixStream,
+    database: [u64; 2],
+    write: bool,
+    subscription: bool,
+) -> Result<()> {
     // Peek without a control buffer. Leave the rights queued for the child.
     let n = timeout(
         Duration::from_secs(2),
@@ -74,7 +79,9 @@ pub(super) async fn admit(stream: &mut UnixStream, database: [u64; 2], write: bo
         }
     };
     ensure!(
-        status.success() && timeout(Duration::from_secs(2), stream.read(&mut [0])).await?? == 0
+        status.success()
+            && (subscription
+                || timeout(Duration::from_secs(2), stream.read(&mut [0])).await?? == 0)
     );
     Ok(())
 }

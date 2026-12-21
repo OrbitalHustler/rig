@@ -57,11 +57,11 @@ function childOf(pid, name = "rig-core") {
 				existsSync(`/proc/${id}/comm`) &&
 				readFileSync(`/proc/${id}/comm`, "utf8").trim() === name &&
 				(name === "rig" ||
-					readFileSync(`/proc/${id}/cmdline`, "utf8").split("\0").at(-3) ===
+					readFileSync(`/proc/${id}/cmdline`, "utf8").split("\0").at(-4) ===
 						"bridge"),
 		);
 }
-// A summary poll also reads stdin. Wait for SQLite's lock backoff so
+// A snapshot also reads stdin. Wait for SQLite's lock backoff so
 // the interrupted operation is the write we intended to exercise.
 async function waitingForLock(pid) {
 	await expect
@@ -149,6 +149,13 @@ function desktop(t, main = "desktop/main.cjs") {
 		launch,
 		close,
 		pid,
+		async crash() {
+			const child = app.process();
+			const exited = once(child, "exit", { signal: AbortSignal.timeout(6000) });
+			child.kill("SIGKILL");
+			await exited;
+			app = undefined;
+		},
 		evaluateHandle: (fn) => app.evaluateHandle(fn),
 		requestClose,
 		probe: (instance) =>
@@ -744,7 +751,7 @@ test("collapsed deletion requires the exact confirmed pages even after refresh",
 });
 
 test("retry cannot expand a confirmed deletion", async (t) => {
-	const { home, profile, database, launch, rows, retry, close } = desktop(t);
+	const { home, profile, database, launch, rows, close } = desktop(t);
 	const db = seedTree(t, profile, database, [[1, "a", "Atlas", "", null]]);
 	const win = await launch();
 	await expect(rows()).toHaveCount(1);
@@ -756,8 +763,9 @@ test("retry cannot expand a confirmed deletion", async (t) => {
 	await expect(win.getByRole("alert")).toContainText("deletion");
 	db.exec("DROP TRIGGER reject_delete");
 	fixtureRequest(home, database, { op: "create", token: "late", parent: 1 });
-	await retry();
-	await expect(win.getByRole("alert")).toContainText("Nothing deleted");
+	await expect(rows()).toHaveCount(2);
+	await expect(win.getByRole("button", { name: "Retry" })).toHaveCount(0);
+	await expect(win.getByRole("alert")).toContainText("deletion");
 	await win.getByRole("button", { name: "Dismiss" }).click();
 	await expect(rows()).toHaveText(["Atlas", "Untitled"]);
 	await close();
@@ -1255,15 +1263,18 @@ log=sys.argv[2]+".attempts"
 replies=json.loads('${JSON.stringify(replies)}')
 if os.path.exists(log):
     with open(log) as f: replies=replies[len(f.readlines()):]
-pages=[dict(id=i,title=str(i),body="",parent=None) for i in (1,2,3)]
+pages=[dict(id=i,title=str(i),body="",parent=None,revision=1) for i in (1,2,3)]
+assert sys.argv[3]=="--subscribe"
+print(json.dumps(dict(event="change",sequence=0)),flush=True)
 for line in sys.stdin:
     op=json.loads(line)
     reply=dict(value=None)
     if op["op"]=="list":
-        reply=dict(value=dict(tree=dict(pages=pages,undo=None),rows=[],layout=None))
+        reply=dict(value=dict(sequence=0,tree=dict(pages=pages,undo=None,treeVersion=0),rows=[],layout=None))
     if op["op"]=="save":
         with open(log,"a") as f: print(op["page"]["title"],file=f)
         if replies: reply=replies.pop(0)
+        else: reply=dict(value=dict(status="saved",revision=op["page"]["revision"]+1))
     if reply is None: sys.exit(1)
     print(json.dumps(dict(id=op["id"],**reply)),flush=True)
 `,
@@ -1393,7 +1404,7 @@ test("bridge restart saves the unconfirmed edit on explicit retry", async (t) =>
 	await expect(d.title()).toBeEditable();
 	assert.equal(
 		await win.evaluate(() =>
-			window.pages.save({ id: 1, title: "Two\nlines", body: "" }),
+			window.pages.save({ id: 1, revision: 1, title: "Two\nlines", body: "" }),
 		),
 		"rejected",
 	);
@@ -1531,13 +1542,14 @@ require(${JSON.stringify(resolve("desktop/main.cjs"))});
 	await d.rows().first().hover();
 	await win.getByRole("button", { name: "Add child to Atlas" }).click();
 	await expect(alert).toContainText("Couldn’t confirm page creation");
-	await expect(d.rows()).toHaveText(["Atlas"]);
+	await expect(d.rows()).toHaveText(["Atlas", "Untitled"]);
 	const pages = () =>
 		db.prepare("SELECT id,token,parent_id FROM pages ORDER BY id").all();
 	const committed = pages();
 	assert.equal(committed.length, 2);
 	assert.equal(committed[1].parent_id, 1);
-	await d.retry();
+	await alert.getByRole("button", { name: "Dismiss" }).click();
+	await d.rows().last().click();
 	await expect(d.rows()).toHaveText(["Atlas", "Untitled"]);
 	assert.deepEqual(pages(), committed);
 	await d.saved();
@@ -2190,9 +2202,13 @@ function executorFixture(t) {
 	return async (home, profile, worker, task, preload) => {
 		const rig = resolve("target/debug/rig");
 		const env = { HOME: home };
-		executor = spawn(rig, ["wake", "serve", "--profile", profile], {
-			env: { ...env, ...preload },
-		});
+		executor = spawn(
+			resolve("target/debug/rig-core"),
+			["serve", "--profile", profile],
+			{
+				env: { ...env, ...preload },
+			},
+		);
 		await expect.poll(() => inspect().error).toBe("Unknown wait");
 		function inspect() {
 			return JSON.parse(
@@ -2521,7 +2537,7 @@ test("close drains an edit behind a failed background read", async (t) => {
 	const db = fixtureDatabase(database);
 	t.after(() => db.close());
 	db.exec("BEGIN EXCLUSIVE");
-	const poll = win.evaluate(() => window.pages.summaries());
+	const poll = win.evaluate(() => window.pages.snapshot());
 	await waitingForLock(pid());
 	await title().fill("Still saving");
 	const closing = close();
@@ -2568,8 +2584,9 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 	const db = fixtureDatabase(database);
 	t.after(() => db.close());
 	db.exec(`
-		CREATE TABLE conversation_names(rig TEXT PRIMARY KEY, name TEXT NOT NULL);
-		CREATE TABLE codex_imports(rig TEXT PRIMARY KEY);
+		BEGIN IMMEDIATE;
+		CREATE TABLE IF NOT EXISTS conversation_names(rig TEXT PRIMARY KEY, name TEXT NOT NULL);
+		CREATE TABLE IF NOT EXISTS codex_imports(rig TEXT PRIMARY KEY);
 		INSERT INTO codex_imports SELECT rig FROM conversations WHERE number=3;
 		INSERT INTO conversation_names SELECT rig,'Session tests' FROM conversations WHERE number IN (1,2);
 	`);
@@ -2577,6 +2594,7 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 	db.prepare(
 		"INSERT INTO conversation_names SELECT rig,? FROM conversations WHERE number=3",
 	).run(name);
+	db.exec("COMMIT");
 	const rows = win.locator(".session");
 	const open = win.getByRole("button", { name: /Codex #3.*Linked/ });
 	const herdr = rows.nth(2).getByTitle(/^Open in Herdr App/);
@@ -3305,6 +3323,18 @@ test("managed directories isolate duplicate siblings and profiles and explain Cl
 });
 
 function fixtureRequest(home, database, op) {
+	if (op.op === "create" || op.op === "save") {
+		const { tree } = fixtureRequest(home, database, { op: "list" });
+		if (op.op === "create") op = { treeVersion: tree.treeVersion, ...op };
+		else
+			op = {
+				...op,
+				page: {
+					revision: tree.pages.find((page) => page.id === op.page.id).revision,
+					...op.page,
+				},
+			};
+	}
 	return JSON.parse(
 		execFileSync("target/debug/rig-core", ["bridge", database], {
 			input: JSON.stringify({ id: 1, ...op }),
@@ -3516,7 +3546,7 @@ test("provider commands never inherit the App profile", (t) => {
 			input: JSON.stringify({ id: 1, ...op }),
 			timeout: 8000,
 		});
-	run({ op: "create", token: "root" });
+	run({ op: "create", treeVersion: 0, token: "root" });
 	for (const [provider, name] of [
 		["claude", "ccam"],
 		["codex", "codex"],
@@ -3583,7 +3613,7 @@ test("Rig sidebar selects an existing desktop profile without writes", (t) => {
 	assert.deepEqual(readFileSync(db), snapshot);
 	for (const sql of [
 		"PRAGMA user_version=5",
-		"PRAGMA user_version=6; PRAGMA journal_mode=WAL",
+		"PRAGMA user_version=7; PRAGMA journal_mode=WAL",
 	]) {
 		const connection = fixtureDatabase(db);
 		connection.exec(sql);
@@ -3862,7 +3892,7 @@ test("external children refresh in order without disturbing the editor or previe
 	const click = (name) =>
 		win.getByRole("button", { name, exact: true }).click();
 	const add = (title, parent = 1) => {
-		const page = fixtureRequest(home, database, {
+		const { page } = fixtureRequest(home, database, {
 			op: "create",
 			token: title,
 			parent,
@@ -3954,9 +3984,9 @@ test("external saves refresh inactive notes without reviving stale history or re
 		page: { id: 1, title: "Changed", body: "After" },
 	});
 	await rows().last().press("Alt+ArrowUp");
-	await expect(rows()).toHaveText(["Second", "First"]);
-	await expect(title()).toHaveValue("First");
-	await expect(body()).toHaveText("Before edit");
+	await expect(rows()).toHaveText(["Second", "Changed"]);
+	await expect(title()).toHaveValue("Changed");
+	await expect(body()).toHaveText("After");
 	await rows().first().click();
 	await expect(rows()).toHaveText(["Second", "Changed"]);
 	await rows().last().click();
@@ -3983,60 +4013,6 @@ test("external saves refresh inactive notes without reviving stale history or re
 		db.prepare("SELECT body FROM pages WHERE id=1").get().body,
 		"After draft",
 	);
-});
-
-test("external reads cannot roll back acknowledged edits or a committed deletion", async (t) => {
-	const { runnerImport } = await import("vite");
-	const {
-		module: { Workspace },
-	} = await runnerImport("./desktop/workspace.ts");
-	const first = { id: 1, parent: null, title: "Initial", body: "" };
-	const second = { ...first, id: 2 };
-	const initial = { pages: [first, second], undo: null };
-	let tick, read;
-	let committed = Promise.withResolvers();
-	globalThis.window = {
-		setInterval(fn) {
-			tick = fn;
-		},
-		setTimeout,
-		pages: {
-			onClose() {},
-			list: async () => ({ tree: initial, rows: [], layout: null }),
-			summaries: () => read.promise,
-			save: async () => null,
-			change: async () => ({ pages: [second], undo: 1 }),
-		},
-	};
-	t.after(() => {
-		delete globalThis.window;
-	});
-	const workspace = new Workspace((mode) => {
-		if (mode === "commit") committed.resolve();
-	});
-	await committed.promise;
-	for (const dirty of [false, true]) {
-		workspace.select(1);
-		const old = workspace.active;
-		const edit = () => workspace.edit(1, { title: `Revision ${dirty}` });
-		if (dirty) edit();
-		read = Promise.withResolvers();
-		const pending = tick();
-		if (!dirty) edit();
-		workspace.select(2);
-		assert.equal(await workspace.drafts.flush(), true);
-		read.resolve({ pages: [old, second], rows: [] });
-		await pending;
-		assert.equal(workspace.pages[0].title, `Revision ${dirty}`);
-	}
-	read = Promise.withResolvers();
-	const pending = tick();
-	committed = Promise.withResolvers();
-	workspace.change({ kind: "delete", roots: [1], expected: [1] });
-	await committed.promise;
-	read.resolve({ pages: initial.pages, rows: [] });
-	await pending;
-	assert.deepEqual(workspace.pages, [second]);
 });
 
 test("external renames keep Quick open on a valid page", async (t) => {
@@ -4257,6 +4233,9 @@ test("a waiting external child cannot outlive a deleted parent", async (t) => {
 	});
 	const db = fixtureDatabase(database);
 	t.after(() => db.close());
+	const {
+		tree: { treeVersion },
+	} = fixtureRequest(home, database, { op: "list" });
 	db.exec("BEGIN IMMEDIATE; UPDATE pages SET deleted=1 WHERE id=1");
 	const writer = spawn("target/debug/rig-core", ["bridge", database], {
 		env: { HOME: home, PATH: "/usr/bin" },
@@ -4268,26 +4247,43 @@ test("a waiting external child cannot outlive a deleted parent", async (t) => {
 		response += chunk;
 	});
 	writer.stdin.end(
-		JSON.stringify({ id: 1, op: "create", token: "late", parent: 1 }),
+		JSON.stringify({
+			id: 1,
+			op: "create",
+			treeVersion,
+			token: "late",
+			parent: 1,
+		}),
 	);
 	await waitingForLock(writer.pid);
 	db.exec("COMMIT");
 	assert.deepEqual(await exit, [0, null]);
-	assert.equal(JSON.parse(response).error, true);
+	assert.equal(JSON.parse(response).value.status, "stale");
 	assert.equal(
 		db.prepare("SELECT count(*) AS n FROM pages WHERE deleted IS NULL").get().n,
 		0,
 	);
 });
 
+function delegations(db) {
+	return db
+		.prepare("SELECT name FROM sqlite_schema WHERE name='delegations'")
+		.get()
+		? db.prepare("SELECT * FROM delegations").all()
+		: [];
+}
+
 function nameConversations(database, name) {
 	const db = fixtureDatabase(database);
 	db.exec(
-		"CREATE TABLE conversation_names(rig TEXT PRIMARY KEY,name TEXT NOT NULL)",
+		"BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS conversation_names(rig TEXT PRIMARY KEY,name TEXT NOT NULL)",
 	);
 	db.prepare(
 		"INSERT INTO conversation_names SELECT rig,? FROM conversations",
 	).run(name);
+	// The fixture creates the optional table directly. Publish the names
+	// through the conversation update trigger in the same transaction.
+	db.exec("UPDATE conversations SET cwd=cwd WHERE number=1; COMMIT");
 	return db;
 }
 
@@ -5091,8 +5087,8 @@ test("CLI releases storage before a stalled provider read online and offline", a
 				fixtureRequest(home, database, {
 					op: "save",
 					page: { id: 1, title, body: "editing" },
-				}),
-				null,
+				}).status,
+				"saved",
 			);
 			assert.equal(
 				core.db.prepare("SELECT title FROM pages WHERE id=1").get().title,
@@ -5188,7 +5184,7 @@ for (const phase of ["before", "after"])
 		target.cwd = join(d.home, "external");
 		mkdirSync(target.cwd);
 		inspect((db) => {
-			db.exec("CREATE TABLE codex_imports(rig TEXT PRIMARY KEY)");
+			db.exec("CREATE TABLE IF NOT EXISTS codex_imports(rig TEXT PRIMARY KEY)");
 			db.prepare("INSERT INTO codex_imports VALUES(?)").run(worker.id);
 			db.prepare("UPDATE conversations SET cwd=? WHERE rig=?").run(
 				target.cwd,
@@ -5355,13 +5351,7 @@ for (const action of ["send", "delegate"]) {
 			if (scenario === "deleted after queue")
 				edit("UPDATE pages SET deleted=NULL");
 			chmodSync(database, 0o600);
-			const links = inspect((db) =>
-				db
-					.prepare("SELECT name FROM sqlite_schema WHERE name='delegations'")
-					.get()
-					? db.prepare("SELECT * FROM delegations").all()
-					: [],
-			);
+			const links = inspect(delegations);
 			assert.deepEqual(
 				links.map((r) => ({ ...r })),
 				saved
@@ -5440,12 +5430,7 @@ test("explicit delegation records only confirmed same-page queue receipts", asyn
 	assert.equal(ordinary.delegationSaved, undefined);
 	daemon.add = (_params, _reply, drop) => drop();
 	assert.equal((await submit(2)).delivery, "uncertain");
-	assert.equal(
-		db
-			.prepare("SELECT count(*) FROM sqlite_schema WHERE name='delegations'")
-			.get()["count(*)"],
-		0,
-	);
+	assert.deepEqual(delegations(db), []);
 	daemon.add = accept;
 	let confirmed;
 	await core.buffered(
@@ -6319,9 +6304,17 @@ test("page writes follow Core across interruption and lost receipts", {
 	async function loseReceipt(kind, action, committed) {
 		await core.cut(kind, action, committed);
 		assert.equal(d.pid(), bridge);
-		await expect(win.getByRole("button", { name: "Retry" })).toBeVisible();
+		await expect(win.getByRole("alert")).toBeVisible();
 		await startCore();
-		await d.retry();
+		if (kind === "save") await d.retry();
+		else {
+			await expect(win.getByRole("navigation")).toHaveAttribute(
+				"aria-busy",
+				"false",
+			);
+			if (await win.getByText(/refresh pages/).count()) await d.retry();
+			await win.getByRole("button", { name: "Dismiss", exact: true }).click();
+		}
 		await expect(win.getByRole("alert")).toHaveCount(0);
 	}
 	await loseReceipt(
@@ -6701,6 +6694,15 @@ test("close during initial list retains the previously saved view", async (t) =>
 	win = await held.launch(d.profile);
 	await expect(win.locator("body")).toHaveAttribute("data-held", "yes");
 	await held.close(false, true);
+	const log = readFileSync(join(d.profile, "logs", "desktop.log"), "utf8");
+	assert.deepEqual(
+		log
+			.trim()
+			.split("\n")
+			.slice(-2)
+			.map((line) => JSON.parse(line).event),
+		["start", "stop"],
+	);
 	win = await d.launch();
 	await expect(d.title()).toBeFocused({ timeout: 1200 });
 	await expect
@@ -6729,5 +6731,227 @@ test("narrow restore focuses the visible Journal control", async (t) => {
 	await d.close();
 	win = await d.launch(d.profile, undefined, [740, 640]);
 	await expect(button("Journal")).toBeFocused();
+	await d.close();
+});
+
+function externalChange(d, kind) {
+	const { tree } = fixtureRequest(d.home, d.database, { op: "list" });
+	const result = fixtureRequest(d.home, d.database, {
+		op: "change",
+		treeVersion: tree.treeVersion,
+		change:
+			kind === "delete"
+				? { kind, roots: [1], expected: [1] }
+				: { kind, id: tree.undo },
+	});
+	assert.equal(result.status, "changed");
+}
+
+test("restoring the sole hidden tab selects its editor", async (t) => {
+	const d = desktop(t);
+	seedTree(t, d.profile, d.database, [[1, "a", "A", "Before", null]]);
+	const win = await d.launch();
+	await expect(d.body()).toHaveText("Before");
+	externalChange(d, "delete");
+	await expect(win.getByText("No pages", { exact: true })).toBeVisible();
+	externalChange(d, "restore");
+	await expect(win.getByRole("tab")).toBeVisible();
+	await expect(d.body()).toHaveText("Before", { timeout: 1500 });
+	await d.body().press("End");
+	await win.keyboard.insertText("!");
+	await d.saved();
+	await d.create();
+	await d.title().fill("Other");
+	await d.saved();
+	await d.body().focus();
+	externalChange(d, "delete");
+	await expect(d.rows()).toHaveCount(1);
+	externalChange(d, "restore");
+	await expect(d.rows()).toHaveCount(2);
+	await expect(d.title()).toHaveValue("Other");
+	await expect(d.body()).toBeFocused();
+	await win.keyboard.press("Control+w");
+	await win.keyboard.press("Control+w");
+	await expect(win.getByText("No open tabs")).toBeVisible();
+	externalChange(d, "delete");
+	await expect(d.rows()).toHaveCount(1);
+	externalChange(d, "restore");
+	await expect(d.rows()).toHaveCount(2);
+	await expect(win.getByText("No open tabs")).toBeVisible();
+	await d.close();
+});
+
+test("deleted page keeps its failed reply available for copying", async (t) => {
+	const d = delayedInvocation(
+		t,
+		'ipcRenderer.invoke("chatRecovery", id, text)',
+	);
+	const daemon = await sharedDaemon(t, d.home);
+	const win = await d.launch();
+	const button = (name) => win.getByRole("button", { name, exact: true });
+	await d.create();
+	await button("New Codex").click();
+	await button("Start Codex").click();
+	await win.locator(".session-open").click();
+	const text = "  Keep me ✓\n ";
+	await win.locator(".composer textarea").fill(text);
+	await expect(win.locator("body")).toHaveAttribute("data-held", "yes");
+	externalChange(d, "delete");
+	await expect(d.rows()).toHaveCount(0);
+	const release = () =>
+		d.evaluateHandle(({ BrowserWindow }) =>
+			BrowserWindow.getAllWindows()[0].webContents.send("release-held"),
+		);
+	chmodSync(d.profile, 0o500);
+	try {
+		await release();
+		await expect(win.locator("footer")).toContainText("save Codex reply");
+		await d.requestClose();
+		await expect(button("Retry")).toBeEnabled();
+		await button("Review replies").click({ timeout: 1500 });
+		const copy = win.getByLabel("Reply for Codex #1");
+		await expect(copy).toHaveValue(text);
+		await copy.press("Control+a");
+		assert.equal(
+			await copy.evaluate((el) =>
+				el.value.slice(el.selectionStart, el.selectionEnd),
+			),
+			text,
+		);
+		await win.keyboard.press("Escape");
+	} finally {
+		chmodSync(d.profile, 0o700);
+	}
+	await d.retry();
+	await release();
+	await expect(win.locator("footer [role=alert]")).toHaveCount(0);
+	externalChange(d, "restore");
+	await expect(win.locator(".composer textarea")).toHaveValue(text);
+	assert.ok(!daemon.calls.some((c) => c.method === "thread/queue/add"));
+	await d.close();
+	const reopened = await d.launch();
+	await expect(reopened.locator(".composer textarea")).toHaveValue(text);
+	await d.close();
+});
+
+for (const loss of ["desktop", "receipt", "receipt followed by deletion"])
+	test(`interrupted copy commits exact text before losing ${loss}`, async (t) => {
+		const checkout = desktopCheckout(t);
+		symlinkSync(resolve("target"), join(checkout, "target"));
+		const preload = join(checkout, "desktop/preload.cjs");
+		writeFileSync(
+			preload,
+			readFileSync(preload, "utf8").replace(
+				'ipcRenderer.invoke("create", request)',
+				`ipcRenderer.invoke("create", request).then(value=>{
+				if(document.body.dataset.lost)return value;
+				document.body.dataset.lost="yes";
+				if("${loss}"==="desktop")return new Promise(()=>{});
+				throw Error("Receipt lost");
+			})`,
+			),
+		);
+		const d = desktop(t, join(checkout, "desktop/main.cjs"));
+		const db = seedTree(t, d.profile, d.database, [
+			[1, "a", "A", "Local ✓", null],
+		]);
+		const win = await d.launch();
+		await d.title().fill("Mine");
+		fixtureRequest(d.home, d.database, {
+			op: "save",
+			page: { id: 1, title: "Remote", body: "Remote" },
+		});
+		const keep = async () => {
+			await win.getByRole("button", { name: /Review drafts/ }).click();
+			await win.getByRole("button", { name: "Keep as new page" }).click();
+		};
+		await keep();
+		await expect(win.locator("body")).toHaveAttribute("data-lost", "yes");
+		const rows = () =>
+			db
+				.prepare("SELECT title,body FROM pages ORDER BY id")
+				.all()
+				.map((r) => [r.title, r.body]);
+		const expected = [
+			["Remote", "Remote"],
+			["Mine", "Local ✓"],
+		];
+		if (loss === "desktop") {
+			await d.crash();
+			await d.launch();
+			await expect(d.rows()).toHaveText(["Remote", "Mine"]);
+			await d.rows().last().click();
+			await expect(d.body()).toHaveText("Local ✓");
+		} else {
+			await expect(win.locator("footer")).toContainText(
+				"confirm page creation",
+			);
+			assert.deepEqual(rows(), expected);
+			if (loss === "receipt followed by deletion") {
+				const { tree } = fixtureRequest(d.home, d.database, { op: "list" });
+				const removed = fixtureRequest(d.home, d.database, {
+					op: "change",
+					treeVersion: tree.treeVersion,
+					change: { kind: "delete", roots: [2], expected: [2] },
+				});
+				assert.equal(removed.status, "changed");
+				await keep();
+				assert.deepEqual(rows(), expected);
+				await win.getByRole("button", { name: /Review drafts/ }).click();
+				await expect(win.getByText(/previous copy changed/)).toBeVisible();
+				await win.getByRole("button", { name: "Keep as new page" }).click();
+				expected.push(["Mine", "Local ✓"]);
+			} else {
+				await keep();
+			}
+			await expect(
+				win.getByRole("button", { name: /Review drafts/ }),
+			).toHaveCount(0);
+		}
+		await d.saved();
+		assert.deepEqual(rows(), expected);
+		await d.close();
+	});
+
+test("restored inactive CRLF positions use editor offsets", async (t) => {
+	const d = desktop(t);
+	const db = seedTree(t, d.profile, d.database, [
+		[1, "a", "A", "long\n".repeat(100), null],
+		[2, "b", "B", "", null],
+	]);
+	await d.launch();
+	await d.body().press("Control+End");
+	await d.rows().last().click();
+	await d.close();
+	let win = await d.launch();
+	await expect(d.title()).toHaveValue("B");
+	const body = "x\r\ny";
+	fixtureRequest(d.home, d.database, {
+		op: "save",
+		page: { id: 1, title: "Updated", body },
+	});
+	await expect(d.rows().first()).toHaveText("Updated");
+	await d.rows().first().click();
+	await d.body().focus();
+	await d.body().press("Shift+ArrowLeft");
+	await expect
+		.poll(() => win.evaluate(() => getSelection().toString()))
+		.toBe("y");
+	await d.close();
+	assert.equal(
+		db.prepare("SELECT body FROM pages WHERE id=1").get().body,
+		body,
+	);
+	win = await d.launch();
+	await d.body().focus();
+	await expect
+		.poll(() => win.evaluate(() => getSelection().toString()))
+		.toBe("y");
+	await win.keyboard.insertText("!");
+	await d.saved();
+	assert.equal(
+		db.prepare("SELECT body FROM pages WHERE id=1").get().body,
+		"x\n!",
+	);
 	await d.close();
 });

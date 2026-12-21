@@ -226,7 +226,7 @@ function storage(pid, profile) {
 					readlinkSync(`/proc/${id}/exe`) ===
 						resolve("target/debug/rig-core") &&
 					readFileSync(`/proc/${id}/cmdline`, "utf8") ===
-						`${resolve("target/debug/rig-core")}\0bridge\0${join(profile, "pages.sqlite")}\0`
+						`${resolve("target/debug/rig-core")}\0bridge\0${join(profile, "pages.sqlite")}\0--subscribe\0`
 				);
 			} catch (error) {
 				if (error.code !== "ENOENT") throw error;
@@ -278,9 +278,11 @@ test("health follows the editor's storage through suspension, exit and recovery"
 	await expect.poll(async () => (await send())?.status).toBe("healthy");
 	assert.equal(helper(), child);
 	process.kill(child, "SIGTERM");
-	await expect.poll(helper).toBeUndefined();
-	assert.equal((await send()).status, "unavailable");
-	assert.equal(helper(), undefined);
+	// Recovery must happen without a foreground request or health probe.
+	await expect.poll(() => !!helper() && helper() !== child).toBe(true);
+	const replacement = helper();
+	await expect.poll(async () => (await send())?.status).toBe("healthy");
+	assert.equal(helper(), replacement);
 	await title.fill("Restarted storage");
 	await expect(win.getByRole("status")).toHaveText("Saved");
 	assert.ok(helper());

@@ -426,7 +426,7 @@ impl super::RollbackReader {
         let mut db = self.connection().context("Cannot open profile")?;
         let tx = db.transaction()?;
         check_schema(&tx)?;
-        let source = super::named_rows(&tx)?;
+        let source = super::NAMED_ROWS;
         let mut query = tx.prepare(&format!(
             "SELECT rig,number,page,title,name FROM {source} JOIN pages ON pages.id=page
          WHERE provider='codex' AND session IS NOT NULL AND deleted IS NULL ORDER BY number"

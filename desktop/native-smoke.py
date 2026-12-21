@@ -40,6 +40,13 @@ def conversation(action, page=1, **params):
     return request(op="conversation", page=page, request=dict(action=action, **params))
 
 
+def save(page, title, body="", *, revision=1, database=DB):
+    result = request(database=database, op="save",
+                     page=dict(id=page, revision=revision, title=title, body=body))
+    assert result["status"] == "saved", result
+    return result["revision"]
+
+
 def parent_trust():
     config = ROOT / ".claude-test"
     config.mkdir()
@@ -250,7 +257,7 @@ trust_level = "trusted"
     keys, original = {}, {}
     for page in (1, 2):
         request(op="create", token=str(page))
-        request(op="save", page=dict(id=page, title=title, body="Private note"))
+        save(page, title, "Private note")
         preview = conversation("preview", page)["preview"]
         keys[page] = preview["key"]
         result = conversation("start", page, preview=preview, confirmed=False)
@@ -353,7 +360,7 @@ trust_level = "trusted"
     # A personal label and a collision must not influence selection.
     command("space.rename", id=original[1][0], name="My review")
     command("space.rename", id=codex["space"], name=f"Rig #1 · {title}")
-    request(op="save", page=dict(id=1, title="Frame timing", body="Private note"))
+    save(1, "Frame timing", "Private note", revision=2)
     for page in (2, 1):
         assert show(page) == original[page]
     assert [s["id"] for s in spaces()] == order
@@ -461,7 +468,7 @@ def codex():
     (config / ".claude.json").write_text(json.dumps({"hasCompletedOnboarding": True}))
     output("ccam", "import", config, "--name", "beta", "-y")
     request(op="create", token="root")
-    request(op="save", page=dict(id=1, title="Rendering", body="Private note marker"))
+    save(1, "Rendering", "Private note marker")
     cwd = ROOT / "nodes/1"
     db = sqlite3.connect(DB)
 

@@ -160,11 +160,7 @@ pub(crate) fn record(
         params![key, page, cwd, root],
     )?;
     bind(&tx, Provider::Codex, &key, id)?;
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS codex_imports (
-        rig TEXT PRIMARY KEY REFERENCES conversations(rig) ON DELETE CASCADE
-    ) STRICT;",
-    )?;
+
     tx.execute("INSERT INTO codex_imports VALUES(?)", [&key])?;
     if let Some(name) = label {
         save_name(&tx, &key, SavedName(name))?;

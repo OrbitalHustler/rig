@@ -359,3 +359,64 @@ button:enabled:hover {
 	background: #ffffff0b;
 	color: var(--ink);
 }
+
+.conflicts {
+	justify-content: space-between;
+	padding: 6px 16px;
+	background: #ffbe910a;
+	border-top: 1px solid var(--line);
+}
+.tree-notice,
+.conflicts {
+	flex-wrap: wrap;
+	white-space: normal;
+}
+.draft-review {
+	width: min(520px, 94vw);
+}
+.draft-review :is(input, textarea, select) {
+	display: block;
+	width: 100%;
+	margin: 4px 0 12px;
+	padding: 8px;
+	font: 13px / 1.5 monospace;
+	border: 1px solid var(--line);
+	border-radius: 5px;
+	background: #12151a;
+	color: var(--ink);
+}
+.draft-review :focus-visible {
+	outline: 1px solid var(--accent);
+}
+.draft-review .choices {
+	flex-wrap: wrap;
+}
+.keep {
+	background: #769cff26;
+	color: var(--accent);
+}
+@media (max-width: 640px) {
+	.conflicts kbd {
+		display: none;
+	}
+}
+.draft-review textarea {
+	max-height: clamp(48px, calc(100vh - 340px), 220px);
+	resize: vertical;
+}
+@media (max-height: 480px) {
+	.draft-review {
+		padding: 12px 16px;
+	}
+	.draft-review h1,
+	.draft-review p {
+		margin: 0 0 6px;
+	}
+	.draft-review :is(input, textarea, select) {
+		margin: 2px 0 6px;
+		padding: 5px;
+	}
+	.draft-review .choices {
+		margin-top: 10px;
+	}
+}

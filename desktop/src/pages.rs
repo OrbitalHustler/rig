@@ -1,19 +1,27 @@
+use crate::versions;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::Path, time::Duration};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Page {
     id: i64,
+    revision: i64,
     parent: Option<i64>,
     title: String,
     body: String,
 }
 
+pub(crate) fn validate_title(title: &str) -> Result<()> {
+    ensure!(!title.contains(['\r', '\n']), "invalid title");
+    Ok(())
+}
+
 impl Page {
-    pub(crate) fn invalid_title(&self) -> bool {
-        self.title.contains(['\r', '\n'])
+    pub(crate) fn validate(&self) -> Result<()> {
+        validate_title(&self.title)
     }
 }
 
@@ -23,6 +31,7 @@ fn page(row: &Row<'_>) -> rusqlite::Result<Page> {
         title: row.get(1)?,
         body: row.get(2)?,
         parent: row.get(3)?,
+        revision: row.get(4)?,
     })
 }
 
@@ -30,6 +39,8 @@ fn page(row: &Row<'_>) -> rusqlite::Result<Page> {
 pub struct Tree {
     pub(crate) pages: Vec<Page>,
     undo: Option<i64>,
+    #[serde(rename = "treeVersion")]
+    tree_version: i64,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -69,7 +80,7 @@ impl Pages {
         .context("Cannot open profile")?;
         db.busy_timeout(std::time::Duration::from_secs(1))?;
         db.pragma_update(None, "foreign_keys", true)?;
-        crate::conversations::check_schema(&db)?;
+        versions::check_schema(&db)?;
         Ok(Self(db))
     }
 
@@ -82,44 +93,7 @@ impl Pages {
     fn initialize(mut db: Connection) -> Result<Self> {
         db.busy_timeout(Duration::from_millis(1000))?;
         db.pragma_update(None, "foreign_keys", true)?;
-        let tx = db.transaction()?;
-        let version = tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
-        ensure!(
-            matches!(version, 0 | 6),
-            "unsupported pages database version {version}"
-        );
-        if version == 0 {
-            tx.execute_batch(
-                "CREATE TABLE pages (
-                    id INTEGER PRIMARY KEY,
-                    token TEXT UNIQUE NOT NULL,
-                    title TEXT NOT NULL DEFAULT '',
-                    body TEXT NOT NULL DEFAULT '',
-                    parent_id INTEGER REFERENCES pages(id) CHECK (parent_id IS NULL OR parent_id != id),
-                    position INTEGER NOT NULL DEFAULT 0,
-                    deleted INTEGER
-                ) STRICT;
-                CREATE INDEX siblings ON pages(parent_id,position);
-                CREATE TABLE workspace (id INTEGER PRIMARY KEY CHECK(id=1), layout TEXT NOT NULL) STRICT;
-                CREATE TABLE conversations (
-                    number INTEGER PRIMARY KEY,
-                    rig TEXT UNIQUE NOT NULL,
-                    page INTEGER NOT NULL REFERENCES pages(id),
-                    cwd TEXT NOT NULL,
-                    account TEXT NOT NULL,
-                    root TEXT NOT NULL,
-                    session TEXT,
-                    nonce TEXT UNIQUE,
-                    pin TEXT,
-                    provider TEXT NOT NULL DEFAULT 'claude' CHECK(provider IN ('claude','codex')),
-                    CHECK (pin IS NULL OR nonce IS NOT NULL),
-                    CHECK (nonce IS NULL OR session IS NOT NULL),
-                    UNIQUE(provider,root,session)
-                ) STRICT;",
-            )?;
-            tx.pragma_update(None, "user_version", 6)?;
-        }
-        tx.commit()?;
+        versions::startup(&mut db)?;
         Ok(Self(db))
     }
 
@@ -141,78 +115,325 @@ impl Pages {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn list(&self) -> Result<Tree> {
         read_tree(&self.0)
     }
 
+    pub fn snapshot(&self, initial: bool) -> Result<Value> {
+        let tx = self.0.unchecked_transaction()?;
+        let mut value = json!({
+            "sequence": versions::sequence(&tx)?,
+            "tree": read_tree(&tx)?,
+            "rows": crate::conversations::summaries(&tx)?,
+        });
+        if initial {
+            value["layout"] = json!(self.layout()?);
+        }
+        Ok(value)
+    }
+
+    pub fn edit(&mut self, edit: Edit) -> Result<Value> {
+        let behavior = match edit {
+            Edit::Command(PageCommand::Tree | PageCommand::Read { .. }) => {
+                rusqlite::TransactionBehavior::Deferred
+            }
+            _ => rusqlite::TransactionBehavior::Immediate,
+        };
+        let tx = self.0.transaction_with_behavior(behavior)?;
+        let value = match edit.apply(&tx) {
+            Err(e) if e.is::<Stale>() => {
+                tx.rollback()?;
+                return Ok(json!({"status":"stale"}));
+            }
+            result => result?,
+        };
+        tx.commit()?;
+        Ok(value)
+    }
+
+    #[cfg(test)]
+    pub fn create(&self, token: &str, parent: Option<i64>) -> Result<Page> {
+        create(&self.0, token, parent, None)
+    }
+
+    #[cfg(test)]
     pub fn change(&mut self, change: Change) -> Result<Option<Tree>> {
         let tx = self
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        match change {
-            Change::Move {
-                roots,
-                parent,
-                before,
-            } => move_pages(&tx, &roots, parent, before)?,
-            Change::Delete { roots, expected } => {
-                if !delete_pages(&tx, &roots, &expected)? {
-                    tx.rollback()?;
-                    return Ok(None);
-                }
-            }
-            Change::Restore { id } => {
-                // Replay of a committed restore never consumes an older deletion.
-                if !visible(&tx, id)? {
-                    ensure!(latest(&tx)? == Some(id), "not the latest deletion");
-                    tx.execute(
-                        "UPDATE pages SET deleted=NULL
-                         WHERE deleted=(SELECT deleted FROM pages WHERE id=?)",
-                        [id],
-                    )?;
-                }
-            }
+        if !apply_change(&tx, change)? {
+            return Ok(None);
         }
         let tree = read_tree(&tx)?;
         tx.commit()?;
         Ok(Some(tree))
     }
+}
 
-    pub fn create(&self, token: &str, parent: Option<i64>) -> Result<Page> {
-        // A waiting insert must check the parent after acquiring the writer lock.
-        self.0.execute(
-            "INSERT INTO pages(token, parent_id, position)
-             SELECT ?1, ?2, (SELECT coalesce(max(position),0)+1 FROM pages WHERE parent_id IS ?2)
-             WHERE ?2 IS NULL OR EXISTS(SELECT 1 FROM pages WHERE id=?2 AND deleted IS NULL)
-             ON CONFLICT(token) DO NOTHING",
-            params![token, parent],
-        )?;
-        Ok(self.0.query_row(
-            "SELECT id, title, body, parent_id FROM pages WHERE token = ? AND parent_id IS ? AND deleted IS NULL",
-            params![token, parent],
-            page,
-        )?)
+#[derive(Debug)]
+struct Stale;
+impl std::fmt::Display for Stale {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Stale page or tree")
     }
+}
+impl std::error::Error for Stale {}
 
-    pub fn save(&mut self, draft: &Page) -> Result<()> {
-        let tx = self
-            .0
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let equal: bool = tx.query_one(
-            "SELECT title=? AND body=? FROM pages WHERE id=? AND deleted IS NULL",
-            params![draft.title, draft.body, draft.id],
-            |row| row.get(0),
-        )?;
-        if !equal {
-            let changed = tx.execute(
-                "UPDATE pages SET title = ?, body = ? WHERE id = ? AND deleted IS NULL",
-                params![draft.title, draft.body, draft.id],
-            )?;
-            ensure!(changed == 1, "unknown page");
+#[derive(Serialize, Deserialize)]
+pub enum PageCommand {
+    Tree,
+    Read {
+        id: i64,
+    },
+    Create {
+        parent: Option<i64>,
+        title: Option<String>,
+        body: String,
+    },
+    Append {
+        id: i64,
+        body: String,
+    },
+    Write {
+        id: i64,
+        revision: i64,
+        title: Option<String>,
+        body: String,
+    },
+    Move {
+        id: i64,
+        parent: Option<i64>,
+        before: Option<i64>,
+        tree_version: i64,
+    },
+    Delete {
+        id: i64,
+        tree_version: i64,
+    },
+    Restore {
+        id: i64,
+        tree_version: i64,
+    },
+}
+
+#[derive(Serialize, Deserialize, Default)]
+pub struct PageCopy {
+    pub title: String,
+    pub body: String,
+}
+
+pub(crate) enum Edit {
+    Create {
+        copy: Option<PageCopy>,
+        version: Option<i64>,
+        token: String,
+        parent: Option<i64>,
+    },
+    Change {
+        version: i64,
+        change: Change,
+    },
+    Save(Page),
+    Command(PageCommand),
+}
+
+fn check_tree(db: &Connection, version: i64) -> Result<()> {
+    ensure!(versions::topology(db)? == version, Stale);
+    Ok(())
+}
+
+impl Edit {
+    fn apply(self, db: &Connection) -> Result<Value> {
+        match self {
+            Self::Create {
+                copy,
+                version,
+                token,
+                parent,
+            } => {
+                if let Some(v) = version {
+                    check_tree(db, v)?;
+                }
+                let page = create(db, &token, parent, copy)?;
+                if version.is_none() {
+                    return Ok(json!(page));
+                }
+                Ok(json!({"status":"changed","tree":read_tree(db)?,"page":page}))
+            }
+            Self::Change { version, change } => {
+                check_tree(db, version)?;
+                ensure!(apply_change(db, change)?, Stale);
+                Ok(json!({"status":"changed","tree":read_tree(db)?}))
+            }
+            Self::Save(draft) => {
+                let current = read(db, draft.id)?;
+                #[cfg(test)]
+                crate::page_tests::after_read();
+                let Some(page) = current else {
+                    return Ok(json!({"status":"conflict","page":null}));
+                };
+                if (page.title.as_str(), page.body.as_str())
+                    == (draft.title.as_str(), draft.body.as_str())
+                {
+                    if page.revision > draft.revision {
+                        return Ok(
+                            json!({"status":"saved","revision":page.revision,"adopted":true}),
+                        );
+                    }
+                    if page.revision == draft.revision {
+                        return Ok(json!({"status":"saved","revision":page.revision}));
+                    }
+                }
+                if page.revision != draft.revision {
+                    return Ok(json!({"status":"conflict","page":page}));
+                }
+                let saved = write(db, draft)?;
+                Ok(json!({"status":"saved","revision":saved.revision}))
+            }
+            Self::Command(command) => command.apply(db),
         }
-        tx.commit()?;
+    }
+}
+
+impl PageCommand {
+    pub(crate) fn validate(&self) -> Result<()> {
+        if let Self::Create {
+            title: Some(title), ..
+        }
+        | Self::Write {
+            title: Some(title), ..
+        } = self
+        {
+            validate_title(title)?;
+        }
         Ok(())
     }
+
+    fn apply(self, db: &Connection) -> Result<Value> {
+        let current = |id| read(db, id)?.ok_or_else(|| anyhow::Error::new(Stale));
+        match self {
+            Self::Tree => (),
+            Self::Read { id } => return Ok(json!(current(id)?)),
+            Self::Create {
+                parent,
+                title,
+                body,
+            } => {
+                return Ok(json!(create(
+                    db,
+                    &crate::uuid()?,
+                    parent,
+                    Some(PageCopy {
+                        title: title.unwrap_or_default(),
+                        body
+                    })
+                )?));
+            }
+            Self::Append { id, body } => {
+                let mut page = current(id)?;
+                page.body.push_str(&body);
+                return Ok(json!(write(db, page)?));
+            }
+            Self::Write {
+                id,
+                revision,
+                title,
+                body,
+            } => {
+                let mut page = current(id)?;
+                ensure!(revision == page.revision, Stale);
+                if let Some(title) = title {
+                    page.title = title;
+                }
+                page.body = body;
+                return Ok(json!(write(db, page)?));
+            }
+            Self::Move {
+                id,
+                parent,
+                before,
+                tree_version,
+            } => {
+                check_tree(db, tree_version)?;
+                move_pages(db, &[id], parent, before)?;
+            }
+            Self::Delete { id, tree_version } => {
+                check_tree(db, tree_version)?;
+                ensure!(delete_pages(db, &[id], None)?, Stale);
+            }
+            Self::Restore { id, tree_version } => {
+                check_tree(db, tree_version)?;
+                apply_change(db, Change::Restore { id })?;
+            }
+        }
+        Ok(json!(read_tree(db)?))
+    }
+}
+
+fn read(db: &Connection, id: i64) -> Result<Option<Page>> {
+    Ok(db
+        .query_row(
+            "SELECT id,title,body,parent_id,revision FROM pages WHERE id=? AND deleted IS NULL",
+            [id],
+            page,
+        )
+        .optional()?)
+}
+
+fn write(db: &Connection, draft: Page) -> Result<Page> {
+    db.execute(
+        "UPDATE pages SET title=?,body=? WHERE id=? AND (title!=?1 OR body!=?2)",
+        params![draft.title, draft.body, draft.id],
+    )?;
+    read(db, draft.id)?.context("Missing saved page")
+}
+
+fn create(
+    db: &Connection,
+    token: &str,
+    parent: Option<i64>,
+    copy: Option<PageCopy>,
+) -> Result<Page> {
+    // A copy receipt can be lost before someone moves or deletes the new page.
+    // Return the original receipt even when the live tree no longer contains it.
+    let follow_token = copy.is_some();
+    let PageCopy { title, body } = copy.unwrap_or_default();
+    db.execute(
+        "INSERT INTO pages(token,parent_id,position,title,body)
+         SELECT ?1,?2,(SELECT coalesce(max(position),0)+1 FROM pages WHERE parent_id IS ?2),?3,?4
+         WHERE ?2 IS NULL OR EXISTS(SELECT 1 FROM pages WHERE id=?2 AND deleted IS NULL)
+         ON CONFLICT(token) DO NOTHING",
+        params![token, parent, title, body],
+    )?;
+    db.query_row(
+        "SELECT id,title,body,parent_id,revision FROM pages
+         WHERE token=? AND (? OR (parent_id IS ? AND deleted IS NULL))",
+        params![token, follow_token, parent],
+        page,
+    )
+    .optional()?
+    .ok_or_else(|| Stale.into())
+}
+
+fn apply_change(db: &Connection, change: Change) -> Result<bool> {
+    match change {
+        Change::Move {
+            roots,
+            parent,
+            before,
+        } => move_pages(db, &roots, parent, before)?,
+        Change::Delete { roots, expected } => return delete_pages(db, &roots, Some(&expected)),
+        Change::Restore { id } => {
+            ensure!(latest(db)? == Some(id), Stale);
+            db.execute(
+                "UPDATE pages SET deleted=NULL
+                 WHERE deleted=(SELECT deleted FROM pages WHERE id=?)",
+                [id],
+            )?;
+        }
+    }
+    Ok(true)
 }
 
 pub(crate) fn visible(db: &Connection, id: i64) -> Result<bool> {
@@ -237,7 +458,7 @@ fn latest(db: &Connection) -> Result<Option<i64>> {
 
 fn read_tree(db: &Connection) -> Result<Tree> {
     let mut query = db.prepare(
-        "SELECT id,title,body,parent_id FROM pages WHERE deleted IS NULL ORDER BY position,id",
+        "SELECT id,title,body,parent_id,revision FROM pages WHERE deleted IS NULL ORDER BY position,id",
     )?;
     let pages = query
         .query_map([], page)?
@@ -245,33 +466,15 @@ fn read_tree(db: &Connection) -> Result<Tree> {
     Ok(Tree {
         pages,
         undo: latest(db)?,
+        tree_version: versions::topology(db)?,
     })
 }
 
-fn delete_pages(db: &Connection, roots: &[i64], expected: &BTreeSet<i64>) -> Result<bool> {
-    let requested = roots.iter().copied().collect::<BTreeSet<_>>();
-    if !requested.is_subset(expected) {
-        return Ok(false);
-    }
-    if !visible(db, roots[0])? {
-        // Lost acknowledgment. Only the same latest group can be a replay.
-        let mut query = db.prepare(
-            "SELECT id, parent_id FROM pages WHERE deleted=(SELECT max(deleted) FROM pages)",
-        )?;
-        let mut members = BTreeSet::new();
-        let mut group_roots = BTreeSet::new();
-        let mut rows = query.query([])?;
-        while let Some(row) = rows.next()? {
-            let id = row.get(0)?;
-            members.insert(id);
-            if row
-                .get::<_, Option<i64>>(1)?
-                .is_none_or(|parent| !expected.contains(&parent))
-            {
-                group_roots.insert(id);
-            }
+fn delete_pages(db: &Connection, roots: &[i64], expected: Option<&BTreeSet<i64>>) -> Result<bool> {
+    for &id in roots {
+        if !visible(db, id)? {
+            return Ok(false);
         }
-        return Ok(members == *expected && group_roots == requested);
     }
     let affected = db
         .prepare(
@@ -284,7 +487,7 @@ fn delete_pages(db: &Connection, roots: &[i64], expected: &BTreeSet<i64>) -> Res
         )?
         .query_map([serde_json::to_string(roots)?], |row| row.get(0))?
         .collect::<rusqlite::Result<BTreeSet<i64>>>()?;
-    Ok(affected == *expected)
+    Ok(expected.is_none_or(|ids| affected == *ids))
 }
 
 fn move_pages(
@@ -294,9 +497,9 @@ fn move_pages(
     before: Option<i64>,
 ) -> Result<()> {
     let moving = roots.iter().copied().collect::<BTreeSet<_>>();
-    ensure!(moving.len() == roots.len(), "invalid move roots");
+    ensure!(moving.len() == roots.len(), Stale);
     if let Some(parent) = parent {
-        ensure!(visible(db, parent)?, "missing parent");
+        ensure!(visible(db, parent)?, Stale);
     }
     // Neither the destination nor another root may be inside a moved branch.
     let valid: bool = db.query_row(
@@ -308,7 +511,7 @@ fn move_pages(
         ) SELECT (SELECT count(*) FROM pages WHERE id IN moving AND deleted IS NULL)=(SELECT count(*) FROM moving)
              AND NOT EXISTS(SELECT 1 FROM ancestors WHERE id IN moving)",
         params![serde_json::to_string(roots)?, parent], |row| row.get(0))?;
-    ensure!(valid, "missing or nested move target");
+    ensure!(valid, Stale);
     // Keep deleted siblings in order so undo can restore them in place.
     let mut query = db.prepare("SELECT id FROM pages WHERE parent_id IS ? ORDER BY position,id")?;
     let mut siblings = query
@@ -316,11 +519,8 @@ fn move_pages(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     siblings.retain(|id| !moving.contains(id));
     let index = if let Some(anchor) = before {
-        ensure!(visible(db, anchor)?, "missing anchor");
-        siblings
-            .iter()
-            .position(|p| *p == anchor)
-            .context("invalid sibling")?
+        ensure!(visible(db, anchor)?, Stale);
+        siblings.iter().position(|p| *p == anchor).context(Stale)?
     } else {
         siblings.len()
     };
@@ -337,7 +537,7 @@ fn move_pages(
 
 #[test]
 fn bootstrap_rejects_unsupported_versions() -> Result<()> {
-    for version in [1, 2, 3, 4, 5, 7] {
+    for version in [-1, 8] {
         let db = Connection::open_in_memory()?;
         db.pragma_update(None, "user_version", version)?;
         assert!(Pages::initialize(db).is_err());
@@ -350,16 +550,16 @@ fn replay_preserves_edits_and_save_never_inserts() -> Result<()> {
     let mut pages = Pages::initialize(Connection::open_in_memory()?)?;
     let mut first = pages.create("one", None)?;
     first.body = "text\n".into();
-    pages.save(&first)?;
+    pages.edit(Edit::Save(first.clone()))?;
+    first.revision += 1;
     assert_eq!(pages.create("one", None)?, first);
     let second = pages.create("two", Some(first.id))?;
-    assert!(
-        pages
-            .save(&Page {
-                id: 99,
-                ..second.clone()
-            })
-            .is_err()
+    assert_eq!(
+        pages.edit(Edit::Save(Page {
+            id: 99,
+            ..second.clone()
+        }))?["status"],
+        "conflict"
     );
     assert_eq!(pages.list()?.pages, vec![first, second]);
     Ok(())
@@ -375,10 +575,10 @@ fn save_cannot_reparent() -> Result<()> {
     assert_eq!(child.parent, Some(root.id));
     assert_eq!(pages.create("child", Some(root.id))?, child);
     assert!(pages.create("child", None).is_err());
-    pages.save(&Page {
+    pages.edit(Edit::Save(Page {
         parent: None,
         ..child.clone()
-    })?;
+    }))?;
     assert_eq!(pages.list()?.pages, vec![root, child]);
     Ok(())
 }
@@ -496,12 +696,13 @@ mod management {
             roots: vec![a, b],
             expected: [a, b, leaf].into(),
         };
-        db.change(deletion.clone())?;
+        let deleted = db.change(deletion.clone())?.unwrap();
         assert!(db.change(wrong)?.is_none());
-        assert_eq!(db.change(deletion)?.unwrap().undo, Some(a));
+        assert!(db.change(deletion)?.is_none());
+        assert_eq!(deleted.undo, Some(a));
         let restore = Restore { id: a };
-        db.change(restore.clone())?;
-        let tree = db.change(restore)?.unwrap();
+        let tree = db.change(restore.clone())?.unwrap();
+        assert!(db.change(restore).is_err());
         assert_eq!(tree.pages, moved);
         assert_eq!(tree.undo, Some(old));
         Ok(())
@@ -542,7 +743,7 @@ mod management {
             expected: [child.id, leaf.id].into(),
         })?;
         assert!(db.create("bad", Some(leaf.id)).is_err());
-        assert!(db.save(&child).is_err());
+        assert_eq!(db.edit(Edit::Save(child.clone()))?["status"], "conflict");
         assert!(
             db.change(Move {
                 roots: vec![root.id],
@@ -555,12 +756,12 @@ mod management {
             roots: vec![root.id],
             expected: [root.id].into(),
         };
-        db.change(delete.clone())?;
-        assert!(db.change(delete)?.unwrap().pages.is_empty());
+        assert!(db.change(delete.clone())?.unwrap().pages.is_empty());
+        assert!(db.change(delete)?.is_none());
         assert!(db.change(Restore { id: child.id }).is_err());
         let restore = Restore { id: root.id };
-        db.change(restore.clone())?;
-        let tree = db.change(restore)?.unwrap();
+        let tree = db.change(restore.clone())?.unwrap();
+        assert!(db.change(restore).is_err());
         assert_eq!(tree.undo, Some(child.id));
         assert_eq!(tree.pages, vec![root.clone()]);
         let later = db.create("later", Some(root.id))?;

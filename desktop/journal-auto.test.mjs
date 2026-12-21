@@ -51,7 +51,7 @@ function setup(t) {
 				},
 				async run(binary, args, input, signal) {
 					if (binary === "rig-core") {
-						assert.deepEqual(args, ["bridge", path]);
+						assert.deepEqual(args, ["bridge", path, "--client"]);
 						const request = JSON.parse(input);
 						await f.before?.(request);
 						signal?.throwIfAborted();

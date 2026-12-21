@@ -14,7 +14,7 @@ const { isDeepStrictEqual } = require("node:util");
 const { mkdirSync, realpathSync } = fs;
 const { join, dirname, basename } = require("node:path");
 const { pathToFileURL } = require("node:url");
-const start = require("./core.cjs");
+const { supervise } = require("./core.cjs");
 const createDiagnostics = require("./diagnostics.cjs");
 const windowState = require("./window.cjs");
 const profileDirectory = require("./profile.cjs");
@@ -141,7 +141,9 @@ function openWindow(diagnostics) {
 			return diagnostics[method](id);
 		});
 	}
-	let core;
+	const bridge = supervise(database, (sequence) => {
+		if (!stopping && !contents.isDestroyed()) contents.send("change", sequence);
+	});
 	let stopping = false;
 	// Activity never enters the foreground child or its request queue.
 	let probe;
@@ -166,32 +168,14 @@ function openWindow(diagnostics) {
 	// queue foreground writes behind one another or consume a preview here.
 	let refreshing;
 	let foreground = false;
-	ipcMain.handle("summaries", (event) => {
-		if (trusted(event)) return summaries();
+	ipcMain.handle("snapshot", (event) => {
+		if (trusted(event)) return snapshot();
 	});
-	// A replacement bridge must finish bootstrap before receiving a pending write.
-	async function bridge(operation) {
-		if (core) return core;
-		const child = start(database);
-		core = child;
-		child.closed.then(() => {
-			core = undefined;
-		});
-		if (operation.op !== "list") {
-			try {
-				await child.request({ op: "list" });
-			} catch (error) {
-				await child.stop();
-				throw error;
-			}
-		}
-		return child;
-	}
 	async function request(operation) {
 		let submitted = false;
 		try {
-			const child = await bridge(operation);
-			if (stopping || core !== child) throw new Error("Unavailable");
+			const child = await bridge.acquire();
+			if (stopping || bridge.current !== child) throw new Error("Unavailable");
 			submitted = true;
 			return await child.request(operation);
 		} catch (error) {
@@ -200,9 +184,9 @@ function openWindow(diagnostics) {
 			throw error;
 		}
 	}
-	async function summaries() {
-		if (stopping || foreground || refreshing || !core) return;
-		refreshing = request({ op: "summaries" });
+	async function snapshot() {
+		if (stopping || foreground || refreshing || !bridge.current) return;
+		refreshing = request({ op: "snapshot" });
 		try {
 			return await refreshing;
 		} catch {
@@ -230,14 +214,33 @@ function openWindow(diagnostics) {
 		op: "remember",
 		layout: { tabs, selected, collapsed, resume },
 	}));
-	handle("change", ({ kind, id, roots, parent, before, expected }) => ({
-		op: "change",
-		change: { kind, id, roots, parent, before, expected },
-	}));
-	handle("create", ({ token, parent }) => ({ op: "create", token, parent }));
-	handle("save", ({ id, title, body }) => ({
+	handle(
+		"change",
+		({ treeVersion, kind, id, roots, parent, before, expected }) => ({
+			treeVersion,
+			op: "change",
+			change: { kind, id, roots, parent, before, expected },
+		}),
+	);
+	handle("create", ({ treeVersion, token, parent, copy }) => {
+		if (
+			copy !== undefined &&
+			(typeof copy?.title !== "string" ||
+				/[\r\n]/.test(copy.title) ||
+				typeof copy.body !== "string")
+		)
+			throw new Error("Invalid page copy");
+		return {
+			op: "create",
+			treeVersion,
+			token,
+			parent,
+			copy: copy && { title: copy.title, body: copy.body },
+		};
+	});
+	handle("save", ({ id, parent, title, body, revision }) => ({
 		op: "save",
-		page: { id, title, body },
+		page: { id, parent, title, body, revision },
 	}));
 
 	// Only main may supply a path or the frozen profile to the Rust child.
@@ -449,6 +452,7 @@ function openWindow(diagnostics) {
 	async function stop(drained = false, failed = false) {
 		if (stopping) return;
 		stopping = true;
+		bridge.pause();
 		probe?.child.kill("SIGKILL");
 		inspection?.child.kill("SIGKILL");
 		for (const reader of jobs.values()) reader?.kill("SIGKILL");
@@ -456,7 +460,7 @@ function openWindow(diagnostics) {
 			probe?.closed,
 			inspection?.closed,
 			submission,
-			core?.stop(),
+			bridge.current?.stop(),
 			journal.stop(),
 			...jobs.keys(),
 		]);
@@ -486,11 +490,13 @@ function openWindow(diagnostics) {
 			acknowledge?.("veto");
 			acknowledge = undefined;
 			closing = false;
+			bridge.resume();
 		}
 	});
 	function close(reply) {
 		contents.send("close");
 		closing = true;
+		bridge.pause();
 		acknowledge = reply;
 	}
 	win.on("close", (event) => {
@@ -530,16 +536,16 @@ function openWindow(diagnostics) {
 					: respond(status);
 			if (!available()) return reply("unavailable");
 			const handler = registered;
-			const storage = core;
+			const storage = bridge.current;
 			const valid = () =>
 				current() &&
 				available() &&
 				handler === registered &&
-				(op !== "probe" || storage === core);
+				(op !== "probe" || storage === bridge.current);
 			// Probe through the editor's own read slot. Its socket can expire
 			// without cancelling the read or releasing a queued foreground save.
 			if (op === "probe") {
-				const result = await summaries();
+				const result = await snapshot();
 				if (!valid() || !result) return reply("unavailable");
 			}
 			checking = true;
