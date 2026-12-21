@@ -1,6 +1,6 @@
 # Reviewing Rig
 
-Ask what the simplest coherent design would be if we knew all of today's requirements at once. Compare that design with the one we have. Preserve established guarantees and account for migration risk before recommending a rewrite.
+Apply the [supported-use contract](../AGENTS.md#supported-use-contract) and [blocking bar](../AGENTS.md#blocking-bar-and-review-policy) to every review.
 
 For a full review, use the [shared analysis questions](ANALYSIS.md) to derive independent invariants before assessing the solution. The [review skill](../.agents/skills/rig-review/SKILL.md) assigns that work to a fresh behavior specialist and the comparison to the coordinator. For corrections, follow the [focused review rules](#when-to-repeat-a-review).
 
@@ -10,7 +10,7 @@ Cover these questions across the review team. Each specialist concentrates on th
 
 | Perspective | Question |
 | --- | --- |
-| Correctness | What happens on success, interruption, retry and recovery? |
+| Correctness | For a supported action, what happens on success, interruption, retry and recovery? |
 | Structure | Who owns each decision, resource and transition? |
 | Simplification | What existing mechanism could this change replace or delete? |
 | Verification | Which plausible defect would the tests catch or miss? |
@@ -50,7 +50,7 @@ Trace an operation beyond the point where the caller considers it finished. What
 
 ### When confidence becomes misleading
 
-Review tests, dependencies and documentation as carefully as production code.
+Removing an out-of-scope protection together with its tests is intended and is not a weakened check. Verify the remaining supported guarantees.
 
 | Pattern | Evidence to seek | Review question |
 | --- | --- | --- |
@@ -62,13 +62,7 @@ Review tests, dependencies and documentation as carefully as production code.
 
 ## Review the accumulated system
 
-At milestone close, compare the current subsystem with the last reviewed milestone. For the first review, use the original guarantees and the current tree. Inspect representative paths beyond the latest diff. Use history where available to see what repeatedly changes together.
-
-Look for independent features that keep touching unrelated files, parameters threaded through layers, scattered conditionals, tests that require elaborate setup or repeated edits after refactors, and modules whose dependencies make their purpose hard to name. File length and churn help locate questions. They cannot establish the answer.
-
-For example, a shop might calculate discounts separately in the catalog, basket and checkout. Follow a single purchase through all three. If the prices diverge, determine which differences are intentional and which rules need one owner.
-
-Report the highest-impact patterns with evidence across changes. Distinguish current defects from optional redesigns. Record the reviewed scope, baseline, outcome and any accepted follow-up in the [roadmap](PLAN.md) when closing a milestone. Standalone reviews produce only [review reports](../.agents/skills/rig-review/references/reports.md).
+At milestone close, compare with the previous milestone and sample paths beyond the diff. Trace repeated edits, scattered rules, elaborate fixtures and state with competing owners. Distinguish supported defects from optional redesigns. Record scope, baseline, evidence and outcome in the [roadmap](PLAN.md). Standalone reviews end at [reports](../.agents/skills/rig-review/references/reports.md).
 
 ## Detect what reviews miss
 
@@ -79,28 +73,22 @@ Look for evidence beyond previous review reports. A bug discovered after a clean
 3. Prefer a change that prevents recurrence through ownership or types, then a reproducible test or mechanical check. Adjust the review questions when the gap genuinely needs judgment.
 4. At cumulative review, sample a previously clean path and inspect recent fixes, retries, weakened assertions and benchmark changes independently of the log. Verify earlier remedies by showing the old failure is detected and the fix passes, or explain the evidence still needed. Keep unverified items open.
 
-For example, a monthly report might omit the last day of a period. If a later export also drops records at midnight, check whether both rely on the same date boundary before treating them as separate issues.
-
 ## Decide what must change
 
-On every pass, identify the action or operating condition, what has to happen next and what the user could lose. Check each prerequisite against the current beta's supported workflows and trust boundaries. A realistic crash, interruption or access violation still counts even if rare. Include states that Rig itself can create.
+Apply the [blocking bar](../AGENTS.md#blocking-bar-and-review-policy) first. Close any finding that requires an excluded precondition as out of scope. Record nothing for it.
 
-Support a blocker with a reproduction or a precise path through current callers to the consequence. Label static evidence clearly. If the only path requires unsupported external manipulation, record the limit and the trigger for revisiting it. Reopen it immediately if a supported path emerges. Preserve existing protections and required checks.
+- **Blocker**. Show a reproduction or trace a supported action through current callers to a user-visible consequence. Distinguish observations from static evidence. Include rare failures within the contract.
+- **Suggestion**. Explain the concrete benefit and smallest change. Design preferences and potential maintenance costs alone cannot hold delivery.
 
-- **Blocker**. Resolve reachable failures of current guarantees, data loss risks, unsafe behavior and unexplained weakening of required checks before declaring the affected work ready.
-- **Required improvement**. Correct a concrete design regression introduced by this change, such as competing owners of a rule. Show the maintenance cost and the smallest correction.
-- **Suggestion**. Explain the trade-off for optional improvements or wider redesigns. Keep them out of the current scope unless requested.
-
-A clean review is valid. State what was verified and any important gaps.
+Report scope, evidence and gaps. A clean verdict is valid.
 
 ## When to repeat a review
 
-The developer tracks the original baseline, reviewed snapshots, completed stage and open findings for each checkpoint. Start each pass with a fresh independent coordinator. A clean pass ends the checkpoint. Suggestions alone never require another pass. A review-only request ends with the report.
+Self-check documentation and mechanical edits. For independent checkpoints use a fresh coordinator per pass and preserve the baseline, target and open IDs. A clean pass ends the checkpoint. Suggestions never trigger a round.
 
-1. **Full review.** Cover the entire proposal or change with multiple specialists. Fix supported blockers and required improvements together and rerun the affected checks.
-2. **Focused verification.** Compare the corrected snapshot with the reviewed one. Verify each correction and look for regressions it could cause, following callers through the observable result. Bring in a specialist only for a specific gap. Close resolved findings. Keep unresolved corrections open.
-3. **Further corrections.** From the focused verdict onward, only a demonstrable violation of a current user-facing guarantee, risk of data loss or genuinely unsafe behavior such as unauthorized access can hold delivery. Apply the [same evidence standard](#decide-what-must-change). Check any necessary fix and its regressions independently within that scope.
+1. **Full review.** Cover the proposal or change with multiple specialists. Correct supported blockers together and rerun affected checks.
+2. **Focused verification.** Compare the correction delta with the reviewed snapshot. Verify the fixes and their effects on callers. Use a specialist only to fill a specific gap.
 
-Record decisions and evidence in the resolution. Put other supported findings on a new or existing Rig ticket with impact, verification and a link from the resolution. Group duplicates. Explain rejected findings. If the same guarantee keeps failing, reconsider its owner before another patch. Use cumulative reviews for deeper investigation across changes.
+Cap each checkpoint at two rounds. If focused verification exposes a supported blocker, fix it and verify that fix alone. Ask Mathieu before starting any third round. Do not reset the count for ordinary corrections or interrupted work.
 
-Keep required tests and independent coverage intact. An interrupted attempt gets a new directory and resumes the same stage. A new feature or material change of contract or ownership gets full review of that new scope. Ordinary corrections stay focused. Preserve the stage, snapshots and outstanding items on handoff.
+Keep independent coverage intact. Preserve incomplete reports and resume only missing work. Record decisions and evidence for supported findings in the resolution. A standalone review ends with its verdict.

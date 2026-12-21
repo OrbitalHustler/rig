@@ -1,38 +1,52 @@
 # Working on Rig
 
-At the start of each development session, read [the product vision](docs/VISION.md), [the engineering guide](docs/ENGINEERING.md) and [the architecture map](docs/ARCHITECTURE.md) in full. Read the [page interaction design](docs/PAGES.md) for editor, navigation or UI work. Read the [linked conversation design](docs/CONVERSATIONS.md) for conversation, agent or integration work. Read the relevant [roadmap](docs/PLAN.md) milestone for scope and check the [review history](docs/PLAN.md#review-history) for relevant past failures. Keep the map accurate when boundaries change.
-
-Ignore `docs/archive/` for normal development and review. Consult it only for explicit historical research or maintenance of the legacy prototype. The active roadmap owns current scope.
-
-If assigned a review role, follow [rig-review](.agents/skills/rig-review/SKILL.md) directly. It specifies when to read project context so reviewers can form independent judgments.
+Reviewers go directly to [rig-review](.agents/skills/rig-review/SKILL.md) to preserve independence. Developers read the [vision](docs/VISION.md), [engineering guide](docs/ENGINEERING.md) and [architecture map](docs/ARCHITECTURE.md) in full. Check the relevant [milestone](docs/PLAN.md) and [review history](docs/PLAN.md#review-history). Read [Pages](docs/PAGES.md) for UI work and [Conversations](docs/CONVERSATIONS.md) for agent and integration work. Keep the map accurate. Ignore `docs/archive/` except for explicit history or legacy maintenance.
 
 ## Iterate quickly on the personal beta
 
-**Target the current Rig version only.** Breaking changes are expected. Assume the desktop, Core, CLI and integrations move forward together. Unless Mathieu explicitly asks, skip backward compatibility, mixed-version support and rollback to older builds. Do not add shims, tests, tickets or review blockers for those scenarios. Apply this scope to every worker and reviewer.
+Before coding, explain the smallest useful action, who owns its state, what likely change the design should accommodate and how to verify it. Exercise success and the failure most likely to break trust. Refactor duplication as it appears. Get Mathieu's approval before touching live data.
 
-Protect user data and verify restart and failure recovery on the current version. When a change affects existing data, describe the simplest one-time migration and get approval before touching live data.
+Record deliberate shortcuts within scope in [beta follow-ups](docs/PLAN.md#beta-follow-ups) with the limit, revisit trigger and acceptance check. Keep future work in the roadmap.
 
-Pick one useful action the user can try today. Before coding, explain briefly who owns the state, which likely next change the design should accommodate, and how to verify the action. Spend design time on decisions that are hard to undo. Implement the smallest end-to-end version. Leave future abstractions, configuration and UI out until something needs them.
+## Supported-use contract
 
-Exercise the normal path and the failure most likely to break trust. Keep edits safe, report failures honestly and enforce access boundaries. Refactor duplication as it appears. Stop for real usage feedback once the slice works.
+This contract is the scope for all implementation, review and testing. Step 1 makes AGENTS.md its single owner.
 
-Record a deliberate shortcut with a plain unchecked item in [beta follow-ups](docs/PLAN.md#beta-follow-ups). Describe the current limit, when to revisit it and what will prove it resolved. Revisit relevant items when touching that behavior. Keep future features in their roadmap milestone. Avoid speculative edge-case lists or a second backlog in code.
+**In scope.** Failures here must be handled correctly:
 
-Apply the checkpoints below to the coherent slice. Keep proposals proportional and group related edits in one review. On every pass, [judge reachability and impact](docs/REVIEW.md#decide-what-must-change) before making a finding block delivery. Keep rare but credible failures during supported use in scope.
+- One profile, used by the desktop, CLI, Core, Herdr sidebar and launcher from the same current release, including concurrently.
+- Death of any process at any point: desktop, Core, CLI, worker, Herdr, the Codex daemon. Also power loss and OS restart, followed by recovery on the next launch.
+- Provider and network failures: lost replies, timeouts, daemon restarts, refused requests.
+- Release staging, activation, rollback and backup through rig-deploy.
+- Access boundaries: a caller without proof of access cannot read or act through Core.
+- I/O errors on Rig's own writes, such as a full disk or denied permissions. Report them honestly and keep the user's text. Do not build recovery machinery for them.
+
+**Out of scope.** Do not guard, test, ticket or document these beyond one statement in the contract:
+
+- Any process other than a Rig component creating, modifying, replacing, moving, deleting or restoring files inside the profile while any Rig component runs. That covers users editing by hand, the sqlite3 shell, sync tools, backup restores and editors. The rule for users is: Rig owns the profile while it runs.
+- A database hand-edited or corrupted beyond what SQLite recovery and the startup integrity check already handle.
+- Malformed input crossing an internal boundary between Rig components. Validate user-supplied input once, where it enters (CLI arguments, renderer requests through preload, provider replies), then pass typed values inward.
+- Mixed versions, older builds and migration from them (already excluded in AGENTS.md).
+- Scale beyond a personal profile until pain is measured in real use.
+
+**Structural guarantee replacing per-call checks.** Core holds the exclusive owner lock for a profile, clients hold shared locks, and the launcher takes the exclusive lock and drains clients before it replaces files. Verify a profile's identity once, when a process opens it. Do not re-verify on every request. If a supported path turns out to replace files while a client runs, fix that path so it drains and locks first. Do not compensate with scattered rechecks.
+
+## Blocking bar and review policy
+
+- A finding blocks only with a reproduction, or a precise call path through current code, that starts from a supported action and ends in a user-visible consequence. "Another process could replace the file" is not a path.
+- A finding whose only path needs an out-of-scope precondition is closed as out of scope. It gets no follow-up item, no test and no doc note.
+- Rounds: one full review, then one focused verification of the corrections. If focused verification finds a new blocker that meets the bar, fix it and verify that fix alone. Never start a third round of any checkpoint without asking Mathieu. Suggestions never trigger a round.
+- Every review brief you write must include this contract and blocking bar verbatim. It must also state that removing a protection for an out-of-scope scenario, together with its tests, is intended and is not a "weakened check". Reviewers who lack the contract will try to restore the guards.
+- Keep work proportional. A doc-only or mechanical change needs a self-check, not an independent review.
 
 ## Review checkpoints
 
-For isolated, disposable mockups and exploratory prototypes, skip formal design and independent review rounds unless explicitly requested. Self-check the work, exercise the interactions and inspect the visuals. Apply the usual checkpoints below before adapting any prototype for production or changing live integrations.
+Self-check routine edits, documentation, mechanical changes and disposable mockups. Exercise mockup interactions and inspect visuals. For production changes, group related edits into one [review](.agents/skills/rig-review/SKILL.md) per checkpoint.
 
-Use [rig-review](.agents/skills/rig-review/SKILL.md) at the checkpoints below. Read its instructions directly if skill discovery is unavailable. Reviewers leave project files untouched. Their only persistent writes are assigned [review reports](.agents/skills/rig-review/references/reports.md). Respect explicit no-write requests.
+- For features, nontrivial fixes and changes to ownership, lifecycle, protocol, persistence, permissions or component boundaries, use [rig-design](.agents/skills/rig-design/SKILL.md) and independently review the proposal before coding.
+- Verify and independently review the complete significant change, including tests and checks, before committing. Developers own fixes and [verification](docs/ENGINEERING.md#check-edits-and-commits). Reviewers write only assigned [reports](.agents/skills/rig-review/references/reports.md) unless asked for no writes.
+- At milestone close, revisit the [friction log](docs/FRICTION.md), review accumulated changes and record the outcome in the roadmap. Apply the [feedback procedure](docs/REVIEW.md#detect-what-reviews-miss) to missed supported failures.
 
-- For every change, consider simplification and verify the affected behavior. Routine local edits need only a self-check.
-- For a new feature, significant change, nontrivial bug fix or change to ownership, lifecycle, persistence, protocol, permissions or cross-component behavior, use [rig-design](.agents/skills/rig-design/SKILL.md) to prepare a proposal. Then run independent design review before implementation. Read the skill directly if discovery is unavailable. Revisit it if the approach changes materially.
-- After a significant implementation or bug fix, run relevant checks and review the complete change before marking it ready or committing. Include changes to tests and verification rules. Resolve supported findings and reverify affected paths.
-- Before closing a milestone, revisit the [friction log](docs/FRICTION.md), run cumulative review across changes and record the outcome in the roadmap. Group recurrences and competing owners for this checkpoint using the [feedback procedure](docs/REVIEW.md#detect-what-reviews-miss).
+Start each pass with a fresh coordinator (`fork_turns="none"`). Give every worker and reviewer the [contract](#supported-use-contract) and [blocking bar](#blocking-bar-and-review-policy) verbatim, including the instruction about intentional removals. Supply original requirements, mode, checkout, scope, baseline, target and verification instructions. Keep proposals separate. Withhold prior verdicts and rationale on the first pass. The coordinator briefs specialists and combines evidence.
 
-The developer starts each pass with a fresh coordinator (`fork_turns="none"`). Send the original requirements, mode, repository path, exact scope, baseline, target and verification instructions. Supply a design proposal separately. For the first full pass, withhold rationale, prior findings and verdicts. The coordinator briefs multiple specialists and combines their evidence.
-
-For corrections, send the reviewed snapshot, exact delta and finding IDs with their expected outcomes. Follow the [round policy](docs/REVIEW.md#when-to-repeat-a-review) for focused verification, what can still block and what to ticket. The developer owns fixes and checks. Missing independent coverage keeps the checkpoint pending. Keep the change uncommitted until it clears review.
-
-During implementation, follow the [edit and commit checks](docs/ENGINEERING.md#check-edits-and-commits). Record the first significant failure missed by earlier checks using [the feedback procedure](docs/REVIEW.md#detect-what-reviews-miss).
+For corrections send the reviewed snapshot, exact delta, finding IDs and expected outcomes. Apply the [round cap](docs/REVIEW.md#when-to-repeat-a-review). Keep work uncommitted until required coverage and review clear.

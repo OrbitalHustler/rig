@@ -5,7 +5,7 @@ description: Develop a concrete Rig proposal before coding a feature, significan
 
 # Design a Rig change
 
-The implementing agent owns this investigation. Follow the [development instructions](../../../AGENTS.md) and [engineering guide](../../../docs/ENGINEERING.md). Scale depth to risk. A small change can fit in a few sentences.
+Include the [contract and blocking bar](../../../AGENTS.md#supported-use-contract) verbatim in every brief. State that removing an out-of-scope protection with its tests is intended and is not a weakened check. Follow the [engineering guide](../../../docs/ENGINEERING.md).
 
 ## Establish the problem before choosing a mechanism
 
@@ -15,12 +15,12 @@ The implementing agent owns this investigation. Follow the [development instruct
 
 ## Choose and verify a proposal
 
-Compare the smallest local change against a simpler representation or boundary change when plausible. Try to defeat both with the same scenarios. Weigh correctness, failure behavior and maintainability. If evidence would decide between them, specify or run a safe, isolated experiment. State any decision that still requires the user.
+Compare the smallest fix with a simpler representation or boundary. Challenge both with the same supported cases. Resolve uncertainty with an isolated experiment or name the decision needed.
 
 Produce a neutral proposal containing the change, affected boundaries, assumptions and unresolved choices. For each material invariant, pair the enforcing owner and mechanism with the counterexample and a deterministic acceptance check. Describe what can be removed and how existing behavior is preserved. Distinguish proposed checks from observed evidence.
 
 ## Hand off
 
-For design-only requests, return the proposal and stop unless review was requested. For a [design checkpoint](../../../AGENTS.md#review-checkpoints), use the [report protocol](../rig-review/references/reports.md) to reserve the round once. Write its `design.md` before dispatching [Rig Review](../rig-review/SKILL.md). Keep alternatives and advocacy out of the independent briefing. Respect no-write requests.
+Stop after design-only requests unless review was requested. For a [checkpoint](../../../AGENTS.md#review-checkpoints), [reserve the round](../rig-review/references/reports.md), write its neutral `design.md` and dispatch [Rig Review](../rig-review/SKILL.md). Respect no-write requests.
 
 Follow the [round policy](../../../docs/REVIEW.md#when-to-repeat-a-review) to resolve findings before coding. Preserve revised proposals for focused verification under the same scope. Carry the accepted guarantees into tests and give the implementation coordinator the accepted proposal's location for comparison after independent analysis.

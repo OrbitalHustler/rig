@@ -187,8 +187,10 @@ When finished, post this in the conversation and save a copy on #13:
 8. What Mathieu should try in his first real morning of use, in five steps or fewer.
 
 ## Ledger
-- 2026-12-21 08:06 UTC Step 0 #13 #47 #58 main e1a029b. Mathieu replaced the previous course. No new dispatch before this commit -> point five tickets here, then Steps 1, 2 and read-only 3a. Approval required before #58 deletions.
-- 2026-12-21 08:06 UTC Step 2 #61 423c6bc1-9e7b-4661-8b2a-f05d1ed677d0 nodes/61/rig beta/core-bridge-61 e1a029b. Worker c07c8351-93ef-459c-bb21-8c47e79404a6 active on turn 01a2979a-af0e-7031-a880-fae80e575006, queue empty, wake pending, design approved, 40 staged files, packaging check running -> send contract after reading reply, verify and review.
+- 2026-12-21 08:12 UTC Step 1 #13 main 7faa43b. Verified policy text, five skill files, blocking bar, links and separate README hunk. Policy docs shrink by nine lines -> review #61 and collect #58 inventory.
+- 2026-12-21 08:09 UTC Step 2 #61 a5fdfec4-0f64-400f-a367-4749fba81dcc nodes/61/rig e1a029b. Completed and read. Worker trimmed only a new private argument test and passed 20 checks. Verified staged tree 41041cf0 -> apply to policy tip, test and review.
+- 2026-12-21 08:09 UTC Step 2 #61 423c6bc1-9e7b-4661-8b2a-f05d1ed677d0 nodes/61/rig e1a029b. Completed c2102504, worker reports 123 desktop and release checks passing -> central verification pending.
+- 2026-12-21 08:09 UTC Step 0 #13 #47 #58 #60 #61 main 7faa43b. Brief committed alone and all five ticket pointers verified -> update policy, finish #61 and collect #58 inventory for approval.
 - 2026-12-21 08:05 UTC Step 0 #60 0cdef2b1-b15a-45b5-b78a-1f7abb68580a and 63b8a896-cf77-4eca-a6c8-86835a8910fa nodes/60/rig e1a029b. Completed, notices queued, focused verification cleared and merged locally -> no replay.
 - 2026-12-21 08:05 UTC Step 0 #68 98c6a50b-ee06-43fb-838b-00741c42b241 nodes/68/launch-recovery 713e7b2. Delayed notice matched turn 01a29775-8c6a-7091-9b42-5ad6eaca27a1. Recovery files match the verified merge -> no replay.
 - 2026-12-21 08:05 UTC Step 0 #46 5a9a37ef-8a70-4490-a469-90af58fba9c2 nodes/46/rig 5f59a4b, #50 dc311622-fecb-4273-97cf-dde14e7f373e nodes/50/rig f284fa3 and #56 ce75dc2c-a189-4ddb-8480-6e5c566c2816 nodes/56/rig 48a1f20. Three older pending waits match interrupted turns with empty queues, clean trees and cleared reports -> no active assignments or resend.

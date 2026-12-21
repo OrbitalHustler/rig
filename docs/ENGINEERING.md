@@ -19,11 +19,9 @@ Check the [architecture map](ARCHITECTURE.md) when changing ownership, interface
 
 ## Keep operations correct across interruption
 
-Assume Core or a client can exit between any two steps while durable storage remains intact. Graceful shutdown can reduce unfinished work. Correctness must also hold after abrupt exit. For each effect, identify who can confirm it, what evidence survives restart and when retry is safe.
+Follow the [supported-use contract](../AGENTS.md#supported-use-contract). For each effect, identify its owner, what confirms it and what survives restart. Test abrupt exit on both sides of confirmation with deterministic gates. Check the visible outcome, reopened state, access proof and effect count.
 
-Keep a complete authenticated result valid after the sender exits. Treat missing or invalid confirmation as uncertain once execution was possible. Reconcile from authoritative evidence before repeating an effect. If there is no such evidence, preserve the user's work and show what remains uncertain. Never let a late result overwrite a newer decision.
-
-Test both sides of the confirmation boundary with deterministic gates. Check the visible outcome, reopened state and actual effect count. Verify permission and profile boundaries during recovery.
+Preserve a confirmed provider result even if the sender exits or saving its receipt fails. Once execution is possible, missing confirmation means unknown. Never resend an unknown effect automatically. Reconcile from authoritative evidence. Keep drafts across errors, report failures and protect newer decisions from late results.
 
 ## Refactor as behavior changes
 
@@ -37,7 +35,7 @@ Write the simplest code that expresses today's behavior. On every change, read t
 
 ## Test the behavior that could break
 
-Begin a bug fix by reproducing it end to end as a user would. Preserve the failure in a deterministic regression test. Use the narrowest additional test that explains the underlying rule.
+Start with a supported user action and reproduce the bug end to end. Cover the failure deterministically. Validate user input at entry and test that boundary. Omit tests whose only precondition is [out of scope](../AGENTS.md#supported-use-contract).
 
 | Risk | Evidence |
 | ---| --- |
@@ -54,12 +52,7 @@ Set up unrelated state programmatically. Exercise the feature through its user-f
 
 ### Make an ordering failure reproducible
 
-Use explicit checkpoints to force the order that matters. Consider a document editor that generates previews in the background. The preview should always correspond to the latest saved revision.
-
-1. Save revision A. Wait until the preview worker accepts it and hold the result.
-2. Save revision B and let its preview finish. Check that the browser shows B.
-3. Release A. Wait for evidence that the application processed the late result before checking that B remains visible.
-4. Repeat in the ordinary completion order. Both revisions should produce a visible preview when each is current.
+Hold the result of revision A, complete revision B, then release A. Wait for evidence the application processed both and verify B remains visible. Repeat in ordinary order.
 
 Establish which events each provider can actually distinguish. Control delivery with test fixtures and verify ordering through traces. Reuse the scenarios for manual exploration.
 
@@ -78,7 +71,7 @@ For performance changes, run the same reproducible workload before and after. Re
 Apply these checks to every active milestone. Report unavailable checks honestly.
 
 - After each coherent edit batch, format the files you touched and inspect the diff for unrelated changes. Preserve other people's edits. Run focused tests while iterating.
-- Before each commit, run the full local check and relevant end-to-end tests. Check that the intended commit includes the tested changes. If partial staging changes behavior, verify the staged snapshot in isolation.
+- Self-check doc-only and mechanical changes. For code, run the full local check and relevant end-to-end tests before committing. Check that the intended commit includes the tested changes. If partial staging changes behavior, verify the staged snapshot in isolation.
 - Keep the commit hook fast and read-only. Check the staged contents directly. Never implicitly stage fixes. Repeat full verification in continuous integration from a clean checkout.
 
 ## Grow the tooling with the product
