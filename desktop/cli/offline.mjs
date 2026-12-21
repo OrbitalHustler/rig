@@ -143,7 +143,8 @@ function launch(args, code = 0) {
 }
 function cli(args, input = "", code = 0) {
 	const { child, done } = launch(args, code);
-	child.stdin.end(input);
+	// A fast list can exit before even an empty write reaches its pipe.
+	child.stdin.end(input.length ? input : undefined);
 	return done;
 }
 const list = (dir = profile, code = 0) =>

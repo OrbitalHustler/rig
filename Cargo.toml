@@ -23,6 +23,10 @@ tracing-subscriber = {version="0.3",features=["json","env-filter"]}
 futures = "0.3"
 which = "8"
 
+[dev-dependencies]
+rusqlite = "0.43"
+socket2 = "0.6"
+
 [workspace]
 members = ["desktop"]
 default-members = [".", "desktop"]

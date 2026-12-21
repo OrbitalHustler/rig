@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod list;
+
 use crate::wake::background;
 use anyhow::{Context, Result, ensure};
 use nix::unistd::Uid;
@@ -78,7 +81,7 @@ enum Request {
     Wait(background::Request),
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Owner {
     pid: u32,
@@ -172,17 +175,19 @@ pub(super) fn serve(dir: &Path, supervised: bool) -> Result<()> {
     profile.verify(dir)?;
     // Runtime shutdown joins any blocking sweep left behind by an accept error.
     // Keep the directory lock until that work can no longer write.
-    run_executor(
-        Owner {
-            profile,
-            pid: std::process::id(),
-            fd: owner.as_raw_fd(),
-        },
-        supervised,
-    )
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(run_executor(
+            Owner {
+                profile,
+                pid: std::process::id(),
+                fd: owner.as_raw_fd(),
+            },
+            supervised,
+        ))
 }
 
-#[tokio::main(flavor = "current_thread")]
 async fn run_executor(owner: Owner, supervised: bool) -> Result<()> {
     let listener = UnixListener::bind(owner.profile.address())?;
     let mut control = if supervised {
