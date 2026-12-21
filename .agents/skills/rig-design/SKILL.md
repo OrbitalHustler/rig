@@ -23,4 +23,4 @@ Produce a neutral proposal containing the change, affected boundaries, assumptio
 
 For design-only requests, return the proposal and stop unless review was requested. For a [design checkpoint](../../../AGENTS.md#review-checkpoints), use the [report protocol](../rig-review/references/reports.md) to reserve the round once. Write its `design.md` before dispatching [Rig Review](../rig-review/SKILL.md). Keep alternatives and advocacy out of the independent briefing. Respect no-write requests.
 
-Resolve supported findings before coding. Preserve revised proposals in fresh rounds under the same scope. Carry the accepted guarantees into tests and give the implementation coordinator the accepted proposal's location for comparison after independent analysis.
+Follow the [round policy](../../../docs/REVIEW.md#when-to-repeat-a-review) to resolve findings before coding. Preserve revised proposals for focused verification under the same scope. Carry the accepted guarantees into tests and give the implementation coordinator the accepted proposal's location for comparison after independent analysis.

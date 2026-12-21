@@ -2,7 +2,7 @@
 
 Ask what the simplest coherent design would be if we knew all of today's requirements at once. Compare that design with the one we have. Preserve established guarantees and account for migration risk before recommending a rewrite.
 
-Use the [shared analysis questions](ANALYSIS.md) to derive independent invariants before assessing the solution. The [review skill](../.agents/skills/rig-review/SKILL.md) assigns that work to a fresh behavior specialist and the comparison to the coordinator.
+For a full review, use the [shared analysis questions](ANALYSIS.md) to derive independent invariants before assessing the solution. The [review skill](../.agents/skills/rig-review/SKILL.md) assigns that work to a fresh behavior specialist and the comparison to the coordinator. For corrections, follow the [focused review rules](#when-to-repeat-a-review).
 
 ## One review, five questions
 
@@ -75,7 +75,7 @@ Report the highest-impact patterns with evidence across changes. Distinguish cur
 Look for evidence beyond previous review reports. A bug discovered after a clean review, a recurring workaround, a flaky test that passed on retry or a measurable regression can expose a gap. An empty log by itself says little about quality.
 
 1. On the first material miss, the implementer records the affected guarantee, evidence, which check missed it and why, and a corrective action in the [review history](PLAN.md#review-history). Mark uncertain causes as hypotheses.
-2. After independent findings are in, the coordinator checks relevant entries against the current proposal or code. Search for the same mechanism across different symptoms. Reviewers only flag evidence. The implementer identifies each new recurrence by its incident or failing change and records it as pending before dispatching one focused cumulative review. Repeated reports of the same incident reuse that entry. A cumulative review covering the incident satisfies the checkpoint itself. Record its outcome against that incident. Only a distinct later recurrence opens another checkpoint.
+2. After independent analysis, the coordinator checks relevant entries for the same mechanism across different symptoms. The developer groups recurrences and competing owners by cause on the ticket for the next cumulative review. Link the incidents and checks to revisit. Address current blockers immediately. A recurrence alone does not start another review.
 3. Prefer a change that prevents recurrence through ownership or types, then a reproducible test or mechanical check. Adjust the review questions when the gap genuinely needs judgment.
 4. At cumulative review, sample a previously clean path and inspect recent fixes, retries, weakened assertions and benchmark changes independently of the log. Verify earlier remedies by showing the old failure is detected and the fix passes, or explain the evidence still needed. Keep unverified items open.
 
@@ -93,8 +93,12 @@ A clean review is valid. State what was verified and any important gaps.
 
 ## When to repeat a review
 
-The developer tracks the round number and scope per checkpoint. Assess findings against evidence and explain any rejected material finding. Suggestions alone never force another round. A review-only request ends with the report.
+The developer tracks the original baseline, reviewed snapshots, completed stage and open findings for each checkpoint. Start each pass with a fresh independent coordinator. A clean pass ends the checkpoint. Suggestions alone never require another pass. A review-only request ends with the report.
 
-During implementation, fix supported blockers and required improvements and rerun relevant checks. A round with either requires a new independent review of the entire updated change. Repeat for material changes even if the previous round was clean. Keep the original baseline and leave prior verdicts out of the new briefing.
+1. **Full review.** Cover the entire proposal or change with multiple specialists. Fix supported blockers and required improvements together and rerun the affected checks.
+2. **Focused verification.** Compare the corrected snapshot with the reviewed one. Verify each correction and look for regressions it could cause, following callers through the observable result. Bring in a specialist only for a specific gap. Close resolved findings. Keep unresolved corrections open.
+3. **Further corrections.** From the focused verdict onward, only a demonstrable violation of a current user-facing guarantee, risk of data loss or genuinely unsafe behavior such as unauthorized access can hold delivery. Require a reproduction or a precise reachable path from a supported action to the consequence. Never require damage to real data. Check any necessary fix and its regressions independently within that scope. An unusual internal input alone is insufficient.
 
-After three rounds requiring changes, pause automatic iteration. Report recurring causes, disagreements and remaining evidence gaps to the user before continuing. The checkpoint stays open. If handing off mid-cycle, preserve the count, baseline and unresolved work in the handoff.
+Record decisions and evidence in the resolution. Put other supported findings on a new or existing Rig ticket with impact, verification and a link from the resolution. Group duplicates. Explain rejected findings. If the same guarantee keeps failing, reconsider its owner before another patch. Use cumulative reviews for deeper investigation across changes.
+
+Keep required tests and independent coverage intact. An interrupted attempt gets a new directory and resumes the same stage. A new feature or material change of contract or ownership gets full review of that new scope. Ordinary corrections stay focused. Preserve the stage, snapshots and outstanding items on handoff.

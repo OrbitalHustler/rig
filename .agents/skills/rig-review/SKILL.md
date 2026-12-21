@@ -13,13 +13,19 @@ Use the scope and round reserved by [Rig Design](../rig-design/SKILL.md), or res
 
 ## Coordinator
 
-### Establish scope
+Read the [round policy](../../../docs/REVIEW.md#when-to-repeat-a-review) and confirm which stage is due. Directory numbers also count interrupted attempts.
+
+### Focused verification
+
+After a full pass, check the supplied finding IDs, expected outcomes and exact changes since the reviewed snapshot. Inspect the revised proposal or code, tests and affected callers. Check for missed corrections and regressions through the user-visible result. If the delta includes genuinely new scope, identify it for separate review. Request a specialist only for a specific coverage gap. Apply the delivery threshold to every remaining finding, including new ones. Go directly to [the verdict](#deliver-the-verdict).
+
+### Full review
 
 Establish the requirements and baseline. For a working tree include staged, unstaged and relevant untracked files. For a commit range inspect the exact revisions. Read the [vision](../../../docs/VISION.md), [engineering guide](../../../docs/ENGINEERING.md), relevant architecture and changed production paths. Map affected boundaries and risks. Keep the common context factual. Defer test assertions, review history and prior verdicts until independent scenarios are formed. If the change includes review records, exclude them from pre-fork reads.
 
 ### Choose reviewers
 
-Every round requires independent invariant analysis by a fresh [behavior specialist](perspectives.md). Choose additional specialties by risk. For design, cover structure and failure scenarios. Every implementation round for a significant change or bug fix requires a dedicated architecture and refactoring specialist, including repeat rounds. Ask for the [architecture investigation](references/architecture.md) and its evidence. Keep this checkpoint pending if the specialist or evidence is missing. Usually assign a separate verification specialist for significant code. Separate lifecycle or another high-risk boundary when useful. For cumulative review sample untouched paths across the milestone. Report why the selected scope fits.
+For a full pass, assign a fresh [behavior specialist](perspectives.md) and at least one technical specialist. For design, cover structure and failure scenarios. For significant implementations and bug fixes, require a dedicated [architecture and refactoring investigation](references/architecture.md) with evidence. Usually assign a separate verification specialist for significant code. Separate lifecycle or another high-risk boundary when useful. For cumulative review sample untouched paths across the milestone. Report why the selected scope fits.
 
 ### Dispatch independently
 
@@ -35,7 +41,7 @@ Inspect tests, [review history](../../../docs/PLAN.md#review-history) and the [r
 
 ### Deliver the verdict
 
-Account for each material challenge in the verdict with the enforcing owner, evidence or proposed test, and any uncovered case. Distinguish a hypothetical risk from an observed failure. Missing independent analysis keeps the review pending.
+Identify the completed stage and target. Account for each material challenge or supplied finding ID with its enforcing owner, evidence or proposed test, and any uncovered case. Distinguish a hypothetical risk from an observed failure. Flag follow-ups for the developer to ticket. Missing required evidence keeps the review pending.
 
 Write `verdict.md` and return its path and one prioritized summary with scope, coverage, evidence gaps and verdict. Include reproduction or precise locations, consequence, smallest correction and verification per finding. Separate blockers, required improvements and suggestions. Flag recurring incidents for the developer. A clean review needs no invented findings.
 
