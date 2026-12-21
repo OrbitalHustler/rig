@@ -6,16 +6,11 @@ Coordinate the work from Rig development #13. Finish the migration and the small
 
 1. Read AGENTS.md and its required context. Read the current order on #13 and #47 in the active profile, then the relevant tickets. Use the installed Rig tools and respect `RIG_PROFILE_DIR` (default `~/.local/share/rig`). The checkout is separate from the live profile. Use live data only for authorized project coordination. Keep the coordinator running.
 2. Reconcile exact request IDs against worker status, queue, history, registered wakes, Git and review reports. Delayed notices are common. #56 finished at `48a1f20` and #59 at `96bcf80`. Neither needs redispatch for that work. Start at the first unverified step. Preserve user edits, including README and mockups.
-3. Inspect `git worktree list`, status, staged and unstaged diffs. The reviewed #68 candidate in `artifacts/core-ready` supersedes the preserved 32-file snapshot in `artifacts/core-batch`. Round 4 reviewed the staged tree `f2c778f3d1f815b87f08fbadcb83dd85980478fb` with parents d98e53e and 48a1f20. Branching from HEAD alone loses the staged work. Verify from the candidate root.
+3. Inspect `git worktree list`, status, staged and unstaged diffs. Start from the verified tip of local main for each new step. Preserve the uncommitted README and mockups, earlier worktrees and their private review records. Never reset a candidate. The earlier integration snapshots are historical.
 
-```sh
-git status --short
-git diff
-git diff --cached --stat
-git diff --cached --binary 7819742 | sha256sum
-```
+## Current checkpoint
 
-The round 4 diff hashes to `8ff3e985790b0eae88ecb77e02bf715006354a48338db702a8bb039bf27c6c65`. Reconcile newer work against that tree. Never reset a candidate. If a later ticket supersedes it, continue from the verified successor.
+The verified #63 through #68 integration includes the unique work from #59. Next move the remaining storage clients in #60, retire the separate executable in #61, then complete #58. Follow #13 and #47 for current assignments and verification. Keep desktop, CLI and integrations on the same current release.
 
 ## Delivery order
 
@@ -30,16 +25,13 @@ The round 4 diff hashes to `8ff3e985790b0eae88ecb77e02bf715006354a48338db702a8bb
 
 ## Review and execution
 
-The full #68 integration and ownership review against 7819742 is complete. See `artifacts/core-ready/.rig/reviews/session/round-4/verdict.md`. The two remaining investigations concern supported use. Reproduce each in isolation before changing code.
-
-1. **R4-4.** Preserve a confirmed provider result when saving the link or refreshing the list fails. Verify honest status, the known session ID and one launch on replay.
-2. **R4-5.** Check managed startup after an interrupted SQLite write leaves a rollback journal. Verify that the last committed data reopens and that invalid profiles and schemas are still refused.
+The full #68 review covered the combined integration against 7819742. Focused verification closed R4-4 in round 5 and R4-5 in round 6. The review records are in `artifacts/core-ready/.rig/reviews/session/round-4` and `artifacts/core-final/.rig/reviews/session/`. The [roadmap](PLAN.md#review-history) records the operational findings.
 
 Track R4-1 through R4-3 together under [profile migration](PLAN.md#beta-follow-ups). They require external replacement of a profile or database. Keep the existing isolation checks. Reopen if supported use can cause the same failure.
 
 Use Rig to create scoped Codex workers on the relevant tickets in separate worktrees. Keep dependent edits together and parallelize only independent scopes. Require rig-design and fresh independent rig-review checkpoints per AGENTS.md. Save each assignment ID before sending. Register `rig wake` for that exact ID. Reconcile on every continuation and at least every two minutes while workers are active. Read replies before following up. Never resend uncertain work blindly.
 
-Verify independently with isolated profiles and simulated providers. Run the full local check and affected end-to-end suites. Preserve prior review evidence and numbering. Use [focused verification](REVIEW.md#when-to-repeat-a-review) of the corrections and their regressions against the round 4 snapshot before merging. Group deeper systemic questions for #58 after #60 and #61.
+Verify independently with isolated profiles and simulated providers. Run the full local check and affected end-to-end suites. Preserve prior review evidence and numbering. Use [focused verification](REVIEW.md#when-to-repeat-a-review) for ordinary corrections after a full pass. At #58 check startup recovery ownership and how callers preserve each confirmed effect if a later step fails.
 
 Record evidence and gaps on #13 and the affected tickets. Merge reviewed work locally, preserving both sides of roadmap edits. No pushes, live deployment, personal data migration, settings changes or legacy compatibility work.
 

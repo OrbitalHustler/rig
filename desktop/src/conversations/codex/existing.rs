@@ -1,3 +1,4 @@
+use crate::conversations::{Provider, SavedName, State, Store};
 use crate::profile::directory;
 // Listing never loads turns. A listing is a hint, not authority to bind.
 use super::{Budget, Client, ThreadKind, home, rollout_path, verify_file};
@@ -54,15 +55,15 @@ fn candidate(root: &str, t: &Value) -> Option<Candidate> {
     Some(Candidate {
         id: id.into(),
         cwd: cwd.into(),
-        name: text(&t["name"], 96),
+        name: text(&t["name"], SavedName::LIMIT),
         preview: text(&t["preview"], 320),
         source,
         updated: t["updatedAt"].as_i64().filter(|v| *v > 0),
     })
 }
 
-pub(crate) fn browse(db: &Connection, b: &Budget, page: i64) -> Result<Value> {
-    ensure!(visible(db, page)?, "Missing page");
+pub(crate) fn browse(store: &Store, b: &Budget, page: i64) -> Result<Value> {
+    store.visible(page)?;
     let root = home()?;
     let mut client = Client::interactive(b, &root)?;
     let mut cursor = Value::Null;
@@ -91,6 +92,12 @@ pub(crate) fn browse(db: &Connection, b: &Budget, page: i64) -> Result<Value> {
     }
     // Preserve native order for ties (the daemon exposes whole seconds).
     candidates.sort_by_key(|t| std::cmp::Reverse(t.updated));
+    let mut excluded: HashSet<String> = State::Excluded { root: root.clone() }.run(store)?;
+    candidates.retain(|t| excluded.insert(t.id.to_ascii_lowercase()));
+    Ok(json!({"root":root,"candidates":candidates}))
+}
+
+pub(crate) fn excluded(db: &Connection, root: &str) -> Result<HashSet<String>> {
     let mut excluded = HashSet::new();
     let mut stmt =
         db.prepare("SELECT rig,session,root FROM conversations WHERE provider='codex'")?;
@@ -103,20 +110,27 @@ pub(crate) fn browse(db: &Connection, b: &Budget, page: i64) -> Result<Value> {
             excluded.insert(id.to_ascii_lowercase());
         }
     }
-    candidates.retain(|t| excluded.insert(t.id.to_ascii_lowercase()));
-    Ok(json!({"root":root,"candidates":candidates}))
+    Ok(excluded)
 }
 
-pub(crate) fn link(db: &mut Connection, b: &Budget, page: i64, selection: Selection) -> Result<()> {
+pub(crate) fn link(store: &Store, b: &Budget, page: i64, selection: Selection) -> Result<()> {
     let Selection { root, id, cwd } = selection;
     ensure!(valid_uuid(&id) && directory(&cwd), "Invalid selection");
     let metadata =
         Client::interactive(b, &root)?.metadata(b, &root, &cwd, &id, ThreadKind::Existing)?;
-    let label = text(&metadata["name"], 96).or_else(|| text(&metadata["preview"], 96));
-    record(db, page, &root, &id, &cwd, label.as_deref())
+    let label = text(&metadata["name"], SavedName::LIMIT)
+        .or_else(|| text(&metadata["preview"], SavedName::LIMIT));
+    State::Import {
+        page,
+        root,
+        id,
+        cwd,
+        label,
+    }
+    .write(store)
 }
 
-fn record(
+pub(crate) fn record(
     db: &mut Connection,
     page: i64,
     root: &str,
@@ -124,6 +138,7 @@ fn record(
     cwd: &str,
     label: Option<&str>,
 ) -> Result<()> {
+    let label = label.map(SavedName::imported).transpose()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     ensure!(visible(&tx, page)?, "Page unavailable");
     let existing = tx
@@ -145,7 +160,7 @@ fn record(
          VALUES(?,?,?,'Local',?,'codex')",
         params![key, page, cwd, root],
     )?;
-    bind(&tx, &key, id)?;
+    bind(&tx, Provider::Codex, &key, id)?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS codex_imports (
         rig TEXT PRIMARY KEY REFERENCES conversations(rig) ON DELETE CASCADE
@@ -162,8 +177,25 @@ fn record(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conversations::{Budget, Preview, Profile, codex_receipt, list, node_directory};
+    use crate::conversations::{Budget, Preview, Profile, codex_receipt, list, node_path};
     use crate::pages::{Change, Pages};
+
+    #[test]
+    fn imported_label_preserves_the_normalized_cutoff() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut pages = Pages::open(&dir.path().join("pages.sqlite"))?;
+        pages.create("one", None)?;
+        let id = "BBBBBBBB-1111-2222-3333-444444444444";
+        let save = |db: &mut Connection, name| record(db, 1, "root", id, "/fixture", Some(name));
+        assert!(save(&mut pages.0, "bad\nlabel").is_err());
+        assert!(list(&pages.0)?.is_empty());
+        let title = "界".repeat(95);
+        let snapshot = text(&json!(format!(" {title}\t\u{202e} end")), SavedName::LIMIT).unwrap();
+        save(&mut pages.0, &snapshot)?;
+        assert!(save(&mut pages.0, " ").is_err());
+        assert_eq!(list(&pages.0)?[0].name, Some(format!("{title} ")));
+        Ok(())
+    }
 
     #[test]
     fn replay_and_undo_preserve_one_link_even_inside_nodes() -> Result<()> {
@@ -172,7 +204,7 @@ mod tests {
         let mut pages = Pages::open(&path)?;
         pages.create("one", None)?;
         pages.create("two", None)?;
-        let cwd = node_directory(&pages.0, 1, true)?;
+        let cwd = node_path(dir.path(), 1, true)?;
         let id = uuid()?;
         record(&mut pages.0, 1, "root", &id, &cwd, Some("Coordinator"))?;
         let key = list(&pages.0)?[0].key.clone();
@@ -193,7 +225,7 @@ mod tests {
                 root: "root".into(),
             },
         };
-        assert!(codex_receipt(&pages.0, &b, &preview).is_err());
+        assert!(codex_receipt(&Store::open(dir.path())?, &b, &preview).is_err());
         pages
             .change(Change::Delete {
                 roots: vec![1],

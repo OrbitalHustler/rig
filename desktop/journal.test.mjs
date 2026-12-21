@@ -105,6 +105,7 @@ function fixture() {
 		list: async () => ({ rows, tree: { pages, undo: null }, layout: null }),
 		activity: async () => ({ a: "Idle", b: "Working" }),
 		summaries: async () => ({ rows, pages }),
+		recoverChat: async () => null,
 		readChat: async () => ({ turns: [turn(8)] }),
 		journal: async (id) => {
 			if (window.fail) throw Error();

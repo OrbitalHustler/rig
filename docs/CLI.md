@@ -49,8 +49,11 @@ The trailing `--name` is optional. Rig trims surrounding spaces and accepts 1 to
 
 A verified creation returns `id` (the request UUID), `page` and `threadId`. The thread starts empty in `nodes/<page-id>/`. Creation sends no note or prompt and opens no terminal. The open desktop refreshes conversation rows about once a second without saving or replacing drafts. To add another conversation, repeat with a new UUID after the first binds.
 
+Both launch reservation and binding use verified Core storage while Core is running. The CLI must have read and write access to the existing database. Only connection refusal and a shared profile lock allow local storage. An interrupted reservation can leave a pending row without launching anything.
+
 **Retry creation with exactly the same profile, page and request UUID.** A matching saved link is verified again without launching. A UUID identifies one conversation across the profile, including desktop creations. Another page, provider, directory or Codex home cannot take over a saved request. Separate profiles have independent keys.
 
+- Exit 2 with `creation: "started"` and `binding: "unconfirmed"` means Codex returned `threadId`, but Rig could not confirm saving it. Keep both IDs. Check the same request before starting another conversation. Only a verified Rig link allows messaging.
 - Exit 2 with `creation: "uncertain"` can mean an in-flight start, a missing receipt or unverified history. Retry the same command to check. A missing native ID cannot be reconstructed safely. Inspect Codex and use desktop Check. Starting a separate conversation despite an uncertain launch requires explicit desktop confirmation.
 - Exit 1 means this invocation did not start a thread. It says nothing about earlier attempts. A busy database, unavailable daemon or another pending start may prevent creation. Resolve the problem and retry the same request.
 - Deletion before reservation prevents launch. Later deletion can hide an already admitted launch. Undo restores the page and its links. A missing CLI receipt is safe to retry with the original request, even after restart.
@@ -111,7 +114,7 @@ From the active coordinator’s original directory, use `conversation delegate` 
 
 After queue confirmation the response includes the coordinator’s Rig UUID in `coordinator` and a `delegationSaved` flag. Open either chat in desktop and select the numbered peer to switch conversations. Rig shows the client ID of the last saved receipt in each direction. Queue acceptance alone says nothing about completion. Ordinary sends and saved watches leave this evidence unchanged. Delegating never registers a watch.
 
-**Do not resend to repair a missing link.** A failed save leaves delivery queued with a warning. Interruption between acceptance and saving can leave no link or an earlier receipt. Follow the same uncertainty checks as for send.
+**Do not resend to repair a missing link.** A failed or unconfirmed save leaves delivery queued with a warning. If Core committed before the reply was lost, the link can still appear on refresh. Interruption between acceptance and saving can leave no link or an earlier receipt. Follow the same uncertainty checks as for send.
 
 ## Interpret the JSON
 
@@ -142,8 +145,8 @@ The [scenario](../desktop/cli/offline.mjs) runs headless Electron, the CLI, a pr
 
 ## Listing through Core
 
-Run the same `rig conversation list --profile DIR` command with or without Core. Keep `rig` and `rig-core` from the same build together. On Linux the CLI opens the database read-only, verifies the running sibling executable and its profile lock, then passes proof of access. Core returns one committed snapshot. The entire reply including ownership metadata must fit in 1 MiB.
+Run the same `rig conversation list --profile DIR` command with or without Core. Keep `rig` and `rig-core` from the same build together. On Linux the CLI opens the database read-only, verifies the running sibling executable and its profile lock, then passes proof of access. Core returns one committed snapshot. The CLI accepts a complete matching receipt even after Core exits, provided the physical profile still matches. Linux must support SO_PEERPIDFD. The entire reply including ownership metadata must fit in 1 MiB.
 
 If the connection is refused and a shared directory lock confirms no Core owns the profile, the CLI reads locally without a transport limit. A busy owner, failed identity check, interrupted exchange or oversized reply returns an error and exit 1. There is no local retry after connecting. Check `rig core status --profile DIR` and retry after the matching Core is ready or fully stopped.
 
-After `cargo build --locked`, run `python3 -B tests/wake/list.py` and `python3 tests/wake/status.py` as an ordinary Linux user. These tests use disposable profiles and require no provider.
+After `cargo build --locked`, run `python3 -B tests/wake/list.py` and `python3 tests/wake/status.py` as an ordinary Linux user. These tests use disposable profiles and a test-only send gate compiled with cc. They require no provider.

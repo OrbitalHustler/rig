@@ -105,11 +105,15 @@ const progress = {
 	restore: "Restoring…",
 	create: "Creating…",
 };
+const saveErrors = {
+	notDispatched: "Last save not sent",
+	rejected: "Last save rejected",
+	unknown: "Last save unconfirmed",
+};
 const errors = {
 	open: "open pages",
-	layout: "save layout",
-	save: "save changes",
-	create: "create page",
+	layout: "confirm layout save",
+	create: "confirm page creation",
 	move: "confirm move",
 	delete: "confirm deletion",
 	restore: "confirm restore",
@@ -129,6 +133,13 @@ function App() {
 	});
 
 	const { active, loaded, failure, dirty, busy } = workspace;
+	const { failed } = workspace.drafts;
+	const reason = active && failed.get(active.id);
+	const saveMessage = reason
+		? saveErrors[reason]
+		: failed.size === 1
+			? "1 save needs attention"
+			: `${failed.size} saves need attention`;
 	return (
 		<div className="layout" data-pages-loaded={loaded}>
 			<aside
@@ -207,23 +218,26 @@ function App() {
 				<footer>
 					{failure ? (
 						<div role="alert">
-							Couldn’t {errors[failure]}
+							{failure === "save" ? saveMessage : `Couldn’t ${errors[failure]}`}
 							{failure === "save" && (
 								<div className="failed-pages">
-									{workspace.pages
-										.filter((p) => workspace.drafts.failed.has(p.id))
-										.map((page) => (
+									{workspace.pages.map((page) => {
+										const outcome = failed.get(page.id);
+										if (!outcome) return null;
+										const label = `${nameOf(page)} · #${page.id} · ${saveErrors[outcome]}`;
+										return (
 											<button
 												type="button"
 												key={page.id}
 												className="failed-page"
-												aria-label={`Show unsaved page #${page.id}`}
-												title={`${nameOf(page)} · #${page.id}`}
+												aria-label={`Show ${label}`}
+												title={label}
 												onClick={() => workspace.select(page.id)}
 											>
 												{nameOf(page)}
 											</button>
-										))}
+										);
+									})}
 								</div>
 							)}
 							<button

@@ -35,7 +35,7 @@ A loaded coordinator can accept a notice. A busy coordinator queues the notice b
 
 ## Keep a wait running with the desktop closed
 
-On Linux, start one core in an independent shell with an existing disposable profile. The desktop can stay closed. The core runs until stopped. No service is installed or started automatically.
+On Linux, [opening the installed app](LAUNCHER.md#start-and-check-core) starts Core on demand. For a checkout, start one Core in an independent shell with an existing disposable profile. The desktop can stay closed.
 
 ```sh
 ./target/debug/rig-core serve --profile "$profile"
@@ -63,7 +63,7 @@ From another shell with the same variables, submit a new wait for an assignment 
 "$rig" wake inspect "$worker" --client-id "$task" --profile "$profile"
 ```
 
-For these two commands exit 0 returns a saved wait. Read its `state` even on success. Registration does not confirm delivery. If a reply goes missing, inspect or repeat the same submit. The first registration wins. Submit cannot take over a foreground wait. Use list while the executor is down.
+For these two commands exit 0 returns a saved wait. Read its `state` even on success. Registration does not confirm delivery. Use the CLI paired with the running Core. Both commands check the replying process, its exclusive lock and sibling executable, then read the saved state for the matching registration. Submit requires the requested recipient. Inspect shows the original recipient. If Core exits before verification or a reply goes missing, inspect the original key before acting. The CLI never automatically repeats a submit. The first registration wins. Submit cannot take over a foreground wait. Use list while the executor is down.
 
 Restart serve against the same profile to resume pending submissions. Each sweep checks them serially, skips busy keys and waits one second before repeating. Outages can delay other waits past their deadline. For uncertain sends use explicit reconciliation. Stopping serve leaves claims and waits intact. Avoid older writers which can discard the background registration.
 
@@ -71,15 +71,23 @@ Use a trusted profile and trusted clients under the same Linux user and network 
 
 ## Supervise a disposable profile on Linux
 
-**Before staging the first core release**, [update the stable dispatcher](LAUNCHER.md) using the existing bootstrap maintenance procedure. An older dispatcher omits `target/debug/rig-core` during staging. Rebuild any incomplete releases with the updated dispatcher. The installer refuses to overwrite a differing dispatcher.
-
-The updated supervisor launches the selected release’s `rig-core supervised --profile DIR` directly. For retained releases without that file it uses `rig wake supervised`. A running older supervisor can also use that entry point to reload a correctly staged new release. Use a new CLI to check status once a new core is running. Staging leaves the dispatcher unchanged. Both retained releases must have the schema 6 preflight marker, support the private version 1 startup handshake and understand the same wait and claim files. Use the same user, home and physical absolute profile path throughout. Keep both releases in place.
+The [installed dispatcher](LAUNCHER.md) launches the selected release’s `rig-core supervised --profile DIR` directly. Staging leaves the dispatcher unchanged. Both retained releases must have the schema 6 preflight marker, support the private version 1 startup handshake and understand the same wait and claim files. Use the same user, home and physical absolute profile path throughout. Keep both releases in place.
 
 Run `~/.local/bin/rig-deploy supervise "$profile"` in a dedicated user session instead of serve. It stays in the foreground and prints the supervisor PID, ready release and child PID. Check the release and inspect your wait. Ready means the executor acquired the profile and bound its listener. Codex can still be unavailable.
 
-- **Manual switch.** Finish selecting the desired release first. Check `rig-deploy status`. Send SIGHUP to the running supervisor only. Wait for the next ready line before another switch. The supervisor reads one selection per request. Invalid, pending or mismatched selection leaves the old executor running. Desktop deployment and rollback never signal the supervisor. For closed-window trials, manual restore selects a retained build without starting Electron and clears managed history.
+- **Manual switch.** Finish selecting the desired release first. Check `rig-deploy status`. Send SIGHUP to the running supervisor only. Wait for the next ready line before another switch. The supervisor reads one selection per request. Invalid, pending or mismatched selection leaves the old executor running. Managed deployment and rollback drain Core and start a new supervisor automatically. For closed-window trials, manual restore selects a retained build without starting Electron and clears managed history.
 - **Automatic handoff.** The supervisor closes its private channel and waits for the executor to finish the current sweep, drain any journal worker within its 150-second launch budget and exit. This can take a long time. Registration replies can be lost during shutdown. Inspect after restart. Each new child has five seconds to signal readiness before admission. A failed change gets one recovery attempt with the last running release, leaving desktop selection unchanged. Check stderr and the next ready line for divergence. Resolve the selection manually before restarting the supervisor.
 - **Stop and recover.** Send TERM or INT to the supervisor only. Avoid group signals and forced stop timeouts. Initial startup failure, failed recovery or unexpected executor exit requires manual intervention. Check list and inspect, especially for uncertain delivery. No automatic resend, restart after a crash, login startup or logout survival is provided. No user unit is installed.
+
+## Rig Core in the KDE tray
+
+Look for the Rig mark while the installed supervisor runs Core in your KDE session. Closing the window leaves the icon in place. Right-click and choose **Quit Rig Core** to finish admitted work. During a drain the mark turns amber and **Stopping Rig Core…** replaces the action. The icon disappears on exit. The supervisor exits too. An open already waiting for the desktop cannot undo Quit. Open Rig again after exit to bring the icon back. If Rig cannot record the quit in the profile, the tooltip explains the refusal and Core keeps running.
+
+An open editor stays open with its drafts. Background waits and automatic journals resume when Core starts again. Herdr and native conversations continue independently. If the tooltip reports an unverified owner, check the original profile and Core status before retrying. A changed profile can also cause Core to exit independently.
+
+Direct `rig-core serve` runs and launches without a session bus address stay headless. Registration retries if the KDE watcher starts late. The panel controls icon placement and visibility.
+
+To exercise this without touching the desktop, use Linux with D-Bus, Python dbus and PyGObject, a filesystem supporting file leases, Node and the desktop build dependencies. From a checkout with npm dependencies installed, run `mise run desktop-build` then `python3 -B tests/wake/tray.py`. The fixture creates a private bus, a test watcher and disposable profiles. It drives the exported menu and a headless Electron editor. It does not test panel placement.
 
 ## What counts
 

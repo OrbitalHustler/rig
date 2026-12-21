@@ -167,7 +167,7 @@ function launch() {
 	}
 }
 
-async function run(input, signal) {
+async function run(input, signal, verify) {
 	const child = launch();
 	let failed = false;
 	function stop() {
@@ -203,6 +203,7 @@ async function run(input, signal) {
 	const events = messages();
 	async function request(id, method, params) {
 		check(!failed);
+		verify?.();
 		child.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
 		for (;;) {
 			const { value: m } = await events.next();
@@ -296,7 +297,7 @@ async function run(input, signal) {
 	}
 }
 
-async function generate({ turns, signal, admit }, execute = run) {
+async function generate({ turns, signal, admit, verify }, execute = run) {
 	let input;
 	try {
 		check(!signal || (signal instanceof AbortSignal && !signal.aborted));
@@ -307,7 +308,8 @@ async function generate({ turns, signal, admit }, execute = run) {
 	}
 	try {
 		if (admit) await admit();
-		return await execute(input, signal);
+		verify?.();
+		return await execute(input, signal, verify);
 	} catch {
 		throw new Error("Journal generation failed");
 	}

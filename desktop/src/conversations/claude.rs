@@ -104,7 +104,14 @@ pub fn prepare(b: &Budget, cwd: &str, profile: &Profile, key: &str) -> Result<Co
     Ok(cmd)
 }
 
-pub fn start(b: &Budget, cwd: &str, key: &str, profile: &Profile, command: Command) -> Launch {
+pub fn start(
+    store: &super::Store,
+    b: &Budget,
+    cwd: &str,
+    key: &str,
+    profile: &Profile,
+    command: Command,
+) -> Launch {
     let Some(nodes) = Path::new(cwd).parent().and_then(Path::to_str) else {
         return Launch::Refused("Missing nodes directory.".into());
     };
@@ -114,7 +121,9 @@ pub fn start(b: &Budget, cwd: &str, key: &str, profile: &Profile, command: Comma
             profile.name, profile.root
         ));
     }
-    if resolve(b, cwd, Some(&profile.name)).as_ref().ok() != Some(profile) {
+    if resolve(b, cwd, Some(&profile.name)).as_ref().ok() != Some(profile)
+        || store.verify(&store.path).is_err()
+    {
         return Launch::Refused(
             "Could not recheck the CCAM account. Nothing was launched. Review the launch again."
                 .into(),
@@ -239,8 +248,7 @@ fn select(agents: &[Agent], full: &str, cwd: &str) -> Result<Selector> {
     );
     let id = a.id.as_deref().context("Missing selector")?;
     ensure!(
-        id.len() == 8
-            && id.bytes().all(|c| c.is_ascii_hexdigit())
+        Selector::valid_id(id)
             && agents
                 .iter()
                 .filter(|other| other.id.as_deref() == Some(id))
@@ -255,6 +263,14 @@ fn select(agents: &[Agent], full: &str, cwd: &str) -> Result<Selector> {
     Ok(Selector(id.into()))
 }
 impl Selector {
+    fn valid_id(id: &str) -> bool {
+        id.len() == 8 && id.bytes().all(|c| c.is_ascii_hexdigit())
+    }
+
+    pub(super) fn valid(&self) -> bool {
+        Self::valid_id(&self.0)
+    }
+
     pub fn attach(&self, p: &Profile) -> Result<Command> {
         let mut cmd = command("ccam")?;
         cmd.args(["run", &p.name, "attach", &self.0]);

@@ -1,10 +1,11 @@
 use super::{
-    Budget, Launch, Preview, Profile, check_schema,
+    Budget, Launch, Preview, Profile, State, check_schema,
     codex::{self, Operation, Outcome, ThreadKind},
-    load, node_directory, read_only, reserved, start, valid_uuid,
+    load, managed_folder, read_only, start, valid_uuid,
 };
+use crate::storage::Pinned;
 use anyhow::{Context, Result, bail, ensure};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use serde_json::json;
 use std::{
     env,
@@ -71,10 +72,12 @@ struct Caller {
 }
 
 fn whoami(explicit: Option<&Path>) -> Result<Outcome> {
-    Ok(Outcome::Success(serde_json::to_value(caller(explicit)?)?))
+    let (caller, link) = caller(explicit)?;
+    verify_caller(&link)?;
+    Ok(Outcome::Success(serde_json::to_value(caller)?))
 }
 
-fn caller(explicit: Option<&Path>) -> Result<Caller> {
+fn caller(explicit: Option<&Path>) -> Result<(Caller, Bound)> {
     let thread = env::var("CODEX_THREAD_ID").context("Run inside a Rig Codex thread")?;
     ensure!(
         valid_uuid(&thread) && env::var("CODEX_SESSION_ID").as_ref() == Ok(&thread),
@@ -103,19 +106,27 @@ fn caller(explicit: Option<&Path>) -> Result<Caller> {
         );
         (id, link)
     };
+    Ok((
+        Caller {
+            id,
+            page: link.page,
+            profile: profile.canonicalize()?,
+            executable: codex::executable(&env::current_exe()?)?,
+        },
+        link,
+    ))
+}
+
+fn verify_caller(link: &Bound) -> Result<()> {
+    let root = &link.root;
     let b = Budget::new()?;
-    let mut daemon = codex::Client::connect(&b, &root).map_err(whoami_daemon_error)?;
-    let metadata = daemon.metadata(&b, &root, &link.cwd, &thread, link.kind())?;
+    let mut daemon = codex::Client::connect(&b, root).map_err(whoami_daemon_error)?;
+    let metadata = daemon.metadata(&b, root, &link.cwd, &link.thread, link.kind())?;
     ensure!(
         metadata["status"]["type"] == "active",
         "Expected an active Codex thread"
     );
-    Ok(Caller {
-        id,
-        page: link.page,
-        profile: profile.canonicalize()?,
-        executable: codex::executable(&env::current_exe()?)?,
-    })
+    Ok(())
 }
 
 fn run(list: fn(&Path) -> Result<ConversationList>) -> Result<Outcome> {
@@ -141,26 +152,12 @@ fn run(list: fn(&Path) -> Result<ConversationList>) -> Result<Outcome> {
             key,
             tail @ ..,
         ] => {
-            let name =
-                match tail {
-                    [] => None,
-                    ["--name", value] => {
-                        let name = value.trim();
-                        ensure!(
-                            !name.is_empty()
-                                && name.chars().count() <= 96
-                                && !value.chars().any(|c| super::label_control(c)
-                                    || matches!(c, '\u{2028}' | '\u{2029}')),
-                            "Expected a single-line name of 1 to 96 characters"
-                        );
-                        Some(name)
-                    }
-                    _ => bail!(USAGE),
-                };
-            ensure!(
-                !dir.is_empty() && valid_uuid(key) && !key.bytes().any(|b| b.is_ascii_uppercase()),
-                USAGE
-            );
+            let name = match tail {
+                [] => None,
+                ["--name", value] => Some(super::SavedName::cli(value)?.0),
+                _ => bail!(USAGE),
+            };
+            ensure!(!dir.is_empty() && super::lowercase_uuid(key), USAGE);
             let page = page.parse::<i64>().context("Invalid page ID")?;
             ensure!(page > 0, "Invalid page ID");
             return create(Path::new(dir), page, key, name);
@@ -207,6 +204,7 @@ fn run(list: fn(&Path) -> Result<ConversationList>) -> Result<Outcome> {
             "--client-id",
             client,
         ] if valid_uuid(client) && !dir.is_empty() => {
+            let pin = Pinned::open(Path::new(dir))?;
             let mut text = String::new();
             io::stdin()
                 .take(MAX_INPUT as u64 + 1)
@@ -216,10 +214,7 @@ fn run(list: fn(&Path) -> Result<ConversationList>) -> Result<Outcome> {
                 text.len() <= MAX_INPUT && !text.trim().is_empty(),
                 "Expected nonblank text up to 64 KiB"
             );
-            if *action == "delegate" {
-                return delegate(Path::new(dir), id, client, text);
-            }
-            (dir, id, send(client, text))
+            return dispatch(&pin, id, client, text, *action == "delegate");
         }
         _ => bail!(USAGE),
     };
@@ -245,60 +240,72 @@ fn run(list: fn(&Path) -> Result<ConversationList>) -> Result<Outcome> {
     codex::execute(&link.root, &link.cwd, id, &link.thread, link.kind(), op)
 }
 
-fn send(client: &str, text: String) -> Operation<'_> {
-    Operation::Send {
-        client,
-        text,
-        before_add: &|| Ok(()),
+fn dispatch(
+    pin: &Pinned,
+    worker: &str,
+    client: &str,
+    text: String,
+    delegate: bool,
+) -> Result<Outcome> {
+    pin.verify()?;
+    let path = &pin.store.path;
+    let coordinator = delegate.then(|| caller(Some(path))).transpose()?;
+    let target = || -> Result<Bound> {
+        pin.verify()?;
+        let link = if let Some((caller, original)) = &coordinator {
+            let [worker, source] = Bound::pair(path, worker, &caller.id)?;
+            ensure!(
+                source == *original && worker.same_page(&source),
+                "Delegate within the same page"
+            );
+            worker
+        } else {
+            let mut db = reader(path)?;
+            let tx = db.transaction()?;
+            check_schema(&tx)?;
+            unique_bound(&tx, worker)?
+        };
+        pin.verify()?;
+        Ok(link)
+    };
+    let link = target()?;
+    let verify = || {
+        ensure!(target()? == link, "Conversation changed");
+        Ok(())
+    };
+    if let Some((_, source)) = &coordinator {
+        verify_caller(source)?;
+        verify()?;
     }
-}
-
-fn delegate(profile: &Path, worker: &str, client: &str, text: String) -> Result<Outcome> {
-    let coordinator = caller(Some(profile))?;
-    let profile = &coordinator.profile;
-    let [link, source] = Bound::pair(profile, worker, &coordinator.id)?;
-    ensure!(
-        link.page == source.page && source.page == coordinator.page,
-        "Delegate within the same page"
-    );
     let mut outcome = codex::execute(
         &link.root,
         &link.cwd,
         worker,
         &link.thread,
         link.kind(),
-        send(client, text),
+        Operation::Send {
+            client,
+            text,
+            before_add: &verify,
+        },
     )?;
     // A local write failure after acceptance must never turn into a send refusal.
-    if let Outcome::Success(receipt) = &mut outcome {
-        let saved = save_delegation(profile, &coordinator.id, worker, client);
-        receipt["coordinator"] = json!(coordinator.id);
+    if let (Some((caller, source)), Outcome::Success(receipt)) = (coordinator, &mut outcome) {
+        let saved = State::Delegate {
+            coordinator: caller.id.clone(),
+            worker: worker.into(),
+            client: client.into(),
+            expected: Box::new([link, source]),
+        }
+        .write(&pin.store);
+        receipt["coordinator"] = json!(caller.id);
         receipt["delegationSaved"] = json!(saved.is_ok());
         if saved.is_err() {
-            receipt["warning"] = json!("Queued but could not save delegation. Do not resend.");
+            receipt["warning"] =
+                json!("Queued but could not confirm the delegation link. Do not resend.");
         }
     }
     Ok(outcome)
-}
-
-fn save_delegation(profile: &Path, coordinator: &str, worker: &str, client: &str) -> Result<()> {
-    let mut db = writer(profile)?;
-    let tx = db.transaction()?;
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS delegations (
-        coordinator TEXT NOT NULL REFERENCES conversations(rig) ON DELETE CASCADE,
-        worker TEXT NOT NULL REFERENCES conversations(rig) ON DELETE CASCADE,
-        client TEXT NOT NULL,
-        PRIMARY KEY(coordinator, worker)
-    ) STRICT;",
-    )?;
-    tx.execute(
-        "INSERT INTO delegations(coordinator,worker,client) VALUES(?,?,?)
-        ON CONFLICT(coordinator,worker) DO UPDATE SET client=excluded.client",
-        [coordinator, worker, client],
-    )?;
-    tx.commit()?;
-    Ok(())
 }
 
 #[derive(serde::Serialize, serde::Deserialize, PartialEq)]
@@ -319,7 +326,29 @@ impl Bound {
         let mut db = reader(profile)?;
         let tx = db.transaction()?;
         check_schema(&tx)?;
-        let pair = [unique_bound(&tx, worker)?, unique_bound(&tx, coordinator)?];
+        let pair = Self::saved_pair(&tx, worker, coordinator)?;
+        for link in &pair {
+            link.check_directory(&tx)?;
+        }
+        Ok(pair)
+    }
+
+    fn check_directory(&self, tx: &Connection) -> Result<()> {
+        super::check_directory(tx, self.page, &self.cwd, self.imported)
+    }
+
+    pub(super) fn same_page(&self, other: &Self) -> bool {
+        self.page == other.page
+    }
+
+    // Receipt storage compares the authorized snapshot without accessing
+    // provider workspaces under the SQLite writer lock.
+    pub(super) fn saved_pair(
+        tx: &Connection,
+        worker: &str,
+        coordinator: &str,
+    ) -> Result<[Self; 2]> {
+        let pair = [unique_saved(tx, worker)?, unique_saved(tx, coordinator)?];
         ensure!(
             !pair[0].thread.eq_ignore_ascii_case(&pair[1].thread),
             "Expected two distinct Codex threads"
@@ -347,7 +376,13 @@ impl Bound {
 }
 
 fn unique_bound(tx: &Connection, id: &str) -> Result<Bound> {
-    let link = bound(tx, id)?;
+    let link = unique_saved(tx, id)?;
+    link.check_directory(tx)?;
+    Ok(link)
+}
+
+fn unique_saved(tx: &Connection, id: &str) -> Result<Bound> {
+    let link = saved_bound(tx, id)?;
     ensure!(
         unique_binding(tx, &link.root, &link.thread)? == id,
         "Ambiguous binding"
@@ -356,11 +391,16 @@ fn unique_bound(tx: &Connection, id: &str) -> Result<Bound> {
 }
 
 fn bound(tx: &Connection, id: &str) -> Result<Bound> {
+    let link = saved_bound(tx, id)?;
+    link.check_directory(tx)?;
+    Ok(link)
+}
+
+fn saved_bound(tx: &Connection, id: &str) -> Result<Bound> {
     let link = load(tx, None, id).context("No active conversation")?;
     let (Profile::Codex { root }, Some(thread)) = (link.profile, link.session) else {
         bail!("Expected a bound Codex conversation");
     };
-    super::check_directory(tx, link.page, &link.cwd, link.imported)?;
     validate_ids(id, &thread)?;
     Ok(Bound {
         page: link.page,
@@ -380,35 +420,41 @@ fn reader(profile: &Path) -> Result<Connection> {
     read_only(&database_path(profile)?).context("Cannot open profile")
 }
 
-fn writer(profile: &Path) -> Result<Connection> {
-    let db = Connection::open_with_flags(
-        crate::profile::database(&database_path(profile)?)?,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .context("Cannot open profile")?;
-    db.busy_timeout(std::time::Duration::from_secs(1))?;
-    db.pragma_update(None, "foreign_keys", true)?;
-    check_schema(&db)?;
-    Ok(db)
-}
-
 fn create(profile: &Path, page: i64, key: &str, name: Option<&str>) -> Result<Outcome> {
-    let mut db = writer(profile)?;
-    let replay = reserved(&db, key)?;
+    let pin = Pinned::open(profile)?;
+    let store = &pin.store;
     let preview = Preview {
         key: key.into(),
         page,
-        cwd: node_directory(&db, page, !replay)?,
+        cwd: store
+            .path
+            .join(managed_folder(page))
+            .to_str()
+            .context("Invalid path")?
+            .into(),
         profile: Profile::Codex {
             root: codex::home()?,
         },
     };
     let b = Budget::new()?;
-    let result = start(&mut db, &b, page, &preview, super::Origin::Cli { name })?;
+    let result = start(
+        store,
+        &b,
+        page,
+        &preview,
+        super::Origin::Cli {
+            name: name.map(String::from),
+        },
+    )?;
     match result {
         Launch::Bound(thread) => Ok(Outcome::Success(
             json!({"id":key,"page":page,"threadId":thread}),
         )),
+        Launch::BindingUnconfirmed(thread) => Ok(Outcome::Uncertain(json!({
+            "id":key, "page":page, "threadId":thread,
+            "creation":"started", "binding":"unconfirmed",
+            "message":"Codex started the thread. Rig could not confirm saving its ID. Check with the same request ID."
+        }))),
         Launch::Uncertain(message) => Ok(Outcome::Uncertain(
             json!({"id":key,"page":page,"creation":"uncertain","message":message}),
         )),
@@ -481,4 +527,36 @@ fn whoami_only_reports_direct_socket_denials_to_workers() {
         anyhow::Error::from(io::Error::from_raw_os_error(libc::EACCES)).context("peer identity");
     assert_eq!(whoami_daemon_error(peer).to_string(), generic);
     assert!(include_str!("codex/guidance.md").contains(denied));
+}
+
+#[test]
+fn dropping_dispatch_profile_preserves_sqlite_locks() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = database_path(dir.path())?;
+    let db = Connection::open(&path)?;
+    db.execute_batch("CREATE TABLE example(id INTEGER); BEGIN EXCLUSIVE")?;
+    let writer = || {
+        std::process::Command::new("/usr/bin/python3")
+            .env_clear()
+            .args([
+                "-I",
+                "-c",
+                r#"import sqlite3, sys
+db = sqlite3.connect(sys.argv[1], timeout=0)
+try:
+    db.execute("BEGIN IMMEDIATE")
+except sqlite3.OperationalError as exc:
+    if exc.sqlite_errorcode != sqlite3.SQLITE_BUSY:
+        raise
+    sys.exit(2)
+"#,
+            ])
+            .arg(&path)
+            .status()
+    };
+    drop(Pinned::open(dir.path())?);
+    assert_eq!(writer()?.code(), Some(2));
+    db.execute_batch("ROLLBACK")?;
+    assert!(writer()?.success());
+    Ok(())
 }

@@ -6,10 +6,18 @@ use std::{collections::BTreeSet, path::Path, time::Duration};
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Page {
     id: i64,
-    #[serde(skip_deserializing)]
     parent: Option<i64>,
     title: String,
     body: String,
+}
+
+impl Page {
+    pub(crate) fn invalid_title(&self) -> bool {
+        self.title.contains(['\r', '\n'])
+    }
+    pub(crate) fn parent(&self) -> Option<i64> {
+        self.parent
+    }
 }
 
 fn page(row: &Row<'_>) -> rusqlite::Result<Page> {
@@ -21,13 +29,13 @@ fn page(row: &Row<'_>) -> rusqlite::Result<Page> {
     })
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Tree {
     pub(crate) pages: Vec<Page>,
     undo: Option<i64>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Change {
     Move {
@@ -54,6 +62,18 @@ pub struct Layout {
 pub struct Pages(pub(crate) Connection);
 
 impl Pages {
+    pub(crate) fn current(path: &Path) -> Result<Self> {
+        let db = Connection::open_with_flags(
+            crate::profile::database(path)?,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .context("Cannot open profile")?;
+        db.busy_timeout(std::time::Duration::from_secs(1))?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        crate::conversations::check_schema(&db)?;
+        Ok(Self(db))
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         Self::initialize(Connection::open_with_flags(
             crate::profile::database(path)?,
@@ -202,13 +222,24 @@ impl Pages {
         )?)
     }
 
-    pub fn save(&self, draft: &Page) -> Result<()> {
-        ensure!(!draft.title.contains(['\r', '\n']), "invalid title");
-        let changed = self.0.execute(
-            "UPDATE pages SET title = ?, body = ? WHERE id = ? AND deleted IS NULL",
+    pub fn save(&mut self, draft: &Page) -> Result<()> {
+        ensure!(!draft.invalid_title(), "invalid title");
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let equal: bool = tx.query_one(
+            "SELECT title=? AND body=? FROM pages WHERE id=? AND deleted IS NULL",
             params![draft.title, draft.body, draft.id],
+            |row| row.get(0),
         )?;
-        ensure!(changed == 1, "unknown page");
+        if !equal {
+            let changed = tx.execute(
+                "UPDATE pages SET title = ?, body = ? WHERE id = ? AND deleted IS NULL",
+                params![draft.title, draft.body, draft.id],
+            )?;
+            ensure!(changed == 1, "unknown page");
+        }
+        tx.commit()?;
         Ok(())
     }
 }
@@ -339,7 +370,7 @@ fn move_pages(
 
 #[test]
 fn replay_preserves_edits_and_save_never_inserts() -> Result<()> {
-    let pages = Pages::initialize(Connection::open_in_memory()?)?;
+    let mut pages = Pages::initialize(Connection::open_in_memory()?)?;
     let mut first = pages.create("one", None)?;
     first.body = "text\n".into();
     pages.save(&first)?;
@@ -359,7 +390,7 @@ fn replay_preserves_edits_and_save_never_inserts() -> Result<()> {
 
 #[test]
 fn save_cannot_reparent() -> Result<()> {
-    let pages = Pages::initialize(Connection::open_in_memory()?)?;
+    let mut pages = Pages::initialize(Connection::open_in_memory()?)?;
     let root = pages.create("root", None)?;
     assert!(pages.create("orphan", Some(0)).is_err());
     assert!(pages.create("self", Some(root.id + 1)).is_err());

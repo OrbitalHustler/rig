@@ -1,10 +1,12 @@
+mod storage;
+pub mod transport;
+pub use storage::PageOperation;
 mod conversations;
 mod pages;
 mod profile;
 pub use profile::validate_profile;
 
 use anyhow::{Context, Result};
-use pages::{Change, Layout, Page, Pages};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -23,66 +25,27 @@ struct Request {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 enum Operation {
-    List,
-    Summaries,
-    #[serde(rename = "journalLinks")]
-    JournalLinks {
-        page: i64,
-    },
-    #[serde(rename = "setJournalLink")]
-    SetJournalLink(conversations::journal::links::Change),
-    #[serde(rename = "journalAuto")]
-    JournalAuto(conversations::journal::auto::Request),
-    Journal {
-        rig: String,
-    },
-    #[serde(rename = "journalCommit")]
-    JournalCommit(conversations::journal::Commit),
     Conversation {
         page: i64,
         request: conversations::Action,
     },
-    Remember {
-        layout: Layout,
-    },
-    Change {
-        change: Change,
-    },
-    Create {
-        token: String,
-        parent: Option<i64>,
-    },
-    Save {
-        page: Page,
-    },
+    #[serde(untagged)]
+    Storage(PageOperation),
 }
 
-fn handle(pages: &mut Pages, operation: Operation) -> Result<Value> {
-    Ok(match operation {
-        Operation::JournalLinks { page } => conversations::journal::links::list(&mut pages.0,page)?,
-        Operation::SetJournalLink(change) => conversations::journal::links::set(&mut pages.0,change)?,
-        Operation::JournalAuto(request) => conversations::journal::auto::handle(&mut pages.0,request)?,
-        Operation::Journal { rig } => conversations::journal::list(&mut pages.0, &rig)?,
-        Operation::JournalCommit(commit) => conversations::journal::append(&mut pages.0, commit)?,
-        Operation::Change { change } => json!(pages.change(change)?),
-        Operation::Summaries => json!({
-            "pages":pages.list()?.pages,
-            "rows":conversations::list(&pages.0)?,
-        }),
-        Operation::List => json!({
-            "tree":pages.list()?,
-            "layout":pages.layout()?,
-            "rows":conversations::list(&pages.0)?,
-        }),
+fn handle(profile: &transport::Profile, operation: Operation) -> transport::Outcome<Value> {
+    match operation {
         Operation::Conversation { page, request } => {
-            conversations::handle(pages,page,request).unwrap_or_else(|_| {
+            Ok(conversations::handle(profile, page, request).unwrap_or_else(|_| {
                 json!({"message":"Could not verify the operation. Refresh the list before continuing."})
-            })
+            }))
         }
-        Operation::Remember { layout } => json!(pages.remember(layout)?),
-        Operation::Create { token, parent } => json!(pages.create(&token, parent)?),
-        Operation::Save { page } => json!(pages.save(&page)?),
-    })
+        Operation::Storage(PageOperation::State { .. }) => Err((
+            transport::Failure::NotDispatched,
+            anyhow::anyhow!("Internal storage operation"),
+        )),
+        Operation::Storage(operation) => storage::request(profile, operation),
+    }
 }
 
 pub use conversations::{
@@ -131,15 +94,15 @@ pub fn desktop() -> Result<()> {
         println!("{}", conversations::sidebar(&sidebar_database()?)?);
         return Ok(());
     }
-    let mut pages = Pages::open(&path)?;
+    let pinned = storage::open(&path)?;
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().lines() {
         let Request { id, operation } = serde_json::from_str(&line?)?;
-        let reply = match handle(&mut pages, operation) {
+        let reply = match handle(&pinned.store, operation) {
             Ok(value) => json!({"id":id,"value":value}),
-            Err(error) => {
+            Err((outcome, error)) => {
                 eprintln!("page request {id} failed: {error}");
-                json!({"id":id,"error":true})
+                json!({"id":id,"error":true,"outcome":outcome})
             }
         };
         writeln!(out, "{reply}")?;

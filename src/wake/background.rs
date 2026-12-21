@@ -1,5 +1,6 @@
 use super::*;
 use crate::core;
+use rig_pages::transport::{Owner, verify_owner};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,47 +24,67 @@ pub(super) fn request(
         task: task.into(),
         start,
     };
-    let (_, wait): (_, Wait) = core::call(&request.profile, &request)?;
+    let (pid, (owner, reply)): (_, (Owner, Wait)) = core::call(&request.profile, &request)?;
+    verify_owner(&owner, pid, &request.profile)?;
+    let files = Files::new(&request.profile.path, worker, task)?;
+    let saved = request.saved(&files)?;
+    // A sweep can advance state or publish a claim while the reply is in flight.
     ensure!(
-        wait.executor.as_ref() == Some(&request.profile)
-            && wait.worker == worker
-            && wait.task == task,
+        reply.worker == saved.worker
+            && reply.task == saved.task
+            && reply.coordinator == saved.coordinator
+            && reply.executor == saved.executor
+            && reply.links == saved.links
+            && reply.deadline_ms == saved.deadline_ms
+            && reply.client_id == saved.client_id,
         "Wrong executor reply"
     );
-    Ok((0, json!(wait)))
+    request.profile.verify(dir)?;
+    Ok((0, json!(saved)))
 }
 
 impl Request {
-    pub(crate) fn handle(self, owner: &Profile) -> Result<Value> {
-        let Request {
-            worker,
-            task,
-            start,
-            ..
-        } = self;
-        let files = Files::new(&owner.path, &worker, &task)?;
-        if let Some(start) = &start {
-            register(&files, &worker, &task, start, Some(owner.clone()))?;
+    pub(crate) fn handle(&self, owner: &Owner) -> Result<Value> {
+        let files = Files::new(&owner.profile.path, &self.worker, &self.task)?;
+        if let Some(start) = &self.start {
+            register(
+                &files,
+                &self.worker,
+                &self.task,
+                start,
+                Some(owner.profile.clone()),
+            )?;
         }
+        Ok(json!((owner, self.saved(&files)?)))
+    }
+
+    fn saved(&self, files: &Files<'_>) -> Result<Wait> {
         ensure!(files.wait.try_exists()?, "Unknown wait");
         let w = load(&files.wait)?;
         ensure!(
-            w.executor.as_ref() == Some(owner),
+            w.executor.as_ref() == Some(&self.profile),
             "Not registered with this executor"
         );
-        if let Some(start) = start {
+        if let Some(start) = &self.start {
             ensure!(w.coordinator == start.coordinator, "Coordinator changed");
         }
-        Ok(json!(w))
+        Ok(w)
     }
 }
 
-pub(crate) async fn poll(profile: &Profile) -> Result<()> {
-    loop {
+pub(crate) async fn poll(
+    profile: &Profile,
+    stop: &tokio_util::sync::CancellationToken,
+) -> Result<()> {
+    while !stop.is_cancelled() {
         let p = profile.clone();
         tokio::task::spawn_blocking(move || sweep(&p)).await??;
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::select! {
+            _ = stop.cancelled() => break,
+            _ = tokio::time::sleep(Duration::from_secs(1)) => (),
+        }
     }
+    Ok(())
 }
 
 fn sweep(profile: &Profile) -> Result<()> {

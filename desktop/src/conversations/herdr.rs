@@ -171,13 +171,26 @@ pub(super) fn identity(pid: u32) -> Result<Identity> {
         foreground: fields[2] == fields[5] && fields[4] != "0",
     })
 }
+fn local_terminal(terminal: &str) -> bool {
+    terminal.starts_with('t')
+        && terminal.len() > 1
+        && terminal[1..].bytes().all(|c| c.is_ascii_alphanumeric())
+}
+
+// ended() compares the exact spelling emitted by identity().
+fn decimal(value: &str) -> bool {
+    value.parse::<u64>().is_ok_and(|n| n.to_string() == value)
+}
+
+pub(super) fn valid_process(pid: u32, start: &str) -> bool {
+    (1..=i32::MAX as u32).contains(&pid)
+        && start
+            .split_once(':')
+            .is_some_and(|(boot, ticks)| super::lowercase_uuid(boot) && decimal(ticks))
+}
+
 fn inspect(b: &Budget, terminal: &str, codex: bool) -> Result<Value> {
-    ensure!(
-        terminal.starts_with('t')
-            && terminal.len() > 1
-            && terminal[1..].bytes().all(|c| c.is_ascii_alphanumeric()),
-        "Not a local terminal"
-    );
+    ensure!(local_terminal(terminal), "Not a local terminal");
     // A copied terminal environment must not choose the evidence source.
     let mut hc = command("hc")?;
     if codex {
@@ -218,6 +231,88 @@ impl LaunchBinding {
 }
 
 impl Pin {
+    // Storage checks evidence shape. Only the helper observes live processes.
+    fn validate_identity(&self, key: &str, nonce: &str) -> Result<&LaunchBinding> {
+        let binding = self.binding.as_ref().context("Missing launch binding")?;
+        ensure!(
+            local_terminal(&self.terminal)
+                && self.created > 0
+                && valid_process(self.pid, &self.start),
+            "Invalid terminal identity"
+        );
+        ensure!(
+            super::valid_uuid(key)
+                && super::valid_uuid(nonce)
+                && binding.key == key
+                && binding.nonce == nonce
+                && std::path::Path::new(&binding.database).is_absolute()
+                && decimal(&binding.db_dev)
+                && decimal(&binding.db_ino)
+                && match &binding.launch_exe {
+                    Some(exe) => !self.restored && std::path::Path::new(exe).is_absolute(),
+                    None => self.restored,
+                },
+            "Invalid launch binding"
+        );
+        Ok(binding)
+    }
+
+    pub(super) fn bare(data: &str, key: &str, nonce: &str) -> Result<Self> {
+        let pin: Self = serde_json::from_str(data)?;
+        pin.validate_identity(key, nonce)?;
+        ensure!(
+            pin.selector.is_none() && pin.ticket.is_none(),
+            "Already enriched"
+        );
+        Ok(pin)
+    }
+
+    pub(super) fn validate_evidence(&self) -> Result<Option<&str>> {
+        match self.selector.as_ref().context("Missing selector")? {
+            super::Selector::Claude(c) => {
+                ensure!(
+                    !self.restored && self.ticket.is_none() && c.valid(),
+                    "Invalid Claude evidence"
+                );
+                Ok(None)
+            }
+            super::Selector::Codex(c) => {
+                ensure!(
+                    self.ticket.as_deref().is_none_or(super::lowercase_uuid),
+                    "Invalid ticket"
+                );
+                Ok(Some(c.saved_thread()?))
+            }
+        }
+    }
+
+    pub(super) fn validate_claim(
+        data: &str,
+        key: &str,
+        nonce: &str,
+        session: &str,
+        previous: Option<&str>,
+    ) -> Result<()> {
+        let pin = Self::bare(data, key, nonce)?;
+        ensure!(pin.restored == previous.is_some(), "Wrong attachment mode");
+        if let Some(previous) = previous {
+            let old: Self = serde_json::from_str(previous)?;
+            let prior = old.validate_identity(key, nonce)?;
+            let current = pin.binding.as_ref().context("Missing launch binding")?;
+            ensure!(
+                old.ticket.is_some()
+                    && old.validate_evidence()? == Some(session)
+                    && old.terminal == pin.terminal
+                    && old.created == pin.created
+                    && (old.pid != pin.pid || old.start != pin.start)
+                    && prior.db_dev == current.db_dev
+                    && prior.db_ino == current.db_ino,
+                "Wrong recovery claim"
+            );
+        }
+        Ok(())
+    }
+
     // Core exposes only shell arguments after recovery. A ticket alone
     // cannot distinguish the original database from an imported link copy.
     fn check_binding(&self, args: &[String]) -> Result<&LaunchBinding> {

@@ -653,8 +653,9 @@ def isolated(scenario, drift=False, *, imported=False, binary="target/debug/rig-
             (tools / "codex").symlink_to("/package/bin/codex")
         if scenario in ("sidebar", "codex", "restart"):
             shutil.copytree(Path(__file__).resolve().with_name("sidebar"), fixture / "sidebar")
-        shutil.copy(binary, fixture / "rig-pages")
-        if scenario in ("codex", "restart", "restore"):
+        if scenario != "restart":
+            shutil.copy(binary, fixture / "rig-pages")
+        if scenario in ("codex", "restore"):
             shutil.copy(Path(binary).with_name("rig"), fixture / "rig")
         # No fallback. The inner code is passed on stdin only inside bwrap.
         shutil.copy(__file__, fixture / "native.py")
@@ -671,12 +672,13 @@ def isolated(scenario, drift=False, *, imported=False, binary="target/debug/rig-
                     shutil.copy(repo / item, release / item)
                 (release / "target/desktop").mkdir(parents=True)
                 (release / "target/desktop/index.html").touch()
-                (release / "target/debug").mkdir()
-                for exe in ("rig", "rig-pages"):
-                    shutil.copy(fixture / exe, release / "target/debug" / exe)
+                binaries = release / "target/debug"
+                binaries.mkdir()
+                shutil.copy(binary, binaries / "rig-pages")
+                for exe in ("rig", "rig-core"):
+                    shutil.copy(Path(binary).with_name(exe), binaries / exe)
                 dist = "node_modules/electron/dist"
                 mounts.extend(["--ro-bind", repo / dist, ROOT / tree / dist])
-            (fixture / "rig-pages").unlink()
             (fixture / "rig-pages").symlink_to(".local/opt/rig/releases/A/target/debug/rig-pages")
         if scenario == "restore":
             for release in ("A", "B"):
@@ -699,9 +701,16 @@ until(lambda: sp.run(["xdpyinfo"], check=False, capture_output=True, timeout=2).
             screenshots.mkdir(mode=0o700)
         try:
             phases = ["launch", "open", "app", "late", "missing"] if scenario == "restore" else [""]
+            if scenario not in ("restore", "restart"):
+                mounts.extend(["--ro-bind", "/etc", "/etc"])
+            # Keep rail tooltips and terminal symbols without scanning the host collection on launch.
+            ui_font = "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf"
+            symbols = "/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf"
             for phase in phases:
                 sp.run(["/usr/bin/bwrap", "--unshare-all", "--die-with-parent",
-                        "--ro-bind", "/usr", "/usr", *([] if phase else ["--ro-bind", "/etc", "/etc"]),
+                        "--ro-bind", "/usr", "/usr",
+                        "--tmpfs", "/usr/share/fonts",
+                        "--ro-bind", ui_font, ui_font, "--ro-bind", symbols, symbols,
                         "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
                         "--symlink", "usr/lib", "/lib64", "--proc", "/proc", "--dev", "/dev",
                         "--tmpfs", "/tmp", "--bind", fixture, ROOT, *mounts, "--chdir", ROOT,

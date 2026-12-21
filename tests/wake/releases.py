@@ -19,6 +19,7 @@ for name in ("A", "B", "hung"):
         path.touch(mode=0o700)
     (tree / "schema").write_text("6\n")
     # Leave the CLI stub empty so supervision must start the core directly.
+    shutil.copy("/rig", tree / "rig")
     shutil.copy("/rig-core", tree / "rig-core")
     core = tree / launcher["CORE"]
     core.write_text(f"""#!/usr/bin/python3 -I

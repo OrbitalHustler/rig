@@ -35,7 +35,7 @@ pub(crate) fn database_metadata(path: &Path) -> Result<Option<fs::Metadata>> {
     Ok(Some(meta))
 }
 
-fn validate_root(root: &Path) -> Result<()> {
+pub(crate) fn validate_root(root: &Path) -> Result<Option<String>> {
     ensure!(
         root.is_dir() && root.canonicalize()?.as_os_str() == root.as_os_str(),
         "Expected physical profile"
@@ -47,7 +47,7 @@ fn validate_root(root: &Path) -> Result<()> {
         .open(root.join(".rig-profile.json"))
     {
         Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
     let meta = file.metadata()?;
@@ -69,7 +69,7 @@ fn validate_root(root: &Path) -> Result<()> {
             && m.inode == root.metadata()?.ino().to_string(),
         "Invalid profile identity"
     );
-    Ok(())
+    Ok(Some(m.id))
 }
 
 // SQLite checks the file itself with NOFOLLOW. Reject redirects in its

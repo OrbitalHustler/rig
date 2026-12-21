@@ -4,7 +4,7 @@ use crate::{uuid, valid_uuid};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -15,9 +15,9 @@ use std::{
     },
 };
 
-#[derive(Deserialize)]
-#[serde(tag = "action", rename_all = "camelCase")]
-pub(crate) enum Request {
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Request {
     Next {
         after: String,
     },
@@ -39,9 +39,9 @@ pub(crate) enum Request {
     },
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Mode {
+pub enum Mode {
     Enable,
     Pause,
     Resolve,
@@ -257,24 +257,14 @@ pub(crate) fn handle(db: &mut Connection, request: Request) -> Result<Value> {
     Ok(value)
 }
 
-pub(super) fn finish(db: &Connection, rig: &str, attempt: Option<String>) -> Result<()> {
-    if let Some(id) = attempt {
-        ensure!(
-            db.execute(
-                "UPDATE journal_auto SET attempt=NULL WHERE rig=? AND binding=? AND attempt=?",
-                params![rig, format!("core:{}", binding(db, rig)?), id]
-            )? == 1,
-            "Wrong journal attempt"
-        );
-    } else if has_table(db, "journal_auto")? {
-        ensure!(
-            !db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM journal_auto WHERE rig=? AND attempt IS NOT NULL)",
-                [rig],
-                |r| r.get::<_, bool>(0)
-            )?,
-            "Review already claimed"
-        );
-    }
+pub(super) fn finish(tx: &rusqlite::Transaction<'_>, rig: &str, attempt: &str) -> Result<()> {
+    // Pause changes the setting version but leaves the admitted attempt intact.
+    ensure!(
+        tx.execute(
+            "UPDATE journal_auto SET attempt=NULL WHERE rig=? AND binding=? AND attempt=?",
+            params![rig, format!("core:{}", binding(tx, rig)?), attempt]
+        )? == 1,
+        "Wrong journal attempt"
+    );
     Ok(())
 }

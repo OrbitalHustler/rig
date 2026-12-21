@@ -1,10 +1,12 @@
 import type { Page } from "./workspace";
 
+export type SaveFailure = "notDispatched" | "rejected" | "unknown";
+
 // The latest immutable page is also its revision. Only an acknowledgement for
 // that same object can remove a draft, even after its editor unmounts.
 export class Drafts {
 	private pending = new Map<number, Page>();
-	readonly failed = new Set<number>();
+	readonly failed = new Map<number, SaveFailure>();
 	private timer?: number;
 	private writing?: Promise<boolean>;
 	constructor(private render: () => void) {}
@@ -41,13 +43,13 @@ export class Drafts {
 				(page) => !this.failed.has(page.id),
 			);
 			if (!snapshot) return !this.dirty;
-			try {
-				await window.pages.save(snapshot);
-				if (this.pending.get(snapshot.id) === snapshot)
-					this.pending.delete(snapshot.id);
-			} catch {
-				this.failed.add(snapshot.id);
-			}
+			const failure = await window.pages
+				.save(snapshot)
+				.catch(() => "unknown" as const);
+			// Failure pauses the whole page, including edits made during this attempt.
+			if (failure !== null) this.failed.set(snapshot.id, failure);
+			else if (this.pending.get(snapshot.id) === snapshot)
+				this.pending.delete(snapshot.id);
 			this.render();
 		}
 	}

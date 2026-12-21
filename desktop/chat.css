@@ -117,6 +117,10 @@
 	border: none;
 	outline: none;
 }
+.composer code {
+	font-size: 11px;
+	color: var(--ink);
+}
 .composer button {
 	background: #97baff22;
 	font-weight: 600;
@@ -140,6 +144,7 @@
 	}
 	.composer textarea {
 		height: 24px;
+		line-height: 20px;
 	}
 	.delegations > div {
 		padding-block: 1px;
@@ -151,6 +156,21 @@
 	.chat-error {
 		max-height: 66px;
 		overflow: auto;
+	}
+	.composer:has(code) {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 4px;
+		font-size: 12px;
+	}
+	.composer:has(code) > div {
+		display: contents;
+	}
+	.composer:has(code) span {
+		grid-row: 2;
+		grid-column: 1 / -1;
+		line-height: 16px;
 	}
 }
 .turn .user button {

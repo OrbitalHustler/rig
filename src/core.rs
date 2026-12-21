@@ -2,66 +2,27 @@ pub(super) mod admission;
 pub(super) mod list;
 
 mod journal;
+mod tray;
 use crate::wake::background;
 use anyhow::{Context, Result, ensure};
-use nix::unistd::Uid;
 use rig_pages::RollbackReader;
+pub(crate) use rig_pages::transport::Profile;
+use rig_pages::transport::{self, Owner, peer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 use std::{
     fs, io,
-    os::fd::{AsRawFd, RawFd},
-    path::{Path, PathBuf},
-    time::Duration,
+    os::fd::AsRawFd,
+    path::Path,
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
     time::timeout,
 };
-
-#[derive(Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Profile {
-    pub(crate) path: PathBuf,
-    directory: [u64; 2],
-    database: [u64; 2],
-}
-
-impl Profile {
-    pub(crate) fn open(dir: &Path) -> Result<Self> {
-        let path = std::path::absolute(dir)?;
-        rig_pages::validate_profile(&path)?;
-        let directory = path.metadata()?;
-        let database = path.join("pages.sqlite").symlink_metadata()?;
-        ensure!(directory.is_dir() && database.is_file(), "Invalid profile");
-        Ok(Self {
-            path,
-            directory: [directory.dev(), directory.ino()],
-            database: [database.dev(), database.ino()],
-        })
-    }
-
-    pub(super) fn verify(&self, dir: &Path) -> Result<()> {
-        ensure!(*self == Self::open(dir)?, "Wait profile changed");
-        Ok(())
-    }
-
-    fn address(&self) -> String {
-        format!("\0rig-wake-{}-{}", self.directory[0], self.directory[1])
-    }
-}
-
-fn peer(stream: &UnixStream) -> Result<Option<i32>> {
-    let cred = stream.peer_cred()?;
-    ensure!(
-        cred.uid() == Uid::effective().as_raw(),
-        "Wrong executor user"
-    );
-    Ok(cred.pid())
-}
+use tokio_util::sync::CancellationToken;
 
 async fn read<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> Result<T> {
     let mut bytes = Vec::new();
@@ -83,14 +44,6 @@ enum Control {
 enum Request {
     Control(Control),
     Wait(background::Request),
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Owner {
-    pid: u32,
-    profile: Profile,
-    fd: RawFd,
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -142,68 +95,71 @@ pub(crate) fn status(dir: &Path, journal: Option<&str>) -> Result<(i32, Value)> 
     ))
 }
 
-impl Owner {
-    fn verify(&self, pid: Option<i32>, profile: &Profile) -> Result<()> {
-        ensure!(
-            pid.is_some_and(|p| p > 0 && p as u32 == self.pid) && *profile == self.profile,
-            "Wrong core owner"
-        );
-        profile.verify(&profile.path)?;
-        let proc = PathBuf::from(format!("/proc/{}", self.pid));
-        let dir = proc.join(format!("fd/{}", self.fd)).metadata()?;
-        ensure!(
-            dir.is_dir() && [dir.dev(), dir.ino()] == self.profile.directory,
-            "Wrong core directory"
-        );
-        let info = fs::read_to_string(proc.join(format!("fdinfo/{}", self.fd)))?;
-        // fdinfo lists granted locks for this open file description. Reject blocked (->) entries.
-        let held = info.lines().any(|line| {
-            let fields: Vec<_> = line.split_whitespace().collect();
-            matches!(fields.as_slice(),
-                ["lock:", _, "FLOCK", "ADVISORY", "WRITE", pid, _, "0", "EOF"]
-                if pid.parse::<u32>() == Ok(self.pid))
-        });
-        ensure!(held, "Unverified core lock");
-        Ok(())
-    }
-
-    fn handle(&self, request: Request, checks: &journal::Checks) -> Result<Value> {
-        let profile = match &request {
-            Request::Control(Control::Status { profile } | Control::Journal { profile, .. }) => {
-                profile
-            }
-            Request::Wait(wait) => &wait.profile,
-        };
-        ensure!(*profile == self.profile, "Wrong executor profile");
-        self.profile.verify(&self.profile.path)?;
-        match request {
-            Request::Control(Control::Status { .. }) => Ok(json!(self)),
-            Request::Control(Control::Journal { rig, .. }) => {
-                Ok(json!((self, checks.failure(&rig))))
-            }
-            Request::Wait(wait) => wait.handle(&self.profile),
-        }
+fn handle(owner: &Owner, request: Request, checks: &journal::Checks) -> Result<Value> {
+    let profile = match &request {
+        Request::Control(Control::Status { profile } | Control::Journal { profile, .. }) => profile,
+        Request::Wait(wait) => &wait.profile,
+    };
+    ensure!(*profile == owner.profile, "Wrong executor profile");
+    owner.profile.verify(&owner.profile.path)?;
+    match request {
+        Request::Control(Control::Status { .. }) => Ok(json!(owner)),
+        Request::Control(Control::Journal { rig, .. }) => Ok(json!((owner, checks.failure(&rig)))),
+        Request::Wait(wait) => wait.handle(owner),
     }
 }
 
 async fn exchange(owner: &Owner, checks: &journal::Checks, mut stream: UnixStream) -> Result<()> {
     peer(&stream)?;
     let request: Request = read(&mut stream).await?;
-    let reply = owner.handle(request, checks).map_err(|e| e.to_string());
+    let reply = handle(owner, request, checks).map_err(|e| e.to_string());
     stream.write_all(&serde_json::to_vec(&reply)?).await?;
     Ok(())
 }
 
-pub(super) fn serve(dir: &Path, supervised: bool) -> Result<()> {
+async fn listen(
+    listener: UnixListener,
+    owner: &Owner,
+    checks: &journal::Checks,
+    stop: &CancellationToken,
+) -> Result<()> {
+    loop {
+        let (stream, _) = tokio::select! {
+            biased;
+            _ = stop.cancelled() => return Ok(()),
+            result = listener.accept() => result?,
+        };
+        let _ = timeout(Duration::from_secs(2), exchange(owner, checks, stream)).await;
+    }
+}
+
+pub(super) enum Exit {
+    Stopped,
+    TrayQuit,
+}
+
+pub(super) fn serve(dir: &Path, supervised: bool) -> Result<Exit> {
     let profile = Profile::open(dir)?;
     let owner = fs::File::open(&profile.path)?;
-    owner
-        .try_lock()
-        .context("Cannot acquire wait executor lock")?;
+    // Offline operations hold shared locks through SQLite. Wait only for
+    // those readers, within the supervisor's five-second admission budget.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match owner.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) if supervised && Instant::now() < deadline => {
+                owner
+                    .try_lock_shared()
+                    .context("Cannot acquire wait executor lock")?;
+                owner.unlock()?;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => return Err(error).context("Cannot acquire wait executor lock"),
+        }
+    }
     profile.verify(dir)?;
     let reader = Arc::new(RollbackReader::open(&profile.path)?);
-    // Runtime shutdown joins any blocking sweep left behind by an accept error.
-    // Keep the directory lock until that work can no longer write.
+    // Keep the directory lock through every drain and runtime destruction.
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -218,9 +174,13 @@ pub(super) fn serve(dir: &Path, supervised: bool) -> Result<()> {
         ))
 }
 
-async fn run_executor(owner: Owner, supervised: bool, reader: &Arc<RollbackReader>) -> Result<()> {
+async fn run_executor(
+    owner: Owner,
+    supervised: bool,
+    reader: &Arc<RollbackReader>,
+) -> Result<Exit> {
     let listener = UnixListener::bind(owner.profile.address())?;
-    let reads = UnixListener::bind(list::address(&owner.profile))?;
+    let reads = UnixListener::bind(transport::address(&owner.profile))?;
     let mut control = if supervised {
         use std::os::fd::AsFd;
         let fd = io::stdin().as_fd().try_clone_to_owned()?;
@@ -239,49 +199,60 @@ async fn run_executor(owner: Owner, supervised: bool, reader: &Arc<RollbackReade
     let mut term = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let checks = journal::Checks::default();
-    let stop = tokio_util::sync::CancellationToken::new();
-    let polling = checks.poll(&owner.profile, reader, &stop);
-    tokio::pin!(polling);
+    let stop = CancellationToken::new();
+    let quit = CancellationToken::new();
+    if supervised {
+        tray::start(&owner, &stop, &quit);
+    }
     let shutdown = async {
-        if let Some(stream) = &mut control {
-            let _ = stream.read_u8().await;
-            Ok(())
-        } else {
-            std::future::pending().await
+        let disconnect = async {
+            if let Some(stream) = &mut control {
+                let _ = stream.read_u8().await;
+            } else {
+                std::future::pending().await
+            }
+        };
+        tokio::select! {
+            _ = term.recv() => (),
+            _ = interrupt.recv() => (),
+            _ = disconnect => (),
+            _ = stop.cancelled() => (),
         }
+        stop.cancel();
     };
-    let accepting = async {
-        loop {
-            let (stream, _) = listener.accept().await?;
-            let _ = timeout(Duration::from_secs(2), exchange(&owner, &checks, stream)).await;
-        }
+
+    // Any listener or job failure starts shutdown, including storage failure.
+    async fn run(stop: &CancellationToken, work: impl Future<Output = Result<()>>) -> Result<()> {
+        let result = work.await;
+        stop.cancel();
+        result
+    }
+    // Keep serving the editor under the same exclusive lock while jobs drain.
+    // Then stop accepting storage and finish its last admitted exchange.
+    let storage_stop = CancellationToken::new();
+    let background = async {
+        let result = tokio::join!(
+            shutdown,
+            run(&stop, listen(listener, &owner, &checks, &stop)),
+            run(&stop, background::poll(&owner.profile, &stop)),
+            run(&stop, checks.poll(&owner.profile, reader, &stop)),
+        );
+        storage_stop.cancel();
+        result
     };
-    let listing = list::listen(reads, &owner, reader, &stop);
-    tokio::pin!(listing);
-    let result = tokio::select! {
-        biased;
-        _ = term.recv() => Ok(()),
-        _ = interrupt.recv() => Ok(()),
-        result = shutdown => result,
-        result = background::poll(&owner.profile) => result,
-        result = &mut polling => {
-            stop.cancel();
-            listing.await?;
-            return result;
-        },
-        result = &mut listing => {
-            stop.cancel();
-            polling.await?;
-            return result;
-        },
-        result = accepting => result,
-    };
-    drop(listener);
-    stop.cancel();
-    let (listed, polled) = tokio::join!(listing, polling);
+    let (((), accepted, swept, polled), listed) = tokio::join!(
+        background,
+        run(&stop, list::listen(reads, &owner, reader, &storage_stop)),
+    );
+    accepted?;
     listed?;
+    swept?;
     polled?;
-    result
+    Ok(if quit.is_cancelled() {
+        Exit::TrayQuit
+    } else {
+        Exit::Stopped
+    })
 }
 
 #[cfg(test)]

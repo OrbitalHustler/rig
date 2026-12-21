@@ -3,8 +3,7 @@ const { app, BrowserWindow, Menu, ipcMain } = require("electron");
 const fs = require("node:fs");
 const { randomUUID } = require("node:crypto");
 const { createServer } = require("node:net");
-const { promisify, isDeepStrictEqual } = require("node:util");
-const run = promisify(require("node:child_process").execFile);
+const { isDeepStrictEqual } = require("node:util");
 const { mkdirSync, realpathSync } = fs;
 const { join, dirname } = require("node:path");
 const { pathToFileURL } = require("node:url");
@@ -12,11 +11,11 @@ const start = require("./core.cjs");
 
 const profileDirectory = require("./profile.cjs");
 
-let directory;
+let directory, pin;
 try {
-	const profile = profileDirectory(process.env, dirname(__dirname));
-	mkdirSync(profile, { recursive: true, mode: 0o700 });
-	directory = realpathSync.native(profile);
+	directory = profileDirectory(process.env, dirname(__dirname));
+	mkdirSync(directory, { recursive: true, mode: 0o700 });
+	pin = profileDirectory.pin(directory);
 } catch (error) {
 	console.error("Cannot open Rig profile.", error.message);
 	process.exit(1);
@@ -27,21 +26,21 @@ app.setPath("userData", directory);
 if (!app.requestSingleInstanceLock()) app.quit();
 else app.whenReady().then(openWindow);
 
-// Like storage, admitted mutations must survive terminal Ctrl+C. execFile
-// drops detached, so spawn directly and retain ownership through close.
-function cliJob(args, timeout, input) {
-	return boundedJob("rig", args, timeout, input);
-}
-
+// Each fresh caller would otherwise adopt whatever now occupies the path.
+// Recheck reads on return. A confirmed effect still counts after a swap.
 function boundedJob(binary, args, timeout, input, signal) {
 	const [command, action] = args;
+	const activity = binary === "rig-pages" && command === "--activity";
+	const mutation =
+		(command === "conversation" && action === "send") ||
+		(command === "wake" && action === "submit");
+	const limit = (activity ? 1 : 8) * 1024 * 1024;
+	pin.verify();
 	const child = spawn(join(__dirname, "../target/debug", binary), args, {
 		signal,
 		env: { HOME: process.env.HOME },
-		detached:
-			binary === "rig-pages" ||
-			(command === "conversation" && action === "send") ||
-			(command === "wake" && action === "submit"),
+		// Keep admitted mutations alive across terminal Ctrl+C.
+		detached: mutation || (binary === "rig-pages" && !activity),
 		stdio: ["pipe", "pipe", "ignore"],
 		timeout,
 		killSignal: "SIGKILL",
@@ -61,7 +60,7 @@ function boundedJob(binary, args, timeout, input, signal) {
 		child.stdout.on("data", (chunk) => {
 			if (failed) return;
 			bytes += chunk.length;
-			if (bytes > 8 * 1024 * 1024) return abort();
+			if (bytes > limit) return abort();
 			chunks.push(chunk);
 		});
 		child.once("close", (code) =>
@@ -73,7 +72,14 @@ function boundedJob(binary, args, timeout, input, signal) {
 	});
 	// Early CLI exit can close stdin. Only the process result can prove refusal.
 	child.stdin.on("error", () => {}).end(input);
-	return { child, closed };
+	return {
+		child,
+		closed: closed.then((result) => {
+			// Journal storage distinguishes reads from commits in its pipeline.
+			if (!mutation && (binary === "rig" || activity)) pin.verify();
+			return result;
+		}),
+	};
 }
 
 function openWindow() {
@@ -123,16 +129,13 @@ function openWindow() {
 		)
 			return;
 		try {
-			probe = run(
-				join(__dirname, "../target/debug/rig-pages"),
-				["--activity", join(directory, "pages.sqlite"), String(page)],
-				{
-					env: { HOME: process.env.HOME },
-					timeout: 1500,
-					killSignal: "SIGKILL",
-				},
+			probe = boundedJob(
+				"rig-pages",
+				["--activity", pin.database, String(page)],
+				1500,
 			);
-			const { stdout } = await probe;
+			const { code, stdout } = await probe.closed;
+			if (code !== 0) return;
 			return JSON.parse(stdout);
 		} catch {
 			return;
@@ -147,9 +150,46 @@ function openWindow() {
 	ipcMain.handle("summaries", (event) => {
 		if (trusted(event)) return summaries();
 	});
+	// A replacement bridge must finish bootstrap against the window's
+	// original files before it receives any pending mutation.
+	async function bridge(operation) {
+		const listing = operation.op === "list";
+		const pinned = pin.verify(listing);
+		if (core) return core;
+		const child = start(pin.database);
+		core = child;
+		child.closed.then(() => {
+			core = undefined;
+		});
+		if (!pinned || !listing) {
+			try {
+				await child.request({ op: "list" });
+				pin.verify();
+			} catch (error) {
+				await child.stop();
+				throw error;
+			}
+		}
+		return child;
+	}
+	async function request(operation) {
+		let submitted = false;
+		try {
+			const child = await bridge(operation);
+			if (stopping || core !== child) throw new Error("Unavailable");
+			submitted = true;
+			const value = await child.request(operation);
+			pin.verify();
+			return value;
+		} catch (error) {
+			if (operation.op === "save")
+				return submitted ? "unknown" : "notDispatched";
+			throw error;
+		}
+	}
 	async function summaries() {
 		if (stopping || foreground || refreshing || !core) return;
-		refreshing = core.request({ op: "summaries" });
+		refreshing = request({ op: "summaries" });
 		try {
 			return await refreshing;
 		} catch {
@@ -166,13 +206,7 @@ function openWindow() {
 			try {
 				if (refreshing) await refreshing.catch(() => {});
 				if (stopping) throw new Error("Unavailable");
-				if (!core) {
-					core = start(join(directory, "pages.sqlite"));
-					core.closed.then(() => {
-						core = undefined;
-					});
-				}
-				return present(await core.request(operation(arg)), arg);
+				return present(await request(operation(arg)), arg);
 			} finally {
 				foreground = false;
 			}
@@ -268,6 +302,7 @@ function openWindow() {
 	try {
 		journal = require("./journal.cjs")({
 			profile: directory,
+			verify: pin.verify,
 			valid,
 			closing: () => closing || stopping,
 			run: (binary, args, input, signal) =>
@@ -305,17 +340,13 @@ function openWindow() {
 	ipcMain.handle("watches", async (event) => {
 		if (!trusted(event) || stopping || closing || inspection) return;
 		try {
-			inspection = run(
-				join(__dirname, "../target/debug/rig"),
+			inspection = boundedJob(
+				"rig",
 				["wake", "list", "--profile", directory],
-				{
-					env: { HOME: process.env.HOME },
-					timeout: 3000,
-					killSignal: "SIGKILL",
-					maxBuffer: 8 * 1024 * 1024,
-				},
+				3000,
 			);
-			const { stdout } = await inspection;
+			const { code, stdout } = await inspection.closed;
+			if (code !== 0) return;
 			const { waits } = JSON.parse(stdout);
 			if (!Array.isArray(waits)) return;
 			return waits.map(savedWatch);
@@ -323,6 +354,28 @@ function openWindow() {
 			return;
 		} finally {
 			inspection = undefined;
+		}
+	});
+	const recovery = chatRecovery(directory, pin);
+	const sendingTo = new Set();
+	// A refusal can outlive failed cleanup. Only this window knows that
+	// exact copy is safe to replace on the next explicit send.
+	const unsent = new Map();
+	ipcMain.handle("chatRecovery", (event, id, discard) => {
+		if (
+			!trusted(event) ||
+			stopping ||
+			closing ||
+			!valid(id) ||
+			sendingTo.has(id)
+		)
+			return;
+		try {
+			return discard === undefined
+				? recovery.read(id)
+				: recovery.clear(id, discard);
+		} catch {
+			return;
 		}
 	});
 	ipcMain.handle("chat", async (event, action, id, client, text) => {
@@ -334,19 +387,43 @@ function openWindow() {
 			jobs.size >= 4 ||
 			!valid(id) ||
 			(sending
-				? !valid(client) ||
-					typeof text !== "string" ||
-					!text.trim() ||
-					Buffer.byteLength(text) > 65536
+				? !validSend(client, text) || sendingTo.has(id)
 				: action !== "read" && action !== "usage")
 		)
 			return { error: "Request unavailable" };
+		if (sending) {
+			try {
+				recovery.prepare(id, { client, text }, unsent.get(id));
+				unsent.delete(id);
+			} catch {
+				return {
+					error:
+						"Cannot save recovery copy. Check the original profile before retrying.",
+				};
+			}
+			sendingTo.add(id);
+		}
+		function known(result) {
+			if (sending && !recovery.clear(id, { client, text })) {
+				if (result.error) unsent.set(id, { client, text });
+				return {
+					...result,
+					warning:
+						"Could not clear recovery copy. It may reappear after restart.",
+				};
+			}
+			return result;
+		}
 		const args = ["conversation", action, id, "--profile", directory];
 		if (sending) args.push("--client-id", client);
-		const { child, closed } = cliJob(args, 8000, sending ? text : undefined);
-		jobs.set(closed, sending ? null : child);
+		let closed;
 		try {
+			const job = boundedJob("rig", args, 8000, sending ? text : undefined);
+			closed = job.closed;
+			jobs.set(closed, sending ? null : job.child);
 			const { code, stdout } = await closed;
+			if (sending && !job.child.pid)
+				return known({ error: "Could not start sender." });
 			if (code !== 0 && code !== 1) return {};
 			const reply = JSON.parse(stdout);
 			if (action === "usage") {
@@ -363,7 +440,7 @@ function openWindow() {
 			}
 			if (code === 1)
 				return typeof reply.error === "string" && reply.error
-					? { error: reply.error }
+					? known({ error: reply.error })
 					: {};
 			if (reply.id === id && valid(reply.threadId)) {
 				if (!sending && Array.isArray(reply.turns))
@@ -375,11 +452,14 @@ function openWindow() {
 					typeof reply.queueId === "string" &&
 					reply.queueId.trim()
 				)
-					return { queued: true };
+					return known({ queued: true });
 			}
 		} catch {
+			if (sending && !closed)
+				return known({ error: "Could not start sender." });
 			return {};
 		} finally {
+			if (sending) sendingTo.delete(id);
 			jobs.delete(closed);
 		}
 		return {};
@@ -393,13 +473,14 @@ function openWindow() {
 		inspection?.child.kill("SIGKILL");
 		for (const reader of jobs.values()) reader?.kill("SIGKILL");
 		await Promise.allSettled([
-			probe,
-			inspection,
+			probe?.closed,
+			inspection?.closed,
 			submission,
 			core?.stop(),
 			journal?.stop(),
 			...jobs.keys(),
 		]);
+		pin.close();
 		if (drained) acknowledge?.("drained");
 		if (!win.isDestroyed()) win.destroy();
 		app.quit();
@@ -491,6 +572,88 @@ function openWindow() {
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const valid = (value) => typeof value === "string" && uuid.test(value);
 
+function validSend(client, text) {
+	return (
+		valid(client) &&
+		typeof text === "string" &&
+		text.isWellFormed() &&
+		text.trim() &&
+		Buffer.byteLength(text) <= 65536
+	);
+}
+
+// The single desktop lock serializes publication and removal. Only a
+// published copy permits dispatch. An abandoned temporary never does.
+function chatRecovery(root, { verify, stamp }) {
+	function file(id) {
+		verify();
+		if (id !== id.toLowerCase()) throw new Error("Invalid recovery scope");
+		return join(root, `.chat-${id}.json`);
+	}
+	function read(id, suffix = "") {
+		const path = file(id) + suffix;
+		const stat = fs.lstatSync(path, { throwIfNoEntry: false });
+		if (!stat) return null;
+		// JSON can escape each byte of a 64 KiB reply as six characters.
+		if (
+			!stat.isFile() ||
+			stat.nlink !== 1 ||
+			stat.uid !== process.getuid() ||
+			(stat.mode & 0o7777) !== 0o600 ||
+			stat.size > 6 * 65536 + 256
+		)
+			throw new Error("Unsafe recovery copy");
+		const data = new TextDecoder("utf-8", { fatal: true }).decode(
+			fs.readFileSync(path),
+		);
+		const record = JSON.parse(data);
+		if (
+			record.profile !== stamp ||
+			record.id !== id ||
+			!validSend(record.client, record.text)
+		)
+			throw new Error("Invalid recovery copy");
+		return { client: record.client, text: record.text };
+	}
+	return {
+		read,
+		prepare(id, message, unsent) {
+			const existing = read(id);
+			if (existing && !isDeepStrictEqual(existing, unsent))
+				throw new Error("Unresolved send");
+			const suffix = `.${randomUUID()}`;
+			const temp = file(id) + suffix;
+			const fd = fs.openSync(temp, "wx", 0o600);
+			try {
+				try {
+					fs.writeFileSync(
+						fd,
+						JSON.stringify({ profile: stamp, id, ...message }),
+					);
+					fs.fsyncSync(fd);
+				} finally {
+					fs.closeSync(fd);
+				}
+				if (!isDeepStrictEqual(read(id, suffix), message))
+					throw new Error("Unverified recovery copy");
+				fs.renameSync(temp, file(id));
+			} catch (error) {
+				fs.unlinkSync(file(id) + suffix);
+				throw error;
+			}
+		},
+		clear(id, message) {
+			try {
+				if (!isDeepStrictEqual(read(id), message)) return false;
+				fs.unlinkSync(file(id));
+				return true;
+			} catch {
+				return false;
+			}
+		},
+	};
+}
+
 function savedWatch({ worker, coordinator, task, state, deadlineMs }) {
 	if (
 		![worker, coordinator, task].every(valid) ||
@@ -541,7 +704,7 @@ async function submitWatch(
 	)
 		return;
 	async function cli(...args) {
-		const { code, stdout } = await cliJob(args, 3000).closed;
+		const { code, stdout } = await boundedJob("rig", args, 3000).closed;
 		if (code !== 0) throw new Error("Command failed");
 		return JSON.parse(stdout);
 	}

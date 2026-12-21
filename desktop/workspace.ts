@@ -1,4 +1,4 @@
-import { Drafts } from "./drafts";
+import { Drafts, type SaveFailure } from "./drafts";
 import { type Direction, type Layout, Navigation } from "./navigation";
 import { type Change, indexTree, type Tree } from "./tree";
 
@@ -86,6 +86,14 @@ declare global {
 				id: string,
 			): Promise<{ outcome: import("./journal").JournalResult }>;
 			usage(id: string): Promise<{ usage?: Usage }>;
+			recoverChat(
+				id: string,
+			): Promise<{ client: string; text: string } | null | undefined>;
+			discardChat(
+				id: string,
+				client: string,
+				text: string,
+			): Promise<boolean | undefined>;
 			readChat(
 				id: string,
 			): Promise<{ turns?: import("./turns").Turn[]; error?: string }>;
@@ -93,7 +101,7 @@ declare global {
 				id: string,
 				client: string,
 				text: string,
-			): Promise<{ queued?: true; error?: string }>;
+			): Promise<{ queued?: true; error?: string; warning?: string }>;
 			notify(
 				request: Assignment &
 					Pick<Watch, "worker" | "coordinator"> & { page: number },
@@ -110,7 +118,7 @@ declare global {
 			remember(layout: Layout): Promise<void>;
 			change(request: Change): Promise<Tree | null>;
 			create(request: Creation): Promise<Page>;
-			save(page: Page): Promise<void>;
+			save(page: Page): Promise<null | SaveFailure>;
 			onClose(drain: () => Promise<boolean>): void;
 		};
 	}

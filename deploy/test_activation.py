@@ -1,13 +1,18 @@
 """Run installed commands in a disposable home with real Linux peers and SQLite."""
 
+import fcntl
 import json
 import os
+import runpy
+import shutil
 import signal
 import sqlite3
 import subprocess
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 import test_launcher
 
@@ -36,6 +41,8 @@ PEER = r'''#!/usr/bin/python3 -I
 import json, os, socket, sqlite3, subprocess, sys, uuid, time
 from pathlib import Path
 
+if os.environ.get("ELECTRON_RUN_AS_NODE"):
+    os.execv("/usr/bin/node", ["node", sys.argv[1]])
 p = Path(os.environ["RIG_PROFILE_DIR"])
 tree = Path(sys.argv[1]).parent.parent
 mode = (tree / "mode").read_text()
@@ -81,6 +88,12 @@ while True:
                            "ON CONFLICT(id) DO UPDATE SET body=excluded.body")
                 db.commit()
                 status = "drained"
+        elif not (p / "allow").exists() and (
+                (first and mode in ("slow", "nonce")) or mode == "silent" or (p / "silent").exists()):
+            first = False
+            with (p / "expired").open("a") as log:
+                print(req["nonce"], file=log)
+            continue
         elif (mode == "timeout" and not (p / "allow").exists()) or first:
             status = "unavailable"
         if (p / "allow").exists():
@@ -94,7 +107,8 @@ while True:
         if mode in ("profile", "release", "nonce", "pid") and not (p / "allow").exists():
             reply[mode] = 1 if mode == "pid" else "wrong"
             reply["status"] = "healthy"
-        conn.sendall(json.dumps(reply).encode())
+        if not (req["op"] == "close" and (p / "drop-close").exists()):
+            conn.sendall(json.dumps(reply).encode())
     if status == "drained" and not (p / "linger").exists():
         break
 '''
@@ -110,10 +124,11 @@ class Activation(unittest.TestCase):
         self.profile = f.home / "data/rig"
         del f.env["RIG_PROFILE_DIR"]
         core = Path(__file__).resolve().parents[1] / "target/debug/rig-pages"
-        self.assertTrue(core.is_file(), "Run cargo build --frozen -p rig-pages first")
+        self.assertTrue(core.is_file(), "Run cargo build --frozen first")
         f.env["TEST_CORE"] = str(core)
         self.tool = f.bin / "rig-deploy"
         self.record = f.root / "active"
+        self.dispatcher = runpy.run_path(str(self.tool))
         self.addCleanup(self.stop)
 
     def stop(self):
@@ -124,13 +139,23 @@ class Activation(unittest.TestCase):
         if self.record.exists():
             state = json.loads(self.record.read_bytes())
             name = state["pending"] or state["active"]
-            self.fixture.call("/usr/bin/python3", "-I", "-c",
-                              'import runpy,sys; from pathlib import Path; '
-                              'runpy.run_path(sys.argv[1])["close_desktop"](Path(sys.argv[2]),sys.argv[3])',
-                              self.tool, self.profile, name)
+            self.dispatcher["close_desktop"](self.profile, name)
+            self.dispatcher["drain_core"](self.dispatcher["RELEASES"] / name, self.profile)
+
+    def owner(self, tree):
+        result = self.fixture.call(tree / "target/debug/rig", "core", "status", "--profile",
+                                   self.profile)
+        pid = json.loads(result)["pid"]
+        self.assertEqual(Path(os.readlink(f"/proc/{pid}/exe")), tree / "target/debug/rig-core")
+        return pid
 
     def install(self, name, mode="ok", code=0):
         tree = self.fixture.build(name)
+        for binary in ("rig", "rig-core"):
+            shutil.copy(Path(self.fixture.env["TEST_CORE"]).with_name(binary),
+                        tree / "target/debug" / binary)
+        if mode == "broken-core":
+            (tree / "target/debug/rig-core").write_text("#!/bin/sh\nexit 3\n")
         self.write_sidebar(tree / "desktop/sidebar", name)
         (tree / "schema").write_text("6\n")
         (tree / "mode").write_text(mode)
@@ -232,7 +257,9 @@ test "$value" != invalid
 
         log = f.home / "watcher.log"
         with log.open("wb") as out, subprocess.Popen(
-            [self.tool, "dev", "herdr"], cwd=f.checkout, env=f.env,
+            # A background test shell can pass SIG_IGN through exec.
+            ["env", "--default-signal=INT", self.tool, "dev", "herdr"],
+            cwd=f.checkout, env=f.env,
             stdout=out, stderr=subprocess.STDOUT,
         ) as watcher:
             try:
@@ -248,7 +275,11 @@ test "$value" != invalid
                 until(lambda: log.read_bytes().count(b"Published ") >= 2)
             finally:
                 watcher.send_signal(signal.SIGINT)
-                watcher.wait(timeout=4)
+                try:
+                    watcher.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    watcher.kill()
+                    raise
         output = log.read_bytes()
         self.assertEqual(watcher.returncode, 0, output)
         self.assertEqual(output.count(b"Published "), 2, output)
@@ -274,7 +305,7 @@ test "$value" != invalid
     def test_upgrade_and_rollback(self):
         a = self.install("A")
         database = self.profile / "pages.sqlite"
-        with sqlite3.connect(database) as db:
+        with closing(sqlite3.connect(database)) as db, db:
             db.executescript("""
                 INSERT INTO pages(id, token, body) VALUES (42, 'test', 'Original');
                 INSERT INTO conversations(number,rig,page,cwd,account,root,session)
@@ -284,7 +315,7 @@ test "$value" != invalid
             """)
 
         def preserved(path):
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 self.assertEqual(db.execute("SELECT number,rig,session FROM conversations").fetchall(),
                                  [(7, "rig-id", "saved-session")])
                 self.assertEqual(db.execute("SELECT id,body FROM pages").fetchall(), [(42, "Dirty Ω")])
@@ -310,6 +341,271 @@ test "$value" != invalid
         self.assertIn("Active: A", self.manage("status"))
         self.assertTrue(a.exists())
         preserved(database)
+
+    def test_core_handoff(self):
+        a = self.install("A")
+        pid = self.owner(a)
+        (self.profile / "veto").touch()
+        self.install("veto", code=1)
+        self.assertEqual(self.owner(a), pid)
+        (self.profile / "veto").unlink()
+        self.dispatcher["close_desktop"](self.profile, "A")
+        self.assertEqual(self.owner(a), pid)
+        b = self.install("B")
+        self.assertFalse(Path(f"/proc/{pid}").exists())
+        replacement = self.owner(b)
+        self.manage("rollback")
+        self.assertFalse(Path(f"/proc/{replacement}").exists())
+        self.owner(a)
+
+    def test_unverified_lock(self):
+        a = self.install("A")
+        self.stop()
+        fd = os.open(self.profile, os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.install("B", code=1)
+            self.assertIn("Active: A", self.manage("status"))
+            self.assertEqual((self.profile / "starts").read_text().split(), ["A"])
+        finally:
+            os.close(fd)
+        self.install("C")
+        self.manage("rollback")
+        self.owner(a)
+
+    def interrupt_growth(self, *, unsupported=False):
+        tree = self.install("A")
+        self.stop()
+        path = self.profile / "pages.sqlite"
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode=DELETE").fetchone(), ("delete",))
+            if unsupported:
+                db.execute("ALTER TABLE pages ADD COLUMN extra TEXT")
+            committed = db.execute("SELECT * FROM pages").fetchall()
+            pages, = db.execute("PRAGMA page_count").fetchone()
+
+        # Stop only the real writer on its first append, after page 1 changed.
+        size = path.stat().st_size
+        save = dict(id=1, op="save", page=dict(id=42, title="Growing", body="x" * 131072))
+        result = subprocess.run(["/usr/bin/python3", "-I", "-c", """
+import os, resource, signal, sys
+size = os.stat(sys.argv[2]).st_size
+resource.setrlimit(resource.RLIMIT_FSIZE, (size, size))
+signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
+os.execv(sys.argv[1], sys.argv[1:])
+""", self.fixture.env["TEST_CORE"], path], env=self.fixture.env, cwd=self.fixture.home,
+            input=json.dumps(save) + "\n", text=True, timeout=5)
+        self.assertEqual(result.returncode, -signal.SIGXFSZ)
+        self.assertEqual(path.stat().st_size, size)
+        self.assertGreater(int.from_bytes(path.read_bytes()[28:32], "big"), pages)
+        return tree, committed
+
+    def assert_hot_refusal(self, message):
+        files = [self.profile / name for name in ("pages.sqlite", "pages.sqlite-journal")]
+        before = [file.read_bytes() for file in files]
+        result = subprocess.run([self.fixture.bin / "Rig"], env=self.fixture.env,
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(message, result.stderr)
+        self.assertEqual([file.read_bytes() for file in files], before)
+        self.assertEqual((self.profile / "starts").read_text().split(), ["A"])
+
+    def test_hot_unsupported_layout(self):
+        self.interrupt_growth(unsupported=True)
+        self.assert_hot_refusal("Unsupported schema 6 layout for pages")
+
+    def test_managed_open_recovers_interrupted_growth(self):
+        tree, committed = self.interrupt_growth()
+        shutil.copy(Path(__file__).resolve().parents[1] / "desktop/profile.cjs", tree / "desktop")
+        marker = self.profile / ".rig-profile.json"
+        record = dict(version=1, id="12345678-1234-4234-8234-123456789abc", inode="0")
+        marker.write_text(json.dumps(record))
+        marker.chmod(0o600)
+        self.assert_hot_refusal("Cannot verify profile")
+        self.assertEqual(json.loads(marker.read_text()), record)
+        record["inode"] = str(self.profile.stat().st_ino)
+        marker.write_text(json.dumps(record))
+        self.assert_recovered(tree, committed)
+
+    def test_managed_open_recovers_spilled_save(self):
+        tree = self.install("A")
+        self.stop()
+        path = self.profile / "pages.sqlite"
+        journal = self.profile / "pages.sqlite-journal"
+        with closing(sqlite3.connect(path)) as db, db:
+            self.assertEqual(db.execute("PRAGMA journal_mode=DELETE").fetchone(), ("delete",))
+            db.execute("UPDATE pages SET body=? WHERE id=42", ("Ω" * 65536,))
+            committed = db.execute("SELECT * FROM pages").fetchall()
+
+        # Force dirty pages onto disk, then exit without committing or closing.
+        before = path.read_bytes()
+        self.fixture.call("/usr/bin/python3", "-I", "-c", """
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("PRAGMA cache_size=5")
+db.execute("UPDATE pages SET body=? WHERE id=42", ("x" * 131072,))
+os._exit(0)
+""", path)
+        dirty = path.read_bytes()
+        self.assertNotEqual(dirty, before)
+        hot = journal.read_bytes()
+        launch = self.fixture.bin / "Rig"
+
+        def refused():
+            self.fixture.call(launch, code=1)
+            self.assertEqual(path.read_bytes(), dirty)
+            self.assertEqual(journal.read_bytes(), hot)
+
+        for file in (path, journal):
+            file.chmod(0o400)
+            refused()
+            file.chmod(0o600)
+        fd = os.open(self.profile, os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH)
+            refused()
+        finally:
+            os.close(fd)
+        journal.write_bytes(b"unrelated")
+        self.fixture.call(launch, code=1)
+        self.assertEqual(journal.read_bytes(), b"unrelated")
+        journal.write_bytes(hot)
+
+        self.assert_recovered(tree, committed)
+
+    def assert_recovered(self, tree, committed):
+        path = self.profile / "pages.sqlite"
+        launch = self.fixture.bin / "Rig"
+        with subprocess.Popen([launch], env=self.fixture.env) as child:
+            try:
+                deadline = time.monotonic() + 6
+                while not self.dispatcher["core_pid"](tree, self.profile):
+                    self.assertIsNone(child.poll())
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.02)
+                # A second open waits for admission before we close the first window.
+                self.fixture.call(launch)
+                self.owner(tree)
+                self.assertEqual((self.profile / "starts").read_text().split(), ["A", "A"])
+                with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+                    self.assertEqual(db.execute("SELECT * FROM pages").fetchall(), committed)
+                    self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+            finally:
+                self.stop()
+            self.assertEqual(child.wait(timeout=5), 0)
+
+    def test_open_with_offline_lock(self):
+        a = self.install("A")
+        self.dispatcher["drain_core"](a, self.profile)
+        launch = self.fixture.bin / "Rig"
+        fd = os.open(self.profile, os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            self.fixture.call(launch, code=1)
+            self.assertIsNone(self.dispatcher["core_pid"](a, self.profile))
+            # A shared operation after desktop health must reach the real
+            # admission attempt even if it spans the entire launcher check.
+            fcntl.flock(fd, fcntl.LOCK_SH)
+            core = a / "target/debug/rig-core"
+            core.rename(core.with_suffix(".real"))
+            core.write_text("""#!/bin/sh
+mv "$0.real" "$0"
+touch "$HOME/entered"
+exec "$0" "$@"
+""")
+            core.chmod(0o700)
+            with subprocess.Popen([launch], env=self.fixture.env) as child:
+                deadline = time.monotonic() + 3
+                while not (self.fixture.home / "entered").exists():
+                    self.assertIsNone(child.poll())
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.01)
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                self.assertEqual(child.wait(timeout=5), 0)
+        finally:
+            os.close(fd)
+        self.owner(a)
+        self.assertEqual((self.profile / "starts").read_text().split(), ["A"])
+
+    def test_expired_probe_and_lost_close(self):
+        a = self.install("A", "slow")
+        self.owner(a)
+        expired = self.profile / "expired"
+        self.assertEqual(len(expired.read_text().split()), 1)
+        self.dispatcher["drain_core"](a, self.profile)
+        silent = self.profile / "silent"
+        silent.touch()
+        # Bound both incumbent discovery and follow-up probes by one deadline.
+        launch = self.dispatcher["open_desktop"]
+        launch.__globals__["STARTUP"] = 0.5
+        with patch.dict(os.environ, self.fixture.env, clear=True):
+            with self.assertRaises(SystemExit) as failure:
+                launch([])
+            self.assertEqual(failure.exception.code, 1)
+        nonces = expired.read_text().split()
+        self.assertGreater(len(nonces), 2)
+        self.assertEqual(len(nonces), len(set(nonces)))
+        self.assertIsNone(self.dispatcher["core_pid"](a, self.profile))
+        self.assertEqual((self.profile / "starts").read_text().split(), ["A"])
+        silent.unlink()
+        # Leave the peer reachable so a replay would be counted too.
+        (self.profile / "linger").touch()
+        drop = self.profile / "drop-close"
+        drop.touch()
+        try:
+            with self.assertRaises((ValueError, SystemExit)):
+                self.dispatcher["close_desktop"](self.profile, "A")
+        finally:
+            drop.unlink()
+        self.assertEqual((self.profile / "closes").read_text().split(), ["A"])
+
+    def test_silent_new_window(self):
+        a = self.install("A", "silent", code=1)
+        self.assertGreater(len((self.profile / "expired").read_text().split()), 1)
+        self.assertIsNone(self.dispatcher["core_pid"](a, self.profile))
+
+    def test_core_failure_preserves_window(self):
+        self.install("A")
+        b = self.install("B", "broken-core", code=1)
+        self.assertIn("Active: B", self.manage("status"))
+        self.fixture.call(self.fixture.bin / "rig", "core", "status", "--profile",
+                          self.profile, code=1)
+        shutil.copy(Path(self.fixture.env["TEST_CORE"]).with_name("rig-core"),
+                    b / "target/debug/rig-core")
+        self.fixture.call(self.fixture.bin / "Rig")
+        self.owner(b)
+        self.assertEqual((self.profile / "starts").read_text().split(), ["A", "B"])
+        self.assertEqual((self.profile / "closes").read_text().split(), ["A"])
+
+    def test_reload_excludes_switch(self):
+        a = self.install("A")
+        pid = self.owner(a)
+        supervisor = int(Path(f"/proc/{pid}/status").read_text().split("PPid:")[1].split()[0])
+        core = a / "target/debug/rig-core"
+        real = core.with_suffix(".real")
+        core.rename(real)
+        core.write_text("""#!/bin/sh
+touch "$HOME/entered"
+while ! test -e "$HOME/resume"; do sleep 0.02; done
+mv "$0.real" "$0"
+exec "$0" "$@"
+""")
+        core.chmod(0o700)
+        os.kill(supervisor, signal.SIGHUP)
+        deadline = time.monotonic() + 4
+        try:
+            while not (self.fixture.home / "entered").exists():
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.02)
+            self.install("blocked", code=1)
+            self.assertFalse((self.profile / "closes").exists())
+        finally:
+            (self.fixture.home / "resume").touch()
+        while not self.dispatcher["core_pid"](a, self.profile):
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.02)
+        self.assertNotEqual(self.owner(a), pid)
+        self.owner(self.install("B"))
 
     def test_failed_rollback(self):
         a = self.install("A")
@@ -374,7 +670,7 @@ test "$value" != invalid
              "ALTER TABLE pages RENAME COLUMN other TO parent_id"),
             ("CREATE UNIQUE INDEX wrong ON pages(title)", "DROP INDEX wrong"),
         ]
-        with sqlite3.connect(self.profile / "pages.sqlite") as db:
+        with closing(sqlite3.connect(self.profile / "pages.sqlite")) as db, db:
             db.execute("DELETE FROM pages")
             db.commit()
             for i, (change, undo) in enumerate(changes):
@@ -410,7 +706,7 @@ test "$value" != invalid
     def test_schema_and_profile(self):
         self.install("A")
         self.stop()
-        with sqlite3.connect(self.profile / "pages.sqlite") as db:
+        with closing(sqlite3.connect(self.profile / "pages.sqlite")) as db, db:
             db.execute("PRAGMA user_version=7")
             self.install("B", code=1)
             self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (7,))

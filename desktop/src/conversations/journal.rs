@@ -3,15 +3,15 @@ pub(crate) mod links;
 use super::{Profile, has_table, load, valid_uuid};
 use anyhow::{Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Commit {
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Commit {
     rig: String,
     thread_id: String,
-    attempt: Option<String>,
+    attempt: String,
     expected: i64,
     from: i64,
     to: i64,
@@ -131,7 +131,7 @@ pub(crate) fn append(db: &mut Connection, commit: Commit) -> Result<Value> {
         )? == 1,
         "Journal append failed"
     );
-    auto::finish(&tx, &rig, attempt)?;
+    auto::finish(&tx, &rig, &attempt)?;
     tx.commit()?;
     Ok(json!({"observed":to,"published":if body.is_some() {to} else {published}}))
 }

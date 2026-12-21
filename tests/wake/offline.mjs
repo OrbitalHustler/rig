@@ -499,8 +499,10 @@ async function supervise(profile = "/fixture") {
 	};
 }
 const bg = key();
+let waitCli = "/rig";
+const waitRequest = (args) => invoke(args, waitCli);
 const probe = (profile = "/fixture", task = bg) =>
-	invoke([
+	waitRequest([
 		"wake",
 		"inspect",
 		worker.id,
@@ -515,7 +517,7 @@ const submit = (
 	dest = coordinator,
 	seconds = 60,
 ) =>
-	invoke([
+	waitRequest([
 		"wake",
 		"submit",
 		worker.id,
@@ -704,6 +706,7 @@ for (const pipe of [service.stdout, service.stderr])
 		log += data;
 	});
 async function ready(name) {
+	waitCli = `${root}/releases/${name}/rig`;
 	const pid = await until(
 		() => log.match(new RegExp(`ready ${name} PID ([0-9]+)`))?.[1],
 		`executor ${name}`,
@@ -808,6 +811,7 @@ writeFileSync("/tmp/pause-B", "");
 log = "";
 service.kill("SIGHUP");
 await until(() => existsSync("/tmp/entered"), "second upgrade");
+waitCli = "/rig";
 const stopIndependent = await supervise();
 unlinkSync("/tmp/pause-B");
 assert.deepEqual(await exited, [1, null]);

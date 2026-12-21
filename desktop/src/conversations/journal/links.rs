@@ -2,11 +2,12 @@ use super::{has_table, thread};
 use crate::pages::visible;
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, TransactionBehavior, params};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-#[derive(Deserialize)]
-pub(crate) struct Change {
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Change {
     rig: String,
     to: i64,
     page: i64,

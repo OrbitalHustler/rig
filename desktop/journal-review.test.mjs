@@ -45,9 +45,18 @@ async function setup(t) {
 	copyFileSync("tests/keeper/fixture.cjs", join(bin, "codex"));
 	chmodSync(join(bin, "codex"), 0o700);
 	const file = join(home, "pages.sqlite");
-	function store(op, fields = {}) {
-		const input = `${JSON.stringify({ id: 1, op, rig, ...fields })}\n`;
-		const reply = JSON.parse(execFileSync(pages, [file], { env: {}, input }));
+	function request(op, fields, binary = pages) {
+		const input = `${JSON.stringify({ id: 1, op, ...fields })}\n`;
+		return JSON.parse(
+			execFileSync(binary, [file], {
+				env: {},
+				input,
+				stdio: ["pipe", "pipe", "pipe"],
+			}),
+		);
+	}
+	function store(op, fields) {
+		const reply = request(op, fields);
 		assert.ok(!reply.error);
 		return reply.value;
 	}
@@ -115,10 +124,10 @@ async function setup(t) {
 	});
 	http.listen(join(control, "app-server-control.sock"));
 	await once(http, "listening");
-	const status = () => store("journalAuto", { action: "status" });
+	const status = () => store("journalAuto", { rig, action: "status" });
 	const set = (mode) => {
 		const { version, attempt } = status();
-		return store("journalAuto", { action: "set", mode, version, attempt })
+		return store("journalAuto", { rig, action: "set", mode, version, attempt })
 			.version;
 	};
 	const launch = (
@@ -144,6 +153,9 @@ async function setup(t) {
 	}
 	return {
 		home,
+		threadId,
+		request,
+		store,
 		rig,
 		root,
 		db,
@@ -154,7 +166,7 @@ async function setup(t) {
 		launch,
 		expect,
 		calls,
-		journal: () => store("journal"),
+		journal: () => store("journal", { rig }),
 		answer: (entry) =>
 			writeFileSync(join(root, "answer"), JSON.stringify(entry)),
 		inputs: () =>
@@ -244,7 +256,7 @@ async function pauseStorage(t, f, phase) {
 	writeFileSync(
 		join(bin, "rig-pages"),
 		`#!/usr/bin/node
-const fs = require("node:fs");
+const fs = process.getBuiltinModule("fs");
 const input = fs.readFileSync(0);
 const request = JSON.parse(input);
 const phase = ${JSON.stringify(phase)};
@@ -253,7 +265,7 @@ function stop() {
 	process.kill(process.pid, "SIGSTOP");
 }
 if (request.op === "journalCommit" && phase !== "lost") stop();
-const output = require("node:child_process").execFileSync(${JSON.stringify(pages)}, [process.argv[2]], {input});
+const output = process.getBuiltinModule("child_process").execFileSync(${JSON.stringify(pages)}, [process.argv[2]], {input});
 if (request.action === "claim" && phase === "claim") stop();
 if (request.op === "journalCommit" && phase === "lost") stop();
 process.stdout.write(output);

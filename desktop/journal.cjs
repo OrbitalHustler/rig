@@ -84,6 +84,7 @@ function reviewWindow(turns, observed, manual, nowMs) {
 
 function pipeline({
 	profile,
+	verify,
 	run,
 	valid,
 	closing = () => false,
@@ -102,6 +103,7 @@ function pipeline({
 			input,
 			commit ? undefined : signal,
 		);
+		if (binary === "rig-pages" && !commit) verify?.();
 		check(code === 0);
 		return JSON.parse(stdout);
 	}
@@ -234,7 +236,10 @@ function pipeline({
 		available();
 		let body;
 		try {
-			body = await generate({ turns: excerpt.turns, signal, admit }, execute);
+			body = await generate(
+				{ turns: excerpt.turns, signal, admit, verify },
+				execute,
+			);
 		} catch (error) {
 			if (error instanceof ExcerptTooLarge) return { outcome: "tooLarge" };
 			throw error;
@@ -270,6 +275,7 @@ function pipeline({
 
 module.exports = function createJournal({
 	profile,
+	verify,
 	run,
 	valid,
 	closing,
@@ -282,6 +288,7 @@ module.exports = function createJournal({
 	let linkWrite;
 	const { available, store, snapshot, review, source } = pipeline({
 		profile,
+		verify,
 		run,
 		valid,
 		closing,
@@ -318,6 +325,7 @@ module.exports = function createJournal({
 				failed: result.failed === state.version,
 			};
 		} catch {
+			verify?.();
 			return { ...state, online: false };
 		}
 	}

@@ -47,6 +47,8 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 ### Beta follow-ups
 
+- [ ] Fresh terminal launch assumes the profile stays in place from dispatch until the helper opens it. Before supporting profile moves during launch, verify that swapping in a copy with the same pending attachment cannot start a terminal for that copy.
+
 - [ ] The journal reads all stored entries in one reply. Revisit near the 8 MiB storage response cap. Verify older entries and source jumps remain reachable with paginated reads.
 - [ ] A settings write that fails or times out during exit can leave the old setting active. Revisit before unattended use. Simulate a failed Pause on close and verify the user can see and resolve it before exit.
 
@@ -58,11 +60,11 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 - [ ] Saved watch inspection reads the entire profile through wake list. A malformed record or a list exceeding three seconds or 8 MiB makes the snapshot unavailable. Revisit when retained history interferes with inspection. Verify bounded access to a late match and distinguish incomplete results from absence.
 
-- [ ] [Wait supervision](WAKE.md#supervise-a-disposable-profile-on-linux) requires manual startup and reload. Before unattended use, verify logout and crash recovery with a disposable user manager and confirm one notice after restart.
+- [ ] [Wait supervision](WAKE.md#supervise-a-disposable-profile-on-linux) starts on installed desktop launch. Before unattended use, verify logout and crash recovery with a disposable user manager and confirm one notice after restart.
 
 - [ ] The [wait executor](WAKE.md) scans retained waits and checks pending work serially. Revisit if slow reads or profile growth delay short waits. Verify a healthy assignment still gets its notice before deadline during a stalled read on another worker.
 
-- [ ] Desktop Codex drafts and uncertain receipts live only in the current window. Revisit before supporting restart recovery. Verify that reopening restores the exact text and client ID without sending anything.
+- [ ] Desktop send recovery can show uncertainty after a crash before dispatch or a failed cleanup after acceptance. Revisit if Codex offers authoritative submission lookup. Verify both cases resolve without another queue add.
 
 - [ ] The Herdr preview groups consecutive Spaces on a page to preserve manual moves and leaves checkout families intact. If users need one header across intervening spaces, verify drag destinations and keyboard selection against native order before combining runs.
 
@@ -111,7 +113,7 @@ Keep live Herdr App settings untouched. Keep the old chat off the desktop startu
 - [ ] After Herdr App updates, periodically review upstream `sheet-side` changes against [Rig’s sidebar](../desktop/sidebar/README.md). Record the version checked and port useful changes selectively. Recheck live reload, terminal focus, grouping and the native restart scenario.
 
 - [x] [Stage and activate committed local main](LAUNCHER.md) with independent recovery. Check storage and renderer readiness, back up compatible data and preserve newer notes through rollback. Verify with disposable releases and keep live installation separate.
-- [x] [Recover exact assignments](WAKE.md) with the desktop closed. Save wait intent, retain uncertain claims and verify one notice after downtime. Supervision and executor reload are opt-in on Linux. Desktop switching leaves the current executor running.
+- [x] [Recover exact assignments](WAKE.md) with the desktop closed. Save wait intent, retain uncertain claims and verify one notice after downtime. On Linux the [installed launcher](LAUNCHER.md#start-and-check-core) starts Core on demand and managed desktop switches replace it.
 
 ## 2. Start and find conversations
 
@@ -126,6 +128,7 @@ Local Claude and Codex are available for personal testing. The [native checks](A
 - [x] Add local Codex as a second provider. Verify [shared daemon attachment and reconnect](ARCHITECTURE.md#local-codex-conversations) with empty and populated threads in a private offline profile.
 - [ ] Explore navigating back from Herdr App.
 - [x] Read Codex text history, send replies and keep drafts across page switches in the current window. Verify with two same-named conversations and an uncertain receipt.
+- [x] Recover an interrupted desktop reply across restart with the original client ID and text. Verify two identical sends stay distinct with missing history and no automatic replay.
 - [ ] Extend quick replies to selected Markdown and background execution based on the experiments. Distinguish queued, delivered and answered. Require explicit confirmation before replacing lost context with a new conversation.
 
 ## 3. See what needs attention
@@ -151,9 +154,11 @@ The desktop can close or restart without ending accepted work. Keep intent and p
 1. [x] #44 Promote the wait executor to `rig-core`. Keep `rig wake` as a client. Prove ownership, status, exact notifications and recovery through release replacement.
 2. [x] #45 Extract a single headless journal review from the desktop in parallel. Reuse the manual entry path and check keeper isolation, quiet outcomes and uncertain generation.
 3. [x] #46 Complete #40 using Core for opt-in automatic journaling. Use the [recovery rules](CONVERSATIONS.md#journal-recovery) from #48 and the five-turn or five-minute policy in #49. Verify catch-up with the desktop closed, pause during shutdown, restart after interruption and no duplicate provider requests on uncertain outcomes. The desktop-only scheduling prototype is held out of releases.
-4. [ ] #47 Follow the [Core recovery goal](GOAL.md) before migrating more clients. The [public CLI list](CLI.md#listing-through-core) requires proof of caller read access (#50, #53). Define the operation contract (#63), authenticate each exchange (#64), distinguish outcomes (#65), interrupt operations deterministically (#66) and audit reconciliation (#67).
-5. [ ] Verify and review the combined changes including #59 in #68. Then move remaining storage callers (#60) and retire the separate `rig-pages` executable (#61). Exercise CLI and desktop together, including editor recovery and restart.
-6. [ ] Run the small refactoring checkpoint (#58) after the migration. Record cumulative evidence before returning to the conversation workspace.
+4. [x] Define and verify the [Core operation contract](GOAL.md) through #63, #64, #65, #66 and #67. The [public CLI list](CLI.md#listing-through-core) requires proof of caller access (#50, #53).
+5. [x] #68 Verify the combined lifecycle and storage changes including #59. Check interruption and recovery with CLI and desktop together.
+6. [ ] #60 Move remaining storage callers to the verified owner. Keep caller permissions and document local access.
+7. [ ] #61 Finish #47 by retiring the separate `rig-pages` executable. Verify a fresh install, concurrent clients and restart.
+8. [ ] #58 Review ownership across the migration. Record cumulative evidence before returning to the conversation workspace.
 
 ### Further experiments
 
@@ -167,6 +172,44 @@ The desktop can close or restart without ending accepted work. Keep intent and p
 - [ ] Add remote hosts. Keep local work usable through disconnections. Verify host changes, reconnection and identical provider IDs on different machines. Decide sharing separately.
 
 ## Review history
+
+The #68 integration against 7819742 passed full review and focused verification after two corrections. A lost save receipt discarded a known native session ID. A failed list refresh could hide a confirmed action. [The launch tests](../desktop/pages.test.mjs) now check each outcome and one launch on replay. The caller keeps the provider result even when saving the association or refreshing the view fails.
+
+A managed launch could reject a recoverable note after a crash. Read-only validation blocked SQLite rollback. A first correction handled a spill but still read the unfinished database when a growing save had updated its page count before extending the file. [The activation tests](../deploy/test_activation.py) interrupt the writer during growth and check the exact committed notes, invalid markers and an unsupported schema. A private installed desktop also recovered the last saved text and reused one Core on a second launch. Revisit ownership of startup validation during #58.
+
+During #68 verification, the [Ctrl+C test](../desktop/pages.test.mjs) could miss registration of a watch when a delay before clicking outlasted an idle connection. That timing failure reproduced independently. The cause of the original missed child remains uncertain. The fixture now holds the matching receipt after registration and releases Core before draining storage. Both admitted and stalled watches passed with delays before the click and during history retrieval.
+
+During #68 conversation integration, a CLI reservation with a multiline name or uppercase request UUID returned Fresh and left a pending row. Like earlier binding and delegation checks, field validation depended on the caller. CLI tests stopped at argument parsing and storage tests challenged framing and malformed IDs without checking validly encoded names or case. The CLI and [reservation writer](../desktop/src/conversations/state.rs) now check the same rules before replay. Imports retain their own normalization. The [Core fixture](../tests/wake/list.py) checks rejection, fresh creation and replay against SQLite. Round 6 focused cumulative review against 1a40102f passed for creation inputs and both saved-label writers.
+
+In #68, Core accepted a CLI bind on Claude and cleanup erased an uncertain Codex reservation and label. Replay returned Fresh. Tests varied the operation without varying the saved provider. The [writer](../desktop/src/conversations/mod.rs) now matches the binding provider and limits refusal cleanup to unbound Claude rows.
+
+Round 7 found that a hidden import and a later bind could claim case variants of the same Codex UUID. Selector and retry tests missed two owners in one root. The shared update now enforces the [CLI lookup](../desktop/src/conversations/cli.rs) identity rule. The [Core fixture](../tests/wake/list.py) and [local tests](../desktop/src/conversations/state.rs) cover both orders through restart and undo. Round 9 focused cumulative review passed for both write orders and pending launch transitions.
+
+Round 9 found two gaps in the shared state protocol. Creation tests missed a malformed replay key returning a successful miss. Stale claim tests missed enrichment changing the start of a living process. Keyed inspection now checks UUID syntax before lookup and enforces lowercase for CLI. [Pin](../desktop/src/conversations/herdr.rs) checks claim identity and storage derives enrichment from the original plus selector and optional ticket. Local SQLite and Core tests challenge both across reopen. Six rounds required changes. Focused cumulative review is pending.
+
+During #68 integration the installed sidebar lost its Rig names and groups. The isolated release omitted the Core executable required by its dispatcher. A direct command check missed that difference. The [native fixture](../desktop/native-smoke.py) now includes Core in both releases. Removing it from either release reproduces the refusal.
+
+Cold Herdr startup also timed out intermittently. Delaying the host font scan reproduced the timeout. Hiding every system font let startup finish but crashed Herdr on sidebar hover. The native tests expose two read-only system fonts. Check the collapsed sidebar tooltip and terminal symbols alongside cold launch and restore. The controlled test confirms timing sensitivity. The original timeout had no trace.
+
+During #68 integration a CLI creation replay returned a verified thread after the database changed during the final history lookup. The launch checks covered configuration and the first binding, leaving the replay path untested. The [replay test](../desktop/pages.test.mjs) replaces the profile during that lookup and requires uncertainty with the same request ID and one total launch. The shared native lookup now checks the original profile again before returning a selector.
+
+On 96bcf80, replacing pages.sqlite during target metadata still let both CLI send and delegate queue work once. The lost delegation receipt test interrupted storage after the add, missing the earlier authorization gap. The CLI now retains the original profile and rechecks it and the bindings immediately before submission. The [dispatch tests](../desktop/pages.test.mjs) count zero adds on substitution during preflight and one with a preserved receipt after acceptance.
+
+During #59 review a lost Core receipt left Open waiting for a terminal the bridge had never requested. The earlier spawn refusal and missing terminal response checks both missed interruption between nonce commit and dispatch. The [desktop regression](../desktop/pages.test.mjs) suspended the bridge across commit and stopped Core. It found a pending nonce with no terminal command. The surviving caller now tries to release only its own unclaimed nonce before returning the error. Focused cumulative review passed across launch, terminal attachment, queue submission and wake claims.
+
+During #67 integration, replacing the database after opening chat but before Send redirected a real desktop request to a different simulated thread with the same Rig ID. Profile checks during a CLI request and across editor bridge restarts missed the handoff from an already open window to a fresh client. Main now checks the window’s physical profile at each fresh launch, before using reads and before recovery file operations. The [Electron regression](../desktop/pages.test.mjs) verifies zero adds, the exact editable draft and one correct send after restoration. Focused cumulative review of the desktop handoff over d7ff846b passed after fixing retry when a refused launch left a recovery copy. Isolated probes also covered confirmed receipts, activity, watches and manual journal generation.
+
+At 96bcf80 a same-user listener replayed a Pending wait after Core exited. Submit succeeded for a different recipient while disk showed Observed. Lost-reply tests covered silence and missed plausible stale replies. The CLI now verifies Core and the saved registration. The [peer regression](../tests/wake/status.py) exercises replay, identity mismatches and progress during receipt.
+
+During #67 a direct journal commit without an attempt advanced quiet progress after explicit resolution. Wrong-ID checks while held missed the optional path with no hold. The [process regression](../desktop/tests/journal.rs) now checks both quiet progress and publication after resolution and during a replacement claim. Both require the exact held attempt.
+
+During #56 integration a save committed during tray quit returned an error. A CLI list also failed after receiving the complete snapshot. Both clients required the sender to stay alive after delivery. Suspending the bridge had previously counted as losing a receipt even when all bytes arrived. The [desktop](../desktop/pages.test.mjs) and [list](../tests/wake/list.py) fixtures now stop the sender before writing and separately consume buffered results after replacement. The [tray editor](../tests/wake/tray-editor.mjs) also waits for the created page and editable title before taking the writer lock after a run failed with a locked database.
+
+During #56 integration over 5daade8, quitting Core with a held wait sweep left a fresh edit on Retry. The earlier tray test resumed a failed draft only after exit. The [private bus test](../tests/wake/tray.py) now verifies save and reopen while jobs drain. The installed launch tests missed a successful offline save holding the profile lock during startup and a storage probe outlasting its socket. Both left Core offline. The [session test](../deploy/session.test.mjs) now overlaps admission with a real autosave and expires a real probe. [Activation checks](../deploy/test_activation.py) cover persistent silence and count lost close requests.
+
+The combined #56 review also found that a save queued behind a CLI list at final shutdown returned a connection reset. Earlier tests queued a raw socket and finished editor saves before releasing the sweep. A delayed launcher also reversed a later tray quit after the desktop became healthy. The [tray scenarios](../tests/wake/tray.py) now count the queued edit through reopen and check two pending launches followed by a fresh open. The [session scenario](../deploy/session.test.mjs) counts supervisor starts even after removing the startup gate.
+
+During #52 review, closing a loaded window before the first launcher health response could leave Core offline. The initial session test waited for Core before closing. The [installed Electron test](../deploy/session.test.mjs) now holds the probe until after normal close and verifies the owner survives reopening. Ordinary startup can verify an initialized profile after exit. Managed activation still requires a healthy live desktop.
 
 The combined #45, #46 and #49 review covered background ownership, journal recovery and adjacent waits. The current-version beta scope excludes mixed releases. The integrated build passed 43 journal, history and control tests and 63 desktop tests. Isolated Codex with a simulated model confirmed the real five-minute idle threshold, quiet coverage, window-free publication, restart during generation, saved pause and retained entries after source loss. A competing writer test covers the database lock that a short-lived format probe previously released during discovery.
 
@@ -290,3 +333,5 @@ On fca1fb5, #29 cumulative review caught the storage and chat Ctrl+C failure aga
 During physical profile review a backup of an imported conversation at the original pathname focused a live terminal when the pin lacked a launch binding. Prior copy checks used a different pathname. The same helper command can match a substituted database. Focus, sidebar and recovery now require database evidence. A disposable native reproduction and the [binding test](../desktop/src/conversations/herdr.rs) cover the gap. Focused cumulative review of focus, sidebar and recovery passed.
 
 Cumulative review of the physical profile change found that two directories could still share the same database through a hard link. A copy at the same name and a hard link under another name exercise different ownership checks. Rust now requires a single-link regular database. The [native sidebar test](../desktop/sidebar/restart.py) checks both cases and recovery with the original file.
+
+During #55 verification the first tray run passed but a repeat missed a late KDE watcher. Registration could report success with no watcher before the library subscribed to changes. Core now requires confirmation and retries failed registration. The [private bus test](../tests/wake/tray.py) waits for a failed attempt before starting the watcher and then replaces it again.

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { constants, readFileSync } from "node:fs";
+import { constants, copyFileSync, readFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { join, resolve } from "node:path";
@@ -71,21 +71,128 @@ function ids(f) {
 	return f.turns.map((turn) => turn.id);
 }
 
+async function gatedReview(t, f) {
+	const pipe = join(f.root, "answer");
+	execFileSync("/usr/bin/mkfifo", [pipe]);
+	const service = await start(t, f);
+	await wait(t, () => f.status().running, { timeout: 5000 });
+	// The isolated keeper is waiting to read its scripted response.
+	const answer = await t.waitFor(
+		() => open(pipe, constants.O_WRONLY | constants.O_NONBLOCK),
+		{ timeout: 5000 },
+	);
+	t.after(() => answer.close());
+	return { service, answer };
+}
+
 export function coreScenarios(setup) {
+	test("only the verified bridge can read and change journals with Core online", async (t) => {
+		const f = await setup(t);
+		const { rig, threadId } = f;
+		const copy = join(f.home, "rig-pages");
+		copyFileSync(resolve("target/debug/rig-pages"), copy);
+		const service = await start(t, f);
+		function verified(op, fields) {
+			assert.deepEqual(f.request(op, fields, copy), {
+				id: 1,
+				error: true,
+				outcome: "notDispatched",
+			});
+			return f.store(op, fields);
+		}
+		assert.deepEqual(
+			verified("journalAuto", { action: "next", after: "" }),
+			{},
+		);
+		const { version } = verified("journalAuto", { rig, action: "status" });
+		const paused = verified("journalAuto", {
+			rig,
+			action: "set",
+			mode: "pause",
+			version,
+		});
+		const attempt = crypto.randomUUID();
+		const owner = createServer().listen(`\0rig-review-${attempt}`);
+		await once(owner, "listening");
+		t.after(() => owner.close());
+		const claim = {
+			rig,
+			action: "claim",
+			manual: true,
+			expected: 0,
+			attempt,
+			version: paused.version,
+		};
+		assert.deepEqual(verified("journalAuto", claim), { attempt });
+		const commit = {
+			rig,
+			threadId,
+			expected: 0,
+			from: 0,
+			to: 1,
+			firstTurnId: "a",
+			lastTurnId: "a",
+			fingerprint: "proof",
+			body: "Saved",
+			attempt,
+		};
+		assert.equal(
+			f.request("journalCommit", { ...commit, attempt: crypto.randomUUID() })
+				.error,
+			true,
+		);
+		assert.equal(f.status().held, true);
+		assert.equal(verified("journal", { rig }).observed, 0);
+		assert.equal(verified("journalCommit", commit).published, 1);
+		assert.equal(f.request("journalCommit", commit).error, true);
+		assert.equal(f.status().held, false);
+		const { id: page } = f.store("create", { token: "target" });
+		const link = { rig, page, to: 1, linked: true };
+		assert.deepEqual(f.request("setJournalLink", link, copy), {
+			id: 1,
+			error: true,
+			outcome: "notDispatched",
+		});
+		assert.deepEqual(f.store("journalLinks", { page }).incoming, []);
+		f.store("setJournalLink", link);
+		assert.equal(
+			verified("journalLinks", { page }).incoming[0].entry.body,
+			"Saved",
+		);
+		f.store("setJournalLink", { ...link, linked: false });
+		await service.stop();
+		assert.equal(f.journal().entries.length, 1);
+		assert.deepEqual(f.store("journalLinks", { page }).incoming, []);
+		assert.deepEqual(f.inputs(), []);
+	});
+
+	test("a surviving one-shot publishes once through replacement Core", async (t) => {
+		const f = await setup(t);
+		batch(f, "restart");
+		f.set("enable");
+		const { service, answer } = await gatedReview(t, f);
+		await service.crash();
+		const replacement = await start(t, f);
+		assert.equal(f.status().running, true);
+		await answer.writeFile(JSON.stringify("Survived"));
+		await answer.close();
+		await wait(t, () => f.journal().published === f.turns.length, {
+			timeout: 5000,
+		});
+		await replacement.stop();
+		assert.equal(f.status().held, false);
+		assert.deepEqual(
+			f.journal().entries.map((e) => e.body),
+			["Survived"],
+		);
+		assert.deepEqual(f.inputs(), [ids(f)]);
+	});
+
 	test("Core drains window-free publication across pause and supervised handoff", async (t) => {
 		const f = await setup(t);
 		batch(f, "first");
 		f.set("enable");
-		const pipe = join(f.root, "answer");
-		execFileSync("/usr/bin/mkfifo", [pipe]);
-		const service = await start(t, f);
-		await wait(t, () => f.status().running, { timeout: 5000 });
-		// The isolated keeper is waiting to read its scripted response.
-		const answer = await t.waitFor(
-			() => open(pipe, constants.O_WRONLY | constants.O_NONBLOCK),
-			{ timeout: 5000 },
-		);
-		t.after(() => answer.close());
+		const { service, answer } = await gatedReview(t, f);
 		assert.equal(
 			cli(f, "wake", "inspect", f.rig, "--client-id", crypto.randomUUID())
 				.error,
@@ -102,7 +209,10 @@ export function coreScenarios(setup) {
 		await answer.close();
 		await stopped;
 		assert.deepEqual(f.inputs(), [ids(f)]);
-		assert.equal(f.journal().entries[0].body, "No window");
+		assert.deepEqual(
+			f.journal().entries.map((e) => e.body),
+			["No window"],
+		);
 		assert.equal(f.status().enabled, false);
 		assert.equal(f.status().held, false);
 		await (await start(t, f)).stop();
@@ -142,10 +252,10 @@ export function coreScenarios(setup) {
 		await second.stop();
 		const third = await start(t, f);
 		await f.expect("held");
-		await third.stop();
 		assert.equal(f.inputs().length, 1);
 		assert.equal(f.journal().observed, 0);
 		f.set("resolve");
+		await third.stop();
 		assert.equal(f.status().enabled, false);
 		assert.equal(f.status().held, false);
 	});

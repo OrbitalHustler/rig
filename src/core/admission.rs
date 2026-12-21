@@ -2,35 +2,20 @@
 // untrusted descriptor in Core could release process-wide SQLite locks.
 use super::*;
 use rustix::net::{
-    RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, SendAncillaryBuffer,
-    SendAncillaryMessage, SendFlags, recv, recvmsg, sendmsg,
+    RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, recv, recvmsg,
 };
 use std::{
-    io::{IoSlice, IoSliceMut},
+    io::IoSliceMut,
     mem::MaybeUninit,
-    os::{fd::AsFd, unix::fs::FileExt},
+    os::{
+        fd::AsFd,
+        unix::fs::{FileExt, MetadataExt},
+    },
     process::Stdio,
 };
 use tokio::io::Interest;
 
-pub(super) async fn prove(stream: &mut UnixStream, file: &fs::File) -> Result<()> {
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-    let mut control = SendAncillaryBuffer::new(&mut space);
-    let files = [file.as_fd()];
-    ensure!(control.push(SendAncillaryMessage::ScmRights(&files)));
-    ensure!(
-        sendmsg(
-            &*stream,
-            &[IoSlice::new(b"R")],
-            &mut control,
-            SendFlags::NOSIGNAL
-        )? == 1
-    );
-    stream.shutdown().await?;
-    Ok(())
-}
-
-pub(crate) fn verify(database: [u64; 2]) -> Result<()> {
+pub(crate) fn verify(database: [u64; 2], write: bool) -> Result<()> {
     let mut byte = [0];
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
@@ -49,11 +34,18 @@ pub(crate) fn verify(database: [u64; 2]) -> Result<()> {
     ensure!(files.next().is_none() && messages.next().is_none());
     let meta = file.metadata()?;
     ensure!(meta.is_file() && meta.nlink() == 1 && [meta.dev(), meta.ino()] == database);
+    if write {
+        use rustix::fs::{OFlags, fcntl_getfl};
+        ensure!(
+            fcntl_getfl(&file)?.contains(OFlags::RDWR),
+            "Expected writable database"
+        );
+    }
     file.read_exact_at(&mut byte, 0)?;
     Ok(())
 }
 
-pub(super) async fn admit(stream: &mut UnixStream, database: [u64; 2]) -> Result<()> {
+pub(super) async fn admit(stream: &mut UnixStream, database: [u64; 2], write: bool) -> Result<()> {
     // Peek without a control buffer. Leave the rights queued for the child.
     let n = timeout(
         Duration::from_secs(2),
@@ -67,7 +59,7 @@ pub(super) async fn admit(stream: &mut UnixStream, database: [u64; 2]) -> Result
     ensure!(n == 1);
     let mut child = tokio::process::Command::new("/proc/self/exe")
         .env_clear()
-        .arg("verify-read")
+        .arg(if write { "verify-write" } else { "verify-read" })
         .args(database.map(|n| n.to_string()))
         .stdin(Stdio::from(stream.as_fd().try_clone_to_owned()?))
         .stdout(Stdio::null())

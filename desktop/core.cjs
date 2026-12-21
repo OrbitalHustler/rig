@@ -2,7 +2,20 @@ const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
 const { resolve } = require("node:path");
 
-// The editor serializes operations. Never enqueue writes behind a failed one.
+// Send values through Electron. Rejected IPC promises lose custom fields.
+function saveResult(reply) {
+	if (reply.value === null && Object.keys(reply).length === 2) return null;
+	if (
+		reply.error === true &&
+		Object.keys(reply).length === 3 &&
+		(reply.outcome === "notDispatched" || reply.outcome === "rejected")
+	)
+		return reply.outcome;
+	return "unknown";
+}
+
+// Keep one request in flight. rig-pages selects the profile Core per page
+// operation and keeps native actions local. Only the editor can retry a draft.
 function start(database) {
 	const child = spawn(
 		resolve(__dirname, "../target/debug/rig-pages"),
@@ -39,6 +52,8 @@ function start(database) {
 		}),
 	);
 	function abort() {
+		pending?.reject(new Error("Invalid page reply"));
+		pending = undefined;
 		child.kill();
 	}
 	child.on("error", abort);
@@ -48,7 +63,8 @@ function start(database) {
 		try {
 			const reply = JSON.parse(line);
 			if (!pending || pending.id !== reply.id) return abort();
-			if (reply.error) pending.reject(new Error("Page operation failed"));
+			if (pending.save) pending.resolve(saveResult(reply));
+			else if (reply.error) pending.reject(new Error("Page operation failed"));
 			else pending.resolve(reply.value);
 			pending = undefined;
 		} catch {
@@ -61,7 +77,7 @@ function start(database) {
 			if (pending) throw new Error("Page storage busy");
 			return new Promise((resolve, reject) => {
 				const id = ++nextId;
-				pending = { id, resolve, reject };
+				pending = { id, resolve, reject, save: operation.op === "save" };
 				child.stdin.write(`${JSON.stringify({ id, ...operation })}\n`);
 			});
 		},
