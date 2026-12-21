@@ -2,6 +2,7 @@ pub(super) mod admission;
 pub(super) mod list;
 
 mod journal;
+mod tray;
 use crate::wake::background;
 use anyhow::{Context, Result, ensure};
 use nix::unistd::Uid;
@@ -21,6 +22,7 @@ use tokio::{
     net::{UnixListener, UnixStream},
     time::timeout,
 };
+use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -194,7 +196,28 @@ async fn exchange(owner: &Owner, checks: &journal::Checks, mut stream: UnixStrea
     Ok(())
 }
 
-pub(super) fn serve(dir: &Path, supervised: bool) -> Result<()> {
+async fn listen(
+    listener: UnixListener,
+    owner: &Owner,
+    checks: &journal::Checks,
+    stop: &CancellationToken,
+) -> Result<()> {
+    loop {
+        let (stream, _) = tokio::select! {
+            biased;
+            _ = stop.cancelled() => return Ok(()),
+            result = listener.accept() => result?,
+        };
+        let _ = timeout(Duration::from_secs(2), exchange(owner, checks, stream)).await;
+    }
+}
+
+pub(super) enum Exit {
+    Stopped,
+    TrayQuit,
+}
+
+pub(super) fn serve(dir: &Path, supervised: bool) -> Result<Exit> {
     let profile = Profile::open(dir)?;
     let owner = fs::File::open(&profile.path)?;
     owner
@@ -202,8 +225,7 @@ pub(super) fn serve(dir: &Path, supervised: bool) -> Result<()> {
         .context("Cannot acquire wait executor lock")?;
     profile.verify(dir)?;
     let reader = Arc::new(RollbackReader::open(&profile.path)?);
-    // Runtime shutdown joins any blocking sweep left behind by an accept error.
-    // Keep the directory lock until that work can no longer write.
+    // Keep the directory lock through every drain and runtime destruction.
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -218,7 +240,11 @@ pub(super) fn serve(dir: &Path, supervised: bool) -> Result<()> {
         ))
 }
 
-async fn run_executor(owner: Owner, supervised: bool, reader: &Arc<RollbackReader>) -> Result<()> {
+async fn run_executor(
+    owner: Owner,
+    supervised: bool,
+    reader: &Arc<RollbackReader>,
+) -> Result<Exit> {
     let listener = UnixListener::bind(owner.profile.address())?;
     let reads = UnixListener::bind(list::address(&owner.profile))?;
     let mut control = if supervised {
@@ -239,49 +265,51 @@ async fn run_executor(owner: Owner, supervised: bool, reader: &Arc<RollbackReade
     let mut term = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let checks = journal::Checks::default();
-    let stop = tokio_util::sync::CancellationToken::new();
-    let polling = checks.poll(&owner.profile, reader, &stop);
-    tokio::pin!(polling);
+    let stop = CancellationToken::new();
+    let quit = CancellationToken::new();
+    if supervised {
+        tray::start(&owner, &stop, &quit);
+    }
     let shutdown = async {
-        if let Some(stream) = &mut control {
-            let _ = stream.read_u8().await;
-            Ok(())
-        } else {
-            std::future::pending().await
+        let disconnect = async {
+            if let Some(stream) = &mut control {
+                let _ = stream.read_u8().await;
+            } else {
+                std::future::pending().await
+            }
+        };
+        tokio::select! {
+            _ = term.recv() => (),
+            _ = interrupt.recv() => (),
+            _ = disconnect => (),
+            _ = stop.cancelled() => (),
         }
+        stop.cancel();
     };
-    let accepting = async {
-        loop {
-            let (stream, _) = listener.accept().await?;
-            let _ = timeout(Duration::from_secs(2), exchange(&owner, &checks, stream)).await;
-        }
-    };
-    let listing = list::listen(reads, &owner, reader, &stop);
-    tokio::pin!(listing);
-    let result = tokio::select! {
-        biased;
-        _ = term.recv() => Ok(()),
-        _ = interrupt.recv() => Ok(()),
-        result = shutdown => result,
-        result = background::poll(&owner.profile) => result,
-        result = &mut polling => {
-            stop.cancel();
-            listing.await?;
-            return result;
-        },
-        result = &mut listing => {
-            stop.cancel();
-            polling.await?;
-            return result;
-        },
-        result = accepting => result,
-    };
-    drop(listener);
-    stop.cancel();
-    let (listed, polled) = tokio::join!(listing, polling);
+
+    // End admission on the first exit, including errors. Keep polling every
+    // admitted operation (and the tray) until all work has finished.
+    async fn run(stop: &CancellationToken, work: impl Future<Output = Result<()>>) -> Result<()> {
+        let result = work.await;
+        stop.cancel();
+        result
+    }
+    let ((), accepted, listed, swept, polled) = tokio::join!(
+        shutdown,
+        run(&stop, listen(listener, &owner, &checks, &stop)),
+        run(&stop, list::listen(reads, &owner, reader, &stop)),
+        run(&stop, background::poll(&owner.profile, &stop)),
+        run(&stop, checks.poll(&owner.profile, reader, &stop)),
+    );
+    accepted?;
     listed?;
+    swept?;
     polled?;
-    result
+    Ok(if quit.is_cancelled() {
+        Exit::TrayQuit
+    } else {
+        Exit::Stopped
+    })
 }
 
 #[cfg(test)]

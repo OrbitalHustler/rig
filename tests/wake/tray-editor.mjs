@@ -1,0 +1,62 @@
+// Companion to tray.py. Hold a real unsaved revision across menu activation.
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { _electron, expect } from "@playwright/test";
+import { exitFixture } from "../../desktop/fixture-exit.mjs";
+
+const profile = process.env.RIG_PROFILE_DIR;
+assert.equal(profile, join(process.env.HOME, "profile"));
+const db = new DatabaseSync(join(profile, "pages.sqlite"));
+let app;
+async function launch() {
+	app = await _electron.launch({
+		executablePath: resolve("node_modules/electron/dist/electron"),
+		args: ["--ozone-platform=headless", "--disable-gpu", "desktop/main.cjs"],
+		env: process.env,
+		chromiumSandbox: true,
+		timeout: 10000,
+	});
+	const win = await app.firstWindow({ timeout: 5000 });
+	win.setDefaultTimeout(5000);
+	return win;
+}
+async function close() {
+	const exited = once(app.process(), "exit", {
+		signal: AbortSignal.timeout(6000),
+	});
+	await app.evaluate(({ BrowserWindow }) =>
+		BrowserWindow.getAllWindows()[0].close(),
+	);
+	assert.deepEqual(await exited, [0, null]);
+	app = undefined;
+}
+try {
+	const win = await launch();
+	await win.getByRole("button", { name: "New page" }).first().click();
+	const body = win.getByRole("textbox", { name: "Markdown" });
+	await body.focus();
+	db.exec("BEGIN IMMEDIATE");
+	await win.keyboard.insertText("Pending");
+	await expect(win.getByRole("alert")).toContainText("save");
+	console.log("draft");
+	await once(process.stdin, "data", { signal: AbortSignal.timeout(12000) });
+	process.stdin.pause();
+	await expect(body).toHaveText("Pending");
+	await expect(win.getByRole("alert")).toContainText("save");
+	assert.equal(db.prepare("SELECT body FROM pages").get().body, "");
+	db.exec("ROLLBACK");
+	await win.getByRole("button", { name: "Retry" }).click();
+	await expect(win.getByRole("status")).toHaveText("Saved");
+	await body.press("Control+End");
+	await win.keyboard.insertText(" and continued");
+	await close();
+	await expect(
+		(await launch()).getByRole("textbox", { name: "Markdown" }),
+	).toHaveText("Pending and continued");
+	await close();
+} finally {
+	db.close();
+	await exitFixture(app);
+}

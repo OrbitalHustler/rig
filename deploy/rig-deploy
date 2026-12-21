@@ -791,6 +791,7 @@ def supervise(profile):
         current = target
         try:
             print(f"Supervisor {os.getpid()} ready {current.name} PID {child.pid}", flush=True)
+            unexpected = False
             while not stopping:
                 if reload_requested:
                     reload_requested = False
@@ -803,10 +804,15 @@ def supervise(profile):
                     child.wait(timeout=0.2)
                 except subprocess.TimeoutExpired:
                     continue
-                sys.exit(f"Executor {current.name} exited unexpectedly ({child.returncode})")
+                unexpected = True
+                break
         finally:
             control.close()
             child.wait()
+        if child.returncode == 20:  # Verified tray quit wins even during reload.
+            return
+        if unexpected:
+            sys.exit(f"Executor {current.name} exited unexpectedly ({child.returncode})")
         if child.returncode:
             sys.exit(f"Executor drain failed ({child.returncode}). Inspect unresolved waits.")
 
