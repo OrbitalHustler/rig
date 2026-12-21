@@ -25,6 +25,9 @@ Ask Mathieu before **a third review round, a live data migration or any deploy**
 
 ## Ledger
 
+- 2026-12-21 17:26 UTC #18 id18-design-av1woQ cleared and id18-code-fmxdVz R2 cleared. Full local check and corrected offline workflow passed, including nested PID refusal, three verified identities, two-worker delegation, wake, link and restart. No live approval or deployment.
+- 2026-12-21 17:25 UTC A #74 and #79 single combined client design client73-77-design-1G67Ok in review. C #85 and #86 D1 and D2 cleared in focused design verification. #18 full tests passed, R1 shared-reader fixture race reproduced and fixed. Focused verification pending.
+- 2026-12-21 17:20 UTC B #80 and #81 7f045bd4-9036-4929-bf56-aee7def35e0a completed and matched the registered wake, 17 focused checks passed. Both B workers stopped with uncommitted changes. Coordinator takes shared editor files through integration. C #85 and #86 design diag85-design-HIsR8f under review.
 - 2026-12-21 17:17 UTC #18 c01504e. Reproduced the reported error in a real offline Codex tool with a CLI-created worker, isolated PID view and running Core. Same executable succeeds with process visibility. Design id18-design-av1woQ pending.
 - 2026-12-21 17:16 UTC #73 and #77 combined at c01504e. No separate #73 worker outstanding. No release changes authorized. Request records and replies in artifacts/tray-close by ticket. Branches use nodes/<ticket>/rig under the Rig profile.
 - 2026-12-21 17:16 UTC B #80 and #81 beta/session-80. Design d53274c2-03b5-421e-a67c-1341286e36ff completed, delayed notice reconciled. Implementation 7f045bd4-9036-4929-bf56-aee7def35e0a active, owns workspace.ts. #82 beta/window-82 7f0d6ec1-02b6-48d2-a9a1-abd1e7ab418c returned isolated window module and tests. No shared-file edits.

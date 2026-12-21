@@ -313,6 +313,9 @@ async fn connect(request: &Request) -> Result<Connection> {
             Route::Offline(lock) => return Ok(Connection::Offline(lock)),
         };
         let pid = peer(&socket)?;
+        // Linux returns zero when the client's PID namespace hides Core.
+        // There is no /proc/0/exe to verify. Never fall back to offline access.
+        ensure!(pid != Some(0), "Rig Core process is not visible");
         let process = pin(&socket)?;
         if header.payload_limit().is_some() {
             // Only the routing header can be repeated. The caller sends

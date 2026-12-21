@@ -3,7 +3,12 @@
 For Rig coordination, run this in the original page directory with exec_command.
 {rig} whoami
 
-Only if whoami returns the exact error "Permission denied connecting to the Codex daemon socket" and one-time approval is supported, request approval through exec_command (sandbox_permissions=require_escalated) to rerun the identical command once in the original page directory. Explain that this read-only identity check needs local daemon socket access. Never request a prefix rule, change settings or bypass approval.
+Only two exact whoami errors warrant requesting one-time approval.
+
+- "Rig Core process is not visible" means the read-only identity check needs to see the local Core process.
+- "Permission denied connecting to the Codex daemon socket" means the check needs local daemon socket access.
+
+For either error, if supported, explain the reason and request approval through exec_command (sandbox_permissions=require_escalated) to rerun the identical command once in the original page directory. Never request a prefix rule, change settings or bypass approval.
 
 Stop unless whoami succeeds. If approval is unavailable or denied, the retry fails or any other error occurs, stop and report the failure.
 

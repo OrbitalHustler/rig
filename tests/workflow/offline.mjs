@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -63,6 +63,23 @@ function daemon(cmd) {
 }
 daemon("start");
 console.log("Codex", daemon("version").appServerVersion);
+const execute = promisify(execFile);
+// Admit Core before the editor can hold the shared offline lock.
+const coreBinary = "/app/target/debug/rig-core";
+mkdirSync(profile);
+execFileSync(coreBinary, ["bridge", `${profile}/pages.sqlite`], { input: "" });
+const owner = spawn(coreBinary, ["serve", "--profile", profile]);
+await expect
+	.poll(async () => {
+		const status = await execute(rig, [
+			"core",
+			"status",
+			"--profile",
+			profile,
+		]).catch(() => null);
+		return status && JSON.parse(status.stdout).pid;
+	})
+	.toBe(owner.pid);
 const app = await _electron.launch({
 	executablePath: "/app/node_modules/electron/dist/electron",
 	args: ["--ozone-platform=headless", "--disable-gpu", "desktop/main.cjs"],
@@ -86,7 +103,6 @@ await button("New Codex").click();
 await button("Start Codex").click();
 await expect(win.getByText(/Conversation added/)).toBeVisible();
 
-const execute = promisify(execFile);
 async function cli(...args) {
 	const { stdout } = await execute(
 		rig,
@@ -101,30 +117,6 @@ assert.deepEqual(initial, [
 	{ id: lead.id, number: 1, page: 1, title: "Frame budget" },
 ]);
 await win.screenshot({ path: "/screens/coordinator.png" });
-
-// A broken installation must fail before reserving another conversation.
-copyFileSync("/app/target/debug/rig-core", "/fixture/renamed-core");
-function core(request) {
-	return JSON.parse(
-		execFileSync(
-			"/fixture/renamed-core",
-			["bridge", `${profile}/pages.sqlite`],
-			{
-				input: JSON.stringify({
-					id: 1,
-					op: "conversation",
-					page: lead.page,
-					request,
-				}),
-				timeout: 10000,
-			},
-		),
-	).value;
-}
-const { preview } = core({ action: "preview", provider: "codex" });
-const refused = core({ action: "start", preview });
-assert.match(refused.message, /Check the Rig executable/);
-assert.equal(refused.rows.length, 1);
 
 function task(prompt, answer) {
 	return {
@@ -261,6 +253,11 @@ async function rejectsIdentity(thread, session = thread, cwd = node) {
 			const result = JSON.parse(e.stdout);
 			assert.deepEqual(Object.keys(result), ["error"]);
 			assert.ok(result.error);
+			assert.notEqual(result.error, "Rig Core process is not visible");
+			assert.notEqual(
+				result.error,
+				"Permission denied connecting to the Codex daemon socket",
+			);
 			return true;
 		},
 	);
@@ -311,6 +308,33 @@ async function* coordinate() {
 			worker.job,
 		);
 	await Promise.all(workers.map((w) => w.job.started.promise));
+	const stopped = once(owner, "exit");
+	owner.kill();
+	assert.deepEqual(await stopped, [0, null]);
+	// A broken installation must fail before reserving another conversation.
+	copyFileSync(coreBinary, "/fixture/renamed-core");
+	function core(request) {
+		return JSON.parse(
+			execFileSync(
+				"/fixture/renamed-core",
+				["bridge", `${profile}/pages.sqlite`],
+				{
+					input: JSON.stringify({
+						id: 1,
+						op: "conversation",
+						page: lead.page,
+						request,
+					}),
+					timeout: 10000,
+				},
+			),
+		).value;
+	}
+	const { preview } = core({ action: "preview", provider: "codex" });
+	const refused = core({ action: "start", preview });
+	assert.match(refused.message, /Check the Rig executable/);
+	assert.equal(refused.rows.length, initial.length + workers.length);
+
 	for (const worker of workers) {
 		const result = yield `${command} status ${worker.id} --profile ${profile}`;
 		checkLink(result, worker);
@@ -410,9 +434,31 @@ async function respond(input, threadId) {
 			const cmd = instructions.match(/^.+ whoami$/m)?.[0];
 			assert.ok(cmd);
 			assert.ok(!instructions.includes(worker.id));
+			if (worker === batcher) {
+				assert.ok(instructions.includes('"Rig Core process is not visible"'));
+				assert.match(instructions, /one-time approval/);
+				worker.probe = cmd;
+				return tool(
+					"exec_command",
+					{
+						cmd: `bwrap --unshare-pid --ro-bind / / --dev /dev --proc /proc --chdir "$PWD" -- ${cmd}`,
+						yield_time_ms: 10000,
+					},
+					worker,
+				);
+			}
 			return tool("exec_command", { cmd, yield_time_ms: 10000 }, worker);
 		}
 		assert.equal(last.call_id, worker.call.id);
+		if (worker.probe) {
+			assert.match(last.output, /Process exited with code 1\n/);
+			assert.deepEqual(JSON.parse(last.output.split("Output:\n")[1]), {
+				error: "Rig Core process is not visible",
+			});
+			const cmd = worker.probe;
+			delete worker.probe;
+			return tool("exec_command", { cmd, yield_time_ms: 10000 }, worker);
+		}
 		assert.match(last.output, /Process exited with code 0\n/);
 		worker.identity = JSON.parse(last.output.split("Output:\n")[1]);
 		assert.deepEqual(worker.identity, {
