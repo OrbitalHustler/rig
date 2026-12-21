@@ -26,7 +26,8 @@ fn command(run: fn(&[&str]) -> Result<(i32, Value)>) -> i32 {
 pub fn cli() -> i32 {
     command(|args| match *args {
         ["wake", ref rest @ ..] => wake::watch(rest),
-        ["core", "status", "--profile", dir] => core::status(Path::new(dir)),
+        ["core", "status", "--profile", dir] => core::status(Path::new(dir), None),
+        ["core", "journal", rig, "--profile", dir] => core::status(Path::new(dir), Some(rig)),
         _ => bail!("rig core status --profile DIR"),
     })
 }

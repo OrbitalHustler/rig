@@ -782,14 +782,23 @@ fn read_only(path: &Path) -> Result<Connection> {
 }
 
 fn rollback_reader(path: &Path) -> Result<Connection> {
-    // Even a read-only SQLite connection can create WAL sidecars. Rig uses
-    // rollback journals. Check both format bytes before asking SQLite to read.
-    use std::os::unix::fs::{FileExt, OpenOptionsExt};
+    checked_reader(path, &database_file(path)?)
+}
+
+fn database_file(path: &Path) -> Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
     let file = fs::File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
     ensure!(file.metadata()?.is_file(), "Expected a database file");
+    Ok(file)
+}
+
+fn checked_reader(path: &Path, file: &fs::File) -> Result<Connection> {
+    // Even a read-only SQLite connection can create WAL sidecars. Rig uses
+    // rollback journals. Check both format bytes before asking SQLite to read.
+    use std::os::unix::fs::FileExt;
     let mut format = [0; 2];
     file.read_exact_at(&mut format, 18)?;
     ensure!(format == [1, 1], "Unsupported journal format");

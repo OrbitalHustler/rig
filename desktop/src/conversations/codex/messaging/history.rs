@@ -129,7 +129,15 @@ impl Client {
                     let id = identifier(turn)?;
                     ensure!(ids.insert(id.to_owned()), "Duplicate turn ID");
                     let status = turn["status"].as_str().context("Missing turn status")?;
-                    turns.push(json!({"id":id,"status":status}));
+                    let mut header = json!({"id":id,"status":status});
+                    // Codex thread/turns/list reports Unix seconds. Timing is optional
+                    // and stays out of the message projection and range fingerprint.
+                    if status == "completed"
+                        && let Some(seconds) = turn["completedAt"].as_u64().filter(|s| *s > 0)
+                    {
+                        header["completedAt"] = json!(seconds);
+                    }
+                    turns.push(header);
                 }
                 Ok(())
             },

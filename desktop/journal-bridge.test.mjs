@@ -29,6 +29,10 @@ function fixture() {
 				const { id, op, rig: key, ...data } = JSON.parse(input);
 				assert.equal(key, rig);
 				assert.equal(id, 1);
+				if (op === "journalAuto" && data.action === "status")
+					return reply({ id, value: { enabled: false, held: false } });
+				if (op === "journalAuto" && data.action === "claim")
+					return reply({ id, value: { attempt: data.attempt } });
 				if (op === "journal") return reply({ id, value: saved });
 				assert.equal(op, "journalCommit");
 				assert.equal(signal, undefined);

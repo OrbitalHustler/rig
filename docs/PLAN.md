@@ -47,6 +47,9 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 ### Beta follow-ups
 
+- [ ] The journal reads all stored entries in one reply. Revisit near the 8 MiB storage response cap. Verify older entries and source jumps remain reachable with paginated reads.
+- [ ] A settings write that fails or times out during exit can leave the old setting active. Revisit before unattended use. Simulate a failed Pause on close and verify the user can see and resolve it before exit.
+
 - [ ] Usage reads only the last 8 MiB of the verified rollout. Revisit if large tool results hide measurements. Verify bounded retrieval behind a large result while still rejecting an incomplete tail.
 - [ ] A page reads all linked entries and outgoing link IDs in one bounded reply. Revisit if large collections approach 8 MiB. Page the incoming entries separately and verify the oldest entry remains reachable and removable without losing outbound selections.
 
@@ -144,9 +147,9 @@ Local Claude and Codex are available for personal testing. The [native checks](A
 The desktop can close or restart without ending accepted work. Keep intent and progress in the profile. One Rust process owns background execution per profile. Start with the existing [wait executor](WAKE.md). Keep native identity checks tied to their original caller.
 
 1. [x] #44 Promote the wait executor to `rig-core`. Keep `rig wake` as a client. Prove ownership, status, exact notifications and recovery through release replacement.
-2. [ ] #45 Extract a single headless journal review from the desktop in parallel. Reuse the manual entry path and check keeper isolation, quiet outcomes and uncertain generation.
-3. [ ] #46 Complete #40 using Core for opt-in automatic journaling. Use the [recovery rules](CONVERSATIONS.md#journal-recovery) from #48 and the five-turn or five-minute policy in #49. Verify catch-up with the desktop closed, pause during shutdown, restart after interruption and no duplicate provider requests on uncertain outcomes. The desktop-only scheduling prototype is held out of releases.
-4. [ ] #47 Move page and conversation operations behind Core in small steps, starting with conversation listing (#50). Retire the separate `rig-pages` executable once its callers have moved. Exercise CLI and desktop together, including editor recovery and rollback.
+2. [x] #45 Extract a single headless journal review from the desktop in parallel. Reuse the manual entry path and check keeper isolation, quiet outcomes and uncertain generation.
+3. [x] #46 Complete #40 using Core for opt-in automatic journaling. Use the [recovery rules](CONVERSATIONS.md#journal-recovery) from #48 and the five-turn or five-minute policy in #49. Verify catch-up with the desktop closed, pause during shutdown, restart after interruption and no duplicate provider requests on uncertain outcomes. The desktop-only scheduling prototype is held out of releases.
+4. [ ] #47 Move page and conversation operations behind Core in small steps, starting with conversation listing (#50). Retire the separate `rig-pages` executable once its callers have moved. Exercise CLI and desktop together, including editor recovery and restart. The private list experiment passed. Public cutover still needs proof of caller read access.
 
 ### Further experiments
 
@@ -161,9 +164,15 @@ The desktop can close or restart without ending accepted work. Keep intent and p
 
 ## Review history
 
+The combined #45, #46 and #49 review covered background ownership, journal recovery and adjacent waits. The current-version beta scope excludes mixed releases. The integrated build passed 43 journal, history and control tests and 63 desktop tests. Isolated Codex with a simulated model confirmed the real five-minute idle threshold, quiet coverage, window-free publication, restart during generation, saved pause and retained entries after source loss. A competing writer test covers the database lock that a short-lived format probe previously released during discovery.
+
 For #44 the offline wait suite exercised lost receipts and recovery. The supervisor switched between privately staged 73a6a6d and 7e71334, first upgrading, then rolling back and upgrading again. The previous process exited before the next became ready. A second service was refused on each release. The new status command identified the actual process and stopped succeeding after shutdown.
 
+During #40 integration, a dispatched Pause followed immediately by close lost the setting. The original pause test waited for the receipt before closing. Delaying the desktop write 1.65 seconds reproduced enabled automation on reopen. Settings now drain with accepted journal and link writes, and the [regression](../desktop/journal-auto.test.mjs) checks restart with confirmed and lost replies. Focused cumulative recheck passed. The isolated desktop reopened paused after the delayed write.
+
 Journal link review caught a failed save appearing on a different entry after dismissal. The renderer test covered a lost receipt while the picker stayed open and missed dismissal during the write and reread. The picker now keeps the initiating entry visible through both phases. The regression holds each reply separately and checks Done, Escape and the next entry.
+
+During #40 review a manual journal review held the only enabled conversation while discovery read its candidates. An empty result stopped checks even after the manual commit. Tests had raced generation but missed discovery during admission. Main now wakes discovery after manual completion, including uncertain receipts. The [gated scenario](../desktop/journal-auto.test.mjs) releases discovery before the manual result and verifies the next turn runs automatically.
 
 The owned Herdr App sidebar and release workflow passed cumulative review. The private app reloaded three successive valid versions in one window and kept the last valid sidebar after a broken edit. Two disposable releases switched the sidebar with the desktop on upgrade and rollback. A failed candidate recovered the confirmed release without publishing the broken candidate.
 

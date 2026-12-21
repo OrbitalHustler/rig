@@ -88,3 +88,15 @@
 .history [role="alert"] {
 	white-space: normal;
 }
+.journal-auto {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 2px 8px;
+	font-size: 12px;
+	padding: 0 18px 6px;
+	border-bottom: 1px solid var(--line);
+}
+.journal-auto button {
+	padding: 4px;
+}

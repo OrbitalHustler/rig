@@ -1,12 +1,15 @@
 #[cfg(test)]
 mod list;
 
+mod journal;
 use crate::wake::background;
 use anyhow::{Context, Result, ensure};
 use nix::unistd::Uid;
+use rig_pages::JournalReader;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::os::unix::fs::MetadataExt;
+use std::sync::Arc;
 use std::{
     fs, io,
     os::fd::{AsRawFd, RawFd},
@@ -72,6 +75,7 @@ async fn read<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> Result
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 enum Control {
     Status { profile: Profile },
+    Journal { profile: Profile, rig: String },
 }
 
 #[derive(Deserialize)]
@@ -107,21 +111,40 @@ pub(crate) async fn call<T: serde::de::DeserializeOwned>(
     .await?
 }
 
-pub(crate) fn status(dir: &Path) -> Result<(i32, Value)> {
+pub(crate) fn status(dir: &Path, journal: Option<&str>) -> Result<(i32, Value)> {
     let profile = Profile::open(dir)?;
-    let (pid, owner): (_, Owner) = call(
-        &profile,
-        &Control::Status {
-            profile: profile.clone(),
-        },
-    )?;
+    let (pid, owner, failed) = if let Some(rig) = journal {
+        ensure!(rig_pages::valid_uuid(rig));
+        let (pid, (owner, failed)): (_, (Owner, Option<String>)) = call(
+            &profile,
+            &Control::Journal {
+                profile: profile.clone(),
+                rig: rig.into(),
+            },
+        )?;
+        (pid, owner, failed)
+    } else {
+        let (pid, owner) = call(
+            &profile,
+            &Control::Status {
+                profile: profile.clone(),
+            },
+        )?;
+        (pid, owner, None)
+    };
     ensure!(
         pid.is_some_and(|p| p > 0 && p as u32 == owner.pid) && profile == owner.profile,
         "Wrong core owner"
     );
     owner.verify_lock()?;
     profile.verify(dir)?;
-    Ok((0, json!({"pid":owner.pid,"profile":profile})))
+    Ok((
+        0,
+        match journal {
+            Some(rig) => json!({"rig":rig,"failed":failed}),
+            None => json!({"pid":owner.pid,"profile":profile}),
+        },
+    ))
 }
 
 impl Owner {
@@ -144,24 +167,29 @@ impl Owner {
         Ok(())
     }
 
-    fn handle(&self, request: Request) -> Result<Value> {
+    fn handle(&self, request: Request, checks: &journal::Checks) -> Result<Value> {
         let profile = match &request {
-            Request::Control(Control::Status { profile }) => profile,
+            Request::Control(Control::Status { profile } | Control::Journal { profile, .. }) => {
+                profile
+            }
             Request::Wait(wait) => &wait.profile,
         };
         ensure!(*profile == self.profile, "Wrong executor profile");
         self.profile.verify(&self.profile.path)?;
         match request {
             Request::Control(Control::Status { .. }) => Ok(json!(self)),
+            Request::Control(Control::Journal { rig, .. }) => {
+                Ok(json!((self, checks.failure(&rig))))
+            }
             Request::Wait(wait) => wait.handle(&self.profile),
         }
     }
 }
 
-async fn exchange(owner: &Owner, mut stream: UnixStream) -> Result<()> {
+async fn exchange(owner: &Owner, checks: &journal::Checks, mut stream: UnixStream) -> Result<()> {
     peer(&stream)?;
     let request: Request = read(&mut stream).await?;
-    let reply = owner.handle(request).map_err(|e| e.to_string());
+    let reply = owner.handle(request, checks).map_err(|e| e.to_string());
     stream.write_all(&serde_json::to_vec(&reply)?).await?;
     Ok(())
 }
@@ -173,6 +201,7 @@ pub(super) fn serve(dir: &Path, supervised: bool) -> Result<()> {
         .try_lock()
         .context("Cannot acquire wait executor lock")?;
     profile.verify(dir)?;
+    let reader = Arc::new(JournalReader::open(&profile.path)?);
     // Runtime shutdown joins any blocking sweep left behind by an accept error.
     // Keep the directory lock until that work can no longer write.
     tokio::runtime::Builder::new_current_thread()
@@ -185,10 +214,11 @@ pub(super) fn serve(dir: &Path, supervised: bool) -> Result<()> {
                 fd: owner.as_raw_fd(),
             },
             supervised,
+            &reader,
         ))
 }
 
-async fn run_executor(owner: Owner, supervised: bool) -> Result<()> {
+async fn run_executor(owner: Owner, supervised: bool, reader: &Arc<JournalReader>) -> Result<()> {
     let listener = UnixListener::bind(owner.profile.address())?;
     let mut control = if supervised {
         use std::os::fd::AsFd;
@@ -204,6 +234,13 @@ async fn run_executor(owner: Owner, supervised: bool) -> Result<()> {
     } else {
         None
     };
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut term = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let checks = journal::Checks::default();
+    let stop = tokio_util::sync::CancellationToken::new();
+    let polling = checks.poll(&owner.profile, reader, &stop);
+    tokio::pin!(polling);
     let shutdown = async {
         if let Some(stream) = &mut control {
             let _ = stream.read_u8().await;
@@ -215,15 +252,22 @@ async fn run_executor(owner: Owner, supervised: bool) -> Result<()> {
     let accepting = async {
         loop {
             let (stream, _) = listener.accept().await?;
-            let _ = timeout(Duration::from_secs(2), exchange(&owner, stream)).await;
+            let _ = timeout(Duration::from_secs(2), exchange(&owner, &checks, stream)).await;
         }
     };
-    tokio::select! {
+    let result = tokio::select! {
         biased;
+        _ = term.recv() => Ok(()),
+        _ = interrupt.recv() => Ok(()),
         result = shutdown => result,
         result = background::poll(&owner.profile) => result,
+        result = &mut polling => return result,
         result = accepting => result,
-    }
+    };
+    drop(listener);
+    stop.cancel();
+    polling.await?;
+    result
 }
 
 #[cfg(test)]

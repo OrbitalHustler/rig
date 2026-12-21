@@ -8,6 +8,7 @@ import {
 	useState,
 } from "react";
 import { Icon } from "./icon";
+import { Automatic, type Setting } from "./journal-auto";
 import { type Turn, Turns } from "./turns";
 import "./journal.css";
 
@@ -134,8 +135,10 @@ export const LinkAction = createContext<
 >(null);
 export function Journal({ id }: { id: string }) {
 	const link = useContext(LinkAction);
+	const [state, setState] = useState<Setting>();
 	const [snapshot, setSnapshot] = useState<Snapshot>();
-	const [loading, setLoading] = useState(true);
+	const [revision, setRevision] = useState(1);
+	const loading = revision > 0;
 	const [failed, setFailed] = useState(false);
 	const [outcome, setOutcome] = useState<Outcome>();
 	const [source, open] = useState<JournalEntry>();
@@ -147,36 +150,58 @@ export function Journal({ id }: { id: string }) {
 		}
 	}, [source]);
 
+	// Poll only the open panel. The saved observation includes quiet reviews.
+	// A foreground refresh supersedes any in-flight sample.
 	useEffect(() => {
-		if (!loading) return;
 		let active = true;
-		async function load() {
-			const run = runs.get(id);
-			if (run) {
-				const result = await run;
-				if (!active) return;
-				runs.delete(id);
-				setOutcome(result);
+		let timer: number;
+		// A pending manual receipt delays the entry read, never saved controls.
+		const run = runs.get(id);
+		void run?.then((result) => {
+			if (!active) return;
+			runs.delete(id);
+			setOutcome(result);
+			setRevision((n) => n + 1);
+		});
+		async function sample() {
+			const setting = await window.pages
+				.journalAuto?.(id)
+				.catch(() => undefined);
+			if (!active) return;
+			setState(setting);
+			if (
+				run ||
+				(!revision && (!setting || setting.observed === snapshot?.observed))
+			) {
+				timer = window.setTimeout(sample, 2000);
+				return;
 			}
 			try {
 				const next = await window.pages.journal(id);
-				if (active) setSnapshot(next);
+				if (!active) return;
+				if (!revision && next.observed !== snapshot?.observed)
+					setOutcome(undefined);
+				setSnapshot(next);
+				setFailed(false);
 			} catch {
 				if (active) setFailed(true);
 			} finally {
-				if (active) setLoading(false);
+				if (active && revision) setRevision(0);
+				else if (active) timer = window.setTimeout(sample, 2000);
 			}
 		}
-		void load();
+		if (revision) void sample();
+		else if (window.pages.journalAuto) timer = window.setTimeout(sample, 2000);
 		return () => {
 			active = false;
+			window.clearTimeout(timer);
 		};
-	}, [id, loading]);
+	}, [id, revision, snapshot?.observed]);
 
 	function refresh() {
 		setFailed(false);
 		setOutcome(undefined);
-		setLoading(true);
+		setRevision((n) => n + 1);
 	}
 	function request() {
 		if (
@@ -221,12 +246,19 @@ export function Journal({ id }: { id: string }) {
 					<button type="button" disabled={loading} onClick={refresh}>
 						Refresh
 					</button>
-					<button type="button" disabled={loading || failed} onClick={request}>
+					<button
+						type="button"
+						disabled={loading || failed || state?.held || state?.running}
+						onClick={request}
+					>
 						{loading && runs.has(id) ? "Generating…" : "Generate entry…"}
 					</button>
 				</div>
-				{/* Reveal newly published entries, but retain position across source visits. */}
-				<div ref={trackFocus} className="timeline" key={entries?.[0]?.to}>
+				{window.pages.journalAuto && (
+					<Automatic id={id} state={state} refresh={refresh} />
+				)}
+				{/* Keep focused entries mounted across background publication. */}
+				<div ref={trackFocus} className="timeline">
 					{entries?.length === 0 && (
 						<p>
 							No entries yet. Generate an entry to review completed turns.

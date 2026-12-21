@@ -69,6 +69,8 @@ function fixture() {
 	);
 	let links = [];
 	window.calls = [];
+	window.auto = { version: "test", off: true, enabled: false, held: false };
+
 	window.pages = {
 		journalLinks: async (page) => ({
 			incoming: links
@@ -89,6 +91,17 @@ function fixture() {
 			return true;
 		},
 		onClose() {},
+		journalAuto: async (id, change) => {
+			if (id !== "a") return { off: true };
+			if (change)
+				window.auto = {
+					version: "test",
+					held: change.mode === "pause" && window.auto.held,
+					running: change.mode === "pause" && window.auto.running,
+					enabled: change.mode === "enable",
+				};
+			return { ...window.auto, observed: window.entries.at(-1)?.to };
+		},
 		list: async () => ({ rows, tree: { pages, undo: null }, layout: null }),
 		activity: async () => ({ a: "Idle", b: "Working" }),
 		summaries: async () => ({ rows, pages }),
@@ -131,7 +144,6 @@ test("journal in the desktop renderer", async (t) => {
 		timezoneId: "UTC",
 		locale: "en-US",
 	});
-	page.setDefaultTimeout(4000);
 	const errors = [];
 	page.on("pageerror", (err) => errors.push(err.message));
 	await page.route("**/*", (route) => {
@@ -152,6 +164,7 @@ test("journal in the desktop renderer", async (t) => {
 	});
 	await page.addInitScript(fixture);
 	await page.goto("https://rig.test/index.html");
+	page.setDefaultTimeout(4000);
 	mkdirSync("artifacts", { recursive: true });
 	const dir = mkdtempSync(resolve("artifacts/journal-"));
 	console.log(dir);
@@ -176,6 +189,85 @@ test("journal in the desktop renderer", async (t) => {
 	);
 	await expect(panel.locator("img")).toHaveCount(0);
 	await shot("timeline");
+	async function confirmAuto(name, pattern, accept = true) {
+		const dialog = page.waitForEvent("dialog");
+		const action = click(name);
+		const prompt = await dialog;
+		assert.match(prompt.message(), pattern);
+		if (accept) await prompt.accept();
+		else await prompt.dismiss();
+		await action;
+	}
+	await confirmAuto("Enable…", /catches up.*128 KiB.*usage.*Pause/, false);
+	await expect(button("Enable…")).toBeVisible();
+	await confirmAuto(
+		"Enable…",
+		/desktop closed.*5 new completed turns or 5 minutes idle.*read-only/,
+	);
+	await expect(button("Pause")).toBeVisible();
+	await expect(
+		panel.getByText(/Automatic on · Core unavailable/),
+	).toBeVisible();
+	await shot("automatic");
+	await button("Pause").focus();
+	await page.evaluate(() => {
+		window.auto.online = true;
+		window.auto.running = true;
+		window.auto.held = true;
+	});
+	await expect(panel.getByText(/Core online · Reviewing/)).toBeVisible();
+	await expect(button("Pause")).toBeFocused();
+	await expect(button("Resolve…")).toHaveCount(0);
+	await page.evaluate(() => {
+		const read = window.pages.journalAuto;
+		window.pages.journalAuto = async (...args) => {
+			window.pages.journalAuto = read;
+			const earlier = await read(...args);
+			await new Promise((resolve) => {
+				window.completeSample = resolve;
+			});
+			return earlier;
+		};
+	});
+	await page.waitForFunction(() => !!window.completeSample);
+	await click("Pause");
+	await expect(panel.getByText(/Automatic paused.*Reviewing/)).toBeVisible();
+	await page.evaluate(async () => {
+		window.completeSample();
+		await new Promise(requestAnimationFrame);
+	});
+	await expect(panel.getByText(/Automatic paused.*Reviewing/)).toBeVisible();
+	await page.evaluate(() => {
+		window.auto.running = false;
+		window.auto.held = true;
+	});
+	await expect(button("Resolve…")).toBeVisible();
+	await expect(button("Generate entry…")).toBeDisabled();
+	await confirmAuto("Resolve…", /paused.*charged/);
+	await expect(button("Resume…")).toBeVisible();
+
+	await confirmAuto("Resume…", /5 new completed turns/);
+	await page.evaluate(() => {
+		const original = window.pages.journalNow;
+		window.pages.journalNow = () =>
+			new Promise((resolve) => {
+				window.auto.running = window.auto.held = true;
+				window.finishReview = () => {
+					window.pages.journalNow = original;
+					window.auto.running = window.auto.held = false;
+					resolve({ outcome: "quiet" });
+				};
+			});
+	});
+	await confirmAuto("Generate entry…", /Codex/);
+	await expect(button("Generating…")).toBeDisabled();
+	await click("Pause");
+	await expect(panel.getByText(/Automatic paused.*Reviewing/)).toBeVisible();
+	await expect(button("Resolve…")).toHaveCount(0);
+	await page.evaluate(() => window.finishReview());
+	await expect(panel.getByText("Reviewed without a new entry.")).toBeVisible();
+	await expect(button("Resume…")).toBeVisible();
+
 	await click("Turns 2–4");
 	await expect(panel.locator(".turn:visible small")).toHaveText([
 		"Turn 2 · completed",
@@ -273,6 +365,21 @@ test("journal in the desktop renderer", async (t) => {
 		if (result === "tooLarge" || result === "incomplete") {
 			await expect(panel.getByRole("alert")).toHaveText(notice);
 			await shot(result);
+		}
+		if (result === "quiet") {
+			await page.evaluate(() => {
+				window.entries = [
+					...window.entries,
+					{
+						...window.entries.at(-1),
+						from: 7,
+						to: 8,
+						body: "Automatic publication",
+					},
+				];
+			});
+			await expect(page.getByText("Automatic publication")).toBeVisible();
+			await expect(page.getByText(notice)).toBeHidden();
 		}
 	}
 	await expect(page.getByText(/Showing earlier entries/)).toBeVisible();
