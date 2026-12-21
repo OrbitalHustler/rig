@@ -79,6 +79,16 @@ Run `~/.local/bin/rig-deploy supervise "$profile"` in a dedicated user session i
 - **Automatic handoff.** The supervisor closes its private channel and waits for the executor to finish the current sweep, drain any journal worker within its 150-second launch budget and exit. This can take a long time. Registration replies can be lost during shutdown. Inspect after restart. Each new child has five seconds to signal readiness before admission. A failed change gets one recovery attempt with the last running release, leaving desktop selection unchanged. Check stderr and the next ready line for divergence. Resolve the selection manually before restarting the supervisor.
 - **Stop and recover.** Send TERM or INT to the supervisor only. Avoid group signals and forced stop timeouts. Initial startup failure, failed recovery or unexpected executor exit requires manual intervention. Check list and inspect, especially for uncertain delivery. No automatic resend, restart after a crash, login startup or logout survival is provided. No user unit is installed.
 
+## Rig Core in the KDE tray
+
+Look for the Rig mark while the installed supervisor runs Core in your KDE session. Closing the window leaves the icon in place. Right-click and choose **Quit Rig Core** to finish admitted work. During a drain the mark turns amber and **Stopping Rig Core…** replaces the action. The icon disappears on exit. The supervisor exits too. The next explicit start of supervised Core brings the icon back.
+
+An open editor stays open with its drafts. Background waits and automatic journals resume when Core starts again. Herdr and native conversations continue independently. If the tooltip reports an unverified owner, check the original profile and Core status before retrying. A changed profile can also cause Core to exit independently.
+
+Direct `rig-core serve` runs and launches without a session bus address stay headless. Registration retries if the KDE watcher starts late. The panel controls icon placement and visibility.
+
+To exercise this without touching the desktop, use Linux with D-Bus, Python dbus and PyGObject, a filesystem supporting file leases, Node and the desktop build dependencies. From a checkout with npm dependencies installed, run `mise run desktop-build` then `python3 -B tests/wake/tray.py`. The fixture creates a private bus, a test watcher and disposable profiles. It drives the exported menu and a headless Electron editor. It does not test panel placement.
+
 ## What counts
 
 The [watcher](../src/wake.rs) shares the CLI messaging adapter. It checks history immediately and polls with one second between checks. Set 1 to 86400 seconds from registration. Rig must verify completion and start dispatch before the deadline. A worker that finished earlier but was first observed too late gets no notice. An in-flight CLI operation can finish later under its own budget. History and queue limits from [the CLI](CLI.md) apply.

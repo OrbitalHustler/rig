@@ -58,12 +58,19 @@ impl Request {
     }
 }
 
-pub(crate) async fn poll(profile: &Profile) -> Result<()> {
-    loop {
+pub(crate) async fn poll(
+    profile: &Profile,
+    stop: &tokio_util::sync::CancellationToken,
+) -> Result<()> {
+    while !stop.is_cancelled() {
         let p = profile.clone();
         tokio::task::spawn_blocking(move || sweep(&p)).await??;
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::select! {
+            _ = stop.cancelled() => break,
+            _ = tokio::time::sleep(Duration::from_secs(1)) => (),
+        }
     }
+    Ok(())
 }
 
 fn sweep(profile: &Profile) -> Result<()> {
