@@ -46,7 +46,9 @@ From inside the trusted repository run `~/.local/bin/rig-deploy` without argumen
 
 Choose one stable profile per installation. Export `RIG_PROFILE_DIR` with the physical absolute path for an existing profile. Otherwise the dispatcher uses `rig` under absolute XDG_DATA_HOME or the default `~/.local/share`. Rig rejects symlinks and parent traversal. Checkout files do not influence the default. Use the same environment for the KDE launcher and every switch. Managed desktop launches refuse a different profile. CLI arguments and working directories remain independent.
 
-New profiles need no marker. For a marked profile, desktop startup and sidebar discovery require the original directory and an existing regular pages.sqlite file. The private .rig-profile.json must contain only version 1, a lowercase UUIDv4 id and the directory inode as a decimal string. Keep the marker intact. Profile relocation and copies are unsupported.
+New profiles need no marker. For a marked profile, desktop startup and sidebar discovery require the original directory and an existing regular pages.sqlite file. The private .rig-profile.json must contain only version 1, a lowercase UUIDv4 id and the directory inode as a decimal string. Keep the marker intact.
+
+Keep the profile directory and database in place. Before any manual move or restore, stop the desktop, Core, foreground watches and journal helpers. Closing the window alone can leave background work running. The beta does not support profile relocation or swapping a database underneath saved work, even across restarts.
 
 The dispatcher holds a nonblocking writer lock from staging through confirmation. Retry a busy writer later. Keep paths stable and avoid launching another desktop or changing the profile during a switch. You can continue editing notes during the build. Before switching, save any unsent chat draft elsewhere and record the client ID of any uncertain send. Those live only in the current window. Check the queue and history before repeating a message.
 

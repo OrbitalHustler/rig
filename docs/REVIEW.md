@@ -83,9 +83,11 @@ For example, a monthly report might omit the last day of a period. If a later ex
 
 ## Decide what must change
 
-Use the consequence to set priority. Give the implementer enough evidence to reproduce or challenge the conclusion.
+On every pass, identify the action or operating condition, what has to happen next and what the user could lose. Check each prerequisite against the current beta's supported workflows and trust boundaries. A realistic crash, interruption or access violation still counts even if rare. Include states that Rig itself can create.
 
-- **Blocker**. Resolve broken guarantees, unsafe lifetimes, hidden failures and unexplained weakening of checks before declaring the affected work ready.
+Support a blocker with a reproduction or a precise path through current callers to the consequence. Label static evidence clearly. If the only path requires unsupported external manipulation, record the limit and the trigger for revisiting it. Reopen it immediately if a supported path emerges. Preserve existing protections and required checks.
+
+- **Blocker**. Resolve reachable failures of current guarantees, data loss risks, unsafe behavior and unexplained weakening of required checks before declaring the affected work ready.
 - **Required improvement**. Correct a concrete design regression introduced by this change, such as competing owners of a rule. Show the maintenance cost and the smallest correction.
 - **Suggestion**. Explain the trade-off for optional improvements or wider redesigns. Keep them out of the current scope unless requested.
 
@@ -97,7 +99,7 @@ The developer tracks the original baseline, reviewed snapshots, completed stage 
 
 1. **Full review.** Cover the entire proposal or change with multiple specialists. Fix supported blockers and required improvements together and rerun the affected checks.
 2. **Focused verification.** Compare the corrected snapshot with the reviewed one. Verify each correction and look for regressions it could cause, following callers through the observable result. Bring in a specialist only for a specific gap. Close resolved findings. Keep unresolved corrections open.
-3. **Further corrections.** From the focused verdict onward, only a demonstrable violation of a current user-facing guarantee, risk of data loss or genuinely unsafe behavior such as unauthorized access can hold delivery. Require a reproduction or a precise reachable path from a supported action to the consequence. Never require damage to real data. Check any necessary fix and its regressions independently within that scope. An unusual internal input alone is insufficient.
+3. **Further corrections.** From the focused verdict onward, only a demonstrable violation of a current user-facing guarantee, risk of data loss or genuinely unsafe behavior such as unauthorized access can hold delivery. Apply the [same evidence standard](#decide-what-must-change). Check any necessary fix and its regressions independently within that scope.
 
 Record decisions and evidence in the resolution. Put other supported findings on a new or existing Rig ticket with impact, verification and a link from the resolution. Group duplicates. Explain rejected findings. If the same guarantee keeps failing, reconsider its owner before another patch. Use cumulative reviews for deeper investigation across changes.
 

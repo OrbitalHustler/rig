@@ -18,7 +18,7 @@ Exercise the normal path and the failure most likely to break trust. Keep edits 
 
 Record a deliberate shortcut with a plain unchecked item in [beta follow-ups](docs/PLAN.md#beta-follow-ups). Describe the current limit, when to revisit it and what will prove it resolved. Revisit relevant items when touching that behavior. Keep future features in their roadmap milestone. Avoid speculative edge-case lists or a second backlog in code.
 
-Apply the checkpoints below to the coherent slice. Keep proposals proportional and group related edits in one review. Reviewers should distinguish failures of today's promise from future enhancements. Optional improvements do not hold up a slice.
+Apply the checkpoints below to the coherent slice. Keep proposals proportional and group related edits in one review. On every pass, [judge reachability and impact](docs/REVIEW.md#decide-what-must-change) before making a finding block delivery. Keep rare but credible failures during supported use in scope.
 
 ## Review checkpoints
 

@@ -6,17 +6,16 @@ Coordinate the work from Rig development #13. Finish the migration and the small
 
 1. Read AGENTS.md and its required context. Read the current order on #13 and #47 in the active profile, then the relevant tickets. Use the installed Rig tools and respect `RIG_PROFILE_DIR` (default `~/.local/share/rig`). The checkout is separate from the live profile. Use live data only for authorized project coordination. Keep the coordinator running.
 2. Reconcile exact request IDs against worker status, queue, history, registered wakes, Git and review reports. Delayed notices are common. #56 finished at `48a1f20` and #59 at `96bcf80`. Neither needs redispatch for that work. Start at the first unverified step. Preserve user edits, including README and mockups.
-3. Inspect `git worktree list`, status, staged and unstaged diffs. At handoff, `artifacts/core-batch` holds **32 staged files over 5daade8**. Branching from HEAD alone loses them. Preserve this checkout. Verify the following from its root before using the snapshot.
+3. Inspect `git worktree list`, status, staged and unstaged diffs. The reviewed #68 candidate in `artifacts/core-ready` supersedes the preserved 32-file snapshot in `artifacts/core-batch`. Round 4 reviewed the staged tree `f2c778f3d1f815b87f08fbadcb83dd85980478fb` with parents d98e53e and 48a1f20. Branching from HEAD alone loses the staged work. Verify from the candidate root.
 
 ```sh
 git status --short
 git diff
 git diff --cached --stat
-git diff --cached --binary HEAD | sha256sum
-git diff --cached 7819742 | sha256sum
+git diff --cached --binary 7819742 | sha256sum
 ```
 
-The staged patch over HEAD hashes to `4574f629f237a7a3e69ac21a001f2b64a2751fc25f65fbadd7c6fcbcb6dcf59b`. A local copy is at `artifacts/journal-pilot/core-batch-5daade8.patch` in the main checkout. Verify its hash and apply with `git apply --index` in a clean dedicated worktree at 5daade8. Confirm the full diff against 7819742 hashes to `a4c0c43235b1872cf4d2a83f23afd6401541bc156bca35a54dad912179397f92`. If the live snapshot differs, reconcile newer work before proceeding. Never reset it. If a later ticket already superseded this snapshot, continue from the verified successor.
+The round 4 diff hashes to `8ff3e985790b0eae88ecb77e02bf715006354a48338db702a8bb039bf27c6c65`. Reconcile newer work against that tree. Never reset a candidate. If a later ticket supersedes it, continue from the verified successor.
 
 ## Delivery order
 
@@ -31,11 +30,16 @@ The staged patch over HEAD hashes to `4574f629f237a7a3e69ac21a001f2b64a2751fc25f
 
 ## Review and execution
 
-The combined checkpoint paused after three rounds requiring changes. Mathieu approved reassessing the lifecycle and continuing on this course. The checkpoint remains open. Read `artifacts/core-batch/.rig/reviews/session/round-3/verdict.md` as developer context. C1 reproduced in `artifacts/probe-complete.py` inside that worktree. A committed save appeared to fail after normal exit. C2 is a test ordering risk found by inspection. Await the editable title before locking the writer and release it on every exit path. Recheck the earlier drain, queued save and delayed launch probes too.
+The full #68 integration and ownership review against 7819742 is complete. See `artifacts/core-ready/.rig/reviews/session/round-4/verdict.md`. The two remaining investigations concern supported use. Reproduce each in isolation before changing code.
+
+1. **R4-4.** Preserve a confirmed provider result when saving the link or refreshing the list fails. Verify honest status, the known session ID and one launch on replay.
+2. **R4-5.** Check managed startup after an interrupted SQLite write leaves a rollback journal. Verify that the last committed data reopens and that invalid profiles and schemas are still refused.
+
+Track R4-1 through R4-3 together under [profile migration](PLAN.md#beta-follow-ups). They require external replacement of a profile or database. Keep the existing isolation checks. Reopen if supported use can cause the same failure.
 
 Use Rig to create scoped Codex workers on the relevant tickets in separate worktrees. Keep dependent edits together and parallelize only independent scopes. Require rig-design and fresh independent rig-review checkpoints per AGENTS.md. Save each assignment ID before sending. Register `rig wake` for that exact ID. Reconcile on every continuation and at least every two minutes while workers are active. Read replies before following up. Never resend uncertain work blindly.
 
-Verify independently with isolated profiles and simulated providers. Run the full local check and affected end-to-end suites. Preserve prior review evidence and numbering. Round 4 covers the entire revised #68 integration against 7819742, including adjacent callers and #59. Include cumulative checks for overlapping ownership in that review. For corrections, use [focused verification and the delivery threshold](REVIEW.md#when-to-repeat-a-review). Group deeper systemic questions for #58 after #60 and #61.
+Verify independently with isolated profiles and simulated providers. Run the full local check and affected end-to-end suites. Preserve prior review evidence and numbering. Use [focused verification](REVIEW.md#when-to-repeat-a-review) of the corrections and their regressions against the round 4 snapshot before merging. Group deeper systemic questions for #58 after #60 and #61.
 
 Record evidence and gaps on #13 and the affected tickets. Merge reviewed work locally, preserving both sides of roadmap edits. No pushes, live deployment, personal data migration, settings changes or legacy compatibility work.
 

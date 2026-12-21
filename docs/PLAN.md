@@ -70,6 +70,8 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 - [ ] Managed directories are profile relative. Native sessions still have absolute working directories. Revisit a general migration tool only if another move is needed. Verify an offline turn in the new folder with the old path absent.
 
+- [ ] Before supporting [profile moves or restores](LAUNCHER.md), check wake delivery, automatic journal publication and draft recovery together. Verify that replacing a profile cannot redirect a write, repeat a notification or expose a draft in another conversation. Reopen sooner if normal Rig use can cause a replacement.
+
 - [ ] The Codex picker scans up to 100 pages of 100 entries within the foreground daemon budget. Revisit when a large home stalls or fails to load. Verify incremental search can find a late match while earlier pages stay usable and incomplete results are clearly marked.
 
 - [ ] Codex guidance uses the CLI path at thread creation. Revisit if moving a build or resuming a cold thread loses discovery. Verify the first command after native resume finds the current executable without editing user files.

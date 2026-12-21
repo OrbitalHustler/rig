@@ -41,7 +41,7 @@ Inspect tests, [review history](../../../docs/PLAN.md#review-history) and the [r
 
 ### Deliver the verdict
 
-Identify the completed stage and target. Account for each material challenge or supplied finding ID with its enforcing owner, evidence or proposed test, and any uncovered case. Distinguish a hypothetical risk from an observed failure. Flag follow-ups for the developer to ticket. Missing required evidence keeps the review pending.
+Identify the completed stage and target. Account for each material challenge or supplied finding ID with its enforcing owner, evidence or proposed test, and any uncovered case. For every proposed blocker, [trace the prerequisites to supported use](../../../docs/REVIEW.md#decide-what-must-change) and state the impact. Separate observed failures from static traces. Flag follow-ups for the developer to ticket. Missing required evidence keeps the review pending.
 
 Write `verdict.md` and return its path and one prioritized summary with scope, coverage, evidence gaps and verdict. Include reproduction or precise locations, consequence, smallest correction and verification per finding. Separate blockers, required improvements and suggestions. Flag recurring incidents for the developer. A clean review needs no invented findings.
 
