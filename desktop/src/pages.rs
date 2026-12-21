@@ -27,7 +27,7 @@ pub struct Tree {
     undo: Option<i64>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Change {
     Move {
@@ -54,6 +54,18 @@ pub struct Layout {
 pub struct Pages(pub(crate) Connection);
 
 impl Pages {
+    pub(crate) fn current(path: &Path) -> Result<Self> {
+        let db = Connection::open_with_flags(
+            crate::profile::database(path)?,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .context("Cannot open profile")?;
+        db.busy_timeout(std::time::Duration::from_secs(1))?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        crate::conversations::check_schema(&db)?;
+        Ok(Self(db))
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         Self::initialize(Connection::open_with_flags(
             crate::profile::database(path)?,

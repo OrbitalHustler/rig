@@ -2,7 +2,8 @@ const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
 const { resolve } = require("node:path");
 
-// The editor serializes operations. Never enqueue writes behind a failed one.
+// Keep one request in flight. rig-pages selects the profile Core per page
+// operation and keeps native actions local. Only the editor can retry a draft.
 function start(database) {
 	const child = spawn(
 		resolve(__dirname, "../target/debug/rig-pages"),

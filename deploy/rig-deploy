@@ -349,6 +349,10 @@ def exchange(profile, tree, deadline, pid=None, instance=None):
             data.extend(part)
         if len(data) > 65536:
             raise RuntimeError("Oversized desktop response")
+        if not data and not instance:
+            # A slow probe can expire without a reply. Pin the peer for
+            # ready() to probe again. Silence proves neither health nor absence.
+            return {"pid": peer}
         reply = json.loads(data.decode())
         if (not isinstance(reply, dict) or not request.items() <= reply.items()
                 or type(reply.get("pid")) is not int or reply["pid"] != peer
@@ -829,7 +833,8 @@ def drain_core(tree, profile):
 def ensure_core(tree, profile, lock, *, managed=False):
     try:
         pid = core_pid(tree, profile)
-        if not pid and core_idle(profile):
+        if not pid:
+            # Core acquires the lock itself, waiting through brief offline saves.
             # Keep an inherited reference to the launch lock until admission.
             supervisor = subprocess.Popen(
                 [Path(__file__).resolve(), "_session", profile, str(lock)],
@@ -840,9 +845,10 @@ def ensure_core(tree, profile, lock, *, managed=False):
             if not managed:
                 Thread(target=supervisor.wait, daemon=True).start()
             deadline = time.monotonic() + 7
-            while supervisor.poll() is None and time.monotonic() < deadline:
+            while time.monotonic() < deadline:
+                exited = supervisor.poll() is not None
                 pid = core_pid(tree, profile)
-                if pid:
+                if pid or exited:
                     break
                 time.sleep(0.05)
         if not pid:

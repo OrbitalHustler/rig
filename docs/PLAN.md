@@ -164,6 +164,8 @@ The desktop can close or restart without ending accepted work. Keep intent and p
 
 ## Review history
 
+During #56 integration over 5daade8, quitting Core with a held wait sweep left a fresh edit on Retry. The earlier tray test resumed a failed draft only after exit. The [private bus test](../tests/wake/tray.py) now verifies save and reopen while jobs drain. The installed launch tests missed a successful offline save holding the profile lock during startup and a storage probe outlasting its socket. Both left Core offline. The [session test](../deploy/session.test.mjs) now overlaps admission with a real autosave and expires a real probe. [Activation checks](../deploy/test_activation.py) cover persistent silence and count lost close requests.
+
 During #52 review, closing a loaded window before the first launcher health response could leave Core offline. The initial session test waited for Core before closing. The [installed Electron test](../deploy/session.test.mjs) now holds the probe until after normal close and verifies the owner survives reopening. Ordinary startup can verify an initialized profile after exit. Managed activation still requires a healthy live desktop.
 
 The combined #45, #46 and #49 review covered background ownership, journal recovery and adjacent waits. The current-version beta scope excludes mixed releases. The integrated build passed 43 journal, history and control tests and 63 desktop tests. Isolated Codex with a simulated model confirmed the real five-minute idle threshold, quiet coverage, window-free publication, restart during generation, saved pause and retained entries after source loss. A competing writer test covers the database lock that a short-lived format probe previously released during discovery.

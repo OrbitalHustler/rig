@@ -766,7 +766,7 @@ pub fn handle(pages: &mut Pages, page: i64, action: Action) -> Result<Value> {
     Ok(json!({"rows":list(db)?,"message":message}))
 }
 
-fn check_schema(db: &Connection) -> Result<()> {
+pub(crate) fn check_schema(db: &Connection) -> Result<()> {
     let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
     ensure!(version == 6, "Unsupported profile schema");
     Ok(())
@@ -799,6 +799,11 @@ impl RollbackReader {
         &self.file
     }
 
+    pub(crate) fn writer(&self) -> Result<Pages> {
+        check_rollback(&self.path, &self.file)?;
+        Pages::current(&self.path)
+    }
+
     fn connection(&self) -> Result<Connection> {
         checked_reader(&self.path, &self.file)
     }
@@ -819,6 +824,11 @@ fn database_file(path: &Path) -> Result<fs::File> {
 }
 
 fn checked_reader(path: &Path, file: &fs::File) -> Result<Connection> {
+    check_rollback(path, file)?;
+    read_only(path)
+}
+
+fn check_rollback(path: &Path, file: &fs::File) -> Result<()> {
     // Even a read-only SQLite connection can create WAL sidecars. Rig uses
     // rollback journals. Check both format bytes before asking SQLite to read.
     use std::os::unix::fs::FileExt;
@@ -832,7 +842,7 @@ fn checked_reader(path: &Path, file: &fs::File) -> Result<Connection> {
         fs::symlink_metadata(wal).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
         "Cannot rule out a write-ahead log"
     );
-    read_only(path)
+    Ok(())
 }
 
 // Read-only projection for the optional desktop mod. Never open via Pages:

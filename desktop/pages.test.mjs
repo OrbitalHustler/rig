@@ -17,7 +17,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
-import { createServer as socketServer } from "node:net";
+import { createConnection, createServer as socketServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -32,6 +32,12 @@ import {
 	sidebarRows,
 	spaceRows,
 } from "./sidebar/associations.js";
+
+// Fixture reads and setup can overlap an editor commit. Wait through a
+// short SQLite lock without changing the application's own busy deadline.
+function fixtureDatabase(path) {
+	return new DatabaseSync(path, { timeout: 1000 });
+}
 
 function childOf(pid, name = "rig-pages") {
 	return readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8")
@@ -306,7 +312,7 @@ test("local pages", { timeout: 60000 }, async (t) => {
 		"## Token rotation\n\nKeep both tabs signed in when they refresh at the same time.\nOnly one request should rotate the token.\n\n## Checklist\n\n- [x] Reproduce with two tabs\n- [ ] Share the pending refresh promise\n- [ ] Retry the original request once\n\n## Open question\n\nShould a failed refresh sign out every tab?";
 	await win.keyboard.insertText(note);
 	await saved();
-	db = new DatabaseSync(database);
+	db = fixtureDatabase(database);
 	const stored = () =>
 		db
 			.prepare("SELECT title, body FROM pages ORDER BY id")
@@ -380,7 +386,7 @@ test("local pages", { timeout: 60000 }, async (t) => {
 	await expect(body()).toContainText("✓");
 	await rows().last().click();
 	await expect(body()).toContainText("v2! final");
-	db = new DatabaseSync(database);
+	db = fixtureDatabase(database);
 	db.exec("BEGIN IMMEDIATE");
 	await title().fill("Ship");
 	await waitingForLock(pid());
@@ -434,7 +440,7 @@ test("upgrade flat pages atomically and reopen", {
 }, async (t) => {
 	const { profile, database, launch, rows, close, retry, body } = desktop(t);
 	mkdirSync(profile);
-	const db = new DatabaseSync(database);
+	const db = fixtureDatabase(database);
 	t.after(() => db.close());
 	db.exec(`CREATE TABLE pages (
  id INTEGER PRIMARY KEY, token TEXT UNIQUE NOT NULL,
@@ -547,7 +553,7 @@ test("nested editing, retries and independent profiles", {
 	await resize(580, 480);
 	await shot("tree-narrow");
 
-	const db = new DatabaseSync(first.database);
+	const db = fixtureDatabase(first.database);
 	t.after(() => db.close());
 	const data = () =>
 		db
@@ -632,7 +638,7 @@ test("nested editing, retries and independent profiles", {
 
 function seedTree(t, profile, database, pages) {
 	mkdirSync(profile);
-	const db = new DatabaseSync(database, { timeout: 1000 });
+	const db = fixtureDatabase(database);
 	t.after(() => db.close());
 	db.exec(`CREATE TABLE pages (
  id INTEGER PRIMARY KEY, token TEXT UNIQUE NOT NULL,
@@ -1074,7 +1080,7 @@ test("page menu cannot target a pending deletion", async (t) => {
 		await title().fill(name);
 		await saved();
 	}
-	const db = new DatabaseSync(database);
+	const db = fixtureDatabase(database);
 	t.after(() => db.close());
 	db.exec("BEGIN IMMEDIATE");
 	await rows().first().press("Delete");
@@ -1313,7 +1319,7 @@ test("layout upgrade, close veto and failed startup preserve prior session", asy
 	const { launch, profile, database, rows, body, close, requestClose, retry } =
 		desktop(t);
 	mkdirSync(profile);
-	const db = new DatabaseSync(database);
+	const db = fixtureDatabase(database);
 	db.exec(`CREATE TABLE pages (
  id INTEGER PRIMARY KEY, token TEXT UNIQUE NOT NULL,
  title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '',
@@ -1879,7 +1885,8 @@ test("interrupt veto keeps a rejected draft editable until retry and normal clos
 		desktop(t);
 	const win = await launch();
 	await create();
-	const db = new DatabaseSync(database, { timeout: 1000 });
+	await expect(title()).toBeVisible();
+	const db = fixtureDatabase(database);
 	t.after(() => db.close());
 	db.exec(
 		"CREATE TRIGGER reject_save BEFORE UPDATE ON pages BEGIN SELECT RAISE(ABORT, 'save failed'); END",
@@ -1942,7 +1949,7 @@ function executorFixture(t) {
 				).stdout,
 			);
 		}
-		return { executor, inspect };
+		return { inspect };
 	};
 }
 
@@ -1975,18 +1982,16 @@ async function holdWatch(
 	await button("Notify on completion…").click();
 	await win.getByRole("combobox").selectOption(recipient);
 
-	const { executor, inspect } = await startExecutor(
-		home,
-		profile,
-		worker,
-		task,
-	);
+	const { inspect } = await startExecutor(home, profile, worker, task);
+	let gate;
 	if (preflight) daemon.hold = source.id;
 	else {
-		executor.kill("SIGSTOP");
-		await expect
-			.poll(() => readFileSync(`/proc/${executor.pid}/status`, "utf8"))
-			.toContain("State:\tT");
+		// Occupy only the serial wake listener. Preflight listing and
+		// the final layout save both need the same Core running.
+		const { dev, ino } = statSync(profile, { bigint: true });
+		gate = createConnection(`\0rig-wake-${dev}-${ino}`);
+		t.after(() => gate.destroy());
+		await once(gate, "connect");
 	}
 	await button("Notify once").click();
 	if (preflight)
@@ -2019,7 +2024,7 @@ async function holdWatch(
 				return;
 			}
 			assert.equal(childOf(electron, "rig"), pid);
-			executor.kill("SIGCONT");
+			gate.destroy();
 			await expect(dialog).toContainText("Saved watch · Pending");
 			const saved = inspect();
 			assert.deepEqual(
@@ -2041,7 +2046,7 @@ for (const { scenario, recovery, send, watch, stalled } of [
 ]) {
 	test(`terminal Ctrl+C drains delayed storage ${scenario}`, async (t) => {
 		const startExecutor = executorFixture(t);
-		const home = mkdtempSync(join(tmpdir(), "rig-terminal-"));
+		const home = mkdtempSync(join(tmpdir(), "rig-tty-"));
 		const profile = join(home, "profile");
 		// mise terminates its task on a second Ctrl+C. Exercise recovery
 		// with the same desktop command directly in the controlling terminal.
@@ -2100,7 +2105,7 @@ for (const { scenario, recovery, send, watch, stalled } of [
 		await win.getByRole("button", { name: "New page" }).first().click();
 		const title = win.getByRole("textbox", { name: "Page title" });
 		await expect(title).toBeEditable();
-		db = new DatabaseSync(join(profile, "pages.sqlite"));
+		db = fixtureDatabase(join(profile, "pages.sqlite"));
 		storage = childOf(electron);
 		assert.ok(storage);
 		assert.equal(
@@ -2239,7 +2244,7 @@ test("close drains an edit behind a failed background read", async (t) => {
 	const win = await launch();
 	await create();
 	await saved();
-	const db = new DatabaseSync(database);
+	const db = fixtureDatabase(database);
 	t.after(() => db.close());
 	db.exec("BEGIN EXCLUSIVE");
 	const poll = win.evaluate(() => window.pages.summaries());
@@ -2286,7 +2291,7 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 	);
 	mkdirSync(folder, { recursive: true });
 	threads[2].cwd = folder;
-	const db = new DatabaseSync(database, { timeout: 1000 });
+	const db = fixtureDatabase(database);
 	t.after(() => db.close());
 	db.exec(`
 		CREATE TABLE conversation_names(rig TEXT PRIMARY KEY, name TEXT NOT NULL);
@@ -2440,7 +2445,7 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 	await title().fill("Rendering shaders");
 	await body().fill("Private body marker");
 	const cwd = join(profile, "nodes", "2");
-	const db = new DatabaseSync(database);
+	const db = fixtureDatabase(database);
 	t.after(() => db.close());
 	const rows = () =>
 		db
@@ -2588,7 +2593,7 @@ test("Codex keeps the confirmed ID when history stalls and blocks missing rollou
 	await click("New Codex");
 	await click("Start Codex");
 	await expect(win.getByText(/Codex ID saved/)).toBeVisible({ timeout: 8000 });
-	const db = new DatabaseSync(database);
+	const db = fixtureDatabase(database);
 	t.after(() => db.close());
 	const rows = () =>
 		db.prepare("SELECT rig,session,nonce,pin FROM conversations").all();
@@ -2741,7 +2746,7 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 	await win.getByRole("button", { name: /Undo deletion/ }).click();
 	await expect(win.locator("#page-2")).toBeVisible();
 	assert.equal(readFileSync(join(child, "draft"), "utf8"), "safe");
-	const db = new DatabaseSync(database);
+	const db = fixtureDatabase(database);
 	const data = db
 		.prepare(
 			"SELECT page,rig,session,account FROM conversations ORDER BY number",
@@ -2821,7 +2826,7 @@ esac
 	const open = () => win.getByText("Claude #2", { exact: true }).click();
 	await open();
 	await expect.poll(() => existsSync(join(home, "creates"))).toBe(true);
-	const db = new DatabaseSync(database);
+	const db = fixtureDatabase(database);
 	const pending = () =>
 		db
 			.prepare("SELECT rig,session,nonce,pin FROM conversations WHERE number=2")
@@ -2871,7 +2876,7 @@ test("explicit profile refusal leaves no launch and allows a fresh start", async
 	await click("New Claude");
 	await click("Start in background");
 	await expect(win.getByText(/Nothing was launched/)).toBeVisible();
-	const db = new DatabaseSync(database);
+	const db = fixtureDatabase(database);
 	assert.equal(
 		db.prepare("SELECT count(*) AS n FROM conversations").get().n,
 		0,
@@ -2910,7 +2915,7 @@ esac
 	const open = () => win.getByText("Claude #1", { exact: true }).click();
 	await open();
 	await expect(win.getByText(/Open again to retry/)).toBeVisible();
-	const db = new DatabaseSync(database);
+	const db = fixtureDatabase(database);
 	t.after(() => db.close());
 	const link = () =>
 		db.prepare("SELECT rig,session,nonce,pin FROM conversations").get();
@@ -3101,7 +3106,7 @@ test("upgrade retains the original Claude record but refuses an absolute managed
 	const jobs = inventory();
 	jobs[0].cwd = external;
 	writeFileSync(join(home, "inventory.json"), JSON.stringify(jobs));
-	const db = new DatabaseSync(database);
+	const db = fixtureDatabase(database);
 	db.exec("ALTER TABLE pages ADD COLUMN folder TEXT; PRAGMA user_version=4;");
 	db.prepare("UPDATE pages SET folder=?,body='note'").run(external);
 	db.prepare("UPDATE conversations SET cwd=?").run(external);
@@ -3119,7 +3124,7 @@ test("upgrade retains the original Claude record but refuses an absolute managed
 		run({ action: "check", key: result.rows[1].key }).message,
 		/Live session found/,
 	);
-	const reopened = new DatabaseSync(database);
+	const reopened = fixtureDatabase(database);
 	assert.equal(reopened.prepare("SELECT body FROM pages").get().body, "note");
 	assert.equal(
 		reopened
@@ -3352,7 +3357,7 @@ test("Rig sidebar selects an existing desktop profile without writes", (t) => {
 		"PRAGMA user_version=5",
 		"PRAGMA user_version=6; PRAGMA journal_mode=WAL",
 	]) {
-		const connection = new DatabaseSync(db);
+		const connection = fixtureDatabase(db);
 		connection.exec(sql);
 		connection.close();
 		const before = readFileSync(db);
@@ -4039,7 +4044,7 @@ test("a waiting external child cannot outlive a deleted parent", async (t) => {
 		token: "parent",
 		parent: null,
 	});
-	const db = new DatabaseSync(database);
+	const db = fixtureDatabase(database);
 	t.after(() => db.close());
 	db.exec("BEGIN IMMEDIATE; UPDATE pages SET deleted=1 WHERE id=1");
 	const writer = spawn("target/debug/rig-pages", [database], {
@@ -4064,9 +4069,8 @@ test("a waiting external child cannot outlive a deleted parent", async (t) => {
 	);
 });
 
-// The open desktop can hold a short read lock while sampling the same rows.
 function nameConversations(database, name) {
-	const db = new DatabaseSync(database, { timeout: 1000 });
+	const db = fixtureDatabase(database);
 	db.exec(
 		"CREATE TABLE conversation_names(rig TEXT PRIMARY KEY,name TEXT NOT NULL)",
 	);
@@ -4934,4 +4938,174 @@ test("journal controls save offline, detect Core and reopen paused", async (t) =
 		(await journal()).getByText("Automatic paused · Core unavailable"),
 	).toBeVisible();
 	await d.close();
+});
+
+test("page writes follow Core across interruption and lost receipts", {
+	timeout: 45000,
+}, async (t) => {
+	const d = desktop(t);
+	let win = await d.launch();
+	await d.create();
+	await d.title().fill("Atlas");
+	await d.saved();
+	const bridge = d.pid();
+	const db = fixtureDatabase(d.database);
+	let service;
+	const args = ["--profile", d.profile];
+	const env = { HOME: d.home };
+	async function startCore() {
+		service = spawn(resolve("target/debug/rig-core"), ["serve", ...args], {
+			env,
+		});
+		await expect
+			.poll(() => {
+				const result = spawnSync(
+					"target/debug/rig",
+					["core", "status", ...args],
+					{ env, encoding: "utf8", timeout: 1000 },
+				);
+				return result.status === 0 && JSON.parse(result.stdout).pid;
+			})
+			.toBe(service.pid);
+	}
+	async function stopCore(signal = "SIGKILL") {
+		const exited = once(service, "exit");
+		service.kill(signal);
+		await exited;
+		service = undefined;
+	}
+	t.after(async () => {
+		if (service?.exitCode === null && !service.signalCode) await stopCore();
+		db.close();
+	});
+	// An IMMEDIATE transaction permits reads. Only a writer backs off.
+	async function blocked(action) {
+		db.exec("BEGIN IMMEDIATE");
+		await action();
+		const tasks = `/proc/${service.pid}/task`;
+		await expect
+			.poll(
+				() =>
+					readdirSync(tasks).some((id) => {
+						try {
+							return readFileSync(`${tasks}/${id}/wchan`, "utf8").includes(
+								"nanosleep",
+							);
+						} catch {
+							return false;
+						}
+					}),
+				{ intervals: [10, 20, 40], timeout: 2500 },
+			)
+			.toBe(true);
+		assert.equal(d.pid(), bridge);
+	}
+	const row = (id) => win.locator(`#page-${id}`);
+	const title = () =>
+		db.prepare("SELECT title FROM pages WHERE id=2").get().title;
+	await startCore();
+	await d.create();
+	await d.title().fill("Notes");
+	await d.saved();
+	await d.create();
+	await expect(row(3)).toBeVisible();
+	await row(3).press("Delete");
+	await confirmDelete(win);
+	await expect(d.rows()).toHaveCount(2);
+	await row(2).click();
+	await blocked(() => d.title().fill("Interrupted"));
+	await stopCore();
+	db.exec("ROLLBACK");
+	await expect(win.getByRole("alert")).toContainText("save");
+	await d.requestClose();
+	await expect(d.title()).toHaveValue("Interrupted");
+	assert.equal(title(), "Notes");
+	await startCore();
+	await d.retry();
+	await d.saved();
+	// Queue a newer revision while the first cannot commit.
+	await blocked(() => d.title().fill("Older"));
+	await d.title().fill("Newer");
+	await row(1).click();
+	db.exec("ROLLBACK");
+	await d.saved();
+	assert.equal(title(), "Newer");
+	await expect(d.title()).toHaveValue("Atlas");
+	await row(2).click();
+
+	// Withhold the receipt until its verified owner is gone.
+	async function lose(action, committed) {
+		await blocked(action);
+		process.kill(bridge, "SIGSTOP");
+		try {
+			await expect
+				.poll(() => readFileSync(`/proc/${bridge}/status`, "utf8"))
+				.toMatch(/State:\s+T/);
+			db.exec("ROLLBACK");
+			await expect.poll(committed).toBe(true);
+			await stopCore();
+		} finally {
+			process.kill(bridge, "SIGCONT");
+		}
+		await expect(win.getByRole("button", { name: "Retry" })).toBeVisible();
+		await startCore();
+		await d.retry();
+		await expect(win.getByRole("alert")).toHaveCount(0);
+	}
+	await lose(
+		() => d.title().fill("Recovered"),
+		() => title() === "Recovered",
+	);
+	await d.saved();
+	db.exec(`CREATE TABLE changes(kind);
+ CREATE TRIGGER moved AFTER UPDATE OF parent_id,position ON pages BEGIN INSERT INTO changes VALUES('move'); END;
+ CREATE TRIGGER deleted AFTER UPDATE OF deleted ON pages BEGIN INSERT INTO changes VALUES('delete'); END;`);
+	const count = (kind) =>
+		db.prepare("SELECT count(*) n FROM changes WHERE kind=?").get(kind).n;
+	await lose(
+		() => row(2).press("Alt+ArrowRight"),
+		() => count("move") === 1,
+	);
+	assert.equal(count("move"), 1);
+	assert.equal(
+		db.prepare("SELECT parent_id FROM pages WHERE id=2").get().parent_id,
+		1,
+	);
+	await lose(
+		async () => {
+			await row(1).press("Delete");
+			await confirmDelete(win);
+		},
+		() => count("delete") === 2,
+	);
+	assert.equal(count("delete"), 2);
+	await expect(d.rows()).toHaveCount(0);
+	await lose(
+		() => win.getByRole("button", { name: /Undo deletion/ }).click(),
+		() => count("delete") === 4,
+	);
+	assert.equal(count("delete"), 4);
+	await expect(d.rows()).toHaveCount(2);
+	await expect(
+		win.getByRole("button", { name: /Undo deletion/ }),
+	).toBeVisible();
+	await row(2).click();
+	await expect(d.title()).toHaveValue("Recovered");
+	await d.shot("core-recovered");
+	await blocked(d.requestClose);
+	await stopCore();
+	db.exec("ROLLBACK");
+	await expect(win.getByRole("alert")).toContainText("layout");
+	await startCore();
+	await d.close();
+	// A paused owner must block the initial list, never yield a local snapshot.
+	service.kill("SIGSTOP");
+	win = await d.launch();
+	await expect(win.getByRole("alert")).toContainText("open", { timeout: 7000 });
+	service.kill("SIGCONT");
+	await d.retry();
+	await expect(d.title()).toHaveValue("Recovered");
+	await expect(d.rows()).toHaveText(["Atlas", "Recovered"]);
+	await d.close();
+	await stopCore("SIGTERM");
 });

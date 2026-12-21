@@ -1,44 +1,16 @@
 use super::*;
 use rig_pages::{ConversationList, valid_uuid};
 use tokio_util::sync::CancellationToken;
+use transport::{Header, Route, connect, frame, prove, send, verify_owner};
 
 const LIMIT: usize = 1024 * 1024;
 const IO: Duration = Duration::from_secs(2);
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-enum Read {
-    #[serde(rename = "conversation_list_v1")]
-    ListV1(Profile),
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Reply {
     owner: Owner,
     conversation_list_v1: ConversationList,
-}
-
-pub(super) fn address(profile: &Profile) -> String {
-    format!(
-        "\0rig-read-{}-{}",
-        profile.directory[0], profile.directory[1]
-    )
-}
-
-async fn send(stream: &mut UnixStream, message: &impl Serialize) -> Result<()> {
-    let bytes = serde_json::to_vec(message)?;
-    stream.write_u16(bytes.len().try_into()?).await?;
-    stream.write_all(&bytes).await?;
-    Ok(())
-}
-
-async fn frame<T: serde::de::DeserializeOwned + Serialize>(stream: &mut UnixStream) -> Result<T> {
-    let mut bytes = vec![0; stream.read_u16().await? as usize];
-    stream.read_exact(&mut bytes).await?;
-    let value: T = serde_json::from_slice(&bytes)?;
-    ensure!(serde_json::to_vec(&value)? == bytes, "Invalid frame");
-    Ok(value)
 }
 
 pub(super) async fn listen(
@@ -54,26 +26,42 @@ pub(super) async fn listen(
             result = listener.accept() => result?,
         };
         // Drain the admitted exchange (including verifier reap) on shutdown.
-        let _ = serve_list(owner, reader, stream).await;
+        let _ = serve_storage(owner, reader, stream).await;
     }
 }
 
-async fn serve_list(
+async fn serve_storage(
     owner: &Owner,
     reader: &Arc<RollbackReader>,
     mut socket: UnixStream,
 ) -> Result<()> {
-    peer(&socket)?;
-    let Read::ListV1(profile) = timeout(IO, frame(&mut socket)).await??;
-    ensure!(profile == owner.profile, "Wrong profile");
+    let pid = peer(&socket)?;
+    let header: Header = timeout(IO, frame(&mut socket)).await??;
+    let profile = header.profile();
+    ensure!(*profile == owner.profile, "Wrong profile");
     profile.verify(&profile.path)?;
+    let pages = matches!(header, Header::Pages(_));
+    if pages {
+        transport::sibling(pid.context("Missing peer")?, "rig-pages")?;
+    }
     timeout(IO, send(&mut socket, owner)).await??;
-    admission::admit(&mut socket, profile.database).await?;
+    let payload = if pages {
+        Some(timeout(IO, read_pages(&mut socket)).await??)
+    } else {
+        None
+    };
+    admission::admit(&mut socket, profile.database, pages).await?;
     let reader = Arc::clone(reader);
     let owner = owner.clone();
     let bytes = tokio::task::spawn_blocking(move || -> Result<_> {
         let profile = &owner.profile;
         profile.verify(&profile.path)?;
+        if let Some(payload) = payload {
+            let operation: rig_pages::PageOperation = serde_json::from_slice(&payload)?;
+            let value = operation.execute(&reader)?;
+            profile.verify(&profile.path)?;
+            return Ok(serde_json::to_vec(&(owner, value))?);
+        }
         let list = reader.conversation_list(LIMIT)?;
         profile.verify(&profile.path)?;
         let mut bytes = vec![0; LIMIT];
@@ -94,56 +82,38 @@ async fn serve_list(
     write_reply(socket, &bytes).await
 }
 
+async fn read_pages(socket: &mut UnixStream) -> Result<Vec<u8>> {
+    let size = socket.read_u32().await? as usize;
+    ensure!(size <= transport::PAGE_LIMIT);
+    let mut bytes = vec![0; size];
+    socket.read_exact(&mut bytes).await?;
+    Ok(bytes)
+}
+
 async fn write_reply(mut socket: UnixStream, bytes: &[u8]) -> Result<()> {
     timeout(IO, socket.write_all(bytes)).await??;
     Ok(())
 }
 
-pub(crate) fn client(dir: &Path) -> Result<ConversationList> {
+#[tokio::main(flavor = "current_thread")]
+pub(crate) async fn client(dir: &Path) -> Result<ConversationList> {
     let profile = Profile::open(dir).context("Cannot open profile")?;
     let reader = RollbackReader::open(&profile.path).context("Cannot open profile")?;
-    connect(&profile, &reader)
-        .context("Cannot list conversations through Core")?
-        .map_or_else(
-            || {
-                // Only connection refusal before dispatch can select local storage.
-                let lock = fs::File::open(&profile.path)?;
-                lock.try_lock_shared().context("Core unavailable")?;
-                profile.verify(&profile.path)?;
-                reader.conversation_list(usize::MAX)
-            },
-            Ok,
-        )
-}
-
-#[tokio::main(flavor = "current_thread")]
-async fn connect(profile: &Profile, reader: &RollbackReader) -> Result<Option<ConversationList>> {
+    const FAILURE: &str = "Cannot list conversations through Core";
     timeout(Duration::from_secs(4), async {
-        let mut socket = match UnixStream::connect(address(profile)).await {
-            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => return Ok(None),
-            other => other?,
-        };
-        let pid = peer(&socket)?;
-        send(&mut socket, &Read::ListV1(profile.clone())).await?;
-        let owner: Owner = frame(&mut socket).await?;
-        verify_owner(&owner, pid, profile)?;
-        admission::prove(&mut socket, reader.file()).await?;
-        Ok(Some(receive(socket, profile).await?))
+        match connect(&Header::ListV1(profile.clone()))
+            .await
+            .context(FAILURE)?
+        {
+            Route::Offline(_lock) => reader.conversation_list(usize::MAX),
+            Route::Online(mut socket) => {
+                prove(&mut socket, reader.file()).await.context(FAILURE)?;
+                receive(socket, &profile).await.context(FAILURE)
+            }
+        }
     })
-    .await?
-}
-
-fn verify_owner(owner: &Owner, pid: Option<i32>, profile: &Profile) -> Result<()> {
-    owner.verify(pid, profile)?;
-    let expected = std::env::current_exe()?
-        .with_file_name("rig-core")
-        .metadata()?;
-    let actual = fs::metadata(format!("/proc/{}/exe", owner.pid))?;
-    ensure!(
-        (actual.dev(), actual.ino()) == (expected.dev(), expected.ino()),
-        "Wrong Core executable"
-    );
-    Ok(())
+    .await
+    .context(FAILURE)?
 }
 
 async fn receive(socket: UnixStream, profile: &Profile) -> Result<ConversationList> {

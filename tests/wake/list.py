@@ -5,7 +5,9 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
+import sys
 import sqlite3
 import subprocess
 import tempfile
@@ -77,18 +79,17 @@ class Listing(unittest.TestCase):
         return value
 
     @contextlib.contextmanager
-    def core(self):
+    def supervised(self, binary=BIN / "rig-core"):
         control, peer = socket.socketpair()
         with control, peer, subprocess.Popen(
-            [BIN / "rig-core", "supervised", *self.args], env=self.env, stdin=peer,
+            [binary, "supervised", *self.args], env=self.env, stdin=peer,
             stdout=subprocess.PIPE,
         ) as core:
             peer.close()
             try:
                 control.settimeout(5)
                 self.assertEqual(control.recv(1), b"1")
-                control.sendall(b"G")
-                yield core.pid
+                yield core.pid, control
             finally:
                 control.close()
                 try:
@@ -96,6 +97,12 @@ class Listing(unittest.TestCase):
                 except subprocess.TimeoutExpired:
                     core.kill()
                     raise
+
+    @contextlib.contextmanager
+    def core(self, binary=BIN / "rig-core"):
+        with self.supervised(binary) as (pid, control):
+            control.sendall(b"G")
+            yield pid
 
     def connect(self, request=None):
         peer = socket.socket(socket.AF_UNIX)
@@ -136,6 +143,68 @@ class Listing(unittest.TestCase):
         self.assertEqual(held.recv(1), b"")
         with self.core() as self.pid:
             self.assertEqual(self.listing(), expected)
+
+    def page(self, op, **fields):
+        result = subprocess.run([BIN / "rig-pages", self.db], env=self.env, timeout=6,
+                                input=json.dumps(dict(id=1, op=op, **fields)).encode(),
+                                capture_output=True, check=True)
+        return json.loads(result.stdout)
+
+    def test_pages_require_both_release_peer_and_writable_database(self):
+        request = dict(pages=self.profile)
+        with self.core() as self.pid, self.connect(request) as peer:
+            self.assertEqual(peer.recv(1), b"")
+            self.assertEqual(self.page("list")["value"]["tree"]["pages"][0]["body"], "private")
+            self.db.chmod(0o400)
+            try:
+                self.assertTrue(self.page("create", token="denied")["error"])
+            finally:
+                self.db.chmod(0o600)
+
+        # Stand in for the release sibling only in this disposable copy.
+        binary = self.root / "rig-core"
+        shutil.copy(BIN / "rig-core", binary)
+        (self.root / "rig-pages").symlink_to(sys.executable)
+        wrong = self.root / "wrong"
+        wrong.write_bytes(self.db.read_bytes())
+
+        def submit(payload, *files):
+            with self.connect(request) as peer:
+                self.assertEqual(receive(peer)["pid"], self.pid)
+                data = json.dumps(payload).encode()
+                peer.sendall(len(data).to_bytes(4, "big") + data)
+                prove(peer, *files)
+                return peer.makefile("rb").read()
+
+        with self.core(binary) as self.pid, self.db.open("r+b") as db:
+            create = dict(op="create", token="authorized")
+            self.assertEqual(submit(create), b"")
+            for path, mode in [(wrong, "r+b"), (self.db, "rb")]:
+                with path.open(mode) as file:
+                    self.assertEqual(submit(create, file.fileno()), b"")
+            self.assertEqual(submit(dict(op="conversation", page=1,
+                                         request=dict(action="list")), db.fileno()), b"")
+            self.assertEqual(self.writer.execute("SELECT count(*) FROM pages").fetchone(), (2,))
+            self.assertEqual(json.loads(submit(create, db.fileno()))[1]["id"], 3)
+
+    def test_page_handoff_and_large_notes(self):
+        with contextlib.ExitStack() as stack:
+            fd = os.open(self.root, os.O_DIRECTORY)
+            stack.callback(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            self.assertTrue(self.page("create", token="locked")["error"])
+        with self.core() as self.pid:
+            body = "λ" * 600000
+            self.assertIsNone(self.page("save", page=dict(id=1, title="Big", body=body))["value"])
+            self.assertEqual(self.page("summaries")["value"]["pages"][0]["body"], body)
+            self.assertEqual(self.page("create", token="nested", parent=1)["value"]["id"], 3)
+        self.assertEqual(self.page("list")["value"]["tree"]["pages"][1]["parent"], 1)
+
+    def test_pages_wait_for_startup_admission(self):
+        with self.supervised() as (_, control):
+            self.assertTrue(self.page("create", token="early")["error"])
+            control.sendall(b"G")
+            self.assertEqual(self.page("create", token="ready")["value"]["id"], 3)
 
     def test_same_user_needs_read_proof(self):
         expected = self.populate()

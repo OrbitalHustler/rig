@@ -177,6 +177,15 @@ class Tray(unittest.TestCase):
             self.assertIn(255, data[::4])
         return icons
 
+    def editor(self, mode):
+        # The bridge and Core verify each other's release-local executables.
+        tree = self.profile.parent / ".local/opt/rig/releases/current"
+        for directory in ("desktop", "target/desktop"):
+            shutil.copytree(directory, tree / directory, dirs_exist_ok=True)
+        return self.process("node", "tests/wake/tray-editor.mjs", tree / "desktop/main.cjs", mode,
+                              stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE)
+
     def test_quit(self):
         # A write lease gates the real sweep at open(), after profile verification.
         mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGIO})
@@ -207,6 +216,8 @@ class Tray(unittest.TestCase):
         self.assertIn("refused", self.item.Get(ITEM, "ToolTip")[3])
         original.replace(self.db)
         self.assert_owner()
+        editor = self.editor("drain")
+        self.assertEqual(self.line(editor), "ready")
         key = self.action("Retry Quit Rig Core")
         profile = dict(path=str(self.profile), directory=identity(self.profile),
                        database=identity(self.db))
@@ -228,6 +239,10 @@ class Tray(unittest.TestCase):
                                    capture_output=True, timeout=5)
         self.assertEqual(duplicate.returncode, 1)
         self.assertIn(b"lock", duplicate.stdout)
+        editor.stdin.write(b"continue")
+        editor.stdin.flush()
+        self.assertEqual(editor.wait(timeout=20), 0)
+        self.assertIsNone(supervisor.poll())
         self.bus.release_name(WATCHER)
         # During reload the supervisor drops its private control socket
         # before it waits for the draining child.
@@ -235,9 +250,24 @@ class Tray(unittest.TestCase):
         control, = [fd for fd in handles.iterdir() if fd.is_socket()]
         supervisor.send_signal(signal.SIGHUP)
         until(lambda: not control.is_socket())
-        gate.close()
-        Path(gate.name).unlink()
-        self.assertEqual(supervisor.wait(timeout=6), 0)
+        # One stalled exchange may finish. A queued client must not
+        # reopen admission once the final job completes.
+        with socket.socket(socket.AF_UNIX) as stalled, socket.socket(socket.AF_UNIX) as queued:
+            address = "\0rig-read-%s-%s" % tuple(profile["directory"])
+            stalled.settimeout(5)
+            stalled.connect(address)
+            stalled.sendall(frame(dict(conversation_list_v1=profile)))
+            self.assertEqual(receive(stalled)["pid"], self.pid)
+            queued.connect(address)
+            queued.sendall(frame(dict(conversation_list_v1=profile)))
+            gate.close()
+            Path(gate.name).unlink()
+            self.assertEqual(supervisor.wait(timeout=6), 0)
+            self.assertEqual(stalled.recv(1), b"")
+            try:
+                self.assertEqual(queued.recv(1), b"")
+            except ConnectionResetError:
+                pass
         until(lambda: not self.bus.name_has_owner(first))
         self.assertFalse(self.watcher.items)
 
@@ -248,8 +278,7 @@ class Tray(unittest.TestCase):
         self.registration()
         self.assertNotEqual(first, self.name)
         self.assert_owner()
-        editor = self.process("node", "tests/wake/tray-editor.mjs", stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE)
+        editor = self.editor("draft")
         self.assertEqual(self.line(editor), "draft")
         self.click(self.action("Quit Rig Core"), ignore_reply=True)
         self.assertEqual(supervisor.wait(timeout=6), 0)

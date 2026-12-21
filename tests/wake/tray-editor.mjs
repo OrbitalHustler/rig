@@ -13,7 +13,7 @@ let app;
 async function launch() {
 	app = await _electron.launch({
 		executablePath: resolve("node_modules/electron/dist/electron"),
-		args: ["--ozone-platform=headless", "--disable-gpu", "desktop/main.cjs"],
+		args: ["--ozone-platform=headless", "--disable-gpu", process.argv[2]],
 		env: process.env,
 		chromiumSandbox: true,
 		timeout: 10000,
@@ -32,20 +32,36 @@ async function close() {
 	assert.deepEqual(await exited, [0, null]);
 	app = undefined;
 }
-try {
-	const win = await launch();
-	await win.getByRole("button", { name: "New page" }).first().click();
+async function checkpoint(name) {
+	console.log(name);
+	await once(process.stdin, "data", { signal: AbortSignal.timeout(12000) });
+	process.stdin.pause();
+}
+async function drain(win) {
+	const title = win.getByRole("textbox", { name: "Page title" });
+	await expect(title).toBeEditable();
+	await checkpoint("ready");
+	await title.fill("During drain");
+	await expect(win.getByRole("status")).toHaveText("Saved");
+	await close();
+	await expect(
+		(await launch()).getByRole("textbox", { name: "Page title" }),
+	).toHaveValue("During drain");
+	await close();
+}
+async function draft(win) {
 	const body = win.getByRole("textbox", { name: "Markdown" });
 	await body.focus();
 	db.exec("BEGIN IMMEDIATE");
 	await win.keyboard.insertText("Pending");
 	await expect(win.getByRole("alert")).toContainText("save");
-	console.log("draft");
-	await once(process.stdin, "data", { signal: AbortSignal.timeout(12000) });
-	process.stdin.pause();
+	await checkpoint("draft");
 	await expect(body).toHaveText("Pending");
 	await expect(win.getByRole("alert")).toContainText("save");
-	assert.equal(db.prepare("SELECT body FROM pages").get().body, "");
+	assert.equal(
+		db.prepare("SELECT body FROM pages ORDER BY id DESC LIMIT 1").get().body,
+		"",
+	);
 	db.exec("ROLLBACK");
 	await win.getByRole("button", { name: "Retry" }).click();
 	await expect(win.getByRole("status")).toHaveText("Saved");
@@ -56,6 +72,12 @@ try {
 		(await launch()).getByRole("textbox", { name: "Markdown" }),
 	).toHaveText("Pending and continued");
 	await close();
+}
+try {
+	const win = await launch();
+	await win.getByRole("button", { name: "New page" }).first().click();
+	if (process.argv[3] === "drain") await drain(win);
+	else await draft(win);
 } finally {
 	db.close();
 	await exitFixture(app);

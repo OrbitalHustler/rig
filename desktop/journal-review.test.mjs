@@ -46,7 +46,7 @@ async function setup(t) {
 	chmodSync(join(bin, "codex"), 0o700);
 	const file = join(home, "pages.sqlite");
 	function store(op, fields = {}) {
-		const input = `${JSON.stringify({ id: 1, op, rig, ...fields })}\n`;
+		const input = `${JSON.stringify({ id: 1, op, ...fields })}\n`;
 		const reply = JSON.parse(execFileSync(pages, [file], { env: {}, input }));
 		assert.ok(!reply.error);
 		return reply.value;
@@ -115,10 +115,10 @@ async function setup(t) {
 	});
 	http.listen(join(control, "app-server-control.sock"));
 	await once(http, "listening");
-	const status = () => store("journalAuto", { action: "status" });
+	const status = () => store("journalAuto", { rig, action: "status" });
 	const set = (mode) => {
 		const { version, attempt } = status();
-		return store("journalAuto", { action: "set", mode, version, attempt })
+		return store("journalAuto", { rig, action: "set", mode, version, attempt })
 			.version;
 	};
 	const launch = (
@@ -154,7 +154,7 @@ async function setup(t) {
 		launch,
 		expect,
 		calls,
-		journal: () => store("journal"),
+		journal: () => store("journal", { rig }),
 		answer: (entry) =>
 			writeFileSync(join(root, "answer"), JSON.stringify(entry)),
 		inputs: () =>

@@ -38,8 +38,8 @@ pub fn cli() -> i32 {
 
 pub fn core_main() -> i32 {
     command(|args| match *args {
-        ["verify-read", dev, ino] => {
-            core::admission::verify([dev.parse()?, ino.parse()?])?;
+        [mode @ ("verify-read" | "verify-write"), dev, ino] => {
+            core::admission::verify([dev.parse()?, ino.parse()?], mode == "verify-write")?;
             Ok((0, Value::Null))
         }
         [mode @ ("serve" | "supervised"), "--profile", dir] => {

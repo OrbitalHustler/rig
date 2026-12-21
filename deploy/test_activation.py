@@ -12,6 +12,7 @@ import time
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 import test_launcher
 
@@ -85,6 +86,12 @@ while True:
                            "ON CONFLICT(id) DO UPDATE SET body=excluded.body")
                 db.commit()
                 status = "drained"
+        elif not (p / "allow").exists() and (
+                (first and mode in ("slow", "nonce")) or mode == "silent" or (p / "silent").exists()):
+            first = False
+            with (p / "expired").open("a") as log:
+                print(req["nonce"], file=log)
+            continue
         elif (mode == "timeout" and not (p / "allow").exists()) or first:
             status = "unavailable"
         if (p / "allow").exists():
@@ -98,7 +105,8 @@ while True:
         if mode in ("profile", "release", "nonce", "pid") and not (p / "allow").exists():
             reply[mode] = 1 if mode == "pid" else "wrong"
             reply["status"] = "healthy"
-        conn.sendall(json.dumps(reply).encode())
+        if not (req["op"] == "close" and (p / "drop-close").exists()):
+            conn.sendall(json.dumps(reply).encode())
     if status == "drained" and not (p / "linger").exists():
         break
 '''
@@ -362,6 +370,76 @@ test "$value" != invalid
         self.install("C")
         self.manage("rollback")
         self.owner(a)
+
+    def test_open_with_offline_lock(self):
+        a = self.install("A")
+        self.dispatcher["drain_core"](a, self.profile)
+        launch = self.fixture.bin / "Rig"
+        fd = os.open(self.profile, os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            self.fixture.call(launch, code=1)
+            self.assertIsNone(self.dispatcher["core_pid"](a, self.profile))
+            # A shared operation after desktop health must reach the real
+            # admission attempt even if it spans the entire launcher check.
+            fcntl.flock(fd, fcntl.LOCK_SH)
+            core = a / "target/debug/rig-core"
+            core.rename(core.with_suffix(".real"))
+            core.write_text("""#!/bin/sh
+mv "$0.real" "$0"
+touch "$HOME/entered"
+exec "$0" "$@"
+""")
+            core.chmod(0o700)
+            with subprocess.Popen([launch], env=self.fixture.env) as child:
+                deadline = time.monotonic() + 3
+                while not (self.fixture.home / "entered").exists():
+                    self.assertIsNone(child.poll())
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.01)
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                self.assertEqual(child.wait(timeout=5), 0)
+        finally:
+            os.close(fd)
+        self.owner(a)
+        self.assertEqual((self.profile / "starts").read_text().split(), ["A"])
+
+    def test_expired_probe_and_lost_close(self):
+        a = self.install("A", "slow")
+        self.owner(a)
+        expired = self.profile / "expired"
+        self.assertEqual(len(expired.read_text().split()), 1)
+        self.dispatcher["drain_core"](a, self.profile)
+        silent = self.profile / "silent"
+        silent.touch()
+        # Bound both incumbent discovery and follow-up probes by one deadline.
+        launch = self.dispatcher["open_desktop"]
+        launch.__globals__["STARTUP"] = 0.5
+        with patch.dict(os.environ, self.fixture.env, clear=True):
+            with self.assertRaises(SystemExit) as failure:
+                launch([])
+            self.assertEqual(failure.exception.code, 1)
+        nonces = expired.read_text().split()
+        self.assertGreater(len(nonces), 2)
+        self.assertEqual(len(nonces), len(set(nonces)))
+        self.assertIsNone(self.dispatcher["core_pid"](a, self.profile))
+        self.assertEqual((self.profile / "starts").read_text().split(), ["A"])
+        silent.unlink()
+        # Leave the peer reachable so a replay would be counted too.
+        (self.profile / "linger").touch()
+        drop = self.profile / "drop-close"
+        drop.touch()
+        try:
+            with self.assertRaises((ValueError, SystemExit)):
+                self.dispatcher["close_desktop"](self.profile, "A")
+        finally:
+            drop.unlink()
+        self.assertEqual((self.profile / "closes").read_text().split(), ["A"])
+
+    def test_silent_new_window(self):
+        a = self.install("A", "silent", code=1)
+        self.assertGreater(len((self.profile / "expired").read_text().split()), 1)
+        self.assertIsNone(self.dispatcher["core_pid"](a, self.profile))
 
     def test_core_failure_preserves_window(self):
         self.install("A")

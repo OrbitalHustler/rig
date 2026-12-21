@@ -4,7 +4,7 @@ use super::{
     load, node_directory, read_only, reserved, start, valid_uuid,
 };
 use anyhow::{Context, Result, bail, ensure};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use serde_json::json;
 use std::{
     env,
@@ -381,15 +381,7 @@ fn reader(profile: &Path) -> Result<Connection> {
 }
 
 fn writer(profile: &Path) -> Result<Connection> {
-    let db = Connection::open_with_flags(
-        crate::profile::database(&database_path(profile)?)?,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .context("Cannot open profile")?;
-    db.busy_timeout(std::time::Duration::from_secs(1))?;
-    db.pragma_update(None, "foreign_keys", true)?;
-    check_schema(&db)?;
-    Ok(db)
+    Ok(crate::pages::Pages::current(&database_path(profile)?)?.0)
 }
 
 fn create(profile: &Path, page: i64, key: &str, name: Option<&str>) -> Result<Outcome> {

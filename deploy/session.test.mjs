@@ -92,29 +92,98 @@ test("installed Rig keeps one Core across windows and recovers in the open journ
 	writeFileSync(
 		core,
 		`#!/bin/sh
+echo $$ > "$HOME/candidate"
 echo started >> "$HOME/attempts"
 while ! test -e "$HOME/release"; do sleep 0.02; done
-exec "$0.real" "$@"
+exec "$0" "$@"
 `,
 		{ mode: 0o700 },
 	);
 	let win = await launch();
 	await expect.poll(() => existsSync(join(home, "attempts"))).toBe(true);
 	const second = click();
-	writeFileSync(join(home, "release"), "");
-	await second;
-	const first = owner();
-	assert.ok(first);
-	assert.equal(readFileSync(join(home, "attempts"), "utf8"), "started\n");
+	const waiting = (pid) => readFileSync(`/proc/${pid}/wchan`, "utf8");
+	await expect.poll(() => waiting(second.child.pid)).toMatch(/lock/);
+	const electron = await app.evaluate(() => process.pid);
+	const bridge = Number(
+		readFileSync(`/proc/${electron}/task/${electron}/children`, "utf8")
+			.trim()
+			.split(" ")
+			.find(
+				(pid) =>
+					readFileSync(`/proc/${pid}/comm`, "utf8").trim() === "rig-pages",
+			),
+	);
+	assert.ok(bridge);
 	await win.getByRole("button", { name: "New page" }).first().click();
+	const db = new DatabaseSync(join(profile, "pages.sqlite"), { timeout: 1000 });
+	t.after(() => db.close());
+	// Hold a real offline autosave across the supervised child's lock attempt.
+	db.exec("BEGIN IMMEDIATE");
 	await win.getByRole("textbox", { name: "Page title" }).fill("Session");
+	const fast = { intervals: [10, 20, 30], timeout: 1500 };
+	await expect.poll(() => waiting(bridge), fast).toContain("nanosleep");
+	const candidate = Number(readFileSync(join(home, "candidate"), "utf8"));
+	// The bridge checks the release executable before dispatching edits.
+	renameSync(`${core}.real`, core);
+	writeFileSync(join(home, "release"), "");
+	try {
+		await expect
+			.poll(() => readFileSync(`/proc/${candidate}/comm`, "utf8").trim(), fast)
+			.toBe("rig-core");
+		await expect.poll(() => waiting(candidate), fast).toContain("nanosleep");
+	} finally {
+		db.exec("ROLLBACK");
+	}
+	await second;
+	await expect(win.getByRole("status")).toHaveText("Saved");
+	assert.equal(db.prepare("SELECT title FROM pages").get().title, "Session");
+	const first = owner();
+	assert.equal(first, candidate);
+	assert.equal(readFileSync(join(home, "attempts"), "utf8"), "started\n");
+
 	await win.keyboard.press("Enter");
 	await win.keyboard.insertText("First save");
 	await expect(win.getByRole("status")).toHaveText("Saved");
+	// Expire a real incumbent probe, then let its read complete. The
+	// launcher must obtain a fresh healthy response before starting Core.
+	await stop();
+	const probe = join(home, "Rig");
+	writeFileSync(
+		probe,
+		`#!/usr/bin/python3 -I
+import os, runpy, signal
+main = runpy.run_path(os.environ["HOME"] + "/.local/bin/Rig")["main"]
+g = main.__globals__
+exchange = g["exchange"]
+def observe(*args):
+    os.kill(${bridge}, signal.SIGSTOP)
+    try:
+        reply = exchange(*args)
+    finally:
+        os.kill(${bridge}, signal.SIGCONT)
+    if reply and "status" not in reply:
+        print("expired", flush=True)
+        g["exchange"] = exchange
+    return reply
+g["exchange"] = observe
+main()
+`,
+		{ mode: 0o700 },
+	);
+	try {
+		const result = await promisify(execFile)(probe, args, {
+			env,
+			timeout: 10000,
+		});
+		assert.equal(result.stdout.trim(), "expired");
+	} finally {
+		process.kill(bridge, "SIGCONT");
+	}
+	const recovered = owner();
+	assert.ok(recovered && recovered !== first);
 	await close();
-	assert.equal(owner(), first);
-	const db = new DatabaseSync(join(profile, "pages.sqlite"), { timeout: 1000 });
-	t.after(() => db.close());
+	assert.equal(owner(), recovered);
 	db.prepare(
 		"INSERT INTO conversations(rig,page,cwd,account,root,session,provider) VALUES(?,1,'nodes/1','Local',?,?,'codex')",
 	).run(crypto.randomUUID(), join(home, ".codex"), crypto.randomUUID());
@@ -125,11 +194,12 @@ exec "$0.real" "$@"
 	await win.getByRole("button", { name: "Journal", exact: true }).click();
 	const status = win.locator(".journal-auto");
 	await expect(status).toContainText("Core online");
-	assert.equal(owner(), first);
+	assert.equal(owner(), recovered);
 	assert.equal(readFileSync(join(home, "attempts"), "utf8"), "started\n");
 	await stop();
 	await expect(status).toContainText("Core unavailable");
-	writeFileSync(core, "#!/bin/sh\nexit 3\n");
+	renameSync(core, `${core}.real`);
+	writeFileSync(core, "#!/bin/sh\nexit 3\n", { mode: 0o700 });
 	await assert.rejects(click(), {
 		code: 1,
 		stderr: /Core startup unconfirmed/,
@@ -147,7 +217,7 @@ exec "$0.real" "$@"
 	renameSync(`${core}.real`, core);
 	await click();
 	const replacement = owner();
-	assert.ok(replacement && replacement !== first);
+	assert.ok(replacement && replacement !== recovered);
 	await expect(status).toContainText("Core online");
 	await expect(status.getByRole("button", { name: "Enable…" })).toBeEnabled();
 	mkdirSync("artifacts", { recursive: true });
