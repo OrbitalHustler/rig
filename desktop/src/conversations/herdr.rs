@@ -521,8 +521,7 @@ fn only_verified_launch_executables_survive_a_release_change() -> Result<()> {
     }))?;
     let db = tempfile::NamedTempFile::new()?;
     let current = argv(db.path().to_str().unwrap(), "key", "nonce")?;
-    let original =
-        json!({"argv":["shell", "/A/rig-pages", "--attach", current[2], "key", "nonce"]});
+    let original = json!({"argv":["shell", "/A/rig-core", "--attach", current[2], "key", "nonce"]});
     // Even the exact command can match a backup at the original pathname.
     for codex in [false, true] {
         assert!(pin.launch_args(&current, codex).is_err());
@@ -531,7 +530,7 @@ fn only_verified_launch_executables_survive_a_release_change() -> Result<()> {
     assert!(pin.launch_args(&current, true).is_err());
     pin.restored = false;
     let mut binding = LaunchBinding::capture(&current, false)?;
-    binding.launch_exe = Some("/A/rig-pages".into());
+    binding.launch_exe = Some("/A/rig-core".into());
     pin.binding = Some(binding);
     assert_eq!(
         pin.launch_args(&current, false)?,
@@ -541,7 +540,7 @@ fn only_verified_launch_executables_survive_a_release_change() -> Result<()> {
     check_command(&original, &expected)?;
     for index in 1..=5 {
         let mut changed = original.clone();
-        changed["argv"][index] = json!("/other/rig-pages");
+        changed["argv"][index] = json!("/other/rig-core");
         assert!(check_command(&changed, &expected).is_err());
     }
     let mut extra = original;

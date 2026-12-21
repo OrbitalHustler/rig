@@ -19,7 +19,7 @@ hold a separate socket for each attempt. A surviving owner blocks resolution
 even after Core exits. Drain older prototype clients before switching.
 
 The [worker](../../desktop/journal-review.cjs) uses the [shared journal
-pipeline](../../desktop/journal.cjs) and the same release's rig-pages and rig.
+pipeline](../../desktop/journal.cjs) and the same release's `rig-core bridge` and `rig` commands.
 SQLite verifies binding, enabled version, observation and absence of a hold
 at claim. Pause prevents new claims. An admitted review can finish after pause.
 

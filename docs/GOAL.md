@@ -187,8 +187,18 @@ When finished, post this in the conversation and save a copy on #13:
 8. What Mathieu should try in his first real morning of use, in five steps or fewer.
 
 ## Ledger
-- 2026-12-21 08:12 UTC Step 1 #13 main 7faa43b. Verified policy text, five skill files, blocking bar, links and separate README hunk. Policy docs shrink by nine lines -> review #61 and collect #58 inventory.
-- 2026-12-21 08:09 UTC Step 2 #61 a5fdfec4-0f64-400f-a367-4749fba81dcc nodes/61/rig e1a029b. Completed and read. Worker trimmed only a new private argument test and passed 20 checks. Verified staged tree 41041cf0 -> apply to policy tip, test and review.
+- 2026-12-21 08:40 UTC Step 2 #61 a6411fa main via beta/lean-61. Retired rig-pages binary, kept shared library. lean61-A0miAa R1-1 resolved in two rounds and direct last-fix check. Verified clean install, concurrent CLI, restart, pending interruption, backup and check -> #58.
+- 2026-12-21 08:39 UTC Step 3b #58 main 64a3aba. Mathieu approved all 166 rows in artifacts/simplify-58/inventory.md (1ec6687c), including small reuse of existing caller proof for G03. S 62, X 74, V 30. Estimate 1,796 fewer lines -> dispatch by ownership after #61.
+- 2026-12-21 08:39 UTC Step 2 #61 fbfb3134-34e6-4081-99b9-76b0b0f30758 artifacts/bridge-verified b1702b33. R1-1 closed after one full and one focused review plus direct verification of final fix. Cold install, desktop plus CLI, restart, hot recovery, six pending cases, staged and check passed -> merge.
+- 2026-12-21 08:33 UTC Step 2 #61 a5162691-9085-468b-8b6d-227ae74c0828 artifacts/bridge-verified 5cb0f355. Exact two-file R1-1 correction, interrupted bootstrap, hot journal and dead desktop repros passed -> lean61-A0miAa round 2 focused verification.
+- 2026-12-21 08:32 UTC Step 3a #58 baseline artifacts/readers-verified e1a029b. Warm clean run passed test 21.13s and desktop-e2e 216.37s. Reproduced an earlier test racing tree readiness -> include the wait in the proposal.
+- 2026-12-21 08:28 UTC Step 3a #58 4984adbb-d9f5-4048-b576-370eaeea34ff nodes/58/inventory-deploy 64a3aba. T returned 57 rows, clean tree, copied to artifacts/simplify-58/T.md -> reconcile overlaps before approval.
+- 2026-12-21 08:26 UTC Step 2 #61 c3774257-dd90-4df5-b3a8-5ff034e985b9 nodes/61/rig 64a3aba. R1-1 handoff 289122b8 passed 35 deploy tests. Real Electron exited during pending activation and left stale SingletonLock blocking the same rollback -> include in the same focused check.
+- 2026-12-21 08:25 UTC Step 3a #58 797fe87b-ba1d-49fd-a805-f26c1e31a89a nodes/58/inventory-conversations 64a3aba. C returned 44 rows, clean tree, copied to artifacts/simplify-58/C.md -> reconcile overlaps before approval.
+- 2026-12-21 08:23 UTC Step 3a #58 57834858-6692-4463-9a75-2898f0b12508 nodes/58/inventory-storage 64a3aba. R returned 35 rows, clean tree, copied to artifacts/simplify-58/R.md -> reconcile overlaps before approval.
+- 2026-12-21 08:23 UTC Step 3a #58 8df22348-10e1-4061-9e97-d7fb04b07c99 nodes/58/inventory-desktop 64a3aba. D returned 28 rows, clean tree, copied to artifacts/simplify-58/D.md -> reconcile overlaps before approval.
+- 2026-12-21 08:14 UTC Step 2 #61 a5fdfec4-0f64-400f-a367-4749fba81dcc artifacts/bridge-verified 64a3aba. Matched worker SHA-256 against exact 40-file delta and applied as 1ae8487e. Full review lean61-A0miAa and independent install/CLI/restart checks -> reconcile results.
+- 2026-12-21 08:14 UTC Step 1 #13 main 13e6556 and 64a3aba. Policy checks passed. Verified separate README sentence and unchanged personal diff -> inventory.
 - 2026-12-21 08:09 UTC Step 2 #61 423c6bc1-9e7b-4661-8b2a-f05d1ed677d0 nodes/61/rig e1a029b. Completed c2102504, worker reports 123 desktop and release checks passing -> central verification pending.
 - 2026-12-21 08:09 UTC Step 0 #13 #47 #58 #60 #61 main 7faa43b. Brief committed alone and all five ticket pointers verified -> update policy, finish #61 and collect #58 inventory for approval.
 - 2026-12-21 08:05 UTC Step 0 #60 0cdef2b1-b15a-45b5-b78a-1f7abb68580a and 63b8a896-cf77-4eca-a6c8-86835a8910fa nodes/60/rig e1a029b. Completed, notices queued, focused verification cleared and merged locally -> no replay.

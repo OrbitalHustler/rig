@@ -22,7 +22,7 @@ import { promisify } from "node:util";
 import { coreScenarios } from "./journal-core.mjs";
 
 const electron = resolve("node_modules/electron/dist/electron");
-const pages = resolve("target/debug/rig-pages");
+const pages = resolve("target/debug/rig-core");
 
 async function setup(t) {
 	const home = mkdtempSync(join(tmpdir(), "jr-"));
@@ -48,7 +48,7 @@ async function setup(t) {
 	function request(op, fields, binary = pages) {
 		const input = `${JSON.stringify({ id: 1, op, ...fields })}\n`;
 		return JSON.parse(
-			execFileSync(binary, [file], {
+			execFileSync(binary, ["bridge", file], {
 				env: {},
 				input,
 				stdio: ["pipe", "pipe", "pipe"],
@@ -254,7 +254,7 @@ async function pauseStorage(t, f, phase) {
 	symlinkSync(resolve("target/debug/rig"), join(bin, "rig"));
 	const pidFile = join(f.home, "stopped");
 	writeFileSync(
-		join(bin, "rig-pages"),
+		join(bin, "rig-core"),
 		`#!/usr/bin/node
 const fs = process.getBuiltinModule("fs");
 const input = fs.readFileSync(0);
@@ -265,7 +265,7 @@ function stop() {
 	process.kill(process.pid, "SIGSTOP");
 }
 if (request.op === "journalCommit" && phase !== "lost") stop();
-const output = process.getBuiltinModule("child_process").execFileSync(${JSON.stringify(pages)}, [process.argv[2]], {input});
+const output = process.getBuiltinModule("child_process").execFileSync(${JSON.stringify(pages)}, process.argv.slice(2), {input});
 if (request.action === "claim" && phase === "claim") stop();
 if (request.op === "journalCommit" && phase === "lost") stop();
 process.stdout.write(output);

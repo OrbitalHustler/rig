@@ -32,7 +32,7 @@ def until(check):
 def request(*, database=DB, **op):
     # A fresh process for each operation forces real recovery from disk.
     data = json.dumps(dict(id=1, **op))
-    return json.loads(sp.check_output(["./rig-pages", database], input=data.encode(),
+    return json.loads(sp.check_output(["./rig-core", "bridge", database], input=data.encode(),
                                       timeout=18))["value"]
 
 
@@ -145,12 +145,12 @@ fi
         show(keys[1])
         before = read(APP, "status")["focused_pane"]
         original = db.execute("SELECT pin FROM conversations WHERE rig=?", (keys[0],)).fetchone()[0]
-        assert len(read("./rig-pages", "--sidebar", DB)) == 2
+        assert len(read("./rig-core", "--sidebar", DB)) == 2
         stale = json.loads(original)
         stale["start"] = "earlier-boot:123"
         db.execute("UPDATE conversations SET pin=? WHERE rig=?", (json.dumps(stale), keys[0]))
         db.commit()
-        assert [r["key"] for r in read("./rig-pages", "--sidebar", DB)] == [keys[1]]
+        assert [r["key"] for r in read("./rig-core", "--sidebar", DB)] == [keys[1]]
         assert "Attachment ended" in conversation("open", key=keys[0])["message"]
         assert read(APP, "status")["focused_pane"] == before
         assert len(read(APP, "ls")["spaces"]) == 3
@@ -165,7 +165,7 @@ fi
         until(lambda: "agents" in read("hc", "get", replacement).get("foreground", {}).get("argv", []))
         show(keys[1])
         before = read(APP, "status")["focused_pane"]
-        assert [r["key"] for r in read("./rig-pages", "--sidebar", DB)] == [keys[1]]
+        assert [r["key"] for r in read("./rig-core", "--sidebar", DB)] == [keys[1]]
         assert "unverified" in conversation("open", key=keys[0])["message"]
         assert read(APP, "status")["focused_pane"] == before
         assert len(read(APP, "ls")["spaces"]) == 3
@@ -271,7 +271,7 @@ trust_level = "trusted"
     assert order[0] == original[2][0]
     if custom:
         from sidebar.preview import clone
-        assert len(read("./rig-pages", "--sidebar", DB)) == 2
+        assert len(read("./rig-core", "--sidebar", DB)) == 2
         command("tab.rename", id=spaces()[0]["tabs"][0]["id"], name="Shader compilation")
         clone(command, output, read, until)
     capture("idle")
@@ -321,7 +321,7 @@ trust_level = "trusted"
             legacy = json.loads(saved)
             del legacy["selector"]
             db.execute("UPDATE conversations SET pin=? WHERE rig=?", (json.dumps(legacy), keys[1]))
-        assert len(read("./rig-pages", "--sidebar", DB)) == 1
+        assert len(read("./rig-core", "--sidebar", DB)) == 1
         assert show(1) == original[1]
         time.sleep(2.4)
         capture("legacy")
@@ -336,7 +336,7 @@ trust_level = "trusted"
         command("tab.rename", id=tab["id"], name="")
         with sqlite3.connect(DB) as db:
             db.execute("UPDATE conversations SET pin=? WHERE rig=?", (saved, keys[1]))
-        assert len(read("./rig-pages", "--sidebar", DB)) == 2
+        assert len(read("./rig-core", "--sidebar", DB)) == 2
         time.sleep(2.4)
         # Read failure must clear prior decoration without writing to the profile.
         away = ROOT / "temporarily-unavailable"
@@ -372,7 +372,7 @@ trust_level = "trusted"
     assert len(read("ccam", "run", "beta", "agents", "--json")) == 2
     if custom:
         time.sleep(2.5)
-        assert len(read("./rig-pages", "--sidebar", DB)) == 2
+        assert len(read("./rig-core", "--sidebar", DB)) == 2
     capture("reattached")
     if custom:
         mixed = command("tab.new", space=new, folder=str(game), name="Physics",
@@ -470,7 +470,7 @@ def codex():
         return json.loads(record(key)[1])
 
     def sidebar_keys():
-        return {r["key"] for r in read("./rig-pages", "--sidebar", DB)}
+        return {r["key"] for r in read("./rig-core", "--sidebar", DB)}
 
     def show(key):
         message = conversation("open", key=key)["message"]
@@ -631,7 +631,7 @@ def codex():
     print("Mixed native focus, empty recovery, daemon loss and switched thread passed")
 
 
-def isolated(scenario, drift=False, *, imported=False, binary="target/debug/rig-pages", screenshots=None):
+def isolated(scenario, drift=False, *, imported=False, binary="target/debug/rig-core", screenshots=None):
     with tempfile.TemporaryDirectory() as directory:
         fixture = Path(directory)
         (fixture / "runtime").mkdir(mode=0o700)
@@ -654,7 +654,7 @@ def isolated(scenario, drift=False, *, imported=False, binary="target/debug/rig-
         if scenario in ("sidebar", "codex", "restart"):
             shutil.copytree(Path(__file__).resolve().with_name("sidebar"), fixture / "sidebar")
         if scenario != "restart":
-            shutil.copy(binary, fixture / "rig-pages")
+            shutil.copy(binary, fixture / "rig-core")
         if scenario in ("codex", "restore"):
             shutil.copy(Path(binary).with_name("rig"), fixture / "rig")
         # No fallback. The inner code is passed on stdin only inside bwrap.
@@ -662,7 +662,7 @@ def isolated(scenario, drift=False, *, imported=False, binary="target/debug/rig-
         if scenario == "restart":
             repo = Path(__file__).resolve().parents[1]
             shutil.copy(repo / "deploy/rig-deploy", tools)
-            (tools / "rig-pages").symlink_to("rig-deploy")
+            (tools / "rig").symlink_to("rig-deploy")
             for name in ("A", "B"):
                 tree = Path(".local/opt/rig/releases") / name
                 release = fixture / tree
@@ -674,18 +674,17 @@ def isolated(scenario, drift=False, *, imported=False, binary="target/debug/rig-
                 (release / "target/desktop/index.html").touch()
                 binaries = release / "target/debug"
                 binaries.mkdir()
-                shutil.copy(binary, binaries / "rig-pages")
-                for exe in ("rig", "rig-core"):
-                    shutil.copy(Path(binary).with_name(exe), binaries / exe)
+                shutil.copy(binary, binaries / "rig-core")
+                shutil.copy(Path(binary).with_name("rig"), binaries / "rig")
                 dist = "node_modules/electron/dist"
                 mounts.extend(["--ro-bind", repo / dist, ROOT / tree / dist])
-            (fixture / "rig-pages").symlink_to(".local/opt/rig/releases/A/target/debug/rig-pages")
+            (fixture / "rig-core").symlink_to(".local/opt/rig/releases/A/target/debug/rig-core")
         if scenario == "restore":
             for release in ("A", "B"):
                 tree = Path(".local/opt/rig/releases") / release
                 binaries = fixture / tree / "target/debug"
                 binaries.mkdir(parents=True)
-                for exe in ("rig", "rig-pages"):
+                for exe in ("rig", "rig-core"):
                     shutil.copy(fixture / exe, binaries / exe)
                 mounts.extend(["--ro-bind", fixture / tree, ROOT / tree])
             shutil.copy(Path(__file__).with_name("restore.py"), fixture / "restore.py")

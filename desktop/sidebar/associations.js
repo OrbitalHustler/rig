@@ -19,7 +19,7 @@ export function candidate(t, source) {
 	if (source.database !== undefined)
 		return binary === source.binary && database === source.database;
 	return (
-		/^\/.*\/rig-pages$/s.test(binary) &&
+		/^\/.*\/rig-core$/s.test(binary) &&
 		/^\/.*\/pages\.sqlite$/s.test(database) &&
 		[key, nonce].every((id) => id?.length === 36 && uuid.test(id))
 	);

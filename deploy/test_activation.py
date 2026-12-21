@@ -6,6 +6,7 @@ import os
 import runpy
 import shutil
 import signal
+import socket
 import sqlite3
 import subprocess
 import time
@@ -52,7 +53,16 @@ if mode == "peer" and os.fork():
     os.wait()
     sys.exit()
 database = p / "pages.sqlite"
-subprocess.run([os.environ["TEST_CORE"], database], stdin=subprocess.DEVNULL, check=True)
+if mode in ("before-bridge", "empty-bridge", "partial-bridge"):
+    (p / ".control").mkdir(mode=0o700)
+    if mode != "before-bridge":
+        import resource, signal
+        limit = 4096 if mode == "partial-bridge" else 0
+        resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+        signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
+        os.execv(os.environ["TEST_CORE"], [os.environ["TEST_CORE"], "bridge", database])
+    sys.exit(3)
+subprocess.run([os.environ["TEST_CORE"], "bridge", database], stdin=subprocess.DEVNULL, check=True)
 db = sqlite3.connect(database)
 db.execute("PRAGMA journal_mode=WAL")
 if mode == "exit":
@@ -123,7 +133,7 @@ class Activation(unittest.TestCase):
         self.manage = f.manage
         self.profile = f.home / "data/rig"
         del f.env["RIG_PROFILE_DIR"]
-        core = Path(__file__).resolve().parents[1] / "target/debug/rig-pages"
+        core = Path(__file__).resolve().parents[1] / "target/debug/rig-core"
         self.assertTrue(core.is_file(), "Run cargo build --frozen first")
         f.env["TEST_CORE"] = str(core)
         self.tool = f.bin / "rig-deploy"
@@ -196,7 +206,7 @@ test "$value" != invalid
         a = self.install("A")
         self.assertEqual(main.read_text(), "A")
         self.assertEqual((self.clone / "source.js").read_text(),
-                         f'export const source = {{"binary": "{self.fixture.bin}/rig-pages"}};\n')
+                         f'export const source = {{"binary": "{self.fixture.bin}/rig"}};\n')
         self.install("invalid", code=1)
         self.assertFalse((self.profile / "closes").exists())
         self.install("B")
@@ -290,7 +300,7 @@ test "$value" != invalid
 
     def test_removed_command_cannot_relocate_profile(self):
         self.profile.mkdir(parents=True)
-        subprocess.run([self.fixture.env["TEST_CORE"], self.profile / "pages.sqlite"],
+        subprocess.run([self.fixture.env["TEST_CORE"], "bridge", self.profile / "pages.sqlite"],
                        check=True, stdin=subprocess.DEVNULL, env=self.fixture.env)
         target = self.fixture.home / "other"
         result = subprocess.run([self.tool, "move-profile", self.profile, target],
@@ -373,8 +383,65 @@ test "$value" != invalid
         self.manage("rollback")
         self.owner(a)
 
-    def interrupt_growth(self, *, unsupported=False):
-        tree = self.install("A")
+    def retry_first_launch(self, mode):
+        tree = self.install("A", mode, code=1)
+        self.assertIn("Pending: A", self.manage("status", code=1))
+        path = self.profile / "pages.sqlite"
+        if mode == "before-bridge":
+            self.assertFalse(path.exists())
+        elif mode == "partial-bridge":
+            self.assertEqual(path.stat().st_size, 4096)
+            self.assertTrue((self.profile / "pages.sqlite-journal").is_file())
+        else:
+            self.assertEqual(path.stat().st_size, 0)
+        (tree / "mode").write_text("ok")
+        self.manage("rollback")
+        self.owner(tree)
+        self.assertFalse(list(self.fixture.root.glob("backup-*.sqlite")))
+
+    def test_pending_before_bridge(self):
+        self.retry_first_launch("before-bridge")
+
+    def test_pending_empty_bridge(self):
+        self.retry_first_launch("empty-bridge")
+
+    def test_pending_partial_bridge(self):
+        self.retry_first_launch("partial-bridge")
+
+    def test_pending_growth_refuses_unsupported_layout(self):
+        self.interrupt_growth(unsupported=True, pending=True)
+        result = subprocess.run([self.tool, "rollback"], env=self.fixture.env,
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Unsupported schema 6 layout for pages", result.stderr)
+        self.assertEqual((self.profile / "starts").read_text().split(), ["unconfirmed"])
+
+    def test_pending_desktop_lock_without_control(self):
+        tree = self.install("unconfirmed", code=1)
+        self.stop()
+        lock = self.profile / "SingletonLock"
+        with subprocess.Popen(["/usr/bin/cat"], stdin=subprocess.PIPE, env=self.fixture.env) as peer:
+            target = f"{socket.gethostname()}-{peer.pid}"
+            lock.symlink_to(target)
+            self.manage("rollback", code=1)
+            self.assertIsNone(peer.poll())
+            self.assertEqual((self.profile / "starts").read_text().split(), ["unconfirmed"])
+            peer.kill()
+        self.manage("rollback")
+        self.owner(tree)
+        self.assertEqual(os.readlink(lock), target)
+
+    def test_pending_growth(self):
+        tree, committed = self.interrupt_growth(pending=True)
+        self.manage("rollback")
+        self.owner(tree)
+        backup, = self.fixture.root.glob("backup-*.sqlite")
+        for path in (backup, self.profile / "pages.sqlite"):
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+                self.assertEqual(db.execute("SELECT * FROM pages").fetchall(), committed)
+
+    def interrupt_growth(self, *, unsupported=False, pending=False):
+        tree = self.install("unconfirmed", code=1) if pending else self.install("A")
         self.stop()
         path = self.profile / "pages.sqlite"
         with closing(sqlite3.connect(path)) as db:
@@ -392,7 +459,7 @@ import os, resource, signal, sys
 size = os.stat(sys.argv[2]).st_size
 resource.setrlimit(resource.RLIMIT_FSIZE, (size, size))
 signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
-os.execv(sys.argv[1], sys.argv[1:])
+os.execv(sys.argv[1], [sys.argv[1], "bridge", sys.argv[2]])
 """, self.fixture.env["TEST_CORE"], path], env=self.fixture.env, cwd=self.fixture.home,
             input=json.dumps(save) + "\n", text=True, timeout=5)
         self.assertEqual(result.returncode, -signal.SIGXFSZ)

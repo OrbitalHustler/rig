@@ -1192,6 +1192,7 @@ dependencies = [
  "ksni",
  "nix",
  "rig-pages",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",

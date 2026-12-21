@@ -45,7 +45,7 @@ def restore(imported=False):
     origin, alternate = ("B", "A") if imported else ("A", "B")
 
     def select(release):
-        # Each request runs ./rig-pages against the same absolute profile.
+        # Each request runs ./rig-core against the same absolute profile.
         os.chdir(ROOT / ".local/opt/rig/releases" / release / "target/debug")
         assert os.statvfs(".").f_flag & os.ST_RDONLY
 
@@ -138,8 +138,8 @@ def restore(imported=False):
         original_pin = record()[1]
         (ROOT / ".bashrc").write_text(
             f'if test "$HC_TERMINAL_ID" = "{terminal}"; then '
-            f'/fixture/rig-pages --restore-codex {DB} {key} {nonce} {expired} || touch ~/rejected; '
-            f'/fixture/rig-pages --restore-codex {foreign} {key} {nonce} {old["ticket"]} || touch ~/mismatch; '
+            f'/fixture/rig-core --restore-codex {DB} {key} {nonce} {expired} || touch ~/rejected; '
+            f'/fixture/rig-core --restore-codex {foreign} {key} {nonce} {old["ticket"]} || touch ~/mismatch; '
             'touch ~/blocked; while test -f ~/blocked; do sleep .05; done; fi\n'
         )
         start_app()
@@ -151,7 +151,7 @@ def restore(imported=False):
         assert json.loads(data) == old
         assert (ROOT / "rejected").exists()
         # Correct credentials in another real tty, including a forged address.
-        copied = ["/fixture/rig-pages", "--restore-codex", str(DB), key, nonce, old["ticket"]]
+        copied = ["/fixture/rig-core", "--restore-codex", str(DB), key, nonce, old["ticket"]]
         for env in ([], ["env", "HC_TERMINAL_ID=" + terminal]):
             wrong = command("space.new", machine="", folder=str(cwd), argv=env + copied)["terminal"]
             until(lambda: "could not verify" in output("hc", "read", wrong))

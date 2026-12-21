@@ -33,7 +33,7 @@ def restart():
         app.wait(timeout=8)
 
     def pins():
-        return {r["key"]: r["terminal"] for r in read("./rig-pages", "--sidebar", DB)}
+        return {r["key"]: r["terminal"] for r in read("./rig-core", "--sidebar", DB)}
 
     def applications():
         return {
@@ -118,7 +118,7 @@ def restart():
     preview = default_conversation("preview", provider="codex")["preview"]
     default_conversation("start", preview=preview, confirmed=False)
     assert default_conversation("open", key=preview["key"])["message"].startswith("Pane selected")
-    (default_row,) = read("./rig-pages", "--sidebar", default)
+    (default_row,) = read("./rig-core", "--sidebar", default)
     default_terminal = default_row["terminal"]
     until(lambda: applications().get(default_terminal) == "codex")
     for terminal in [live[keys["claude"]], codex, ordinary, default_terminal]:
@@ -130,18 +130,18 @@ def restart():
         db.execute("CREATE TABLE conversation_names (rig TEXT PRIMARY KEY, name TEXT NOT NULL)")
         db.executemany("INSERT INTO conversation_names VALUES (?,?)",
                        [(keys["claude"], "Shader compiler"), (keys["codex"], "Review lighting")])
-    labels = read("./rig-pages", "--sidebar", DB)
+    labels = read("./rig-core", "--sidebar", DB)
     assert {(r["pageId"], r["name"]) for r in labels} == {
         ("1", "Shader compiler"), ("1", "Review lighting")
     }
     # Keep process and launch checks in the helper while Core owns SQLite.
-    binaries = (ROOT / "rig-pages").resolve().parent
+    binaries = (ROOT / "rig-core").resolve().parent
     with sp.Popen([binaries / "rig-core", "serve", "--profile", ROOT],
                   stdout=sp.DEVNULL) as core:
         try:
             until(lambda: sp.run([binaries / "rig", "core", "status", "--profile", ROOT],
                                  capture_output=True, timeout=2).returncode == 0)
-            assert read("./rig-pages", "--sidebar", DB) == labels
+            assert read("./rig-core", "--sidebar", DB) == labels
             app = launch()
             assert pins() == live
             capture("named", 2)
@@ -183,7 +183,7 @@ def restart():
     assert pins() == live
     close()
     source = home / "mods/rig-side/source.js"
-    installed = 'export const source = {binary: "/fixture/.local/bin/rig-pages"};\n'
+    installed = 'export const source = {binary: "/fixture/.local/bin/rig"};\n'
     source.write_text(installed)
     active = ROOT / ".local/opt/rig/active"
     active.write_text("A\n")
@@ -201,7 +201,7 @@ def restart():
     alias.mkdir()
     extra = alias / DB.name
     extra.hardlink_to(DB)
-    assert sp.run(["./rig-pages", "--sidebar", extra], capture_output=True, timeout=5).returncode != 0
+    assert sp.run(["./rig-core", "--sidebar", extra], capture_output=True, timeout=5).returncode != 0
     extra.unlink()
     assert pins() == live
     # Copy at exactly the same name. The saved terminal argv still matches,

@@ -89,7 +89,6 @@ test("installed Rig keeps one Core across windows and recovers in the open journ
 		"node_modules/electron/dist",
 		"target/debug/rig",
 		"target/debug/rig-core",
-		"target/debug/rig-pages",
 	]) {
 		cpSync(path, join(tree, path), { recursive: true });
 	}
@@ -109,16 +108,20 @@ test("installed Rig keeps one Core across windows and recovers in the open journ
 		),
 	);
 	// Gate the real executable so the second click overlaps the first admission.
-	renameSync(core, `${core}.real`);
-	writeFileSync(
-		core,
-		`#!/bin/sh
-echo $$ > "$HOME/candidate"
-while ! test -e "$HOME/release"; do sleep 0.02; done
-exec "$0" "$@"
+	function gateSupervisor(script) {
+		renameSync(core, `${core}.real`);
+		writeFileSync(
+			core,
+			`#!/bin/sh
+if [ "$1" != supervised ]; then exec "$0.real" "$@"; fi
+${script}
 `,
-		{ mode: 0o700 },
-	);
+			{ mode: 0o700 },
+		);
+	}
+	gateSupervisor(`echo $$ > "$HOME/candidate"
+while ! test -e "$HOME/release"; do sleep 0.02; done
+exec "$0" "$@"`);
 	let win = await launch();
 	await expect.poll(() => existsSync(join(home, "candidate"))).toBe(true);
 	const second = click();
@@ -133,7 +136,8 @@ exec "$0" "$@"
 			.split(" ")
 			.find(
 				(pid) =>
-					readFileSync(`/proc/${pid}/comm`, "utf8").trim() === "rig-pages",
+					readFileSync(`/proc/${pid}/cmdline`, "utf8") ===
+					`${core}.real\0bridge\0${join(profile, "pages.sqlite")}\0`,
 			),
 	);
 	assert.ok(bridge);
@@ -153,8 +157,8 @@ exec "$0" "$@"
 		// The bridge checks the release executable before dispatching edits.
 		releaseCandidate();
 		await expect
-			.poll(() => readFileSync(`/proc/${candidate}/comm`, "utf8").trim(), fast)
-			.toBe("rig-core");
+			.poll(() => readFileSync(`/proc/${candidate}/cmdline`, "utf8"), fast)
+			.toBe(`${core}\0supervised\0--profile\0${profile}\0`);
 		await expect.poll(() => waiting(candidate), fast).toContain("nanosleep");
 	} finally {
 		db.exec("ROLLBACK");
@@ -164,6 +168,14 @@ exec "$0" "$@"
 	assert.equal(db.prepare("SELECT title FROM pages").get().title, "Session");
 	const first = owner();
 	assert.equal(first, candidate);
+	assert.notEqual(first, bridge);
+	const cli = (...args) =>
+		JSON.parse(execFileSync(join(bin, "rig"), args, { env, timeout: 6000 }));
+	assert.deepEqual(cli("conversation", "list", "--profile", profile), {
+		conversations: [],
+	});
+	assert.deepEqual(cli("--sidebar"), []);
+	assert.equal(owner(), first);
 	assert.equal(readFileSync(join(home, "attempts"), "utf8"), "started\n");
 
 	await win.keyboard.press("Enter");
@@ -225,8 +237,7 @@ main()
 	);
 	await stop();
 	await expect(status).toContainText("Core unavailable");
-	renameSync(core, `${core}.real`);
-	writeFileSync(core, "#!/bin/sh\nexit 3\n", { mode: 0o700 });
+	gateSupervisor("exit 3");
 	await assert.rejects(click(), {
 		code: 1,
 		stderr: /Core startup unconfirmed/,
@@ -258,8 +269,9 @@ main()
 	const title = win.getByRole("textbox", { name: "Page title" });
 	await title.fill("Held draft");
 	await expect(win.getByRole("button", { name: "Retry" })).toBeVisible();
-	await stop();
-	await click();
+	process.kill(replacement, "SIGKILL");
+	await expect.poll(() => existsSync(`/proc/${replacement}`)).toBe(false);
+	await Promise.all([click(), click()]);
 	const resumed = owner();
 	assert.ok(resumed && resumed !== replacement);
 	await expect(title).toHaveValue("Held draft");
@@ -270,10 +282,7 @@ main()
 	assert.equal(owner(), resumed);
 	await stop();
 	// Failed cold admission must not prevent a save or report success on close.
-	renameSync(core, `${core}.real`);
-	writeFileSync(core, '#!/bin/sh\ntouch "$HOME/failed"\nexit 3\n', {
-		mode: 0o700,
-	});
+	gateSupervisor('touch "$HOME/failed"\nexit 3');
 	win = await launch();
 	await expect.poll(() => existsSync(join(home, "failed"))).toBe(true);
 	assert.equal(owner(), null);

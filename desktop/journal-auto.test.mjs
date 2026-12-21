@@ -22,7 +22,7 @@ function setup(t) {
 	const profile = mkdtempSync(join(tmpdir(), "rig-auto-"));
 	const path = join(profile, "pages.sqlite");
 	function pages(input) {
-		return execFileSync("target/debug/rig-pages", [path], {
+		return execFileSync("target/debug/rig-core", ["bridge", path], {
 			env: {},
 			input,
 			encoding: "utf8",
@@ -53,7 +53,8 @@ function setup(t) {
 					return f.generate();
 				},
 				async run(binary, args, input, signal) {
-					if (binary === "rig-pages") {
+					if (binary === "rig-core") {
+						assert.deepEqual(args, ["bridge", path]);
 						const request = JSON.parse(input);
 						await f.before?.(request);
 						signal?.throwIfAborted();

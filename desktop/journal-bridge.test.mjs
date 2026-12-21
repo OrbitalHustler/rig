@@ -24,8 +24,8 @@ function fixture() {
 		closing: false,
 		async run(binary, args, input, signal) {
 			f.requests.push(args);
-			if (binary === "rig-pages") {
-				assert.deepEqual(args, ["/fixture/pages.sqlite"]);
+			if (binary === "rig-core") {
+				assert.deepEqual(args, ["bridge", "/fixture/pages.sqlite"]);
 				const { id, op, rig: key, ...data } = JSON.parse(input);
 				assert.equal(key, rig);
 				assert.equal(id, 1);
@@ -330,8 +330,8 @@ test("link reads wait for writes across navigation even after a lost receipt", a
 		const gate = Promise.withResolvers();
 		const calls = [];
 		f.run = async (binary, args, input, signal) => {
-			assert.equal(binary, "rig-pages");
-			assert.deepEqual(args, ["/fixture/pages.sqlite"]);
+			assert.equal(binary, "rig-core");
+			assert.deepEqual(args, ["bridge", "/fixture/pages.sqlite"]);
 			const request = JSON.parse(input);
 			calls.push(request.op);
 			if (request.op === "journalLinks")

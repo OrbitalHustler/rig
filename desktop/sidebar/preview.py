@@ -16,7 +16,7 @@ def clone(command, output, read, until):
     mod.mkdir()
     for name in ASSETS:
         shutil.copyfile(Path(__file__).with_name(name), mod / name)
-    source = {"binary": str(Path("/fixture/rig-pages").resolve()), "database": "/fixture/pages.sqlite"}
+    source = {"binary": str(Path("/fixture/rig-core").resolve()), "database": "/fixture/pages.sqlite"}
     (mod / "source.js").write_text("export const source = " + json.dumps(source) + ";\n")
     print(output("herdr-app", "check", mod))
     command("layout.clone", name="main", **{"as": "rig-preview"})

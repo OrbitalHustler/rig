@@ -40,7 +40,7 @@ function fixtureDatabase(path) {
 	return new DatabaseSync(path, { timeout: 1000 });
 }
 
-function childOf(pid, name = "rig-pages") {
+function childOf(pid, name = "rig-core") {
 	return readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8")
 		.trim()
 		.split(" ")
@@ -49,7 +49,10 @@ function childOf(pid, name = "rig-pages") {
 			(id) =>
 				id &&
 				existsSync(`/proc/${id}/comm`) &&
-				readFileSync(`/proc/${id}/comm`, "utf8").trim() === name,
+				readFileSync(`/proc/${id}/comm`, "utf8").trim() === name &&
+				(name === "rig" ||
+					readFileSync(`/proc/${id}/cmdline`, "utf8").split("\0").at(-3) ===
+						"bridge"),
 		);
 }
 // A summary poll also reads stdin. Wait for SQLite's lock backoff so
@@ -61,7 +64,7 @@ async function waitingForLock(pid) {
 }
 
 function desktop(t, main = "desktop/main.cjs") {
-	const home = mkdtempSync(join(tmpdir(), "rig-pages-"));
+	const home = mkdtempSync(join(tmpdir(), "rig-editor-"));
 	const profile = join(home, "profile");
 	const database = join(profile, "pages.sqlite");
 	mkdirSync("artifacts", { recursive: true });
@@ -1263,10 +1266,11 @@ function scriptedSaves(t, replies) {
 	// Script only the bridge boundary. The same main, preload and renderer
 	// must distinguish definitive failures from a missing or invalid receipt.
 	writeFileSync(
-		join(root, "target/debug/rig-pages"),
+		join(root, "target/debug/rig-core"),
 		`#!/usr/bin/python3
 import json,sys,os
-log=sys.argv[1]+".attempts"
+assert sys.argv[1]=="bridge"
+log=sys.argv[2]+".attempts"
 replies=json.loads('${JSON.stringify(replies)}')
 if os.path.exists(log):
     with open(log) as f: replies=replies[len(f.readlines()):]
@@ -2478,7 +2482,7 @@ for (const { scenario, recovery, send, watch, stalled } of [
 		storage = childOf(electron);
 		assert.ok(storage);
 		assert.equal(
-			readFileSync(`/proc/${storage}/cmdline`, "utf8").split("\0")[1],
+			readFileSync(`/proc/${storage}/cmdline`, "utf8").split("\0")[2],
 			join(profile, "pages.sqlite"),
 		);
 		async function interrupt() {
@@ -3209,16 +3213,20 @@ esac
 	await expect(title()).toBeEditable();
 	await core.stopCore();
 	await core.startCore();
-	const second = execFileSync(resolve("target/debug/rig-pages"), [database], {
-		input: JSON.stringify({
-			id: 1,
-			op: "conversation",
-			page: 1,
-			request: { action: "open", key: original.rig },
-		}),
-		env: { HOME: home },
-		timeout: 8000,
-	});
+	const second = execFileSync(
+		resolve("target/debug/rig-core"),
+		["bridge", database],
+		{
+			input: JSON.stringify({
+				id: 1,
+				op: "conversation",
+				page: 1,
+				request: { action: "open", key: original.rig },
+			}),
+			env: { HOME: home },
+			timeout: 8000,
+		},
+	);
 	assert.match(JSON.parse(second).value.message, /unverified/);
 	await expectUnverifiedAttachment(win);
 	await close();
@@ -3397,7 +3405,7 @@ test("managed directories isolate duplicate siblings and profiles and explain Cl
 
 function fixtureRequest(home, database, op) {
 	return JSON.parse(
-		execFileSync("target/debug/rig-pages", [database], {
+		execFileSync("target/debug/rig-core", ["bridge", database], {
 			input: JSON.stringify({ id: 1, ...op }),
 			env: { HOME: home, PATH: "/usr/bin" },
 			stdio: ["pipe", "pipe", "pipe"],
@@ -3659,7 +3667,7 @@ test("provider commands never inherit the App profile", (t) => {
 	mkdirSync(join(home, ".codex"));
 	const database = join(home, "pages.sqlite");
 	const run = (op) =>
-		execFileSync(resolve("target/debug/rig-pages"), [database], {
+		execFileSync(resolve("target/debug/rig-core"), ["bridge", database], {
 			env: { HOME: home, RIG_PROFILE_DIR: join(home, "other") },
 			input: JSON.stringify({ id: 1, ...op }),
 			timeout: 8000,
@@ -3688,7 +3696,7 @@ test("Rig sidebar selects an existing desktop profile without writes", (t) => {
 	const home = mkdtempSync(join(tmpdir(), "rig-sidebar-"));
 	t.after(() => rmSync(home, { recursive: true, force: true }));
 	const run = (env = {}, ok = false) => {
-		const result = spawnSync(resolve("target/debug/rig-pages"), ["--sidebar"], {
+		const result = spawnSync(resolve("target/debug/rig-core"), ["--sidebar"], {
 			cwd: home,
 			env: { HOME: home, ...env },
 			encoding: "utf8",
@@ -3704,7 +3712,7 @@ test("Rig sidebar selects an existing desktop profile without writes", (t) => {
 	mkdirSync(profile, { recursive: true });
 	run();
 	assert.deepEqual(readdirSync(profile), []);
-	execFileSync(resolve("target/debug/rig-pages"), [db], {
+	execFileSync(resolve("target/debug/rig-core"), ["bridge", db], {
 		env: { HOME: home },
 		input: "",
 	});
@@ -3756,7 +3764,7 @@ test("Rig sidebar selects an existing desktop profile without writes", (t) => {
 
 test("Rig sidebar requires the current local attachment, including its selector", () => {
 	const source = {
-		binary: "/fixture/rig-pages",
+		binary: "/fixture/rig-core",
 		database: "/fixture/pages.sqlite",
 	};
 	const nonce = crypto.randomUUID();
@@ -3803,7 +3811,7 @@ test("Rig sidebar requires the current local attachment, including its selector"
 	const codex = { ...row, codex: { shell: 888, titles: [key, clipped] } };
 	const terminal = { ...t, pid: 888, title: clipped, foreground: undefined };
 	const agent = { ...a, app: "codex", title: clipped };
-	const installed = { binary: "/home/user/.local/bin/rig-pages" };
+	const installed = { binary: "/home/user/.local/bin/rig" };
 	const display = (argv, rows = [codex]) =>
 		associations(
 			installed,
@@ -3843,7 +3851,7 @@ test("Rig sidebar requires the current local attachment, including its selector"
 		assert.equal(display(changed).candidates.size, 0);
 	}
 	for (const [index, value] of [
-		"/other/rig-pages",
+		"/other/rig-core",
 		"--restore-codex",
 		"/other/pages.sqlite",
 		crypto.randomUUID(),
@@ -3856,7 +3864,7 @@ test("Rig sidebar requires the current local attachment, including its selector"
 	assert.equal(display(t.argv).candidates.has("t7"), true);
 	const lookalike = [
 		"other",
-		"/other/rig-pages",
+		"/other/rig-core",
 		"--attach",
 		"/other/pages.sqlite",
 		crypto.randomUUID(),
@@ -4434,7 +4442,7 @@ test("a waiting external child cannot outlive a deleted parent", async (t) => {
 	const db = fixtureDatabase(database);
 	t.after(() => db.close());
 	db.exec("BEGIN IMMEDIATE; UPDATE pages SET deleted=1 WHERE id=1");
-	const writer = spawn("target/debug/rig-pages", [database], {
+	const writer = spawn("target/debug/rig-core", ["bridge", database], {
 		env: { HOME: home, PATH: "/usr/bin" },
 	});
 	t.after(() => writer.kill());
@@ -5262,7 +5270,7 @@ test("CLI releases storage before a stalled provider read online and offline", a
 				2,
 			);
 			const activity = await promisify(execFile)(
-				"target/debug/rig-pages",
+				"target/debug/rig-core",
 				["--activity", database, "1"],
 				{ env: { HOME: home }, timeout: 1500 },
 			);
@@ -6055,7 +6063,7 @@ test("journal links survive restart and hide deleted sources until undo", async 
 	const threadId = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
 	const send = (request) =>
 		JSON.parse(
-			execFileSync(resolve("target/debug/rig-pages"), [d.database], {
+			execFileSync(resolve("target/debug/rig-core"), ["bridge", d.database], {
 				env: { HOME: d.home },
 				input: `${JSON.stringify({ id: 1, ...request })}\n`,
 			}),
@@ -6154,7 +6162,7 @@ test("journal controls save offline, detect Core and reopen paused", async (t) =
 	const db = seedTree(t, d.profile, d.database, [
 		[1, "one", "Notes", "", null],
 	]);
-	execFileSync(resolve("target/debug/rig-pages"), [d.database], {
+	execFileSync(resolve("target/debug/rig-core"), ["bridge", d.database], {
 		env: { HOME: d.home },
 		input: '{"id":1,"op":"list"}\n',
 	});
@@ -6378,8 +6386,8 @@ test("CLI and desktop share launch authority across Core replacement", async (t)
 		]);
 	const bridge = (request) =>
 		invoke(
-			"rig-pages",
-			[d.database],
+			"rig-core",
+			["bridge", d.database],
 			JSON.stringify({ id: 1, op: "conversation", page: 1, request }),
 		).result.then((r) => r.value);
 	const preview = async () =>

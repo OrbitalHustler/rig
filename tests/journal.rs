@@ -17,7 +17,8 @@ const TURNS: [&str; 7] = ["001", "native/β", "end-A", " 004 ", "X:5", "end-B", 
 const TEXT: &str = "# Decision\r\n**Keep** λ\n";
 
 fn run(path: &Path, request: Value) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rig-pages"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rig-core"))
+        .arg("bridge")
         .env_clear()
         .arg(path)
         .stdin(Stdio::piped())

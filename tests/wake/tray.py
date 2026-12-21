@@ -110,10 +110,10 @@ class Tray(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch(mode=0o700)
         (tree / "target/debug").mkdir()
-        for program in ("rig", "rig-pages", "rig-core"):
+        for program in ("rig", "rig-core"):
             shutil.copy(BIN / program, tree / "target/debug" / program)
         (tree / "schema").write_text("6\n")
-        subprocess.run([BIN / "rig-pages", self.db], input=b"", check=True, env=self.env, timeout=5)
+        subprocess.run([BIN / "rig-core", "bridge", self.db], input=b"", check=True, env=self.env, timeout=5)
         subprocess.run([self.deploy, "restore", "current"], check=True, env=self.env, timeout=5)
         self.args = ["--profile", self.profile]
 
@@ -244,7 +244,10 @@ class Tray(unittest.TestCase):
         editor.stdin.flush()
         electron = int(self.line(editor))
         children = Path(f"/proc/{electron}/task/{electron}/children").read_text().split()
-        bridge, = [pid for pid in children if Path(f"/proc/{pid}/comm").read_text().strip() == "rig-pages"]
+        program = self.profile.parent / ".local/opt/rig/releases/current/target/debug/rig-core"
+        bridge, = [pid for pid in children if Path(f"/proc/{pid}/exe").resolve() == program
+                   and Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[1:] ==
+                   [b"bridge", bytes(self.db), b""]]
         self.assertIsNone(supervisor.poll())
         self.bus.release_name(WATCHER)
         # During reload the supervisor drops its private control socket
