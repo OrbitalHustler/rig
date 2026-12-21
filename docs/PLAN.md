@@ -156,7 +156,7 @@ The desktop can close or restart without ending accepted work. Keep intent and p
 3. [x] #46 Complete #40 using Core for opt-in automatic journaling. Use the [recovery rules](CONVERSATIONS.md#journal-recovery) from #48 and the five-turn or five-minute policy in #49. Verify catch-up with the desktop closed, pause during shutdown, restart after interruption and no duplicate provider requests on uncertain outcomes. The desktop-only scheduling prototype is held out of releases.
 4. [x] Define and verify the [Core operation contract](GOAL.md) through #63, #64, #65, #66 and #67. The [public CLI list](CLI.md#listing-through-core) requires proof of caller access (#50, #53).
 5. [x] #68 Verify the combined lifecycle and storage changes including #59. Check interruption and recovery with CLI and desktop together.
-6. [ ] #60 Move remaining storage callers to the verified owner. Keep caller permissions and document local access.
+6. [x] #60 Move remaining storage callers to the verified owner. Keep caller permissions and document local access.
 7. [ ] #61 Finish #47 by retiring the separate `rig-pages` executable. Verify a fresh install, concurrent clients and restart.
 8. [ ] #58 Review ownership across the migration. Record cumulative evidence before returning to the conversation workspace.
 
@@ -172,6 +172,12 @@ The desktop can close or restart without ending accepted work. Keep intent and p
 - [ ] Add remote hosts. Keep local work usable through disconnections. Verify host changes, reconnection and identical provider IDs on different machines. Decide sharing separately.
 
 ## Review history
+
+The #60 implementation passed full review and focused verification after a foreground wake correction. Of 12 operations traced with Core running, 11 previously took SQLite locks in the client. All 12 now use Core without taking those locks in the client. Nine read-only operations also worked offline. Editing and listing completed while the provider stalled. A new Core could start while a client waited on provider history. Sends and delegation survived restarts on both sides of queue acceptance without a duplicate. A private installed desktop recovered the exact note after an interruption during database growth.
+
+During #60 review a foreground wake returned uncertain after a matching queue receipt or an exact history observation when it could not replace the wait file. Lost-reply tests exercised missing provider evidence while local saves still worked. The [wake regression](../desktop/pages.test.mjs) denies directory writes after the permanent claim, checks both confirmations and a dropped reply, then races fresh recovery processes and counts queue adds. Foreground reporting now preserves confirmed outcomes and flags the failed local update separately.
+
+During #60 the sidebar returned success with an exclusive profile lock and no available Core. The existing permission tests checked the public list and pages routes, leaving direct helper reads untested. The [helper regression](../tests/wake/list.py) now requires refusal under that lock and successful read-only access online and offline. The [wake release fixture](../tests/wake/offline.mjs) also used an unrelated CLI after switching builds. It now verifies rejection of that CLI and uses the matching sibling for new reads and sends.
 
 The #68 integration against 7819742 passed full review and focused verification after two corrections. A lost save receipt discarded a known native session ID. A failed list refresh could hide a confirmed action. [The launch tests](../desktop/pages.test.mjs) now check each outcome and one launch on replay. The caller keeps the provider result even when saving the association or refreshing the view fails.
 

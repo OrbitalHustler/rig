@@ -129,6 +129,8 @@ After uncertainty, check both `status` and `read` for every occurrence of the sa
 
 ## Limits and offline verification
 
+Keep the CLI with its matching Core. Whoami and targeted conversation commands use [verified read access](ARCHITECTURE.md#read-ownership-and-direct-sqlite-access) to the existing rollback database. With Core stopped they use the same queries under a shared profile lock. A busy lock without a verified owner blocks the lookup. Send and delegate only need read access for the binding checks. Saving the delegation link separately needs write access. A failed link save never authorizes repeating a confirmed send.
+
 Linux only. Targeted operations verify the original working directory, default shared daemon under `$HOME/.codex`, exact thread ID and saved rollout. The Codex home scopes identity. Accounts within it can change. Rig releases SQLite before contacting Codex. A page deletion or thread unload can race the final send. An add accepted during unload may wait for a future native resume.
 
 The queue API is experimental. A failed queue read, over 64 pages of 50 entries, or a history response exceeding the adapter's 4 MiB message limit returns an error. Use `turns` and `range` for larger histories or inspect them in the native client.

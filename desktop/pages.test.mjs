@@ -22,6 +22,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { promisify } from "node:util";
 import { _electron, chromium, expect } from "@playwright/test";
 import { exitFixture } from "./fixture-exit.mjs";
 import {
@@ -5103,12 +5104,225 @@ async function dispatchFixture(t) {
 		database,
 		daemon,
 		invoke,
+		get pid() {
+			return pid;
+		},
 		create,
 		replaceDatabase,
 		unlinkProfile,
 		inspect,
 	};
 }
+
+for (const mode of ["normal", "queued", "dropped", "observed"])
+	test(`foreground wake receipt with ${mode} delivery`, async (t) => {
+		const d = await dispatchFixture(t);
+		const worker = await d.create(),
+			coordinator = await d.create();
+		const task = crypto.randomUUID(),
+			turn = assignmentTurn(task, "Check");
+		d.daemon.threads.get(worker.threadId).turns = [turn];
+		const args = [worker.id, "--client-id", task, "--profile", d.profile];
+		const invoke = async (recover = false) => {
+			const command = recover
+				? ["reconcile", ...args]
+				: [
+						worker.id,
+						"--client-id",
+						task,
+						"--coordinator",
+						coordinator.id,
+						"--profile",
+						d.profile,
+						"--timeout",
+						"30",
+					];
+			const { code = 0, stdout } = await promisify(execFile)(
+				"target/debug/rig",
+				["wake", ...command],
+				{ env: { HOME: d.home }, timeout: 6000 },
+			).catch((e) => e);
+			return { code, ...JSON.parse(stdout) };
+		};
+		const claim = join(d.profile, `.wake-${worker.id}-${task}.json`);
+		const wait = join(d.profile, `.wait-${worker.id}-${task}.json`);
+		const read = (file) => JSON.parse(readFileSync(file));
+		let adds = 0;
+		const lost = mode === "dropped" || mode === "observed";
+		d.daemon.add = (params, reply, drop) => {
+			adds++;
+			assert.equal(read(claim).clientId, params.clientUserMessageId);
+			if (mode !== "normal") chmodSync(d.profile, 0o500);
+			if (lost) return drop();
+			reply({ queuedSubmission: { ...params, id: "confirmed" } });
+		};
+		try {
+			let result = await invoke();
+			const expected = {
+				worker: worker.id,
+				coordinator: coordinator.id,
+				task,
+				turn: turn.id,
+				clientId: read(claim).clientId,
+			};
+			assert.deepEqual(read(claim), expected);
+			if (mode !== "normal") assert.equal(read(wait).state, "pending");
+			if (lost) {
+				assert.equal(result.code, 2);
+				assert.equal(result.delivery, "uncertain");
+				assert.equal((await invoke(true)).delivery, "uncertain");
+			} else {
+				assert.equal(result.code, 0, JSON.stringify(result));
+				assert.deepEqual(result, {
+					...expected,
+					code: 0,
+					delivery: "queued",
+					queueId: "confirmed",
+					...(mode === "normal"
+						? {}
+						: { waitSaved: false, warning: result.warning }),
+				});
+			}
+			if (mode === "observed") {
+				d.daemon.threads.get(coordinator.threadId).turns = [
+					assignmentTurn(
+						expected.clientId,
+						`RIGwake worker ${worker.id} request ${task} completed turn ${turn.id}`,
+					),
+				];
+				result = await invoke(true);
+				assert.equal(result.code, 0, JSON.stringify(result));
+				assert.equal(result.state, "observed");
+				for (const field of ["worker", "coordinator", "task", "clientId"])
+					assert.equal(result[field], expected[field]);
+				assert.equal(read(wait).state, "pending");
+			}
+			if (mode === "queued" || mode === "observed") {
+				assert.equal(result.waitSaved, false);
+				assert.match(result.warning, /Do not resend/);
+			}
+		} finally {
+			chmodSync(d.profile, 0o700);
+		}
+		const [again, competing] = await Promise.all([invoke(true), invoke()]);
+		assert.equal(competing.error, "claimed");
+		assert.equal(
+			again.state ?? again.delivery,
+			mode === "normal"
+				? "queued"
+				: mode === "observed"
+					? "observed"
+					: "uncertain",
+		);
+		assert.equal(adds, 1);
+	});
+
+test("CLI releases storage before a stalled provider read online and offline", async (t) => {
+	const d = await dispatchFixture(t);
+	const { daemon, profile, database, home, invoke } = d;
+	const a = await d.create(),
+		b = await d.create();
+	const source = daemon.threads.get(a.threadId);
+	source.status.type = "active";
+	const core = coreFixture(t, d);
+	for (const online of [false, true]) {
+		if (online) await core.startCore();
+		chmodSync(database, 0o400);
+		const { stdout } = await promisify(execFile)(
+			resolve("target/debug/rig"),
+			["whoami"],
+			{
+				cwd: source.cwd,
+				env: {
+					HOME: home,
+					CODEX_THREAD_ID: source.id,
+					CODEX_SESSION_ID: source.id,
+				},
+				timeout: 5000,
+			},
+		);
+		const identity = JSON.parse(stdout);
+		assert.equal(identity.id, a.id);
+		let release;
+		daemon.onMetadata = (thread, send) => {
+			if (thread.id !== source.id) return false;
+			release = () => send({ thread });
+			return true;
+		};
+		const first = invoke(["read", a.id, "--profile", profile]);
+		await expect.poll(() => typeof release).toBe("function");
+		try {
+			if (!online) execFileSync("flock", ["-n", profile, "true"]);
+			assert.equal(
+				(await invoke(["status", b.id, "--profile", profile])).code,
+				0,
+			);
+			assert.equal(
+				(await invoke(["list", "--profile", profile])).conversations.length,
+				2,
+			);
+			const activity = await promisify(execFile)(
+				"target/debug/rig-pages",
+				["--activity", database, "1"],
+				{ env: { HOME: home }, timeout: 1500 },
+			);
+			const states = JSON.parse(activity.stdout);
+			assert.deepEqual(states, { [a.id]: "Working", [b.id]: "Idle" });
+			chmodSync(database, 0o600);
+			const title = online ? "online" : "offline";
+			assert.equal(
+				fixtureRequest(home, database, {
+					op: "save",
+					page: { id: 1, title, body: "editing" },
+				}),
+				null,
+			);
+			assert.equal(
+				core.db.prepare("SELECT title FROM pages WHERE id=1").get().title,
+				title,
+			);
+		} finally {
+			release();
+		}
+		assert.equal((await first).code, 0);
+		daemon.onMetadata = undefined;
+	}
+});
+
+test("lost binding receipt stops dispatch, buffered binding survives Core exit", async (t) => {
+	const d = await dispatchFixture(t);
+	const worker = await d.create();
+	const core = coreFixture(t, d);
+	await core.startCore();
+	const calls = d.daemon.calls.length;
+	let result;
+	await core.cut(
+		"binding",
+		() => {
+			result = d.invoke([
+				"send",
+				worker.id,
+				"--profile",
+				d.profile,
+				"--client-id",
+				crypto.randomUUID(),
+			]);
+		},
+		() => d.daemon.calls.length === calls,
+	);
+	assert.equal((await result).code, 1);
+	assert.equal(d.daemon.calls.length, calls);
+	await core.startCore();
+	await core.buffered(
+		"binding",
+		() => {
+			result = d.invoke(["status", worker.id, "--profile", d.profile]);
+		},
+		() => d.pid,
+	);
+	assert.equal((await result).code, 0);
+	core.noReplay();
+});
 
 test("CLI checks creation input before preparing or replaying a launch", async (t) => {
 	const { daemon, profile, invoke, inspect } = await dispatchFixture(t);
@@ -5243,6 +5457,7 @@ for (const action of ["send", "delegate"]) {
 		["accepted", 0],
 		["online", 0],
 		["read-only", 0],
+		["online read-only", 0],
 		["missing", 1],
 		["not accepted", 2],
 		["dropped", 2],
@@ -5275,7 +5490,9 @@ for (const action of ["send", "delegate"]) {
 			const client = crypto.randomUUID();
 			const accepted = [];
 			const online =
-				scenario === "online" || scenario === "deleted after queue";
+				scenario === "online" ||
+				scenario === "online read-only" ||
+				scenario === "deleted after queue";
 			const core = online ? coreFixture(t, d) : undefined;
 			if (core) await core.startCore();
 			const previous = [];
@@ -5296,7 +5513,7 @@ for (const action of ["send", "delegate"]) {
 			}
 			const start = daemon.calls.length;
 			const edit = (sql) => inspect((db) => db.exec(sql));
-			if (scenario === "read-only") chmodSync(database, 0o400);
+			if (scenario.endsWith("read-only")) chmodSync(database, 0o400);
 			if (scenario === "denied") chmodSync(database, 0);
 			let checkpoint = false;
 			daemon.onMetadata = (thread) => {
@@ -5585,23 +5802,22 @@ test("Usage reads only the selected Codex snapshot and clears stale totals", asy
 		await expect(win.getByText(`Codex #${i}`, { exact: true })).toBeVisible();
 	}
 	const [a, b] = [...daemon.threads.values()];
-	const report =
-		JSON.stringify({
-			type: "event_msg",
-			payload: {
-				type: "token_count",
-				info: {
-					total_token_usage: {
-						input_tokens: 100,
-						cached_input_tokens: 0,
-						output_tokens: 20,
-						reasoning_output_tokens: 5,
-						total_tokens: 120,
-					},
-					last_token_usage: { total_tokens: 3 },
+	const report = `${JSON.stringify({
+		type: "event_msg",
+		payload: {
+			type: "token_count",
+			info: {
+				total_token_usage: {
+					input_tokens: 100,
+					cached_input_tokens: 0,
+					output_tokens: 20,
+					reasoning_output_tokens: 5,
+					total_tokens: 120,
 				},
+				last_token_usage: { total_tokens: 3 },
 			},
-		}) + "\n";
+		},
+	})}\n`;
 	const data =
 		report.repeat(2) +
 		'{"type":"response_item","payload":{"text":"private sentinel"}}\n';
@@ -5627,7 +5843,7 @@ test("Usage reads only the selected Codex snapshot and clears stale totals", asy
 	let reads = 0;
 	daemon.onMetadata = () => {
 		if (++reads === 2) {
-			renameSync(a.path, a.path + ".old");
+			renameSync(a.path, `${a.path}.old`);
 			writeFileSync(a.path, data);
 		}
 	};

@@ -34,12 +34,17 @@ async fn serve_storage(
     ensure!(*profile == owner.profile, "Wrong profile");
     profile.verify(&profile.path)?;
     let pages = matches!(request.header, Header::Pages(_));
-    let role = pages
-        .then(|| transport::storage_peer(&socket))
-        .transpose()?;
+    let private = match request.header.payload_limit() {
+        Some(limit) => Some((transport::storage_peer(&socket)?, limit)),
+        None => None,
+    };
     timeout(IO, send(&mut socket, owner)).await??;
-    let payload = if let Some(role) = role {
-        Some((role, timeout(IO, read_pages(&mut socket)).await??))
+    let payload = if let Some((role, limit)) = private {
+        Some((
+            role,
+            limit,
+            timeout(IO, read_payload(&mut socket, limit)).await??,
+        ))
     } else {
         None
     };
@@ -48,9 +53,15 @@ async fn serve_storage(
     let owner = owner.clone();
     let bytes = tokio::task::spawn_blocking(move || -> Result<_> {
         owner.profile.verify(&owner.profile.path)?;
-        if let Some((role, payload)) = payload {
-            let operation: rig_pages::PageOperation =
-                transport::canonical(&payload, transport::PAGE_LIMIT)?;
+        if let Some((role, limit, payload)) = payload {
+            if matches!(request.header, Header::Read(_)) {
+                let query: rig_pages::ReadQuery = transport::canonical(&payload, limit)?;
+                let kind = query.kind();
+                let snapshot = query.execute(&reader, role)?;
+                owner.profile.verify(&owner.profile.path)?;
+                return request.reply(owner, kind, Ok(snapshot));
+            }
+            let operation: rig_pages::PageOperation = transport::canonical(&payload, limit)?;
             let kind = operation.kind();
             owner.profile.verify(&owner.profile.path)?;
             let value = operation.execute(&reader, role)?;
@@ -66,9 +77,9 @@ async fn serve_storage(
     write_reply(socket, &bytes).await
 }
 
-async fn read_pages(socket: &mut UnixStream) -> Result<Vec<u8>> {
+async fn read_payload(socket: &mut UnixStream, limit: usize) -> Result<Vec<u8>> {
     let size = socket.read_u32().await? as usize;
-    ensure!(size <= transport::PAGE_LIMIT);
+    ensure!(size <= limit);
     let mut bytes = vec![0; size];
     socket.read_exact(&mut bytes).await?;
     Ok(bytes)

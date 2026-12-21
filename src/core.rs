@@ -95,7 +95,12 @@ pub(crate) fn status(dir: &Path, journal: Option<&str>) -> Result<(i32, Value)> 
     ))
 }
 
-fn handle(owner: &Owner, request: Request, checks: &journal::Checks) -> Result<Value> {
+fn handle(
+    owner: &Owner,
+    reader: &RollbackReader,
+    request: Request,
+    checks: &journal::Checks,
+) -> Result<Value> {
     let profile = match &request {
         Request::Control(Control::Status { profile } | Control::Journal { profile, .. }) => profile,
         Request::Wait(wait) => &wait.profile,
@@ -105,14 +110,19 @@ fn handle(owner: &Owner, request: Request, checks: &journal::Checks) -> Result<V
     match request {
         Request::Control(Control::Status { .. }) => Ok(json!(owner)),
         Request::Control(Control::Journal { rig, .. }) => Ok(json!((owner, checks.failure(&rig)))),
-        Request::Wait(wait) => wait.handle(owner),
+        Request::Wait(wait) => wait.handle(owner, reader),
     }
 }
 
-async fn exchange(owner: &Owner, checks: &journal::Checks, mut stream: UnixStream) -> Result<()> {
+async fn exchange(
+    owner: &Owner,
+    reader: &RollbackReader,
+    checks: &journal::Checks,
+    mut stream: UnixStream,
+) -> Result<()> {
     peer(&stream)?;
     let request: Request = read(&mut stream).await?;
-    let reply = handle(owner, request, checks).map_err(|e| e.to_string());
+    let reply = handle(owner, reader, request, checks).map_err(|e| e.to_string());
     stream.write_all(&serde_json::to_vec(&reply)?).await?;
     Ok(())
 }
@@ -120,6 +130,7 @@ async fn exchange(owner: &Owner, checks: &journal::Checks, mut stream: UnixStrea
 async fn listen(
     listener: UnixListener,
     owner: &Owner,
+    reader: &RollbackReader,
     checks: &journal::Checks,
     stop: &CancellationToken,
 ) -> Result<()> {
@@ -129,7 +140,11 @@ async fn listen(
             _ = stop.cancelled() => return Ok(()),
             result = listener.accept() => result?,
         };
-        let _ = timeout(Duration::from_secs(2), exchange(owner, checks, stream)).await;
+        let _ = timeout(
+            Duration::from_secs(2),
+            exchange(owner, reader, checks, stream),
+        )
+        .await;
     }
 }
 
@@ -233,8 +248,8 @@ async fn run_executor(
     let background = async {
         let result = tokio::join!(
             shutdown,
-            run(&stop, listen(listener, &owner, &checks, &stop)),
-            run(&stop, background::poll(&owner.profile, &stop)),
+            run(&stop, listen(listener, &owner, reader, &checks, &stop)),
+            run(&stop, background::poll(&owner.profile, reader, &stop)),
             run(&stop, checks.poll(&owner.profile, reader, &stop)),
         );
         storage_stop.cancel();

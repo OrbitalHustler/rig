@@ -1,7 +1,9 @@
 use super::{
-    Budget, Launch, Preview, Profile, State, check_schema,
+    Budget, Launch, Preview, Profile, State, Store, check_schema,
     codex::{self, Operation, Outcome, ThreadKind},
-    load, managed_folder, read_only, start, valid_uuid,
+    load, managed_folder,
+    reads::{Bindings, Query, Snapshot},
+    start, valid_uuid,
 };
 use crate::storage::Pinned;
 use anyhow::{Context, Result, bail, ensure};
@@ -56,7 +58,7 @@ fn whoami_daemon_error(error: anyhow::Error) -> anyhow::Error {
     error.context(message)
 }
 
-fn unique_binding(db: &Connection, root: &str, thread: &str) -> Result<String> {
+pub(super) fn unique_binding(db: &Connection, root: &str, thread: &str) -> Result<String> {
     db.query_one(
         "SELECT rig FROM conversations WHERE provider='codex' AND root=? AND session=? COLLATE NOCASE",
         [root, thread], |r| r.get(0)
@@ -72,48 +74,71 @@ struct Caller {
 }
 
 fn whoami(explicit: Option<&Path>) -> Result<Outcome> {
-    let (caller, link) = caller(explicit)?;
+    let pin = Pinned::open(&caller_profile(explicit)?)?;
+    let (caller, link, _) = caller(&pin, None)?;
     verify_caller(&link)?;
+    pin.verify()?;
     Ok(Outcome::Success(serde_json::to_value(caller)?))
 }
 
-fn caller(explicit: Option<&Path>) -> Result<(Caller, Bound)> {
+fn caller_profile(explicit: Option<&Path>) -> Result<std::path::PathBuf> {
+    if let Some(path) = explicit {
+        return Ok(path.to_owned());
+    }
+    Ok(env::current_dir()?
+        .parent()
+        .filter(|p| p.ends_with("nodes"))
+        .and_then(Path::parent)
+        .context("Run in the original Rig page directory or specify --profile DIR")?
+        .to_owned())
+}
+
+fn caller(pin: &Pinned, worker: Option<&str>) -> Result<(Caller, Bound, Option<Bound>)> {
     let thread = env::var("CODEX_THREAD_ID").context("Run inside a Rig Codex thread")?;
     ensure!(
         valid_uuid(&thread) && env::var("CODEX_SESSION_ID").as_ref() == Ok(&thread),
         "Missing or conflicting Codex identity"
     );
-    let cwd = env::current_dir()?;
-    let profile = match explicit {
-        Some(path) => path.to_owned(),
-        None => cwd
-            .parent()
-            .filter(|p| p.ends_with("nodes"))
-            .and_then(Path::parent)
-            .context("Run in the original Rig page directory or specify --profile DIR")?
-            .to_owned(),
-    };
     let root = codex::home()?;
-    let (id, link) = {
-        let mut db = reader(&profile)?;
-        let tx = db.transaction()?;
-        check_schema(&tx)?;
-        let id = unique_binding(&tx, &root, &thread)?;
-        let link = bound(&tx, &id)?;
-        ensure!(
-            link.thread == thread && Path::new(&link.cwd) == cwd,
-            "Invalid Codex link"
-        );
-        (id, link)
+    let Snapshot::Caller {
+        id,
+        source: link,
+        worker: target,
+    } = (Query::Caller {
+        root: root.clone(),
+        thread: thread.clone(),
+        worker: worker.map(str::to_owned),
+    })
+    .read(&pin.store)?
+    else {
+        bail!("Expected caller")
     };
+    link.check(&pin.store, &id)?;
+    ensure!(
+        link.root == root && link.thread == thread && Path::new(&link.cwd) == env::current_dir()?,
+        "Invalid Codex link"
+    );
+    match (worker, &target) {
+        (Some(key), Some(w)) => {
+            w.check(&pin.store, key)?;
+            ensure!(
+                w.same_page(&link) && !w.thread.eq_ignore_ascii_case(&link.thread),
+                "Delegate within the same page"
+            );
+        }
+        (None, None) => (),
+        _ => bail!("Unexpected worker"),
+    }
+    pin.verify()?;
     Ok((
         Caller {
             id,
             page: link.page,
-            profile: profile.canonicalize()?,
+            profile: pin.store.path.clone(),
             executable: codex::executable(&env::current_exe()?)?,
         },
         link,
+        target,
     ))
 }
 
@@ -223,21 +248,25 @@ fn run(list: fn(&Path) -> Result<ConversationList>) -> Result<Outcome> {
         op,
         Operation::Usage | Operation::Turns | Operation::Range { .. }
     );
-    let mut db = if history {
-        super::rollback_reader(&database_path(Path::new(profile))?)?
-    } else {
-        reader(Path::new(profile))?
+    let pin = Pinned::open(Path::new(profile))?;
+    let link = binding(&pin, id, history)?;
+    let result = codex::execute(&link.root, &link.cwd, id, &link.thread, link.kind(), op)?;
+    pin.verify()?;
+    Ok(result)
+}
+
+fn binding(pin: &Pinned, id: &str, unique: bool) -> Result<Bound> {
+    let Snapshot::Binding(link) = (Query::Binding {
+        key: id.into(),
+        unique,
+    })
+    .read(&pin.store)?
+    else {
+        bail!("Expected binding")
     };
-    let tx = db.transaction()?;
-    check_schema(&tx)?;
-    let link = if history {
-        unique_bound(&tx, id)?
-    } else {
-        bound(&tx, id)?
-    };
-    drop(tx);
-    drop(db);
-    codex::execute(&link.root, &link.cwd, id, &link.thread, link.kind(), op)
+    link.check(&pin.store, id)?;
+    pin.verify()?;
+    Ok(link)
 }
 
 fn dispatch(
@@ -248,29 +277,22 @@ fn dispatch(
     delegate: bool,
 ) -> Result<Outcome> {
     pin.verify()?;
-    let path = &pin.store.path;
-    let coordinator = delegate.then(|| caller(Some(path))).transpose()?;
-    let target = || -> Result<Bound> {
-        pin.verify()?;
-        let link = if let Some((caller, original)) = &coordinator {
-            let [worker, source] = Bound::pair(path, worker, &caller.id)?;
-            ensure!(
-                source == *original && worker.same_page(&source),
-                "Delegate within the same page"
-            );
-            worker
-        } else {
-            let mut db = reader(path)?;
-            let tx = db.transaction()?;
-            check_schema(&tx)?;
-            unique_bound(&tx, worker)?
-        };
-        pin.verify()?;
-        Ok(link)
+    let (link, coordinator) = if delegate {
+        let (caller, source, target) = caller(pin, Some(worker))?;
+        (target.context("Missing worker")?, Some((caller, source)))
+    } else {
+        (binding(pin, worker, true)?, None)
     };
-    let link = target()?;
     let verify = || {
-        ensure!(target()? == link, "Conversation changed");
+        if let Some((caller, source)) = &coordinator {
+            let [current, original] = Bindings::Client(pin).pair(worker, &caller.id)?;
+            ensure!(
+                current == link && original == *source,
+                "Conversation changed"
+            );
+        } else {
+            ensure!(binding(pin, worker, true)? == link, "Conversation changed");
+        }
         Ok(())
     };
     if let Some((_, source)) = &coordinator {
@@ -322,19 +344,9 @@ impl Bound {
         ThreadKind::for_link(self.imported)
     }
 
-    pub fn pair(profile: &Path, worker: &str, coordinator: &str) -> Result<[Self; 2]> {
-        let mut db = reader(profile)?;
-        let tx = db.transaction()?;
-        check_schema(&tx)?;
-        let pair = Self::saved_pair(&tx, worker, coordinator)?;
-        for link in &pair {
-            link.check_directory(&tx)?;
-        }
-        Ok(pair)
-    }
-
-    fn check_directory(&self, tx: &Connection) -> Result<()> {
-        super::check_directory(tx, self.page, &self.cwd, self.imported)
+    pub(super) fn check(&self, store: &Store, key: &str) -> Result<()> {
+        validate_ids(key, &self.thread)?;
+        super::check_path(&store.path, self.page, &self.cwd, self.imported)
     }
 
     pub(super) fn same_page(&self, other: &Self) -> bool {
@@ -357,14 +369,14 @@ impl Bound {
     }
 
     pub fn pinned(
-        profile: &Path,
+        bindings: Bindings,
         worker: &str,
         coordinator: &str,
         expected: &[Self; 2],
         target_worker: bool,
         op: Operation<'_>,
     ) -> Result<Outcome> {
-        let pair = Self::pair(profile, worker, coordinator)?;
+        let pair = bindings.pair(worker, coordinator)?;
         ensure!(&pair == expected, "Conversation changed");
         let (id, link) = if target_worker {
             (worker, &pair[0])
@@ -375,13 +387,7 @@ impl Bound {
     }
 }
 
-fn unique_bound(tx: &Connection, id: &str) -> Result<Bound> {
-    let link = unique_saved(tx, id)?;
-    link.check_directory(tx)?;
-    Ok(link)
-}
-
-fn unique_saved(tx: &Connection, id: &str) -> Result<Bound> {
+pub(super) fn unique_saved(tx: &Connection, id: &str) -> Result<Bound> {
     let link = saved_bound(tx, id)?;
     ensure!(
         unique_binding(tx, &link.root, &link.thread)? == id,
@@ -390,13 +396,8 @@ fn unique_saved(tx: &Connection, id: &str) -> Result<Bound> {
     Ok(link)
 }
 
-fn bound(tx: &Connection, id: &str) -> Result<Bound> {
-    let link = saved_bound(tx, id)?;
-    link.check_directory(tx)?;
-    Ok(link)
-}
-
-fn saved_bound(tx: &Connection, id: &str) -> Result<Bound> {
+pub(super) fn saved_bound(tx: &Connection, id: &str) -> Result<Bound> {
+    ensure!(valid_uuid(id), "Invalid conversation");
     let link = load(tx, None, id).context("No active conversation")?;
     let (Profile::Codex { root }, Some(thread)) = (link.profile, link.session) else {
         bail!("Expected a bound Codex conversation");
@@ -409,15 +410,6 @@ fn saved_bound(tx: &Connection, id: &str) -> Result<Bound> {
         thread,
         imported: link.imported,
     })
-}
-
-fn database_path(profile: &Path) -> Result<std::path::PathBuf> {
-    ensure!(!profile.as_os_str().is_empty(), "Expected profile");
-    Ok(profile.join("pages.sqlite"))
-}
-
-fn reader(profile: &Path) -> Result<Connection> {
-    read_only(&database_path(profile)?).context("Cannot open profile")
 }
 
 fn create(profile: &Path, page: i64, key: &str, name: Option<&str>) -> Result<Outcome> {
@@ -532,7 +524,7 @@ fn whoami_only_reports_direct_socket_denials_to_workers() {
 #[test]
 fn dropping_dispatch_profile_preserves_sqlite_locks() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = database_path(dir.path())?;
+    let path = dir.path().join("pages.sqlite");
     let db = Connection::open(&path)?;
     db.execute_batch("CREATE TABLE example(id INTEGER); BEGIN EXCLUSIVE")?;
     let writer = || {

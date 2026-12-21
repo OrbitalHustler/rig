@@ -3,6 +3,8 @@ pub(crate) mod cli;
 pub(crate) mod codex;
 pub(crate) use codex::activity;
 mod command;
+pub(crate) mod reads;
+pub(crate) use reads::sidebar;
 mod herdr;
 pub(crate) mod journal;
 pub(crate) mod state;
@@ -207,11 +209,6 @@ fn working_directory(db: &Connection, page: i64, saved: &str, imported: bool) ->
         .to_str()
         .context("Invalid directory")?
         .into())
-}
-
-fn check_directory(db: &Connection, page: i64, cwd: &str, imported: bool) -> Result<()> {
-    ensure!(visible(db, page)?, "Missing page");
-    check_path(profile_directory(db)?, page, cwd, imported)
 }
 
 fn check_path(root: &Path, page: i64, cwd: &str, imported: bool) -> Result<()> {
@@ -834,15 +831,6 @@ pub(crate) fn check_schema(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn read_only(path: &Path) -> Result<Connection> {
-    let db = Connection::open_with_flags(
-        profile::database(path)?,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )?;
-    db.busy_timeout(std::time::Duration::ZERO)?;
-    Ok(db)
-}
-
 // Closing any raw database descriptor can release another thread's SQLite
 // record locks. Core retains one probe until all its transactions have ended.
 pub struct RollbackReader {
@@ -867,12 +855,14 @@ impl RollbackReader {
     }
 
     fn connection(&self) -> Result<Connection> {
-        checked_reader(&self.path, &self.file)
+        check_rollback(&self.path, &self.file)?;
+        let db = Connection::open_with_flags(
+            profile::database(&self.path)?,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        db.busy_timeout(Duration::ZERO)?;
+        Ok(db)
     }
-}
-
-fn rollback_reader(path: &Path) -> Result<Connection> {
-    checked_reader(path, &database_file(path)?)
 }
 
 fn database_file(path: &Path) -> Result<fs::File> {
@@ -883,11 +873,6 @@ fn database_file(path: &Path) -> Result<fs::File> {
         .open(path)?;
     ensure!(file.metadata()?.is_file(), "Expected a database file");
     Ok(file)
-}
-
-fn checked_reader(path: &Path, file: &fs::File) -> Result<Connection> {
-    check_rollback(path, file)?;
-    read_only(path)
 }
 
 fn check_rollback(path: &Path, file: &fs::File) -> Result<()> {
@@ -907,53 +892,6 @@ fn check_rollback(path: &Path, file: &fs::File) -> Result<()> {
     Ok(())
 }
 
-// Read-only projection for the optional desktop mod. Never open via Pages:
-// even an old profile must stay untouched until Rig itself upgrades it.
-pub fn sidebar(path: &Path) -> Result<Value> {
-    let db = rollback_reader(path)?;
-    let database = db.path().context("Missing database")?;
-    check_schema(&db)?;
-    let tx = db.unchecked_transaction()?;
-    let source = named_rows(&tx)?;
-    let mut query = tx.prepare(&format!(
-        "SELECT number,title,rig,nonce,pin,provider,session,root,page,name FROM {source} JOIN pages ON pages.id=page
-         WHERE session IS NOT NULL AND pin IS NOT NULL AND deleted IS NULL",
-    ))?;
-    let mut rows = query.query([])?;
-    let mut result = Vec::new();
-    while let Some(row) = rows.next()? {
-        let Ok(pin) = serde_json::from_str::<herdr::Pin>(&row.get::<_, String>(4)?) else {
-            continue;
-        };
-        let provider: String = row.get(5)?;
-        let Ok(mut display) = pin.sidebar(
-            &provider,
-            &row.get::<_, String>(6)?,
-            &row.get::<_, String>(7)?,
-        ) else {
-            continue;
-        };
-        display["pageId"] = row.get::<_, i64>(8)?.to_string().into();
-        if let Some(name) = row.get::<_, Option<String>>(9)? {
-            display["name"] = herdr::page_label(&name).into();
-        }
-        display["number"] = row.get::<_, i64>(0)?.into();
-        display["page"] = herdr::page_label(&row.get::<_, String>(1)?).into();
-        let key: String = row.get(2)?;
-        let nonce: String = row.get(3)?;
-        let args = herdr::argv(database, &key, &nonce)?;
-        let Ok(Some(launch)) = pin.launch_args(&args, provider == "codex") else {
-            continue;
-        };
-        display["database"] = database.into();
-        display["launch"] = json!(launch);
-        display["key"] = key.into();
-        display["nonce"] = nonce.into();
-        result.push(display);
-    }
-    Ok(Value::Array(result))
-}
-
 // One claim per client incarnation. Only a ticket issued by the last
 // verified Codex helper may replace its exact ended pin.
 pub fn attach() -> Result<()> {
@@ -961,13 +899,8 @@ pub fn attach() -> Result<()> {
     let [exe, mode, path, key, nonce, tail @ ..] = args.as_slice() else {
         anyhow::bail!("Invalid attachment")
     };
-    let database = profile::database(Path::new(path))?;
-    let held = crate::storage::Pinned::open(database.parent().context("Missing profile")?)?;
+    let held = reads::helper(Path::new(path))?;
     let store = &held.store;
-    ensure!(
-        database == store.path.join("pages.sqlite"),
-        "Wrong database"
-    );
     let row = store.link(None, key)?;
     let session = row.session.as_deref().context("No session")?;
     store.check(&row)?;
@@ -1101,7 +1034,7 @@ mod tests {
             assert_eq!(link.cwd, row.cwd);
             if row.imported {
                 assert_eq!(row.cwd, old);
-                assert!(check_directory(db, row.page, &row.cwd, true).is_err());
+                assert!(check_path(&after, row.page, &row.cwd, true).is_err());
             } else {
                 assert_eq!(row.cwd, node_path(&after, row.page, false)?);
             }

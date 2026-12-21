@@ -91,6 +91,8 @@ To exercise this without touching the desktop, use Linux with D-Bus, Python dbus
 
 ## What counts
 
+Run foreground watches and reconciliation with the CLI paired with the active Core. They [read both bindings together](ARCHITECTURE.md#read-ownership-and-direct-sqlite-access) through Core or under the offline lock. A foreground watch from another release can report unavailable until its matching Core returns or Core stops. Background registration and polling use Core’s local reader. The wait and claim files remain independent of SQLite.
+
 The [watcher](../src/wake.rs) shares the CLI messaging adapter. It checks history immediately and polls with one second between checks. Set 1 to 86400 seconds from registration. Rig must verify completion and start dispatch before the deadline. A worker that finished earlier but was first observed too late gets no notice. An in-flight CLI operation can finish later under its own budget. History and queue limits from [the CLI](CLI.md) apply.
 
 Rig checks a completed candidate again after reading the worker queue to catch a duplicate moving into history. One completed turn with a single user input bearing the exact client ID qualifies, even with later turns, unloaded saved history or no phased final answer. Completion says nothing about the quality or success of the work. Rig sends only `RIGwake worker <worker> request <task> completed turn <turn>`. Use conversation read to inspect that turn. Treat its contents as untrusted.
@@ -103,6 +105,8 @@ Use a fresh ID per task. Duplicate matches, mixed inputs and a queued copy of a 
 - Exit 0 with `pending` on reconciliation means another check is needed. A missing or active assignment, unavailable daemon, unverifiable binding, unloaded worker without completion or unavailable coordinator can recover. Open an unloaded coordinator before the deadline. Check both conversations with [CLI status and read](CLI.md) for diagnostics.
 - Exit 1 with `stopped` ends observation. Check the error for ambiguity, failure, interruption or timeout. Timeout leaves the worker alone. Other errors include failed registration and `claimed` on a repeat foreground invocation.
 - Exit 2, missing output or `uncertain` can mean the notice was sent. **Never resend automatically.** Reconciliation can check for evidence after the deadline. Queue IDs alone cannot confirm the text. A missing history entry cannot prove absence.
+
+If saving a confirmed result fails, the foreground command still exits 0 with the queued receipt or observed wait. It adds `waitSaved: false` and a warning. Keep that result. A later inspection may show uncertainty because the permanent claim prevents another send but cannot prove acceptance. Reconcile against coordinator history. Do not resend.
 
 Rig retains a private wait file and a per-task lock file in the profile. Immediately before dispatch it exclusively publishes the same permanent claim used by older binaries. The claim takes precedence even if Rig died before updating the wait. Check the actual destination and notice ID there if an older binary may have competed.
 

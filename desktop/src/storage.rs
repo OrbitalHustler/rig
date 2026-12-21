@@ -125,14 +125,14 @@ impl PageOperation {
 
 // Keep both inodes live through native waits. O_PATH grants no data access
 // and closing it cannot release another SQLite connection's record locks.
-pub(crate) struct Pinned {
+pub struct Pinned {
     pub(crate) store: Profile,
     _directory: fs::File,
     _database: fs::File,
 }
 
 impl Pinned {
-    pub(crate) fn open(dir: &Path) -> Result<Self> {
+    pub fn open(dir: &Path) -> Result<Self> {
         let store = Profile::open(dir)?;
         let hold = |path: &Path| {
             fs::File::options()
@@ -189,8 +189,6 @@ pub(super) fn open(path: &Path) -> Result<Pinned> {
     profile.verify_database(&pin)?;
     if bootstrap {
         Pages::open(&path)?;
-    } else {
-        RollbackReader::open(dir)?.writer()?;
     }
     profile.verify(dir)?;
     if bootstrap {

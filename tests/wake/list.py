@@ -125,6 +125,43 @@ class Listing(unittest.TestCase):
             self.assertEqual(owner["pid"], self.pid)
         return peer
 
+    def test_helper_reads_require_an_owner_or_shared_lock(self):
+        (self.root / ".codex").mkdir()
+        lock = os.open(self.root, os.O_DIRECTORY)
+        self.addCleanup(os.close, lock)
+        self.db.chmod(0o400)
+        original = self.db.read_bytes()
+
+        def helpers(allowed):
+            for args, expected in [(["--sidebar", self.db], []),
+                                   (["--activity", self.db, "1"], {})]:
+                result = subprocess.run([BIN / "rig-pages", *args], env=self.env,
+                                        capture_output=True, timeout=6)
+                if allowed:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout), expected)
+                else:
+                    self.assertNotEqual(result.returncode, 0, args)
+                    self.assertFalse(result.stdout)
+
+        helpers(True)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        helpers(False)
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        with self.core() as self.pid:
+            helpers(True)
+            self.db.chmod(0)
+            helpers(False)
+            self.db.chmod(0o400)
+            wal = self.root / "pages.sqlite-wal"
+            wal.write_bytes(b"untouched")
+            helpers(False)
+            self.assertFalse((self.root / "pages.sqlite-shm").exists())
+            self.assertEqual(wal.read_bytes(), b"untouched")
+            wal.unlink()
+        helpers(True)
+        self.assertEqual(self.db.read_bytes(), original)
+
     def test_offline_online_and_restart(self):
         self.assertEqual(self.listing(), {"conversations": []})
         with self.core() as self.pid:
@@ -313,13 +350,115 @@ class Listing(unittest.TestCase):
                 server.accept()
         self.assertEqual(self.writer.execute("SELECT title FROM pages WHERE id=1").fetchone(), ("Title",))
 
-    def submit(self, payload, *files):
-        with self.connect(request(pages=self.profile)) as peer:
+    def submit(self, payload, *files, route="pages"):
+        with self.connect(request(**{route: self.profile})) as peer:
             self.assertEqual(receive(peer)["pid"], self.pid)
             data = payload if isinstance(payload, bytes) else frame(payload)[2:]
             peer.sendall(len(data).to_bytes(4, "big") + data)
             prove(peer, *files)
             return peer.makefile("rb").read()
+
+    def test_private_read_peer_proof_and_binding_scope(self):
+        self.populate()
+        other = str(uuid.uuid4())
+        second = str(uuid.uuid4())
+        with self.writer as db:
+            db.execute("UPDATE conversations SET cwd='nodes/1' WHERE rig=?", (KEY,))
+            db.execute("INSERT INTO pages(id,token,title) VALUES(3,'three','Other')")
+            db.execute("""INSERT INTO conversations(rig,page,cwd,account,root,session,provider)
+                       VALUES(?,3,'nodes/3','','',?,'codex')""", (other, second))
+        binary = self.root / "rig-core"
+        shutil.copy(BIN / "rig-core", binary)
+        binding = dict(Binding=dict(key=KEY, unique=True))
+        activity = dict(Activity=dict(page=1, root=""))
+        with self.core() as self.pid, self.connect(request(read=self.profile)) as peer:
+            self.assertFalse(peer.recv(1))
+        sibling = self.root / "rig"
+        sibling.symlink_to(sys.executable)
+        with self.core(binary) as self.pid, self.db.open("rb") as file:
+            def read(query):
+                result = self.submit(query, file.fileno(), route="read")
+                return result and json.loads(result)["result"]["Ok"]
+
+            self.assertFalse(self.submit(binding, route="read"))
+            with binary.open("rb") as wrong:
+                self.assertFalse(self.submit(binding, wrong.fileno(), route="read"))
+            self.assertFalse(read(activity))
+            self.assertFalse(read("Sidebar"))
+            self.assertFalse(read(dict(op="create", token="wrong")))
+            self.assertFalse(read(frame(binding)[2:] + b" "))
+            self.assertEqual(read(binding)["Binding"]["thread"], THREAD)
+            pair = dict(Pair=dict(worker=other, coordinator=KEY))
+            self.assertEqual([link["page"] for link in read(pair)["Pair"]], [3, 1])
+            caller = dict(root="", thread=THREAD, worker=None)
+            self.assertEqual(read(dict(Caller=caller))["Caller"]["id"], KEY)
+            self.assertFalse(read(dict(Caller=dict(caller, worker=other))))
+            with self.writer as db:
+                db.execute("UPDATE conversations SET session=? WHERE rig='hidden'", (THREAD.upper(),))
+            self.assertFalse(read(binding))
+            self.assertFalse(read(pair))
+            self.assertFalse(read(dict(Caller=caller)))
+            self.assertEqual(read(dict(Binding=dict(key=KEY, unique=False)))["Binding"]["thread"], THREAD)
+            with self.writer as db:
+                db.execute("UPDATE conversations SET session='hidden' WHERE rig='hidden'")
+            self.assertEqual(read(binding)["Binding"]["thread"], THREAD)
+            self.assertEqual([link["page"] for link in read(pair)["Pair"]], [3, 1])
+        sibling.unlink()
+        (self.root / "rig-pages").symlink_to(sys.executable)
+        with self.core(binary) as self.pid, self.db.open("rb") as file:
+            self.assertFalse(read(binding))
+            self.assertFalse(read(pair))
+            self.assertFalse(read(dict(Caller=dict(root="", thread=second, worker=None))))
+            self.assertEqual(read("Sidebar"), {"Sidebar": []})
+            self.assertEqual(read(activity)["Activity"][0]["key"], KEY)
+
+    def test_core_registration_stays_local_while_foreground_needs_storage(self):
+        self.populate()
+        other, task = str(uuid.uuid4()), str(uuid.uuid4())
+        (self.root / "nodes/1").mkdir(parents=True)
+        with self.writer as db:
+            db.execute("UPDATE conversations SET cwd='nodes/1' WHERE rig=?", (KEY,))
+            db.execute("""INSERT INTO conversations(rig,page,cwd,account,root,session,provider)
+                       VALUES(?,1,'nodes/1','','',?,'codex')""", (other, str(uuid.uuid4())))
+        args = [KEY, "--client-id", task, "--coordinator", other, *self.args, "--timeout", "20"]
+        with self.core() as self.pid, self.connect() as held:
+            result = subprocess.run([BIN / "rig", "wake", "submit", *args], env=self.env,
+                                    capture_output=True, timeout=1.5)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertEqual(json.loads(result.stdout)["worker"], KEY)
+            with self.db.open("rb") as file:
+                prove(held, file.fileno())
+                self.assertTrue(json.loads(held.makefile("rb").read())["result"]["Ok"])
+        lock = os.open(self.root, os.O_DIRECTORY)
+        self.addCleanup(os.close, lock)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        # Reconcile a Core registration from the foreground. Its saved executor
+        # must not grant this process the in-Core reader.
+        cli = self.root / "rig"
+        shutil.copy(BIN / "rig", cli)
+        (self.root / "rig-core").symlink_to(sys.executable)
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(self.address)
+            server.listen()
+            server.settimeout(3)
+            with subprocess.Popen([cli, "wake", "reconcile", KEY, "--client-id", task, *self.args],
+                                  env=self.env, stdout=subprocess.PIPE) as child:
+                peer, _ = server.accept()
+                with peer:
+                    peer.settimeout(3)
+                    self.assertEqual(receive(peer)["header"], {"read": self.profile})
+                    peer.sendall(frame(dict(pid=os.getpid(), profile=self.profile, fd=lock)))
+                    size = int.from_bytes(peer.recv(4, socket.MSG_WAITALL), "big")
+                    self.assertEqual(json.loads(peer.recv(size, socket.MSG_WAITALL)),
+                                     {"Pair": dict(worker=KEY, coordinator=other)})
+                    self.assertEqual(peer.recv(1), b"R")
+                out, _ = child.communicate(timeout=5)
+                self.assertEqual(json.loads(out)["state"], "pending")
+        args[2] = str(uuid.uuid4())
+        result = subprocess.run([BIN / "rig", "wake", *args], env=self.env,
+                                capture_output=True, timeout=3)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertFalse((self.root / f".wait-{KEY}-{args[2]}.json").exists())
 
     def test_pages_require_both_release_peer_and_writable_database(self):
         header = request(pages=self.profile)
@@ -601,6 +740,11 @@ class Listing(unittest.TestCase):
                 self.assertTrue(enrich(original, selector, ticket))
                 previous = saved()
                 self.assertEqual(json.loads(previous), dict(first, selector=selector, ticket=ticket))
+                projection = self.submit("Sidebar", db.fileno(), route="read")
+                row, = json.loads(projection)["result"]["Ok"]["Sidebar"]
+                self.assertEqual(row["pin"], dict(first, selector=selector))
+                self.assertNotIn(ticket.encode(), projection)
+                self.assertEqual(saved(), previous)
                 self.assertFalse(enrich(previous))
                 self.assertFalse(state("Release", nonce=nonce, pin=original))
             for ticks in [124, 125]:

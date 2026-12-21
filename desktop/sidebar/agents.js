@@ -113,7 +113,7 @@ function mark(t, status, compact = false) {
 			.items_center()
 			.justify_center()
 			.rounded(5)
-			.bg(t.blocked + "26")
+			.bg(`${t.blocked}26`)
 			.text_color(t.blocked)
 			.text_size(10.5)
 			.font_semibold()

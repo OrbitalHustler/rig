@@ -67,10 +67,11 @@ async function create() {
 const worker = await create();
 const coordinator = await create();
 assert.notEqual(worker.threadId, coordinator.threadId);
+let waitCli = "/rig";
 async function cli(link, op, key, text) {
 	const args = ["conversation", op, link.id, "--profile", "/fixture"];
 	if (key) args.push("--client-id", key);
-	const child = promisify(execFile)("/rig", args, { timeout: 8000 });
+	const child = promisify(execFile)(waitCli, args, { timeout: 8000 });
 	child.child.stdin.end(text);
 	const result = JSON.parse((await child).stdout);
 	assert.equal(result.threadId, link.threadId);
@@ -94,7 +95,7 @@ function wake(
 	dest = coordinator,
 	seconds = 20,
 	source = worker,
-	binary = "/rig",
+	binary = waitCli,
 ) {
 	const args = [
 		"wake",
@@ -499,7 +500,6 @@ async function supervise(profile = "/fixture") {
 	};
 }
 const bg = key();
-let waitCli = "/rig";
 const waitRequest = (args) => invoke(args, waitCli);
 const probe = (profile = "/fixture", task = bg) =>
 	waitRequest([
@@ -720,6 +720,15 @@ async function ready(name) {
 	return pid;
 }
 const firstPid = await ready("A");
+assert.equal(
+	(
+		await invoke(
+			["conversation", "status", worker.id, "--profile", "/fixture"],
+			"/rig",
+		)
+	).error,
+	"Wrong peer executable",
+);
 assert.equal(
 	spawnSync(deploy, ["supervise", "/fixture"], { timeout: 8000 }).status,
 	1,

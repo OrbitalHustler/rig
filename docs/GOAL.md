@@ -10,7 +10,7 @@ Coordinate the work from Rig development #13. Finish the migration and the small
 
 ## Current checkpoint
 
-The verified #63 through #68 integration includes the unique work from #59. Next move the remaining storage clients in #60, retire the separate executable in #61, then complete #58. Follow #13 and #47 for current assignments and verification. Keep desktop, CLI and integrations on the same current release.
+The combined #63 through #68 work, including #59, and the remaining storage reads in #60 are verified locally. Next retire the standalone executable in #61, then finish the #58 ownership and refactoring checkpoint. See #13 and #47 for current assignments and evidence. Keep desktop, CLI and integrations on the same current release.
 
 ## Delivery order
 

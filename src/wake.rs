@@ -1,7 +1,7 @@
 pub(crate) mod background;
 use crate::core::Profile;
 use anyhow::{Context, Result, bail, ensure};
-use rig_pages::{Bound, MessageOperation as Operation, Outcome, uuid, valid_uuid};
+use rig_pages::{Bindings, Bound, MessageOperation as Operation, Outcome, uuid, valid_uuid};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -235,7 +235,7 @@ fn register(
     worker: &str,
     task: &str,
     start: &Start,
-    executor: Option<Profile>,
+    bindings: Bindings,
 ) -> Result<()> {
     let dest = &start.coordinator;
     ensure!(
@@ -251,8 +251,11 @@ fn register(
             worker: worker.into(),
             task: task.into(),
             coordinator: dest.clone(),
-            executor,
-            links: Bound::pair(files.profile, worker, dest)?,
+            executor: match bindings {
+                Bindings::Core(profile, _) => Some(profile.clone()),
+                Bindings::Client(_) => None,
+            },
+            links: bindings.pair(worker, dest)?,
             deadline_ms,
             client_id: uuid()?,
             state: State::Pending {
@@ -286,10 +289,11 @@ fn reconcile(
     task: &str,
     start: Option<Start>,
 ) -> Result<(i32, Value)> {
-    rig_pages::validate_profile(&std::path::absolute(profile)?)?;
+    let pin = rig_pages::Pinned::open(profile)?;
+    let bindings = Bindings::Client(&pin);
     let files = Files::new(profile, worker, task)?;
     if let Some(start) = &start {
-        register(&files, worker, task, start, None)?;
+        register(&files, worker, task, start, bindings)?;
     }
     let lock = key_lock(&files)?;
     loop {
@@ -301,20 +305,26 @@ fn reconcile(
         if let Some(start) = &start {
             ensure!(w.coordinator == start.coordinator, "Coordinator changed");
         }
-        if let Err(e) = w.advance(&files) {
+        let next = w.step(&files, bindings);
+        // Only a successful step can confirm delivery. A later wait-file
+        // error cannot revoke a queue receipt or an exact history match.
+        let confirmed = matches!(next, Ok(State::Queued { .. } | State::Observed));
+        let update = next.and_then(|state| w.record(&files, state));
+        if !confirmed && let Err(e) = update {
             if files.claim.try_exists()? {
                 return Ok((2, json!({"delivery":"uncertain","error":e.to_string()})));
             }
             return Err(e);
         }
-        match &w.state {
+        let mut receipt = match &w.state {
             State::Pending { .. } if start.is_some() => {
                 lock.unlock()?;
                 thread::sleep(Duration::from_millis(
                     w.deadline_ms.saturating_sub(now()?).min(1000),
                 ));
+                continue;
             }
-            State::Pending { .. } | State::Observed => return Ok((0, json!(w))),
+            State::Pending { .. } => return Ok((0, json!(w))),
             State::Stopped { .. } => return Ok((1, json!(w))),
             State::Uncertain => {
                 return Ok((2, {
@@ -324,13 +334,20 @@ fn reconcile(
                     output
                 }));
             }
+            State::Observed => json!(w),
             State::Queued { turn, queue_id } => {
                 let mut receipt = w.claim(turn);
                 receipt["delivery"] = json!("queued");
                 receipt["queueId"] = json!(queue_id);
-                return Ok((0, receipt));
+                receipt
             }
+        };
+        if update.is_err() {
+            receipt["waitSaved"] = json!(false);
+            receipt["warning"] =
+                json!("Could not confirm saving the local wait record. Do not resend.");
         }
+        return Ok((0, receipt));
     }
 }
 
@@ -355,11 +372,7 @@ fn notice(w: &Wait, turn: &str) -> String {
 
 impl Wait {
     // Call with the stable key lock held, after reloading the record.
-    fn advance(&mut self, files: &Files) -> Result<()> {
-        if let Some(owner) = &self.executor {
-            owner.verify(files.profile)?;
-        }
-        let next = self.step(files)?;
+    fn record(&mut self, files: &Files, next: State) -> Result<()> {
         if next != self.state {
             self.state = next;
             publish(&files.wait, self, false)?;
@@ -381,7 +394,7 @@ impl Wait {
         Ok(claim)
     }
 
-    fn snapshot(&self, p: &Path, worker: bool, op: Operation<'_>) -> Result<Value> {
+    fn snapshot(&self, p: Bindings, worker: bool, op: Operation<'_>) -> Result<Value> {
         let Outcome::Success(v) =
             Bound::pinned(p, &self.worker, &self.coordinator, &self.links, worker, op)?
         else {
@@ -390,7 +403,7 @@ impl Wait {
         Ok(v)
     }
 
-    fn observe(&self, p: &Path) -> Result<Observation> {
+    fn observe(&self, p: Bindings) -> Result<Observation> {
         let read_worker = |op| {
             ensure!(now()? < self.deadline_ms, "timeout");
             self.snapshot(p, true, op)
@@ -426,10 +439,13 @@ impl Wait {
         }
     }
 
-    fn step(&self, files: &Files) -> Result<State> {
+    fn step(&self, files: &Files, bindings: Bindings) -> Result<State> {
+        if let Some(owner) = &self.executor {
+            owner.verify(files.profile)?;
+        }
         match self.state {
             State::Uncertain => {
-                return Ok(if self.confirm(files).unwrap_or(false) {
+                return Ok(if self.confirm(files, bindings).unwrap_or(false) {
                     State::Observed
                 } else {
                     State::Uncertain
@@ -445,7 +461,7 @@ impl Wait {
         if expired()? {
             return Ok(timeout());
         }
-        let turn = match decide(self.observe(files.profile), expired()?) {
+        let turn = match decide(self.observe(bindings), expired()?) {
             Observation::Pending(reason) => {
                 return Ok(State::Pending {
                     reason: reason.into(),
@@ -459,7 +475,7 @@ impl Wait {
             text: notice(self, &turn),
             before_add: &|| {
                 ensure!(
-                    Bound::pair(files.profile, &self.worker, &self.coordinator)? == self.links,
+                    bindings.pair(&self.worker, &self.coordinator)? == self.links,
                     "Conversation changed"
                 );
                 ensure!(!expired()?, "timeout");
@@ -472,7 +488,7 @@ impl Wait {
             },
         };
         match Bound::pinned(
-            files.profile,
+            bindings,
             &self.worker,
             &self.coordinator,
             &self.links,
@@ -492,11 +508,11 @@ impl Wait {
         }
     }
 
-    fn confirm(&self, files: &Files) -> Result<bool> {
+    fn confirm(&self, files: &Files, bindings: Bindings) -> Result<bool> {
         let claim = self.claim_on_disk(files)?;
         let turn = claim["turn"].as_str().context("Missing turn")?;
-        let status = self.snapshot(files.profile, false, Operation::Status)?;
-        let history = self.snapshot(files.profile, false, Operation::Read)?;
+        let status = self.snapshot(bindings, false, Operation::Status)?;
+        let history = self.snapshot(bindings, false, Operation::Read)?;
         Ok(matches_in_queue(&status, &self.client_id)? == 0
             && exact_notice(&history, &self.client_id, &notice(self, turn))?)
     }

@@ -1,6 +1,6 @@
 mod storage;
 pub mod transport;
-pub use storage::PageOperation;
+pub use storage::{PageOperation, Pinned};
 mod conversations;
 mod pages;
 mod profile;
@@ -52,6 +52,7 @@ pub use conversations::{
     RollbackReader,
     cli::{Bound, ConversationList, conversation_cli},
     codex::{Operation as MessageOperation, Outcome},
+    reads::{Bindings, Query as ReadQuery},
     uuid, valid_uuid,
 };
 

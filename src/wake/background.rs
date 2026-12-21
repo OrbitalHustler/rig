@@ -1,6 +1,8 @@
 use super::*;
 use crate::core;
+use rig_pages::RollbackReader;
 use rig_pages::transport::{Owner, verify_owner};
+use std::sync::Arc;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,7 +46,7 @@ pub(super) fn request(
 }
 
 impl Request {
-    pub(crate) fn handle(&self, owner: &Owner) -> Result<Value> {
+    pub(crate) fn handle(&self, owner: &Owner, reader: &RollbackReader) -> Result<Value> {
         let files = Files::new(&owner.profile.path, &self.worker, &self.task)?;
         if let Some(start) = &self.start {
             register(
@@ -52,7 +54,7 @@ impl Request {
                 &self.worker,
                 &self.task,
                 start,
-                Some(owner.profile.clone()),
+                Bindings::Core(&owner.profile, reader),
             )?;
         }
         Ok(json!((owner, self.saved(&files)?)))
@@ -74,11 +76,13 @@ impl Request {
 
 pub(crate) async fn poll(
     profile: &Profile,
+    reader: &Arc<RollbackReader>,
     stop: &tokio_util::sync::CancellationToken,
 ) -> Result<()> {
     while !stop.is_cancelled() {
         let p = profile.clone();
-        tokio::task::spawn_blocking(move || sweep(&p)).await??;
+        let reader = Arc::clone(reader);
+        tokio::task::spawn_blocking(move || sweep(&p, &reader)).await??;
         tokio::select! {
             _ = stop.cancelled() => break,
             _ = tokio::time::sleep(Duration::from_secs(1)) => (),
@@ -87,18 +91,18 @@ pub(crate) async fn poll(
     Ok(())
 }
 
-fn sweep(profile: &Profile) -> Result<()> {
+fn sweep(profile: &Profile, reader: &RollbackReader) -> Result<()> {
     profile.verify(&profile.path)?;
     for entry in fs::read_dir(&profile.path)? {
         let path = entry?.path();
-        if wait_record(&path) && check(profile, &path).is_err() {
+        if wait_record(&path) && check(profile, reader, &path).is_err() {
             eprintln!("Could not reconcile a wait");
         }
     }
     Ok(())
 }
 
-fn check(profile: &Profile, path: &Path) -> Result<()> {
+fn check(profile: &Profile, reader: &RollbackReader, path: &Path) -> Result<()> {
     let pending =
         |w: &Wait| w.executor.as_ref() == Some(profile) && matches!(w.state, State::Pending { .. });
     let w = load(path)?;
@@ -114,7 +118,8 @@ fn check(profile: &Profile, path: &Path) -> Result<()> {
     }
     let mut current = load(path)?;
     if pending(&current) {
-        current.advance(&files)?;
+        let next = current.step(&files, Bindings::Core(profile, reader))?;
+        current.record(&files, next)?;
     }
     Ok(())
 }

@@ -134,6 +134,8 @@ pub enum Header {
     ListV1(Profile),
     #[serde(rename = "pages")]
     Pages(Profile),
+    #[serde(rename = "read")]
+    Read(Profile),
 }
 
 pub fn address(profile: &Profile) -> String {
@@ -198,7 +200,7 @@ pub const PAGE_LIMIT: usize = 64 * 1024 * 1024;
 impl Header {
     pub fn profile(&self) -> &Profile {
         match self {
-            Self::ListV1(profile) | Self::Pages(profile) => profile,
+            Self::ListV1(profile) | Self::Pages(profile) | Self::Read(profile) => profile,
         }
     }
 }
@@ -302,7 +304,7 @@ fn live(process: &OwnedFd) -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum StoragePeer {
     Bridge,
     Cli,
@@ -341,7 +343,7 @@ async fn connect(request: &Request) -> Result<Connection> {
         };
         let pid = peer(&socket)?;
         let process = pin(&socket)?;
-        if matches!(header, Header::Pages(_)) {
+        if header.payload_limit().is_some() {
             // Only the routing header can be repeated. The caller sends
             // operation bytes and descriptor proof after we return.
             let raw = pid.context("Missing peer")?;
@@ -388,11 +390,21 @@ pub type Outcome<T> = Result<T, (Failure, anyhow::Error)>;
 pub const LIST_LIMIT: usize = 1024 * 1024;
 const TREE_LIMIT: usize = 256 * 1024 * 1024;
 
+pub const READ_LIMIT: usize = 8 * 1024 * 1024;
 impl Header {
+    pub fn payload_limit(&self) -> Option<usize> {
+        match self {
+            Self::ListV1(_) => None,
+            Self::Read(_) => Some(64 * 1024),
+            Self::Pages(_) => Some(PAGE_LIMIT),
+        }
+    }
+
     fn limit(&self) -> usize {
         match self {
             Self::ListV1(_) => LIST_LIMIT,
             Self::Pages(_) => TREE_LIMIT,
+            Self::Read(_) => READ_LIMIT,
         }
     }
 }
@@ -508,8 +520,8 @@ pub async fn exchange<P: Serialize, T: serde::de::DeserializeOwned + Serialize>(
                 Ok(value)
             }
             Connection::Online(mut socket, owner) => {
-                if matches!(request.header, Header::Pages(_)) {
-                    let bytes = encode(&payload, PAGE_LIMIT)?;
+                if let Some(limit) = request.header.payload_limit() {
+                    let bytes = encode(&payload, limit)?;
                     profile.verify(&profile.path)?;
                     socket.write_u32(bytes.len().try_into()?).await?;
                     socket.write_all(&bytes).await?;

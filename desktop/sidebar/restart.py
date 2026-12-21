@@ -134,9 +134,21 @@ def restart():
     assert {(r["pageId"], r["name"]) for r in labels} == {
         ("1", "Shader compiler"), ("1", "Review lighting")
     }
-    app = launch()
-    assert pins() == live
-    capture("named", 2)
+    # Keep process and launch checks in the helper while Core owns SQLite.
+    binaries = (ROOT / "rig-pages").resolve().parent
+    with sp.Popen([binaries / "rig-core", "serve", "--profile", ROOT],
+                  stdout=sp.DEVNULL) as core:
+        try:
+            until(lambda: sp.run([binaries / "rig", "core", "status", "--profile", ROOT],
+                                 capture_output=True, timeout=2).returncode == 0)
+            assert read("./rig-pages", "--sidebar", DB) == labels
+            app = launch()
+            assert pins() == live
+            capture("named", 2)
+            assert core.poll() is None
+        finally:
+            core.terminate()
+            assert core.wait(timeout=5) == 0
 
     def click(y):
         output("xdotool", "mousemove", "85", str(y), "click", "1")
