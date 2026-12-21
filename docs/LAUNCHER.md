@@ -13,7 +13,7 @@ Run `./deploy/install.py` once from the source tree as the intended user. It ins
 
 Use one installer at a time with stable, trusted parent directories. Retry the same installer after interruption. It accepts identical files and refuses conflicts. Changes to the bootstrap itself require separate deliberate maintenance. Never reinstall it during a release switch.
 
-Before staging the first journal release, update an older fixed-list dispatcher once. Stage and rollback leave the installed dispatcher unchanged. With deployment and sidebar development idle, review the difference between the installed regular file and the trusted checkout’s `deploy/rig-deploy`. Keep a backup and stop if you find unexpected local changes. From the checkout root, replace only the dispatcher atomically on the same filesystem.
+Update the stable dispatcher once to pick up on-demand Core startup. Stage and rollback leave the installed dispatcher unchanged. With deployment and sidebar development idle, review the difference between the installed regular file and the trusted checkout’s `deploy/rig-deploy`. Keep a backup and stop if you find unexpected local changes. From the checkout root, replace only the dispatcher atomically on the same filesystem.
 
 ```sh
 (
@@ -30,7 +30,15 @@ Before staging the first journal release, update an older fixed-list dispatcher 
 
 Rebuild any incomplete release from its committed sources. Updating the dispatcher leaves retained builds, selection and command links intact.
 
-For optional Linux background waits see [user supervision](WAKE.md#supervise-a-disposable-profile-on-linux). Release selection and executor reload are separate manual steps. Desktop commands work without an executor.
+## Start and check Core
+
+Open **Rig** from the menu or run `~/.local/bin/Rig`. Do this once after login or reboot. The installed launcher waits for the desktop to open the profile and checks the verified Core owner. If none is running and the directory lock is free, it starts the selected release through a detached supervisor. If the window closes before the first successful health probe, an ordinary launch still checks the initialized database after a zero exit and can start Core. This cannot confirm the last edit. Concurrent launches share one owner. The editor keeps its own storage process.
+
+Close every window and [waits](WAKE.md) and enabled automatic journals continue. Reviews can use Codex even with the desktop closed. Reopening Rig checks the owner again. There is no login autostart, service installation or crash restart loop. This assumes the login environment allows detached descendants to keep running. Logout cleanup depends on the session manager. The checkout, CLI and sidebar never start Core as a side effect of opening a profile.
+
+Check the actual owner with `~/.local/bin/rig core status --profile "$profile"` using the physical absolute directory. Success reports the verified PID, directory and database identity at that instant. A failure can mean startup, shutdown or an unverifiable owner. Do not remove locks or kill an unknown process. In an open Journal, **Core unavailable** leaves the saved setting intact. Keep editing, check diagnostics by running the installed Rig command in a terminal, correct the cause and open Rig again even with that window still open. The panel rediscovers the owner automatically. The command waits for a window it launches to exit and returns nonzero if startup was unconfirmed or Electron failed. A broken release layout, including missing executables, requires repair before launch.
+
+The [foreground supervisor](WAKE.md#supervise-a-disposable-profile-on-linux) is for isolated trials. Avoid starting another supervisor or standalone Core during deployment.
 
 ## Iterate on the Herdr App sidebar
 
@@ -52,19 +60,20 @@ The dispatcher holds a nonblocking writer lock from staging through confirmation
 
 1. Build and preflight the committed local main as described below. Automatic deployment also requires the disposable desktop to answer a fresh control probe and create a schema 6 database.
 2. Check the target and profile. Only an empty new profile or a compatible schema 6 database is supported. The dispatcher compares the ordered columns, defaults, primary and unique keys of the three strict core tables with the supported layout. Unrelated tables are left alone. This check does not evaluate arbitrary constraints or triggers. A running desktop must confirm readiness and then drain edits and layout, stop storage and exit. A veto, unverifiable lock holder or lost acknowledgment stops the switch. Check the window before retrying.
-3. After close, make and check a private SQLite backup under `~/.local/opt/rig/backup-*.sqlite`. Keep the printed path. The backup includes committed WAL data at snapshot time. It excludes external files and later writes. A backup failure can leave the old window closed. Only a reported successful backup should be used for recovery.
+3. After close, verify any running Core against the physical profile and installed executable, request graceful shutdown and wait up to 165 seconds for exit. An unknown owner or incomplete drain stops the switch. Reopen Rig to resume work on a settled release after an interruption. Then make and check a private SQLite backup under `~/.local/opt/rig/backup-*.sqlite`. Keep the printed path. The backup includes committed WAL data at snapshot time. It excludes external files and later writes. A backup failure can leave the old window closed. Only a reported successful backup should be used for recovery.
 4. Record pending and launch the exact tree directly. Within 15 seconds require the launched PID and same-user socket peer, canonical release and profile, fresh nonce, instance and healthy loaded view. Publish the validated sidebar when adopted, then rotate active and previous. This records a successful startup, with no prediction about future saves. CLI selection stays on the last confirmed version while pending.
+5. Start and verify Core from the confirmed release. This also applies to rollback and automatic recovery. If Core startup fails, the command reports failure and keeps the confirmed desktop open. Check Core status separately and reopen Rig to retry. The launcher never closes an editor to recover from Core failure.
 
 ## Check or recover
 
 Run `~/.local/bin/rig-deploy status` after interruption or a lost reply. It shows retained, active, previous and pending IDs even when binaries are missing. It exits nonzero for missing or damaged selection, missing required active files or pending work. It does not probe or launch. Previous is a build ID and can represent the same commit.
 
-Run `~/.local/bin/rig-deploy rollback` to start the previous confirmed release with the same drain, compatibility, backup and confirmation checks. This works outside the repository even if the active executable disappeared. Successful rollback swaps the two IDs. Check status before repeating. No switch restores a database, deletes a release or stops a daemon or watcher.
+Run `~/.local/bin/rig-deploy rollback` to start the previous confirmed release with the same drain, compatibility, backup and confirmation checks. This works outside the repository even if the active executable disappeared. Successful rollback swaps the two IDs. Check status before repeating. No switch restores a database, deletes a release or stops a provider daemon. Background work can pause during Core replacement.
 
 - A definite startup failure can start the original confirmed compatible release once. If that build fails validation before launch, an intact previous build can serve instead. Even successful recovery reports the requested switch as failed. A failed recovery stays pending. No automatic retry loop runs.
 - On a timeout or interruption the candidate may still be running. Pending blocks ordinary desktop launches and new deployments. Check for a window, preserve drafts and close normally. Confirm all candidate processes have exited before requesting rollback. Never force exit or assume an unresponsive socket proves exit. If a lock remains but no window appears, check for a surviving Electron process using that profile and confirm the lock owner before attempting recovery. Do not delete the lock to force a switch.
 - With pending work, rollback retries an interrupted explicit rollback toward its target, or returns to the original confirmed active after an upgrade. If that build fails validation or recovery itself is pending, rollback prefers the previous build when available. Without a confirmed release it retries the pending first install. Check status and the printed errors if the target or backup failed. Resolve any schema or lock problem before proceeding.
-- As a last resort after verifying all windows are closed and database compatibility independently, use `~/.local/bin/rig-deploy restore ID`. This layout-only manual override clears pending, managed profile and verified history. It never invokes the product. Check status before opening Rig manually. A manual selection cannot supply automatic fallback.
+- As a last resort after verifying all windows are closed and database compatibility independently, use `~/.local/bin/rig-deploy restore ID`. This layout-only manual override clears pending, managed profile and verified history. It never invokes the product or switches a running Core. For an installed session, stop the detached supervisor before this override. The [disposable foreground exercise](WAKE.md#supervise-a-disposable-profile-on-linux) uses an explicit reload instead. Check status before opening Rig manually. A manual selection cannot supply automatic fallback.
 
 ## Stage committed local main
 
@@ -85,14 +94,14 @@ node_modules/electron/dist/    entire distribution including executable electron
 desktop/                       runtime .cjs modules and rig.png
 desktop/sidebar/               owned Herdr App runtime files
 target/desktop/                index.html and built renderer assets
-target/debug/                  executable rig and rig-pages
+target/debug/                  executable rig, rig-pages and rig-core
 ```
 
 Keep runtime CommonJS files directly under `desktop/`. Use lowercase letters and digits in hyphen-separated words, starting with a letter, followed by `.cjs`. Stage copies every such module from the snapshot, including lazy dependencies like `journal.cjs` and `journal-keeper.cjs`. Reserve the words `test`, `tests`, `spec`, `specs`, `fixture`, `fixtures` and `config` for excluded files. Name non-runtime files accordingly, use dotted suffixes like `.test.cjs` or `.config.cjs`, or keep them elsewhere. Stage does not trace imports or discover nested modules. Launch and rollback still require only `main.cjs`, `core.cjs`, `preload.cjs` and `profile.cjs` among these modules.
 
-Stage publishes the complete tree without links by atomic rename to a fresh ID. Automatic deployment adds a schema marker before publication. Restore selects an ID separately. Atomic replacement covers process interruption on a local filesystem. Power loss durability is outside this contract. Keep every published directory unchanged, including failed versions. Workers and Herdr restore commands may retain absolute paths indefinitely. Retention alone does not guarantee a newer core can focus an older terminal whose recorded helper command differs. Each new invocation reads one selection and executes absolute paths within that tree. Desktop owns profile resolution and sibling lookup.
+Stage publishes the complete tree without links by atomic rename to a fresh ID. Automatic deployment adds a schema marker before publication. Restore selects an ID separately. Atomic replacement covers process interruption on a local filesystem. Power loss durability is outside this contract. Keep every published directory unchanged, including failed versions. Workers and Herdr restore commands may retain absolute paths indefinitely. Retention alone does not guarantee a newer core can focus an older terminal whose recorded helper command differs. Each new invocation reads one selection and executes absolute paths within that tree. The dispatcher resolves the profile and passes its physical path to Electron and the supervisor. Electron validates it and resolves its own siblings.
 
-Build the real storage executable with `cargo build --frozen -p rig-pages`. Run `python3 deploy/test_launcher.py` and `python3 -B deploy/test_activation.py` for disposable home scenarios. With desktop-file-utils installed this also validates the menu file.
+After `mise run desktop-build`, run `python3 -B deploy/test_launcher.py`, `python3 -B deploy/test_activation.py` and `node --test deploy/session.test.mjs`. These use disposable homes. With desktop-file-utils installed the first also validates the menu file. The last opens real headless Electron, interrupts Core and checks the journal and saved note without a provider.
 
 ## Linux desktop control
 

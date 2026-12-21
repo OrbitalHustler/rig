@@ -632,7 +632,7 @@ test("nested editing, retries and independent profiles", {
 
 function seedTree(t, profile, database, pages) {
 	mkdirSync(profile);
-	const db = new DatabaseSync(database);
+	const db = new DatabaseSync(database, { timeout: 1000 });
 	t.after(() => db.close());
 	db.exec(`CREATE TABLE pages (
  id INTEGER PRIMARY KEY, token TEXT UNIQUE NOT NULL,
@@ -1879,7 +1879,7 @@ test("interrupt veto keeps a rejected draft editable until retry and normal clos
 		desktop(t);
 	const win = await launch();
 	await create();
-	const db = new DatabaseSync(database);
+	const db = new DatabaseSync(database, { timeout: 1000 });
 	t.after(() => db.close());
 	db.exec(
 		"CREATE TRIGGER reject_save BEFORE UPDATE ON pages BEGIN SELECT RAISE(ABORT, 'save failed'); END",

@@ -73,7 +73,7 @@ class Launcher(unittest.TestCase):
 set -eu
 printf '%s\\n' "$0" "$PWD" "$RIG_PROFILE_DIR" "$@"
 if [ "${0##*/}" = electron ]; then
-    "$HOME/.local/bin/rig-deploy" restore second >/dev/null
+    if "$HOME/.local/bin/rig-deploy" restore second >/dev/null; then exit 9; fi
     cat "$1"
 fi
 exit 7
@@ -285,7 +285,7 @@ stage(["stage"])
         shutil.rmtree(self.checkout)
         self.assertIn("Health unknown", self.manage("status", code=1))
         first = self.build("first")
-        (first / "target/debug/rig-core").unlink()  # Retained pre-core release
+        self.env["RIG_PROFILE_DIR"] = str(self.home / "profile with spaces")
         second = self.build("second")
         tool = (self.bin / "rig-deploy").stat()
         self.manage("restore", "first")
@@ -301,12 +301,13 @@ stage(["stage"])
             [
                 str(first / "node_modules/electron/dist/electron"),
                 str(self.home),
-                "profile with spaces",
+                self.env["RIG_PROFILE_DIR"],
                 str(first / "desktop/main.cjs"),
                 "first",
             ],
         )
-        self.assertIn("Active: second", self.manage("status"))
+        self.assertIn("Active: first", self.manage("status"))
+        self.manage("restore", "second")
         for name in ("rig", "rig-pages"):
             for command, version in [
                 (self.bin / name, second),
@@ -317,7 +318,7 @@ stage(["stage"])
                     [
                         str(version / "target/debug" / name),
                         str(self.home),
-                        "profile with spaces",
+                        self.env["RIG_PROFILE_DIR"],
                         "a b",
                         "*",
                     ],
@@ -339,7 +340,8 @@ stage(["stage"])
         self.call(self.bin / "rig", code=1)
         self.manage("restore", "A")
 
-        # Switch immediately after reading the ID, before constructing either path.
+        # Try to switch after selection, before constructing either path.
+        self.env["RIG_PROFILE_DIR"] = str(self.home / "profile")
         self.build("second")
         hook = """
 import runpy, subprocess, sys
@@ -349,8 +351,8 @@ main = runpy.run_path(sys.argv[0])["main"]
 read = main.__globals__["selection"]
 def switch():
     state = read()
-    subprocess.check_call([Path(sys.argv[0]).with_name("rig-deploy"), "restore", "second"])
-    print("Switched after selection", flush=True)
+    assert subprocess.call([Path(sys.argv[0]).with_name("rig-deploy"), "restore", "second"]) == 1
+    print("Switch refused during launch", flush=True)
     return state
 main.__globals__["selection"] = switch
 main()
@@ -358,7 +360,7 @@ main()
         output = self.call(
             "/usr/bin/python3", "-I", "-c", hook, self.bin / "Rig", code=7
         )
-        self.assertIn("Switched after selection", output.splitlines())
+        self.assertIn("Switch refused during launch", output.splitlines())
         self.assertIn(
             str(first / "node_modules/electron/dist/electron"), output.splitlines()
         )
