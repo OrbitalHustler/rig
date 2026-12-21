@@ -149,7 +149,7 @@ The desktop can close or restart without ending accepted work. Keep intent and p
 1. [x] #44 Promote the wait executor to `rig-core`. Keep `rig wake` as a client. Prove ownership, status, exact notifications and recovery through release replacement.
 2. [x] #45 Extract a single headless journal review from the desktop in parallel. Reuse the manual entry path and check keeper isolation, quiet outcomes and uncertain generation.
 3. [x] #46 Complete #40 using Core for opt-in automatic journaling. Use the [recovery rules](CONVERSATIONS.md#journal-recovery) from #48 and the five-turn or five-minute policy in #49. Verify catch-up with the desktop closed, pause during shutdown, restart after interruption and no duplicate provider requests on uncertain outcomes. The desktop-only scheduling prototype is held out of releases.
-4. [ ] #47 Move page and conversation operations behind Core in small steps, starting with conversation listing (#50). Retire the separate `rig-pages` executable once its callers have moved. Exercise CLI and desktop together, including editor recovery and restart. The private list experiment passed. Public cutover still needs proof of caller read access.
+4. [ ] #47 Move page and conversation operations behind Core in small steps, starting with conversation listing (#50). Retire the separate `rig-pages` executable once its callers have moved. Exercise CLI and desktop together, including editor recovery and restart. The [public CLI list](CLI.md#listing-through-core) now requires proof of caller read access (#53).
 
 ### Further experiments
 

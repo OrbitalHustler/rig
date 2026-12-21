@@ -93,7 +93,7 @@ async fn connect(mut socket: WebSocket, mut app: App) {
 fn main() -> Result<()> {
     match env::args_os().nth(1).as_deref().and_then(|s| s.to_str()) {
         Some("wake" | "core") => std::process::exit(rig::cli()),
-        Some("conversation" | "whoami") => std::process::exit(rig_pages::conversation_cli()),
+        Some("conversation" | "whoami") => std::process::exit(rig::conversation_cli()),
         _ => legacy(),
     }
 }

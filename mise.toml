@@ -8,6 +8,8 @@ run = "node scripts/files.mjs format"
 [tasks.test]
 run = """
 cargo test --locked
+cargo build --locked --bins
+python3 -B tests/wake/list.py
 node --test scripts/*.test.mjs
 """
 [tasks.check]

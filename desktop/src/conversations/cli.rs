@@ -15,8 +15,8 @@ use std::{
 const USAGE: &str = "rig conversation list|status|read|usage|turns|send|delegate [RIG_UUID] --profile DIR [--client-id UUID for send or delegate] or rig conversation range RIG_UUID --profile DIR --from FIRST --through LAST [--fingerprint SAVED] or rig conversation create --profile DIR --page ID --request-id UUID [--name NAME]";
 const MAX_INPUT: usize = 64 * 1024;
 
-pub fn conversation_cli() -> i32 {
-    let (code, output) = match run() {
+pub fn conversation_cli(list: fn(&Path) -> Result<ConversationList>) -> i32 {
+    let (code, output) = match run(list) {
         Ok(Outcome::Success(value)) => (0, value),
         Ok(Outcome::Uncertain(value)) => (2, value),
         Err(error) => (1, json!({"error":error.to_string()})),
@@ -118,7 +118,7 @@ fn caller(explicit: Option<&Path>) -> Result<Caller> {
     })
 }
 
-fn run() -> Result<Outcome> {
+fn run(list: fn(&Path) -> Result<ConversationList>) -> Result<Outcome> {
     let args = env::args_os()
         .skip(1)
         .map(|s| s.into_string().map_err(|_| anyhow::anyhow!(USAGE)))
@@ -166,7 +166,7 @@ fn run() -> Result<Outcome> {
             return create(Path::new(dir), page, key, name);
         }
         ["list", "--profile", dir] if !dir.is_empty() => {
-            let list = conversation_list(Path::new(dir), usize::MAX)?;
+            let list = list(Path::new(dir))?;
             return Ok(Outcome::Success(serde_json::to_value(list)?));
         }
         ["status", id, "--profile", dir] => (dir, id, Operation::Status),
@@ -433,38 +433,36 @@ pub struct ListItem {
     name: Option<String>,
 }
 
-// Bound the accumulated projection before transport encoding. The direct CLI
-// has no frame limit. Neither caller holds a transaction during output.
-pub fn conversation_list(profile: &Path, mut budget: usize) -> Result<ConversationList> {
-    let mut db = crate::profile::database(&database_path(profile)?)
-        .and_then(|path| super::rollback_reader(&path))
-        .context("Cannot open profile")?;
-    let tx = db.transaction()?;
-    check_schema(&tx)?;
-    let source = super::named_rows(&tx)?;
-    let mut query = tx.prepare(&format!(
-        "SELECT rig,number,page,title,session,name FROM {source} JOIN pages ON pages.id=page
+impl super::RollbackReader {
+    pub fn conversation_list(&self, mut budget: usize) -> Result<ConversationList> {
+        let mut db = self.connection().context("Cannot open profile")?;
+        let tx = db.transaction()?;
+        check_schema(&tx)?;
+        let source = super::named_rows(&tx)?;
+        let mut query = tx.prepare(&format!(
+            "SELECT rig,number,page,title,session,name FROM {source} JOIN pages ON pages.id=page
          WHERE provider='codex' AND session IS NOT NULL AND deleted IS NULL ORDER BY number"
-    ))?;
-    let mut rows = query.query([])?;
-    let mut conversations = Vec::new();
-    while let Some(row) = rows.next()? {
-        let id = row.get_ref(0)?.as_str()?;
-        validate_ids(id, row.get_ref(4)?.as_str()?)?;
-        let title = row.get_ref(3)?.as_str()?;
-        let name = row.get_ref(5)?.as_str_or_null()?;
-        budget = budget
-            .checked_sub(id.len() + title.len() + name.map_or(0, str::len))
-            .context("Conversation list too large")?;
-        conversations.push(ListItem {
-            id: id.to_owned(),
-            number: row.get(1)?,
-            page: row.get(2)?,
-            title: title.to_owned(),
-            name: name.map(str::to_owned),
-        });
+        ))?;
+        let mut rows = query.query([])?;
+        let mut conversations = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id = row.get_ref(0)?.as_str()?;
+            validate_ids(id, row.get_ref(4)?.as_str()?)?;
+            let title = row.get_ref(3)?.as_str()?;
+            let name = row.get_ref(5)?.as_str_or_null()?;
+            budget = budget
+                .checked_sub(id.len() + title.len() + name.map_or(0, str::len))
+                .context("Conversation list too large")?;
+            conversations.push(ListItem {
+                id: id.to_owned(),
+                number: row.get(1)?,
+                page: row.get(2)?,
+                title: title.to_owned(),
+                name: name.map(str::to_owned),
+            });
+        }
+        Ok(ConversationList { conversations })
     }
-    Ok(ConversationList { conversations })
 }
 
 #[test]
