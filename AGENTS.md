@@ -8,6 +8,10 @@ If assigned a review role, follow [rig-review](.agents/skills/rig-review/SKILL.m
 
 ## Iterate quickly on the personal beta
 
+**Target the current Rig version only.** Breaking changes are expected. Assume the desktop, Core, CLI and integrations move forward together. Unless Mathieu explicitly asks, skip backward compatibility, mixed-version support and rollback to older builds. Do not add shims, tests, tickets or review blockers for those scenarios. Apply this scope to every worker and reviewer.
+
+Protect user data and verify restart and failure recovery on the current version. When a change affects existing data, describe the simplest one-time migration and get approval before touching live data.
+
 Pick one useful action the user can try today. Before coding, explain briefly who owns the state, which likely next change the design should accommodate, and how to verify the action. Spend design time on decisions that are hard to undo. Implement the smallest end-to-end version. Leave future abstractions, configuration and UI out until something needs them.
 
 Exercise the normal path and the failure most likely to break trust. Keep edits safe, report failures honestly and enforce access boundaries. Refactor duplication as it appears. Stop for real usage feedback once the slice works.
