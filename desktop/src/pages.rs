@@ -54,6 +54,8 @@ pub struct Layout {
     tabs: Vec<i64>,
     selected: Option<i64>,
     collapsed: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resume: Option<serde_json::Value>,
 }
 
 pub struct Pages(pub(crate) Connection);

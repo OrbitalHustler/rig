@@ -16,6 +16,7 @@ import { TabBar } from "./tab-bar";
 import { nameOf } from "./tree";
 import { type Page, Workspace } from "./workspace";
 import "./style.css";
+import { replies } from "./replies";
 
 type EditorSessions = Map<
 	number,
@@ -58,15 +59,48 @@ function Editor({ page, sessions }: { page: Page; sessions: EditorSessions }) {
 		const cached = sessions.get(page.id);
 		if (cached && !cached.state.doc.eq(cached.state.toText(page.body)))
 			sessions.delete(page.id);
+		const reading = workspace.navigation.positions.get(page.id);
+		const restore =
+			!sessions.has(page.id) && reading?.body === page.body
+				? reading
+				: undefined;
 		const editor = new EditorView({
+			...(restore && {
+				selection: { anchor: restore.anchor, head: restore.head },
+				scrollTo: EditorView.scrollIntoView(restore.line, {
+					y: "start",
+					yMargin: 0,
+				}),
+			}),
 			parent: host.current,
 			...(sessions.get(page.id) ?? initialDocument(page)),
 		});
 		// Measure a restored view before another switch can snapshot it at zero.
 		if (sessions.delete(page.id)) editor.lineBlockAtHeight(0);
+		if (restore) {
+			editor.lineBlockAtHeight(0);
+			editor.scrollDOM.scrollTop =
+				editor.lineBlockAt(restore.line).top + restore.offset;
+		}
+		function capture() {
+			const { anchor, head } = editor.state.selection.main;
+			const top = editor.scrollDOM.scrollTop;
+			const line = editor.lineBlockAtHeight(top);
+			workspace.navigation.positions.set(page.id, {
+				body: editor.state.doc.toString(),
+				anchor,
+				head,
+				line: line.from,
+				offset: top - line.top,
+			});
+		}
+		captureEditor = capture;
 		view.current = editor;
-		if (!page.title) title.current?.focus();
+		if (!page.title && !workspace.navigation.initial?.focus)
+			title.current?.focus();
 		return () => {
+			capture();
+			captureEditor = undefined;
 			sessions.set(page.id, {
 				state: editor.state.update({ annotations: isolateHistory.of("full") })
 					.state,
@@ -111,6 +145,7 @@ const saveErrors = {
 	unknown: "Last save unconfirmed",
 };
 const errors = {
+	reply: "save Codex reply",
 	open: "open pages",
 	layout: "confirm layout save",
 	create: "confirm page creation",
@@ -118,7 +153,37 @@ const errors = {
 	delete: "confirm deletion",
 	restore: "confirm restore",
 };
+let captureEditor: (() => void) | undefined;
 function App() {
+	useLayoutEffect(() => {
+		if (!workspace.loaded || !workspace.navigation.initial) return;
+		const { tree, focus } = workspace.navigation.initial;
+		workspace.navigation.initial = undefined;
+		const nav = document.querySelector("nav");
+		if (nav) nav.scrollTop = tree;
+		if (!focus) return;
+		const target = focus.startsWith("page-")
+			? document.getElementById(focus)
+			: focus === "reply"
+				? document.querySelector<HTMLElement>(
+						".transcript:not([hidden]) textarea",
+					)
+				: focus === "title"
+					? document.querySelector<HTMLElement>('[aria-label="Page title"]')
+					: null;
+		// On narrow windows an open conversation hides the editor.
+		const preferred =
+			target ?? document.querySelector<HTMLElement>(".cm-content");
+		const visible = preferred?.checkVisibility({ visibilityProperty: true })
+			? preferred
+			: document.querySelector<HTMLElement>(
+					'.chat-views [aria-pressed="true"]',
+				);
+		(visible ?? document.getElementById("new-page"))?.focus({
+			preventScroll: true,
+		});
+	});
+
 	const [sessions] = useState<EditorSessions>(() => new Map());
 	useLayoutEffect(() => {
 		const id = workspace.focusRow;
@@ -262,7 +327,7 @@ function App() {
 					) : (
 						active && (
 							<output>
-								{dirty ? (
+								{dirty || replies.dirty ? (
 									"Saving…"
 								) : (
 									<>
@@ -287,3 +352,17 @@ const render = () => root.render(<App />);
 const workspace = new Workspace((mode) =>
 	mode === "commit" ? flushSync(render) : render(),
 );
+
+workspace.capture = () => {
+	captureEditor?.();
+	const active = document.activeElement;
+	const tree = document.querySelector("nav")?.scrollTop ?? 0;
+	const focus = active?.matches(".page")
+		? active.id
+		: active?.matches(".composer textarea")
+			? "reply"
+			: active?.matches('[aria-label="Page title"]')
+				? "title"
+				: "markdown";
+	return { tree, focus };
+};

@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld("pages", {
 	journalSource: (id, to) => ipcRenderer.invoke("journalSource", id, to),
 	journalNow: (id) => ipcRenderer.invoke("journalNow", id),
 	usage: (id) => ipcRenderer.invoke("chat", "usage", id),
+	saveChat: (id, text) => ipcRenderer.invoke("chatRecovery", id, text),
 	recoverChat: (id) => ipcRenderer.invoke("chatRecovery", id),
 	discardChat: (id, client, text) =>
 		ipcRenderer.invoke("chatRecovery", id, { client, text }),
