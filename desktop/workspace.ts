@@ -1,5 +1,6 @@
 import { Drafts, type SaveFailure } from "./drafts";
 import { type Direction, type Layout, Navigation } from "./navigation";
+import { replies, subscribe } from "./replies";
 import { type Change, indexTree, type Tree } from "./tree";
 
 type Creation = { kind: "create"; token: string; parent: number | null };
@@ -86,9 +87,15 @@ declare global {
 				id: string,
 			): Promise<{ outcome: import("./journal").JournalResult }>;
 			usage(id: string): Promise<{ usage?: Usage }>;
+			saveChat(id: string, text: string): Promise<boolean | undefined>;
 			recoverChat(
 				id: string,
-			): Promise<{ client: string; text: string } | null | undefined>;
+			): Promise<
+				| { client: string; text: string }
+				| { state: "editing"; text: string }
+				| null
+				| undefined
+			>;
 			discardChat(
 				id: string,
 				client: string,
@@ -101,7 +108,12 @@ declare global {
 				id: string,
 				client: string,
 				text: string,
-			): Promise<{ queued?: true; error?: string; warning?: string }>;
+			): Promise<{
+				queued?: true;
+				saved?: true;
+				error?: string;
+				warning?: string;
+			}>;
 			notify(
 				request: Assignment &
 					Pick<Watch, "worker" | "coordinator"> & { page: number },
@@ -139,16 +151,21 @@ export class Workspace {
 	private generation = 0;
 
 	constructor(private render: (mode?: "commit") => void) {
+		subscribe(() => this.render());
 		window.pages.onClose(async () => {
+			const view = this.loaded ? this.capture() : undefined;
+			const savedReplies = replies.close();
 			const inFlight = this.moving;
 			this.generation++;
 			this.closing = true;
 			this.render();
 			await inFlight;
-			if (!(inFlight && this.failure) && (await this.drafts.flush())) {
-				if (!this.loaded) return true;
-				if (await this.remember()) return true;
+			const pagesSaved = await this.drafts.flush();
+			if ((await savedReplies) && !(inFlight && this.failure) && pagesSaved) {
+				if (!view) return true;
+				if (await this.remember(view)) return true;
 			}
+			replies.resume();
 			this.closing = false;
 			this.render();
 			return false;
@@ -200,9 +217,10 @@ export class Workspace {
 		this.pages = pages;
 		return true;
 	}
-	private async remember() {
+	capture: () => { tree: number; focus?: string } = () => ({ tree: 0 });
+	private async remember(view = this.capture()) {
 		try {
-			await window.pages.remember(this.navigation.layout);
+			await window.pages.remember(await this.navigation.snapshot(view));
 			this.error = undefined;
 			return true;
 		} catch {
@@ -234,7 +252,9 @@ export class Workspace {
 	get failure() {
 		return this.drafts.failed.size
 			? "save"
-			: (this.error ?? (!this.moving ? this.pending?.kind : undefined));
+			: replies.failed
+				? "reply"
+				: (this.error ?? (!this.moving ? this.pending?.kind : undefined));
 	}
 	get frozen() {
 		return this.busy || (!!this.pending && this.pending.kind !== "create");
@@ -256,6 +276,7 @@ export class Workspace {
 	retry() {
 		if (this.busy || !this.failure) return;
 		if (this.failure === "save") this.drafts.retry();
+		else if (this.failure === "reply") replies.retry();
 		else this.navigate(this.pending ?? this.error ?? "open");
 	}
 	create(parent: number | null) {
@@ -265,6 +286,12 @@ export class Workspace {
 		)
 			return;
 		this.navigate({ kind: "create", token: crypto.randomUUID(), parent });
+	}
+	panel(page: number, key?: string, journal = false) {
+		if (!this.canNavigate) return;
+		if (key) this.navigation.panels.set(page, { key, journal });
+		else this.navigation.panels.delete(page);
+		this.render();
 	}
 	select(id: number, background = false) {
 		if (!this.canNavigate || !this.pages.some((p) => p.id === id)) return;
@@ -366,7 +393,7 @@ export class Workspace {
 				this.conversations = rows;
 				this.pages = tree.pages;
 				this.undo = tree.undo;
-				this.navigation.load(layout);
+				await this.navigation.load(layout);
 				this.loaded = true;
 				this.error = undefined;
 			} else if (target === "layout") {

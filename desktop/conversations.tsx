@@ -86,7 +86,9 @@ export function Conversations({
 		page,
 		!form && rows.some((row) => row.bound && row.provider === "codex"),
 	);
-	const [selected, select] = useState<string>();
+	const panel = workspace.navigation.panels.get(page);
+	const selected = panel?.key;
+	const select = (key?: string) => workspace.panel(page, key);
 	const [actions, setActions] = useState<string>();
 	const available = rows.filter((row) => row.bound && row.provider === "codex");
 	const chat = available.find((row) => row.key === selected);
@@ -305,7 +307,10 @@ export function Conversations({
 								type="button"
 								className="session-open"
 								aria-expanded={codex ? row.key === selected : undefined}
-								disabled={!row.bound || !workspace.canManage}
+								disabled={
+									!row.bound ||
+									!(codex ? workspace.canNavigate : workspace.canManage)
+								}
 								title={
 									row.provider === "codex"
 										? `Read in Rig · ${row.name ? `${row.name} · ` : ""}${row.cwd}`
@@ -421,6 +426,8 @@ export function Conversations({
 			{chat && (
 				<LinkAction value={links.action}>
 					<Chat
+						journal={!!panel?.journal}
+						showJournal={(value) => workspace.panel(page, chat.key, value)}
 						key={chat.key}
 						rows={available}
 						row={chat}

@@ -1,6 +1,28 @@
 import { indexTree } from "./tree";
 import type { Page } from "./workspace";
+
+type Position = {
+	anchor: number;
+	head: number;
+	line: number;
+	offset: number;
+};
+type Panel = { key: string; journal: boolean };
+type Resume = {
+	positions: Record<number, Position & { hash: string }>;
+	panels: Record<number, Panel>;
+	tree: number;
+	focus?: string;
+};
+async function fingerprint(body: string) {
+	const bytes = await crypto.subtle.digest(
+		"SHA-256",
+		new TextEncoder().encode(body),
+	);
+	return btoa(String.fromCharCode(...new Uint8Array(bytes)));
+}
 export type Layout = {
+	resume?: Resume;
 	tabs: number[];
 	selected: number | null;
 	collapsed: number[];
@@ -33,11 +55,47 @@ export class Navigation {
 			collapsed: [...this.collapsed],
 		};
 	}
-	load(layout: Layout | null) {
+	readonly positions = new Map<number, Position & { body: string }>();
+	readonly panels = new Map<number, Panel>();
+	initial?: Pick<Resume, "tree" | "focus">;
+	async snapshot(view: Pick<Resume, "tree" | "focus">): Promise<Layout> {
+		const resume: Resume = {
+			positions: {},
+			panels: {},
+			...view,
+		};
+		for (const { id, body } of this.tabs) {
+			const panel = this.panels.get(id);
+			if (panel) resume.panels[id] = panel;
+			const saved = this.positions.get(id);
+			if (saved && saved.body === body) {
+				const { body, ...position } = saved;
+				resume.positions[id] = { ...position, hash: await fingerprint(body) };
+			}
+		}
+		return { ...this.layout, resume };
+	}
+	async load(layout: Layout | null) {
 		if (layout) {
 			this.slots = [...new Set(layout.tabs)];
 			for (const id of layout.collapsed) this.collapsed.add(id);
 			const tabs = this.tabs;
+			const resume = layout.resume;
+			if (resume) {
+				this.initial = {
+					tree: resume.tree,
+					focus: tabs.some((p) => p.id === layout.selected)
+						? resume.focus
+						: "markdown",
+				};
+				for (const { id, body } of tabs) {
+					const panel = resume.panels[id];
+					if (panel) this.panels.set(id, panel);
+					const position = resume.positions[id];
+					if (position && (await fingerprint(body)) === position.hash)
+						this.positions.set(id, { ...position, body });
+				}
+			}
 			this.show(
 				tabs.find((page) => page.id === layout.selected)?.id ?? tabs[0]?.id,
 			);

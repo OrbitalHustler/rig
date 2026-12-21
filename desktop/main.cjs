@@ -1,5 +1,5 @@
 const { spawn } = require("node:child_process");
-const { app, BrowserWindow, Menu, ipcMain } = require("electron");
+const { app, BrowserWindow, Menu, ipcMain, screen } = require("electron");
 const fs = require("node:fs");
 const { randomUUID } = require("node:crypto");
 const { createServer } = require("node:net");
@@ -8,6 +8,7 @@ const { mkdirSync, realpathSync } = fs;
 const { join, dirname } = require("node:path");
 const { pathToFileURL } = require("node:url");
 const start = require("./core.cjs");
+const windowState = require("./window.cjs");
 const profileDirectory = require("./profile.cjs");
 const createJournal = require("./journal.cjs");
 const { validUUID: valid } = createJournal;
@@ -77,13 +78,11 @@ function boundedJob(binary, args, timeout, input, signal) {
 
 function openWindow() {
 	Menu.setApplicationMenu(null);
+	const state = windowState(directory, screen);
 	const win = new BrowserWindow({
 		title: "Rig",
 		icon: join(__dirname, "rig.png"),
-		width: 1120,
-		height: 760,
-		minWidth: 560,
-		minHeight: 360,
+		...state.options,
 		backgroundColor: "#181b21",
 		webPreferences: {
 			preload: join(__dirname, "preload.cjs"),
@@ -193,9 +192,9 @@ function openWindow() {
 		});
 	}
 	handle("list", () => ({ op: "list" }));
-	handle("remember", ({ tabs, selected, collapsed }) => ({
+	handle("remember", ({ tabs, selected, collapsed, resume }) => ({
 		op: "remember",
-		layout: { tabs, selected, collapsed },
+		layout: { tabs, selected, collapsed, resume },
 	}));
 	handle("change", ({ kind, id, roots, parent, before, expected }) => ({
 		op: "change",
@@ -278,6 +277,7 @@ function openWindow() {
 	);
 
 	let closing = false;
+	state.attach(app, win, () => closing || stopping);
 	const journal = createJournal({
 		profile: directory,
 		closing: () => closing || stopping,
@@ -329,22 +329,18 @@ function openWindow() {
 		}
 	});
 	const sendingTo = new Set();
-	// Only this window knows which exact copy was never sent.
-	const unsent = new Map();
-	const recovery = chatRecovery(directory, unsent);
-	ipcMain.handle("chatRecovery", (event, id, discard) => {
-		if (
-			!trusted(event) ||
-			stopping ||
-			closing ||
-			!valid(id) ||
-			sendingTo.has(id)
-		)
-			return;
+	// Only this window knows which interrupted records have a definite outcome.
+	const resolved = new Map();
+	const recovery = chatRecovery(directory, resolved);
+	ipcMain.handle("chatRecovery", (event, id, request) => {
+		if (!trusted(event) || stopping || !valid(id) || sendingTo.has(id)) return;
 		try {
-			return discard === undefined
-				? recovery.read(id)
-				: recovery.clear(id, discard);
+			if (request === undefined) return recovery.read(id);
+			if (typeof request === "string") {
+				recovery.save(id, request);
+				return true;
+			}
+			return recovery.clear(id, request);
 		} catch {
 			return;
 		}
@@ -371,13 +367,17 @@ function openWindow() {
 			sendingTo.add(id);
 		}
 		function known(result) {
-			if (sending && !recovery.clear(id, { client, text })) {
-				if (result.error) unsent.set(id, { client, text });
-				return {
-					...result,
-					warning:
-						"Could not clear recovery copy. It may reappear after restart.",
-				};
+			if (sending) {
+				resolved.set(id, { message: { client, text }, queued: result.queued });
+				try {
+					recovery.save(id, result.queued ? "" : text);
+					if (result.error) return { ...result, saved: true };
+				} catch {
+					return {
+						...result,
+						warning: "Could not clear recovery copy. Retry saving.",
+					};
+				}
 			}
 			return result;
 		}
@@ -521,7 +521,7 @@ function validSend(client, text) {
 
 // The single desktop lock serializes publication and removal. Only a
 // published copy permits dispatch. An abandoned temporary never does.
-function chatRecovery(root, unsent) {
+function chatRecovery(root, resolved) {
 	function syncDirectory() {
 		const fd = fs.openSync(root, "r");
 		try {
@@ -544,37 +544,60 @@ function chatRecovery(root, unsent) {
 			fs.readFileSync(path),
 		);
 		const record = JSON.parse(data);
+		if (record.state === "editing") return record;
 		if (!validSend(record.client, record.text))
 			throw new Error("Invalid recovery copy");
 		return { client: record.client, text: record.text };
 	}
+	function writable(id) {
+		const existing = read(id);
+		if (
+			existing &&
+			existing.state !== "editing" &&
+			!isDeepStrictEqual(existing, resolved.get(id)?.message)
+		)
+			throw new Error("Unresolved send");
+		return existing;
+	}
+	function publish(id, message) {
+		const suffix = `.${randomUUID()}`;
+		const temp = file(id) + suffix;
+		const fd = fs.openSync(temp, "wx", 0o600);
+		try {
+			try {
+				fs.writeFileSync(fd, JSON.stringify(message));
+				fs.fsyncSync(fd);
+			} finally {
+				fs.closeSync(fd);
+			}
+			if (!isDeepStrictEqual(read(id, suffix), message))
+				throw new Error("Unverified recovery copy");
+			fs.renameSync(temp, file(id));
+		} catch (error) {
+			fs.unlinkSync(temp);
+			throw error;
+		}
+		// Until sync succeeds no provider call is possible.
+		resolved.set(id, { message });
+		syncDirectory();
+		resolved.delete(id);
+	}
 	return {
 		read,
 		prepare(id, message) {
-			const existing = read(id);
-			if (existing && !isDeepStrictEqual(existing, unsent.get(id)))
-				throw new Error("Unresolved send");
-			const suffix = `.${randomUUID()}`;
-			const temp = file(id) + suffix;
-			const fd = fs.openSync(temp, "wx", 0o600);
-			try {
-				try {
-					fs.writeFileSync(fd, JSON.stringify(message));
-					fs.fsyncSync(fd);
-				} finally {
-					fs.closeSync(fd);
-				}
-				if (!isDeepStrictEqual(read(id, suffix), message))
-					throw new Error("Unverified recovery copy");
-				fs.renameSync(temp, file(id));
-			} catch (error) {
-				fs.unlinkSync(temp);
-				throw error;
+			if (resolved.get(id)?.queued)
+				throw new Error("Retry saving before sending");
+			writable(id);
+			publish(id, message);
+		},
+		save(id, text) {
+			const existing = writable(id);
+			if (text !== "") publish(id, { state: "editing", text });
+			else {
+				if (existing) fs.unlinkSync(file(id));
+				syncDirectory();
+				resolved.delete(id);
 			}
-			// Rename made the copy visible. Dispatch only once its name is durable.
-			unsent.set(id, message);
-			syncDirectory();
-			unsent.delete(id);
 		},
 		clear(id, message) {
 			try {

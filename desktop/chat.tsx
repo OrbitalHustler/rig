@@ -12,69 +12,16 @@ import type { Assignment, Conversation } from "./workspace";
 import "./chat.css";
 
 import { Journal } from "./journal";
+import {
+	discard,
+	drafts,
+	loading,
+	recover,
+	replies,
+	send,
+	subscribe,
+} from "./replies";
 import { type Turn, Turns } from "./turns";
-
-type Draft = { text: string; warning?: string } & (
-	| { state: "loading" | "blocked" }
-	| { state: "editing"; error?: string }
-	| { state: "sending" | "uncertain" | "queued"; client: string }
-);
-
-// One renderer session. A send outlives its panel and publishes to the
-// current subscriber, even if the original page has since been closed.
-const drafts = new Map<string, Draft>();
-const loading: Draft = { text: "", state: "loading" };
-const empty: Draft = { text: "", state: "editing" };
-const listeners = new Set<() => void>();
-function subscribe(listener: () => void) {
-	listeners.add(listener);
-	return () => {
-		listeners.delete(listener);
-	};
-}
-function update(id: string, draft: Draft) {
-	drafts.set(id, draft);
-	for (const listener of listeners) listener();
-}
-async function recover(id: string) {
-	if (drafts.has(id)) return;
-	update(id, loading);
-	const copy = await window.pages.recoverChat(id).catch(() => undefined);
-	if (copy === undefined) update(id, { state: "blocked", text: "" });
-	else update(id, copy ? { state: "uncertain", ...copy } : empty);
-}
-
-async function discard(id: string, draft: Draft) {
-	if (
-		drafts.get(id) !== draft ||
-		draft.state !== "uncertain" ||
-		!window.confirm("Discard this copy? The message may already be queued.")
-	)
-		return;
-	const cleared = await window.pages
-		.discardChat(id, draft.client, draft.text)
-		.catch(() => false);
-	if (drafts.get(id) === draft)
-		update(
-			id,
-			cleared ? empty : { ...draft, warning: "Could not discard this copy." },
-		);
-}
-
-async function send(id: string, draft: Draft) {
-	if (drafts.get(id) !== draft || draft.state !== "editing") return;
-	const client = crypto.randomUUID();
-	const text = draft.text;
-	update(id, { state: "sending", client, text });
-	const result = await window.pages
-		.sendChat(id, client, text)
-		.catch(() => undefined);
-	const warning = result?.warning;
-	if (result?.queued) update(id, { state: "queued", client, text, warning });
-	else if (result?.error)
-		update(id, { state: "editing", text, error: result.error, warning });
-	else update(id, { state: "uncertain", client, text });
-}
 
 function Composer({ id, turns }: { id: string; turns?: Turn[] }) {
 	useEffect(() => {
@@ -96,7 +43,7 @@ function Composer({ id, turns }: { id: string; turns?: Turn[] }) {
 				if (oversized) return "Reply exceeds 64 KiB";
 				return draft.error
 					? `Not sent · ${draft.error}`
-					: "Drafts stay in this window";
+					: "Draft for this conversation";
 			case "sending":
 				return "Sending…";
 			case "queued":
@@ -133,7 +80,7 @@ function Composer({ id, turns }: { id: string; turns?: Turn[] }) {
 				readOnly={locked}
 				value={draft.state === "queued" ? "" : draft.text}
 				onChange={(e) => {
-					if (!locked) update(id, { state: "editing", text: e.target.value });
+					if (!locked) replies.edit(id, e.target.value);
 				}}
 			/>
 			<div>
@@ -141,7 +88,7 @@ function Composer({ id, turns }: { id: string; turns?: Turn[] }) {
 					{feedback()} {draft.warning}
 				</span>
 				{draft.state === "uncertain" ? (
-					<button type="button" onClick={() => discard(id, draft)}>
+					<button type="button" onClick={() => replies.run(discard, id, draft)}>
 						Discard draft
 					</button>
 				) : (
@@ -150,7 +97,7 @@ function Composer({ id, turns }: { id: string; turns?: Turn[] }) {
 						disabled={
 							draft.state !== "editing" || !draft.text.trim() || oversized
 						}
-						onClick={() => send(id, draft)}
+						onClick={() => replies.run(send, id, draft)}
 					>
 						Send
 					</button>
@@ -161,12 +108,16 @@ function Composer({ id, turns }: { id: string; turns?: Turn[] }) {
 }
 
 export function Chat({
+	journal,
+	showJournal,
 	rows,
 	row,
 	openPeer,
 	activity,
 	close,
 }: {
+	journal: boolean;
+	showJournal: (value: boolean) => void;
 	rows: Conversation[];
 	row: Conversation;
 	openPeer: (key: string) => void;
@@ -186,7 +137,7 @@ export function Chat({
 	const [turns, setTurns] = useState<Turn[]>();
 	const [error, setError] = useState("");
 	const [loading, setLoading] = useState(true);
-	const [journal, showJournal] = useState(false);
+
 	const displayed = useRef<Turn[]>(undefined);
 	const history = useRef<HTMLDivElement>(null);
 	const reading = useRef(false);
