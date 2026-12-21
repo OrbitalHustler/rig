@@ -5,7 +5,7 @@ use super::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OpenFlags};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{
     env,
     io::{self, Read, Write},
@@ -130,7 +130,7 @@ fn run() -> Result<Outcome> {
         ["conversation", args @ ..] => args,
         _ => bail!("Usage: rig whoami [--profile DIR]"),
     };
-    let (profile, target) = match args {
+    let (profile, id, op) = match args {
         [
             "create",
             "--profile",
@@ -165,9 +165,12 @@ fn run() -> Result<Outcome> {
             ensure!(page > 0, "Invalid page ID");
             return create(Path::new(dir), page, key, name);
         }
-        ["list", "--profile", dir] => (dir, None),
-        ["status", id, "--profile", dir] => (dir, Some((id, Operation::Status))),
-        ["turns", id, "--profile", dir] => (dir, Some((id, Operation::Turns))),
+        ["list", "--profile", dir] if !dir.is_empty() => {
+            let list = conversation_list(Path::new(dir), usize::MAX)?;
+            return Ok(Outcome::Success(serde_json::to_value(list)?));
+        }
+        ["status", id, "--profile", dir] => (dir, id, Operation::Status),
+        ["turns", id, "--profile", dir] => (dir, id, Operation::Turns),
         [
             "range",
             id,
@@ -186,18 +189,16 @@ fn run() -> Result<Outcome> {
             };
             (
                 dir,
-                Some((
-                    id,
-                    Operation::Range {
-                        first,
-                        last,
-                        fingerprint,
-                    },
-                )),
+                id,
+                Operation::Range {
+                    first,
+                    last,
+                    fingerprint,
+                },
             )
         }
-        ["usage", id, "--profile", dir] => (dir, Some((id, Operation::Usage))),
-        ["read", id, "--profile", dir] => (dir, Some((id, Operation::Read))),
+        ["usage", id, "--profile", dir] => (dir, id, Operation::Usage),
+        ["read", id, "--profile", dir] => (dir, id, Operation::Read),
         [
             action @ ("send" | "delegate"),
             id,
@@ -218,17 +219,14 @@ fn run() -> Result<Outcome> {
             if *action == "delegate" {
                 return delegate(Path::new(dir), id, client, text);
             }
-            (dir, Some((id, send(client, text))))
+            (dir, id, send(client, text))
         }
         _ => bail!(USAGE),
     };
     ensure!(!profile.is_empty(), USAGE);
     let history = matches!(
-        target,
-        Some((
-            _,
-            Operation::Usage | Operation::Turns | Operation::Range { .. }
-        ))
+        op,
+        Operation::Usage | Operation::Turns | Operation::Range { .. }
     );
     let mut db = if history {
         super::rollback_reader(&database_path(Path::new(profile))?)?
@@ -237,10 +235,6 @@ fn run() -> Result<Outcome> {
     };
     let tx = db.transaction()?;
     check_schema(&tx)?;
-    let Some((id, op)) = target else {
-        return Ok(Outcome::Success(list(&tx)?));
-    };
-
     let link = if history {
         unique_bound(&tx, id)?
     } else {
@@ -422,30 +416,55 @@ fn create(profile: &Path, page: i64, key: &str, name: Option<&str>) -> Result<Ou
     }
 }
 
-fn list(db: &rusqlite::Transaction<'_>) -> Result<Value> {
-    let source = super::named_rows(db)?;
-    let mut query = db.prepare(&format!(
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationList {
+    pub conversations: Vec<ListItem>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListItem {
+    pub id: String,
+    pub number: i64,
+    pub page: i64,
+    title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+}
+
+// Bound the accumulated projection before transport encoding. The direct CLI
+// has no frame limit. Neither caller holds a transaction during output.
+pub fn conversation_list(profile: &Path, mut budget: usize) -> Result<ConversationList> {
+    let mut db = crate::profile::database(&database_path(profile)?)
+        .and_then(|path| super::rollback_reader(&path))
+        .context("Cannot open profile")?;
+    let tx = db.transaction()?;
+    check_schema(&tx)?;
+    let source = super::named_rows(&tx)?;
+    let mut query = tx.prepare(&format!(
         "SELECT rig,number,page,title,session,name FROM {source} JOIN pages ON pages.id=page
          WHERE provider='codex' AND session IS NOT NULL AND deleted IS NULL ORDER BY number"
     ))?;
     let mut rows = query.query([])?;
-    let mut links = Vec::new();
+    let mut conversations = Vec::new();
     while let Some(row) = rows.next()? {
-        let id: String = row.get(0)?;
-        let thread: String = row.get(4)?;
-        validate_ids(&id, &thread)?;
-        let mut item = json!({
-            "id":id,
-            "number":row.get::<_,i64>(1)?,
-            "page":row.get::<_,i64>(2)?,
-            "title":row.get::<_,String>(3)?
+        let id = row.get_ref(0)?.as_str()?;
+        validate_ids(id, row.get_ref(4)?.as_str()?)?;
+        let title = row.get_ref(3)?.as_str()?;
+        let name = row.get_ref(5)?.as_str_or_null()?;
+        budget = budget
+            .checked_sub(id.len() + title.len() + name.map_or(0, str::len))
+            .context("Conversation list too large")?;
+        conversations.push(ListItem {
+            id: id.to_owned(),
+            number: row.get(1)?,
+            page: row.get(2)?,
+            title: title.to_owned(),
+            name: name.map(str::to_owned),
         });
-        if let Some(name) = row.get::<_, Option<String>>(5)? {
-            item["name"] = name.into();
-        }
-        links.push(item);
     }
-    Ok(json!({"conversations":links}))
+    Ok(ConversationList { conversations })
 }
 
 #[test]

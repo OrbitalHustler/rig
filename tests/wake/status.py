@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import unittest
@@ -33,6 +34,44 @@ class Status(unittest.TestCase):
         return subprocess.Popen(
             [BIN / "rig", "core", "status", *self.args], env=self.env, stdout=subprocess.PIPE,
         )
+
+    def test_local_list_refuses_invalid_profiles_without_side_effects(self):
+        subprocess.run([BIN / "rig-pages", self.db], env=self.env, input=b"",
+                       check=True, timeout=5)
+
+        def listing(code):
+            result = subprocess.run([BIN / "rig", "conversation", "list", *self.args],
+                                    env=self.env, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, code)
+            self.assertEqual(result.stderr, b"")
+            return json.loads(result.stdout)
+
+        def snapshot():
+            return {p.name: p.read_bytes() for p in self.root.iterdir()}
+
+        self.assertEqual(listing(0), {"conversations": []})
+        marker = self.root / ".rig-profile.json"
+        marker.write_text('{"version":"PRIVATE_SENTINEL"}')
+        marker.chmod(0o600)
+        before = snapshot()
+        self.assertEqual(listing(1), {"error": "Cannot open profile"})
+        self.assertEqual(snapshot(), before)
+        marker.unlink()
+        self.assertEqual(listing(0), {"conversations": []})
+
+        wal = self.root / "pages.sqlite-wal"
+        wal.write_bytes(b"private")
+        before = snapshot()
+        self.assertEqual(listing(1), {"error": "Cannot open profile"})
+        self.assertEqual(snapshot(), before)
+        wal.unlink()
+        db = sqlite3.connect(self.db)
+        self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone(), ("wal",))
+        db.close()
+        before = snapshot()
+        self.assertEqual(set(before), {"pages.sqlite"})
+        self.assertEqual(listing(1), {"error": "Cannot open profile"})
+        self.assertEqual(snapshot(), before)
 
     def test_socket_alone_cannot_prove_ownership(self):
         fd = os.open(self.root, os.O_DIRECTORY)

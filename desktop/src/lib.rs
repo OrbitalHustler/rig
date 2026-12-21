@@ -83,7 +83,7 @@ fn handle(pages: &mut Pages, operation: Operation) -> Result<Value> {
 }
 
 pub use conversations::{
-    cli::{Bound, conversation_cli},
+    cli::{Bound, ConversationList, conversation_cli, conversation_list},
     codex::{Operation as MessageOperation, Outcome},
     uuid, valid_uuid,
 };

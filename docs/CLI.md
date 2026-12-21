@@ -1,6 +1,6 @@
 # Create and use Codex conversations
 
-Run `cargo build --locked` at the repository root. Use a second terminal while desktop is open. Set `profile` to the existing desktop profile directory containing `pages.sqlite`. Use the [desktop profile](../README.md#try-the-desktop) you actually opened. Conversation and wake commands take an explicit profile.
+Run `cargo build --locked` at the repository root. You can list saved conversations with the desktop open or closed. Set `profile` to the existing desktop profile directory containing `pages.sqlite`. Use the [desktop profile](../README.md#try-the-desktop) you actually opened. Conversation and wake commands take an explicit profile.
 
 ```sh
 rig=./target/debug/rig
@@ -117,7 +117,7 @@ After queue confirmation the response includes the coordinator’s Rig UUID in `
 
 Each invocation writes one JSON object on stdout. Exit 0 means verified creation, a requested snapshot or a queue receipt was obtained. Exit 1 returns an `error` and no queue add was attempted. Exit 2 indicates uncertainty or output failure. **If a send receipt is missing, do not resend automatically.** Codex can run the same client ID multiple times. A killed command or broken pipe can leave no usable output.
 
-- `list` reads committed local associations on active pages, including the saved title, page ID, conversation number and optional `name` beside the Rig UUID in `id`. It works with the daemon down. It makes no claim about reachability.
+- `list` reads committed local associations on active pages, including the saved title, page ID, conversation number and optional `name` beside the Rig UUID in `id`. It reads the existing schema 6 rollback database directly with your permissions, even when Core is running. It refuses WAL databases and stray `pages.sqlite-wal` files to avoid creating SQLite sidecars. It never contacts Codex or starts a service. A saved link makes no claim about reachability.
 - `status` returns the verified `threadId`, native `status` and pending `queue` entries with `queueId` and `clientId`. A busy thread can accept more work. A saved `notLoaded` thread stays asleep.
 - `send` attempts one queue add on an idle or active thread. A matching receipt gives `delivery: "queued"` and a `queueId`. A lost, failed or mismatched add response gives `delivery: "uncertain"`. Both include `id`, `threadId` and `clientId`. This command never starts a daemon, resumes, replaces, interrupts or steers the thread.
 - `read` returns turns with their IDs, native status and ordered user and assistant messages. It projects text only and skips tools, reasoning and attachments. A matching user `clientId` shows the input in thread history. It cannot prove model receipt. A turn has `answered: true` only when completed with one user message and a last assistant message carrying nonblank `final_answer` text. Unphased replies remain visible. Inspect the messages when several inputs share a turn.
@@ -139,3 +139,9 @@ python3 desktop/cli/offline.py
 ```
 
 The [scenario](../desktop/cli/offline.mjs) runs headless Electron, the CLI, a private managed Codex daemon and a simulated Responses server in an isolated network and temporary home. It checks contention, identity, named workers, activity during edits, delivery and recovery. It prints the screenshot directory under `artifacts/`. Tested with Codex 0.177.3. No live account is needed.
+
+## Private Core list experiment
+
+Run `cargo test --locked -p rig --lib core::list::private_list` on Linux. The [test](../src/core/list.rs) runs Core with a disposable profile. Its one-shot socket pair carries a typed list request beside the normal wake listener. Replies are limited to 1 MiB. The public listener refuses this request.
+
+Matching user IDs cannot establish that a sandboxed caller can read the database. Before exposing this operation, prove read authority for the exact file and preserve SQLite locks across concurrent reads. Closing an independently opened database descriptor in the same process can release another transaction’s locks.
