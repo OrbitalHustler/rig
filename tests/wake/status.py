@@ -147,10 +147,17 @@ class Status(unittest.TestCase):
                                              clientId=client, turn=str(uuid.uuid4()))))
             self.assertEqual(exchange(cli, code=0)["state"], "uncertain")
 
-    def test_foreground_exec_preserves_pid(self):
+    def test_foreground_exec_waits_for_offline_reader_and_preserves_pid(self):
+        # An offline editor may still be reading the sequence when Core restarts.
+        reader = os.open(self.root, os.O_DIRECTORY)
+        self.addCleanup(os.close, reader)
+        fcntl.flock(reader, fcntl.LOCK_SH)
         with subprocess.Popen([BIN / "rig", "wake", "serve", *self.args],
                               env=self.env, stdout=subprocess.PIPE) as core:
             try:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    core.wait(timeout=.1)
+                fcntl.flock(reader, fcntl.LOCK_UN)
                 deadline = time.monotonic() + 5
                 while True:
                     self.assertIsNone(core.poll())

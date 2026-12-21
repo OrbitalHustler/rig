@@ -8,7 +8,9 @@ These are interaction ideas to try. The [roadmap](PLAN.md) sets implementation s
 
 Each page keeps its own undo and redo history, cursor, selection and scroll position while Rig is running. Closing a tab or navigating away keeps this state available. Reopening the same page starts a new undo group. Ctrl+Z in Markdown changes only that page. Navigation and sidebar deletion undo stay separate. Restarting clears the editor history.
 
-When agents can edit Markdown, every agent edit must clear both undo and redo for that page, even if its tab is closed. Undoing newer user edits must stop at the text left by the agent. For example, after an agent revises a paragraph, type a sentence and undo it. A second undo must leave the agent's revision intact. Redo must never reapply edits from before that revision. Other pages keep their histories.
+An external title or text revision clears that page's undo and redo history, including in closed tabs. Later local undo stops at the external revision. Other pages keep their histories.
+
+If another client changes or deletes a page with local edits, the editor pauses autosave for that draft. Choose **Review drafts** to inspect and copy the local title and Markdown. **Keep as new page** preserves the other client's version. **Discard and reload** accepts the saved state. Switching pages keeps unresolved drafts available, and they must be resolved before closing. Agents use the same [page commands](CLI.md#page-commands) as a terminal user.
 
 ## From a sentence to a side conversation
 

@@ -1,16 +1,28 @@
-import { Drafts, type SaveFailure } from "./drafts";
+import { Drafts, type Receipt } from "./drafts";
 import { type Direction, type Layout, Navigation } from "./navigation";
 import { replies, subscribe } from "./replies";
 import { type Change, indexTree, type Tree } from "./tree";
 
-type Creation = { kind: "create"; token: string; parent: number | null };
+type Creation = {
+	copy?: Pick<Page, "title" | "body">;
+	kind: "create";
+	token: string;
+	parent: number | null;
+};
 export type Page = {
+	revision: number;
 	id: number;
 	parent: number | null;
 	title: string;
 	body: string;
 };
-type Destination = "open" | "layout" | Creation | Change;
+type Action = Creation | Change;
+type Command = Action & { treeVersion: number };
+type Snapshot = { sequence: number; tree: Tree; rows: Conversation[] };
+type Result<T = object> =
+	| { status: "stale" }
+	| ({ status: "changed"; tree: Tree } & T);
+
 export type Provider = "claude" | "codex";
 export type Activity = Record<string, "Working" | "Idle" | "Unloaded">;
 export type Conversation = {
@@ -120,17 +132,16 @@ declare global {
 			): Promise<Watch | "unknown" | undefined>;
 			watches(): Promise<Watch[] | undefined>;
 			activity(page: number): Promise<Activity | undefined>;
-			summaries(): Promise<{ rows: Conversation[]; pages: Page[] } | undefined>;
-			list(): Promise<{
-				tree: Tree;
-				layout: Layout | null;
-				rows: Conversation[];
-			}>;
+			onChange(listener: (sequence: number) => void): void;
+			snapshot(): Promise<Snapshot | undefined>;
+			list(): Promise<Snapshot & { layout: Layout | null }>;
 			conversation(request: Request & { page: number }): Promise<Reply>;
 			remember(layout: Layout): Promise<void>;
-			change(request: Change): Promise<Tree | null>;
-			create(request: Creation): Promise<Page>;
-			save(page: Page): Promise<null | SaveFailure>;
+			change(request: Change & { treeVersion: number }): Promise<Result>;
+			create(
+				request: Creation & { treeVersion: number },
+			): Promise<Result<{ page: Page }>>;
+			save(page: Page): Promise<Receipt>;
 			onClose(drain: () => Promise<boolean>): void;
 		};
 	}
@@ -139,21 +150,55 @@ declare global {
 export class Workspace {
 	pages: Page[] = [];
 	readonly navigation = new Navigation(() => this.pages);
-	readonly drafts = new Drafts(() => this.render());
+	readonly drafts = new Drafts(
+		() => {
+			this.generation++;
+			this.schedule();
+			this.render();
+		},
+		(id, revision, adopted) => {
+			if (adopted) this.resetEditor(id);
+			this.pages = this.pages.map((page) =>
+				page.id === id ? { ...page, revision } : page,
+			);
+			this.revisions.set(id, revision);
+		},
+	);
 	loaded = false;
-	private error?: "open" | "layout";
-	private pending?: Creation | Change;
+	private error?: "open" | "layout" | "refresh";
+	operation?: Action["kind"];
+	notice?: { kind: Action["kind"]; stale: boolean; retry?: Command };
+	treeVersion = 0;
+	// Keep the last known revision through deletion so restore can reuse
+	// an unchanged editor session, even when its tab was closed.
+	private revisions = new Map<number, number>();
+	readonly resets = new Map<number, number>();
+	private sequence = -1;
+	private wanted = -1;
+	private timer?: number;
+	private reading?: Promise<void>;
+	private delay = 100;
 	undo: number | null = null;
 	focusRow?: number | null;
-	staleDeletion = false;
+
 	private moving?: Promise<void>;
 	private closing = false;
 	private generation = 0;
 
 	constructor(private render: (mode?: "commit") => void) {
 		subscribe(() => this.render());
+		window.pages.onChange((sequence) => {
+			this.wanted = Math.max(this.wanted, sequence);
+			this.schedule();
+		});
 		window.pages.onClose(async () => {
-			const view = this.loaded ? this.capture() : undefined;
+			// Until list and layout load, no editor can have accepted input.
+			// Closing cancels startup and leaves the last saved view intact.
+			if (!this.loaded) {
+				this.closing = true;
+				return true;
+			}
+			const view = this.capture();
 			const savedReplies = replies.close();
 			const inFlight = this.moving;
 			this.generation++;
@@ -161,60 +206,67 @@ export class Workspace {
 			this.render();
 			await inFlight;
 			const pagesSaved = await this.drafts.flush();
-			if ((await savedReplies) && !(inFlight && this.failure) && pagesSaved) {
-				if (!view) return true;
+			if (
+				(await savedReplies) &&
+				!(inFlight && (this.failure || this.notice)) &&
+				pagesSaved
+			) {
 				if (await this.remember(view)) return true;
 			}
 			replies.resume();
 			this.closing = false;
+			this.schedule();
 			this.render();
 			return false;
 		});
-		this.navigate("open");
-		window.setInterval(() => this.refresh(), 1000);
+		this.run(() => this.open());
+	}
+	private schedule(delay = 0) {
+		if (
+			!this.loaded ||
+			this.busy ||
+			this.drafts.saving ||
+			this.reading ||
+			this.timer !== undefined ||
+			this.sequence >= this.wanted
+		)
+			return;
+		this.timer = window.setTimeout(() => {
+			this.timer = undefined;
+			if (this.busy || this.drafts.saving || this.sequence >= this.wanted)
+				return;
+			this.reading = this.refresh().finally(() => {
+				this.reading = undefined;
+				this.schedule(this.delay);
+			});
+		}, delay);
 	}
 	private async refresh() {
-		if (!this.loaded || this.busy) return;
 		const generation = this.generation;
-		const clean = new Set(this.pages.filter((p) => !this.drafts.has(p.id)));
-		const result = await window.pages.summaries().catch(() => undefined);
-		if (!result || this.busy || generation !== this.generation) return;
-		const rowsChanged =
-			JSON.stringify(result.rows) !== JSON.stringify(this.conversations);
-		const pagesChanged = !this.pending && this.mergePages(result.pages, clean);
-		if (rowsChanged) this.conversations = result.rows;
-		if (pagesChanged || rowsChanged) this.render();
+		const snapshot = await window.pages.snapshot().catch(() => undefined);
+		if (this.busy || this.drafts.saving || generation !== this.generation)
+			return;
+		if (snapshot && snapshot.sequence >= this.wanted) {
+			this.accept(snapshot);
+			this.render("commit");
+			this.delay = 100;
+		} else this.delay = Math.min(2000, this.delay * 2);
 	}
-
-	// Foreground tree changes have drained drafts and own topology. A poll
-	// may add pages but cannot remove one or replace a revision edited during IO.
-	private mergePages(incoming: Page[], clean?: Set<Page>) {
-		const current = new Map(this.pages.map((p) => [p.id, p]));
-		const active = this.active;
-		const pages = incoming.map((page) => {
-			const local = current.get(page.id);
-			if (!local) return page;
-			current.delete(page.id);
-			if (
-				local === active ||
-				(clean && (!clean.has(local) || this.drafts.has(page.id)))
-			)
-				return local.parent === page.parent
-					? local
-					: { ...local, parent: page.parent };
-			return local.title === page.title &&
-				local.body === page.body &&
-				local.parent === page.parent
-				? local
-				: page;
-		});
-		if (clean && current.size) return false;
-		if (
-			pages.length === this.pages.length &&
-			pages.every((p, i) => p === this.pages[i])
-		)
+	private accept(snapshot: Snapshot) {
+		this.sequence = snapshot.sequence;
+		this.setRows(snapshot.rows);
+		this.apply(snapshot.tree);
+		if (this.error === "refresh") this.error = undefined;
+	}
+	private async reload(discard?: number) {
+		await this.reading;
+		const snapshot = await window.pages.snapshot().catch(() => undefined);
+		if (!snapshot || snapshot.sequence < Math.max(this.wanted, this.sequence)) {
+			this.error = "refresh";
 			return false;
-		this.pages = pages;
+		}
+		if (discard !== undefined) this.release(discard);
+		this.accept(snapshot);
 		return true;
 	}
 	capture: () => { tree: number; focus?: string } = () => ({ tree: 0 });
@@ -224,7 +276,7 @@ export class Workspace {
 			this.error = undefined;
 			return true;
 		} catch {
-			if (!this.pending) this.error = "layout";
+			this.error = "layout";
 			return false;
 		}
 	}
@@ -241,43 +293,47 @@ export class Workspace {
 		return !!this.moving || this.closing;
 	}
 	get canNavigate() {
-		return this.loaded && !this.busy && !this.pending;
+		return this.loaded && !this.busy;
 	}
 	get canManage() {
 		return this.canNavigate && !this.failure;
-	}
-	get operation() {
-		return this.moving ? this.pending?.kind : undefined;
 	}
 	get failure() {
 		return this.drafts.failed.size
 			? "save"
 			: replies.failed
 				? "reply"
-				: (this.error ?? (!this.moving ? this.pending?.kind : undefined));
+				: (this.error ?? (this.drafts.conflicts.size ? "conflict" : undefined));
 	}
 	get frozen() {
-		return this.busy || (!!this.pending && this.pending.kind !== "create");
+		return this.busy;
 	}
-
 	edit(id: number, change: Partial<Pick<Page, "title" | "body">>) {
 		const active = this.active;
 		if (active?.id !== id || this.frozen) return;
 		const page = { ...active, ...change };
 		this.pages = this.pages.map((p) => (p.id === id ? page : p));
-		this.staleDeletion = false;
 		this.drafts.edit(page);
 		this.render();
 	}
 	dismissNotice() {
-		this.staleDeletion = false;
+		this.notice = undefined;
 		this.render();
 	}
 	retry() {
 		if (this.busy || !this.failure) return;
 		if (this.failure === "save") this.drafts.retry();
 		else if (this.failure === "reply") replies.retry();
-		else this.navigate(this.pending ?? this.error ?? "open");
+		else if (this.error === "refresh")
+			this.run(async () => {
+				await this.drafts.flush();
+				await this.reload();
+			});
+		else if (this.error === "open") this.run(() => this.open());
+		else if (this.error === "layout")
+			this.run(async () => {
+				if (await this.drafts.flush()) await this.remember();
+			});
 	}
 	create(parent: number | null) {
 		if (
@@ -285,7 +341,12 @@ export class Workspace {
 			(parent !== null && !this.pages.some((p) => p.id === parent))
 		)
 			return;
-		this.navigate({ kind: "create", token: crypto.randomUUID(), parent });
+		this.command({
+			kind: "create",
+			token: crypto.randomUUID(),
+			parent,
+			treeVersion: this.treeVersion,
+		});
 	}
 	panel(page: number, key?: string, journal = false) {
 		if (!this.canNavigate) return;
@@ -323,34 +384,71 @@ export class Workspace {
 		}
 		this.render("commit");
 	}
-	change(action: Change) {
-		if (this.canManage) this.navigate(action);
+	change(action: Change, treeVersion = this.treeVersion) {
+		if (this.canManage) this.command({ ...action, treeVersion });
 	}
 	restore() {
 		if (this.undo !== null) this.change({ kind: "restore", id: this.undo });
 	}
-	private apply(tree: Tree, action: Change) {
+	private resetEditor(id: number) {
+		this.resets.set(id, (this.resets.get(id) ?? 0) + 1);
+	}
+	private copies = new Map<
+		number,
+		{ token: string; title: string; body: string }
+	>();
+	readonly changedCopies = new Set<number>();
+	private release(id: number) {
+		this.copies.delete(id);
+		this.changedCopies.delete(id);
+		this.drafts.remove(id);
+		this.resetEditor(id);
+		this.revisions.delete(id);
+	}
+	private apply(tree: Tree, action?: Change) {
 		const selected = this.active?.id;
 		const order = [...indexTree(this.pages, this.collapsed).visible()];
-		this.mergePages(tree.pages);
+		this.treeVersion = tree.treeVersion;
 		this.undo = tree.undo;
-		if (action.kind === "restore") this.navigation.visit(action.id);
-		if (action.kind === "delete") {
-			if (selected !== undefined && !this.active) {
-				const start = order.indexOf(action.roots[0]);
-				const live = new Set(this.pages.map((page) => page.id));
-				this.navigation.visit(
-					order.slice(start + 1).find((id) => live.has(id)) ??
-						order.slice(0, start).findLast((id) => live.has(id)),
-				);
-			}
-			this.navigation.prune();
+		this.drafts.reconcile(tree.pages);
+		this.pages = tree.pages.map((page) => {
+			const draft = this.drafts.get(page.id);
+			if (draft) return { ...draft, parent: page.parent };
+			const prior = this.revisions.get(page.id);
+			if (prior !== undefined && prior !== page.revision)
+				this.resetEditor(page.id);
+			this.revisions.set(page.id, page.revision);
+			return page;
+		});
+		if (selected !== undefined && !this.active) {
+			const start = order.indexOf(
+				action?.kind === "delete" ? action.roots[0] : selected,
+			);
+			const live = new Set(this.pages.map((p) => p.id));
+			this.navigation.visit(
+				order.slice(start + 1).find((id) => live.has(id)) ??
+					order.slice(0, start).findLast((id) => live.has(id)) ??
+					this.navigation.tabs[0]?.id ??
+					this.pages[0]?.id,
+			);
 		}
-		this.focusRow =
-			action.kind === "move" ? action.roots[0] : (this.active?.id ?? null);
-		if (this.focusRow !== null) this.navigation.reveal(this.focusRow);
+		if (this.loaded && !this.active && this.navigation.tabs.length)
+			this.navigation.visit(this.navigation.tabs[0].id);
+		this.navigation.prune();
+		if (action?.kind === "restore") this.navigation.visit(action.id);
+		if (this.active) this.navigation.reveal(this.active.id);
+		if (action) {
+			this.focusRow =
+				action.kind === "move" ? action.roots[0] : (this.active?.id ?? null);
+			if (this.focusRow !== null) this.navigation.reveal(this.focusRow);
+		}
 	}
 	conversations: Conversation[] = [];
+	readonly conversationNumbers = new Map<string, number>();
+	private setRows(rows: Conversation[]) {
+		this.conversations = rows;
+		for (const row of rows) this.conversationNumbers.set(row.key, row.number);
+	}
 	working = false;
 	async conversation(page: number, request: Request) {
 		if (!this.canManage || this.active?.id !== page) return;
@@ -360,7 +458,7 @@ export class Workspace {
 			try {
 				if (this.dirty && !(await this.drafts.flush())) return;
 				reply = await window.pages.conversation({ ...request, page });
-				if (reply.rows) this.conversations = reply.rows;
+				if (reply.rows) this.setRows(reply.rows);
 			} catch {
 				reply = {
 					message: "Operation interrupted. Refresh the list before continuing.",
@@ -372,48 +470,119 @@ export class Workspace {
 		await this.moving;
 		return reply;
 	}
-	private navigate(target: Destination) {
-		this.run(() => this.move(target));
-	}
 	private run(task: () => Promise<void>) {
 		this.generation++;
-		this.staleDeletion = false;
 		this.moving = task().finally(() => {
-			// Publish the new rows and focus before the next command can use them.
+			this.operation = undefined;
 			this.moving = undefined;
 			this.render("commit");
+			this.schedule();
 		});
 		this.render();
 	}
-	private async move(target: Destination) {
-		if (this.dirty && !(await this.drafts.flush())) return;
+	private async open() {
 		try {
-			if (target === "open") {
-				const { tree, layout, rows } = await window.pages.list();
-				this.conversations = rows;
-				this.pages = tree.pages;
-				this.undo = tree.undo;
-				await this.navigation.load(layout);
-				this.loaded = true;
-				this.error = undefined;
-			} else if (target === "layout") {
-				await this.remember();
-			} else {
-				this.pending = target;
-				if (target.kind === "create") {
-					const page = await window.pages.create(target);
-					this.pages = [...this.pages, page];
-					this.navigation.visit(page.id);
-				} else {
-					const tree = await window.pages.change(target);
-					this.staleDeletion = tree === null;
-					if (tree) this.apply(tree, target);
-					else if (target.kind === "delete") this.focusRow = target.roots[0];
-				}
-				this.pending = undefined;
-			}
+			const result = await window.pages.list();
+			if (this.closing) return;
+			this.accept(result);
+			await this.navigation.load(result.layout);
+			this.loaded = true;
+			this.error = undefined;
 		} catch {
-			if (!this.loaded) this.error = "open";
+			if (!this.closing) this.error = "open";
 		}
+	}
+	retryCommand() {
+		const retry = this.notice?.retry;
+		if (retry && this.canManage) this.command(retry, true);
+	}
+	private command(command: Command, retry = false) {
+		this.run(async () => {
+			if (!(await this.drafts.flush())) return;
+			if (retry && !(await this.reload())) return;
+			this.notice = undefined;
+			if (command.treeVersion !== this.treeVersion) {
+				this.notice = { kind: command.kind, stale: true };
+				if (command.kind === "delete") this.focusRow = command.roots[0];
+				return;
+			}
+			await this.execute(command);
+		});
+	}
+	private async execute(command: Command, copy?: Page) {
+		const { kind } = command;
+		this.operation = kind;
+		this.render();
+		try {
+			if (command.kind === "create") {
+				const result = await window.pages.create(command);
+				if (result.status === "changed") {
+					if (copy) {
+						const saved = result.tree.pages.find(
+							(p) => p.id === result.page.id,
+						);
+						if (saved?.title !== copy.title || saved.body !== copy.body) {
+							this.changedCopies.add(copy.id);
+							this.apply(result.tree);
+							return;
+						}
+						this.release(copy.id);
+					}
+					this.apply(result.tree);
+					this.navigation.visit(result.page.id);
+					return;
+				}
+			} else {
+				const result = await window.pages.change(command);
+				if (result.status === "changed") {
+					this.apply(result.tree, command);
+					return;
+				}
+			}
+			this.notice = { kind, stale: true };
+		} catch {
+			this.notice = { kind, stale: false, retry: copy ? undefined : command };
+		}
+		await this.reload();
+		if (
+			command.kind === "delete" &&
+			this.pages.some((p) => p.id === command.roots[0])
+		)
+			this.focusRow = command.roots[0];
+	}
+	resolve(id: number, keep: boolean) {
+		const copy = this.drafts.get(id);
+		if (!copy || !this.drafts.conflicts.has(id) || this.busy) return;
+		this.run(async () => {
+			await this.drafts.flush();
+			if (!keep) {
+				await this.reload(id);
+				return;
+			}
+			const previous = this.copies.get(id);
+			if ((previous || this.error === "refresh") && !(await this.reload()))
+				return;
+			const { title, body } = copy;
+			// A lost receipt must not turn a second explicit Keep into another insert.
+			const token =
+				previous?.title === title &&
+				previous.body === body &&
+				!this.changedCopies.has(id)
+					? previous.token
+					: crypto.randomUUID();
+			this.changedCopies.delete(id);
+			this.copies.set(id, { token, title, body });
+			this.notice = undefined;
+			await this.execute(
+				{
+					kind: "create",
+					parent: null,
+					token,
+					copy: { title, body },
+					treeVersion: this.treeVersion,
+				},
+				copy,
+			);
+		});
 	}
 }

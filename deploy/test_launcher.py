@@ -32,12 +32,13 @@ class Launcher(unittest.TestCase):
         for item in ("deploy/install.py", "deploy/rig-deploy", "desktop/rig.png"):
             shutil.copy(source.parent / item, self.checkout / item)
 
-    def call(self, *args, code=0):
+    def call(self, *args, code=0, input=None):
         result = subprocess.run(
             args,
             check=False,
             cwd=self.home,
             env=self.env,
+            input=input,
             timeout=15,
             text=True,
             capture_output=True,

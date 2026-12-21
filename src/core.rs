@@ -98,7 +98,7 @@ pub(super) fn serve(dir: &Path, generation: Option<&str>) -> Result<()> {
     loop {
         match owner.try_lock() {
             Ok(()) => break,
-            Err(fs::TryLockError::WouldBlock) if session.is_some() && Instant::now() < deadline => {
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
                 owner
                     .try_lock_shared()
                     .context("Cannot acquire wait executor lock")?;
@@ -113,6 +113,8 @@ pub(super) fn serve(dir: &Path, generation: Option<&str>) -> Result<()> {
             return Ok(());
         }
         service.event(dir, "start");
+    } else {
+        session::check_foreground(&profile.path)?;
     }
     let reader = Arc::new(RollbackReader::open_owner(&profile.path)?);
     // Keep the directory lock through every drain and runtime destruction.

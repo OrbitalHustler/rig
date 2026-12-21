@@ -82,7 +82,7 @@ function pipeline({ profile, run, closing = () => false, execute, signal }) {
 	async function store(operation) {
 		const reply = await request(
 			"rig-core",
-			["bridge", join(profile, "pages.sqlite")],
+			["bridge", join(profile, "pages.sqlite"), "--client"],
 			`${JSON.stringify({ id: 1, ...operation })}\n`,
 			operation.op === "journalCommit" ||
 				operation.op === "setJournalLink" ||

@@ -1,5 +1,6 @@
 use super::*;
 use rig_pages::{ConversationList, valid_uuid};
+use tokio::{sync::watch, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 use transport::{Header, LIST_LIMIT as LIMIT, Request, frame, send};
 
@@ -13,14 +14,27 @@ pub(super) async fn listen(
     background_stop: &CancellationToken,
     storage_stop: &CancellationToken,
 ) -> Result<()> {
+    let (changes, _) = watch::channel(None);
+    // Dropping the set cancels even observers stalled in a socket write.
+    let mut observers = JoinSet::new();
     loop {
         let (stream, _) = tokio::select! {
             biased;
             _ = storage_stop.cancelled() => return Ok(()),
+            Some(_) = observers.join_next(), if !observers.is_empty() => continue,
             result = listener.accept() => result?,
         };
         // Drain the admitted exchange (including verifier reap) on shutdown.
-        let _ = serve_storage(owner, reader, checks, background_stop, stream).await;
+        let _ = serve_storage(
+            owner,
+            reader,
+            checks,
+            background_stop,
+            stream,
+            &changes,
+            &mut observers,
+        )
+        .await;
     }
 }
 
@@ -30,6 +44,8 @@ async fn serve_storage(
     checks: &Arc<journal::Checks>,
     background_stop: &CancellationToken,
     mut socket: UnixStream,
+    changes: &watch::Sender<Option<i64>>,
+    observers: &mut JoinSet<()>,
 ) -> Result<()> {
     peer(&socket)?;
     let request: Request = timeout(IO, frame(&mut socket)).await??;
@@ -48,7 +64,15 @@ async fn serve_storage(
     } else {
         None
     };
-    admission::admit(&mut socket, profile.database, pages).await?;
+    let subscription = matches!(request.header, Header::Subscribe(_));
+    admission::admit(&mut socket, profile.database, pages, subscription).await?;
+    if subscription {
+        let current = reader.sequence()?;
+        changes.send_replace(Some(current));
+        observers.spawn(observe(socket, changes.subscribe()));
+        return Ok(());
+    }
+    let changes = changes.clone();
     let reader = Arc::clone(reader);
     let checks = Arc::clone(checks);
     let background_stop = background_stop.clone();
@@ -69,8 +93,19 @@ async fn serve_storage(
                 &reader,
                 role,
                 (!background_stop.is_cancelled()).then_some(&failed),
-            )?;
-            return request.reply(owner, kind, value);
+            );
+            // Publish before encoding or writing the receipt, even on a lost reply.
+            if changes.receiver_count() > 0 {
+                let next = reader.sequence().ok();
+                changes.send_if_modified(|last| {
+                    if *last == next {
+                        return false;
+                    }
+                    *last = next;
+                    true
+                });
+            }
+            return request.reply(owner, kind, value?);
         }
         let list = reader.conversation_list(LIMIT)?;
         request.reply(owner, "conversation_list_v1", list)
@@ -124,5 +159,49 @@ async fn stalled_output_releases_the_reader() -> Result<()> {
     rustix::net::sockopt::set_socket_send_buffer_size(&server, 8192)?;
     let result = timeout(IO * 2, write_reply(server, &vec![0; LIMIT])).await?;
     assert!(result.is_err_and(|e| e.is::<tokio::time::error::Elapsed>()));
+    Ok(())
+}
+
+async fn observe(mut socket: UnixStream, mut changes: watch::Receiver<Option<i64>>) {
+    let (mut input, mut output) = socket.split();
+    let mut byte = [0];
+    let push = async {
+        let mut last = None;
+        loop {
+            let current = *changes.borrow_and_update();
+            let Some(sequence) = current else { return };
+            if current != last && output.write_i64(sequence).await.is_err() {
+                return;
+            }
+            last = current;
+            if changes.changed().await.is_err() {
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        _ = input.read(&mut byte) => (),
+        _ = push => (),
+    }
+}
+
+#[tokio::test]
+async fn stalled_observer_does_not_hold_a_watch_borrow_or_delay_shutdown() -> Result<()> {
+    let (server, _silent) = UnixStream::pair()?;
+    server.writable().await?;
+    while server.try_write(&[0; 8192]).is_ok() {}
+    let (changes, rx) = watch::channel(Some(1));
+    let mut observers = JoinSet::new();
+    observers.spawn(observe(server, rx));
+    tokio::task::yield_now().await;
+    changes.send_replace(Some(2));
+    let (server, mut client) = UnixStream::pair()?;
+    observers.spawn(observe(server, changes.subscribe()));
+    assert_eq!(timeout(IO, client.read_i64()).await??, 2);
+    drop(client);
+    timeout(IO, observers.join_next()).await?.unwrap()?;
+    assert_eq!(changes.receiver_count(), 1);
+    drop(observers);
+    timeout(IO, changes.closed()).await?;
     Ok(())
 }

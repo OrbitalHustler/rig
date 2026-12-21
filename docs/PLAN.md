@@ -58,7 +58,7 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 - [ ] Saved watch inspection reads the entire profile through wake list. A list exceeding three seconds or 8 MiB makes the snapshot unavailable. Revisit when retained history interferes with inspection. Verify bounded access to a late match and distinguish incomplete results from absence.
 
-- [ ] [Wait supervision](WAKE.md#supervise-a-disposable-profile-on-linux) starts on installed desktop launch. Before unattended use, verify logout and crash recovery with a disposable user manager and confirm one notice after restart.
+- [ ] [Core](WAKE.md#installed-core-on-linux) starts on installed desktop launch. Before unattended use, verify logout and crash recovery with a disposable user manager and confirm one notice after restart.
 
 - [ ] The [wait executor](WAKE.md) scans retained waits and checks pending work serially. Revisit if slow reads or profile growth delay short waits. Verify a healthy assignment still gets its notice before deadline during a stalled read on another worker.
 
@@ -74,7 +74,7 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 - [ ] Activity checks run in conversation order with a shared time limit. Revisit if several slow threads regularly leave later workers Unavailable. Verify healthy workers near the end update within bounded time while early reads stall and editing continues.
 
-- [ ] The desktop polls full pages and all conversation summaries every second while idle. Revisit if large profiles slow saves or consume noticeable idle CPU. Verify lower idle cost while external creations and bindings still appear during a failed save.
+- [x] Subscribe to committed changes and resync by sequence after reconnect. External edits are visible while a local draft waits for retry.
 
 - [ ] [CLI history](CLI.md) reads a complete Codex thread within the adapter’s 4 MiB message limit. Revisit when a working conversation exceeds it. Verify paged reads recover the requested client ID and answer across page boundaries without waking a cold thread.
 
@@ -98,6 +98,7 @@ Record shortcuts taken in working slices here. Use one checkbox per concrete lim
 
 - [x] Reorder and reparent with drag and drop and keyboard commands. Prevent cycles. Support contextual actions, subtree deletion with undo and predictable focus after deletion.
 - [x] Add tabs, middle-click to open, back and forward, and quick search. Restore tabs, selection and expanded branches after restart. A rename or move keeps the same page open. Verify deletion and undo with descendants open in tabs.
+- [x] [Edit from the CLI](CLI.md#page-commands) while typing in the desktop. Check page and tree revisions, remote deletion, draft recovery, open tabs and reading position on restart.
 - [ ] Try a real morning of work. Record [friction](FRICTION.md) and verify that capturing a thought takes only a few keystrokes.
 
 Keep live Herdr App settings untouched. Keep the old chat off the desktop startup path. Retire it separately when the desktop replacement is usable.
@@ -106,7 +107,8 @@ Keep live Herdr App settings untouched. Keep the old chat off the desktop startu
 
 - [ ] After Herdr App updates, periodically review upstream `sheet-side` changes against [Rig’s sidebar](../desktop/sidebar/README.md). Record the version checked and port useful changes selectively. Recheck live reload, terminal focus, grouping and the native restart scenario.
 
-- [x] [Stage and activate committed local main](LAUNCHER.md) with independent recovery. Check storage and renderer readiness, back up compatible data and preserve newer notes through rollback. Verify with disposable releases and keep live installation separate.
+- [x] [Stage and activate committed local main](LAUNCHER.md) with independent recovery. Check storage and renderer readiness. Verify a populated upgrade, interruption and rollback. Keep compatible edits and require explicit consent before restoring an older backup. Verify with disposable releases and keep live installation separate.
+- [x] Bound session-only Core retries, respect shutdown vetoes and show [local incidents](WAKE.md#installed-core-on-linux) after restart. Check tray Quit and relaunch with disposable profiles.
 - [x] [Recover exact assignments](WAKE.md) with the desktop closed. Save wait intent, retain uncertain claims and verify one notice after downtime. On Linux the [installed launcher](LAUNCHER.md#start-and-check-core) starts Core on demand and managed desktop switches replace it.
 
 ## 2. Start and find conversations

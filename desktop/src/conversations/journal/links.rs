@@ -1,4 +1,4 @@
-use super::{has_table, thread};
+use super::thread;
 use crate::pages::visible;
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, TransactionBehavior, params};
@@ -30,16 +30,7 @@ pub(crate) fn set(
         params![rig, to, bound],
         |_| Ok(()),
     )?;
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS journal_pages (
-        page INTEGER NOT NULL REFERENCES pages(id),
-        rig TEXT NOT NULL,
-        stop INTEGER NOT NULL,
-        PRIMARY KEY(page,rig,stop),
-        FOREIGN KEY(rig,stop) REFERENCES journal(rig,stop)
-    ) STRICT;
-    CREATE INDEX IF NOT EXISTS journal_destinations ON journal_pages(rig,stop);",
-    )?;
+
     tx.execute(
         if linked {
             "INSERT INTO journal_pages(page,rig,stop) VALUES(?,?,?) ON CONFLICT DO NOTHING"
@@ -56,7 +47,7 @@ pub(crate) fn list(db: &mut Connection, page: i64) -> Result<Value> {
     let tx = db.transaction()?;
     let mut incoming = Vec::new();
     let mut outgoing = Vec::new();
-    if has_table(&tx, "journal_pages")? {
+    {
         let mut query = tx.prepare(
             "SELECT j.*,l.page AS target,c.page AS source
              FROM journal_pages l JOIN journal j USING(rig,stop)

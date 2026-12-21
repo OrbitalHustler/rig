@@ -5,6 +5,7 @@ import {
 	historyKeymap,
 	isolateHistory,
 } from "@codemirror/commands";
+import { EditorState } from "@codemirror/state";
 import { EditorView, keymap, placeholder } from "@codemirror/view";
 import { useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -23,6 +24,7 @@ type EditorSessions = Map<
 	number,
 	{
 		state: EditorView["state"];
+		reset?: number;
 		scrollTo: ReturnType<EditorView["scrollSnapshot"]>;
 	}
 >;
@@ -50,45 +52,55 @@ function initialDocument({ id, body }: Page) {
 
 function Editor({ page, sessions }: { page: Page; sessions: EditorSessions }) {
 	const initial = useRef(page);
+	const reset = workspace.resets.get(page.id);
+	const applied = useRef(reset);
 	const host = useRef<HTMLDivElement>(null);
 	const title = useRef<HTMLInputElement>(null);
+	const titleSelection = useRef<
+		[number, number, "forward" | "backward" | "none"] | null
+	>(null);
 	const view = useRef<EditorView | null>(null);
 	useLayoutEffect(() => {
 		if (!host.current) return;
 		const page = initial.current;
 		// An external save may have replaced the note since this view closed.
 		const cached = sessions.get(page.id);
-		if (cached && !cached.state.doc.eq(cached.state.toText(page.body)))
-			sessions.delete(page.id);
+		if (cached && cached.reset !== applied.current) sessions.delete(page.id);
 		const reading = workspace.navigation.positions.get(page.id);
-		const restore =
-			!sessions.has(page.id) && reading?.body === page.body
-				? reading
-				: undefined;
+		const restore = !sessions.has(page.id) && reading ? reading : undefined;
+		// A changed note may have shrunk while its editor was closed.
+		const doc = restore
+			? EditorState.create({ doc: page.body }).doc
+			: page.body;
+		const limit = doc.length;
+		const line = Math.min(restore?.line ?? 0, limit);
 		const editor = new EditorView({
 			...(restore && {
-				selection: { anchor: restore.anchor, head: restore.head },
-				scrollTo: EditorView.scrollIntoView(restore.line, {
+				selection: {
+					anchor: Math.min(restore.anchor, limit),
+					head: Math.min(restore.head, limit),
+				},
+				scrollTo: EditorView.scrollIntoView(line, {
 					y: "start",
 					yMargin: 0,
 				}),
 			}),
 			parent: host.current,
-			...(sessions.get(page.id) ?? initialDocument(page)),
+			...(sessions.get(page.id) ?? { ...initialDocument(page), doc }),
 		});
 		// Measure a restored view before another switch can snapshot it at zero.
 		if (sessions.delete(page.id)) editor.lineBlockAtHeight(0);
 		if (restore) {
 			editor.lineBlockAtHeight(0);
 			editor.scrollDOM.scrollTop =
-				editor.lineBlockAt(restore.line).top + restore.offset;
+				editor.lineBlockAt(line).top + restore.offset;
 		}
 		function capture() {
 			const { anchor, head } = editor.state.selection.main;
 			const top = editor.scrollDOM.scrollTop;
 			const line = editor.lineBlockAtHeight(top);
 			workspace.navigation.positions.set(page.id, {
-				body: editor.state.doc.toString(),
+				body: workspace.pages.find((p) => p.id === page.id)?.body ?? page.body,
 				anchor,
 				head,
 				line: line.from,
@@ -103,6 +115,7 @@ function Editor({ page, sessions }: { page: Page; sessions: EditorSessions }) {
 			capture();
 			captureEditor = undefined;
 			sessions.set(page.id, {
+				reset: applied.current,
 				state: editor.state.update({ annotations: isolateHistory.of("full") })
 					.state,
 				scrollTo: editor.scrollSnapshot(),
@@ -111,12 +124,46 @@ function Editor({ page, sessions }: { page: Page; sessions: EditorSessions }) {
 		};
 	}, [sessions]);
 
+	// A remote revision starts fresh history without unmounting the
+	// conversation panel or sending the replacement through the edit listener.
+	useLayoutEffect(() => {
+		const editor = view.current;
+		if (!editor || reset === applied.current) return;
+		applied.current = reset;
+		if (title.current === document.activeElement && titleSelection.current)
+			title.current?.setSelectionRange(...titleSelection.current);
+		const { anchor, head } = editor.state.selection.main;
+		const top = editor.scrollDOM.scrollTop;
+		const doc = editor.state.toText(page.body);
+		editor.setState(
+			EditorState.create({
+				...initialDocument(page),
+				doc,
+				selection: {
+					anchor: Math.min(anchor, doc.length),
+					head: Math.min(head, doc.length),
+				},
+			}),
+		);
+		editor.lineBlockAtHeight(0);
+		editor.scrollDOM.scrollTop = top;
+	}, [reset, page]);
+
 	return (
 		<>
 			<input
 				aria-label="Page title"
 				placeholder="Untitled"
 				ref={title}
+				onSelect={(e) => {
+					const { selectionStart, selectionEnd, selectionDirection } =
+						e.currentTarget;
+					titleSelection.current = [
+						selectionStart ?? 0,
+						selectionEnd ?? 0,
+						selectionDirection ?? "none",
+					];
+				}}
 				value={page.title}
 				onChange={(event) =>
 					workspace.edit(page.id, { title: event.target.value })
@@ -146,6 +193,7 @@ const saveErrors = {
 	unknown: "Last save unconfirmed",
 };
 const errors = {
+	refresh: "refresh pages",
 	reply: "save Codex reply",
 	open: "open pages",
 	layout: "confirm layout save",
@@ -154,6 +202,170 @@ const errors = {
 	delete: "confirm deletion",
 	restore: "confirm restore",
 };
+function FailedReplies() {
+	const ref = useRef<HTMLDialogElement>(null);
+	return (
+		<>
+			<button type="button" onClick={() => ref.current?.showModal()}>
+				Review replies
+			</button>
+			<dialog
+				ref={ref}
+				className="confirm-delete draft-review"
+				aria-label="Failed replies"
+			>
+				<h1>Failed replies</h1>
+				<p>Copy the text here. Retry saves a local copy without sending.</p>
+				{replies.failures.map(({ id, text }) => (
+					<label key={id}>
+						Reply for Codex #{workspace.conversationNumbers.get(id) ?? id}
+						<textarea
+							readOnly
+							rows={5}
+							value={text}
+							onFocus={(e) => e.target.select()}
+						/>
+					</label>
+				))}
+				<div className="choices">
+					<button type="button" onClick={() => ref.current?.close()}>
+						Close
+					</button>
+				</div>
+			</dialog>
+		</>
+	);
+}
+
+function Conflicts() {
+	const { drafts, busy } = workspace;
+	const [selected, setSelected] = useState<number>();
+	const ref = useRef<HTMLDialogElement>(null);
+	const ids = [...drafts.conflicts.keys()];
+	const draft = selected === undefined ? undefined : drafts.get(selected);
+	const remote = draft && drafts.conflicts.get(draft.id);
+	const review = () =>
+		setSelected(ids.find((id) => id === workspace.active?.id) ?? ids[0]);
+	useLayoutEffect(() => {
+		function key(e: KeyboardEvent) {
+			if (
+				e.ctrlKey &&
+				e.shiftKey &&
+				e.key.toLowerCase() === "d" &&
+				!e.isComposing &&
+				!document.querySelector("dialog[open]")
+			) {
+				e.preventDefault();
+				review();
+			}
+		}
+		window.addEventListener("keydown", key, true);
+		return () => window.removeEventListener("keydown", key, true);
+	});
+	useLayoutEffect(() => {
+		const dialog = ref.current;
+		if (!dialog || selected === undefined) return;
+		dialog.showModal();
+		return () => dialog.close();
+	}, [selected]);
+	function resolve(keep: boolean) {
+		if (!draft) return;
+		setSelected(undefined);
+		workspace.resolve(draft.id, keep);
+	}
+	return (
+		<>
+			<div role="alert" className="conflicts">
+				{ids.length === 1
+					? "1 draft needs review"
+					: `${ids.length} drafts need review`}
+				<button
+					type="button"
+					aria-keyshortcuts="Control+Shift+D"
+					onClick={review}
+				>
+					Review drafts <kbd>Ctrl Shift D</kbd>
+				</button>
+			</div>
+			{draft && (
+				<dialog
+					ref={ref}
+					className="confirm-delete draft-review"
+					aria-labelledby="review-title"
+					onCancel={() => setSelected(undefined)}
+				>
+					<h1 id="review-title">Review local draft</h1>
+					{ids.length > 1 && (
+						<select
+							aria-label="Local draft"
+							value={draft.id}
+							onChange={(e) => setSelected(Number(e.target.value))}
+						>
+							{ids.map((id) => (
+								<option key={id} value={id}>
+									#{id} · {drafts.get(id)?.title || "Untitled"}
+								</option>
+							))}
+						</select>
+					)}
+					<p>
+						Page #{draft.id} was {remote ? "edited" : "deleted"} elsewhere.
+						Autosave is paused.
+						{workspace.changedCopies.has(draft.id) &&
+							" The previous copy changed or was deleted. Keep again to create a separate page."}
+					</p>
+					<label>
+						Local title
+						<input
+							readOnly
+							value={draft.title}
+							onFocus={(e) => e.target.select()}
+						/>
+					</label>
+					<label>
+						Local Markdown
+						<textarea
+							readOnly
+							rows={7}
+							onCopy={(e) => {
+								const { selectionStart, selectionEnd, value } = e.currentTarget;
+								// Textareas normalize line endings. Copy the exact draft when selected in full.
+								if (selectionStart === 0 && selectionEnd === value.length) {
+									e.preventDefault();
+									e.clipboardData.setData("text/plain", draft.body);
+								}
+							}}
+							value={draft.body}
+							onFocus={(e) => e.target.select()}
+						/>
+					</label>
+					<div className="choices">
+						<button type="button" onClick={() => setSelected(undefined)}>
+							Cancel
+						</button>
+						<button
+							type="button"
+							disabled={busy}
+							className="delete"
+							onClick={() => resolve(false)}
+						>
+							Discard and reload
+						</button>
+						<button
+							type="button"
+							disabled={busy}
+							className="keep"
+							onClick={() => resolve(true)}
+						>
+							Keep as new page
+						</button>
+					</div>
+				</dialog>
+			)}
+		</>
+	);
+}
+
 let captureEditor: (() => void) | undefined;
 function App() {
 	useLayoutEffect(() => {
@@ -198,8 +410,9 @@ function App() {
 		revealPage(target);
 	});
 
-	const { active, loaded, failure, dirty, busy } = workspace;
-	const { failed } = workspace.drafts;
+	const { active, loaded, failure, busy } = workspace;
+	const { failed, conflicts } = workspace.drafts;
+	const { notice } = workspace;
 	const reason = active && failed.get(active.id);
 	const saveMessage = reason
 		? saveErrors[reason]
@@ -282,10 +495,23 @@ function App() {
 						</div>
 					)}
 				</section>
+				{conflicts.size > 0 && <Conflicts />}
 				<footer>
-					{failure ? (
-						<div role="alert">
-							{failure === "save" ? saveMessage : `Couldn’t ${errors[failure]}`}
+					{failure && failure !== "conflict" ? (
+						<div
+							role="alert"
+							className={
+								failure === "refresh" || replies.failed
+									? "tree-notice"
+									: undefined
+							}
+						>
+							{failure === "save"
+								? saveMessage
+								: failure === "refresh" && notice
+									? `Couldn’t ${errors[notice.kind]} or refresh pages`
+									: `Couldn’t ${errors[failure]}`}
+							{replies.failed && <FailedReplies />}
 							{failure === "save" && (
 								<div className="failed-pages">
 									{workspace.pages.map((page) => {
@@ -315,9 +541,23 @@ function App() {
 								Retry
 							</button>
 						</div>
-					) : workspace.staleDeletion ? (
-						<div role="alert">
-							Branch changed. Nothing deleted.
+					) : notice ? (
+						<div role="alert" className="tree-notice">
+							{notice.stale
+								? notice.kind === "delete"
+									? "Branch changed. Nothing deleted."
+									: "Pages changed. Action canceled."
+								: `Couldn’t ${errors[notice.kind]}`}
+							{notice.retry &&
+								notice.retry.treeVersion === workspace.treeVersion &&
+								workspace.canManage && (
+									<button
+										type="button"
+										onClick={() => workspace.retryCommand()}
+									>
+										Retry
+									</button>
+								)}
 							<button type="button" onClick={() => workspace.dismissNotice()}>
 								Dismiss
 							</button>
@@ -329,7 +569,9 @@ function App() {
 					) : (
 						active && (
 							<output>
-								{dirty || replies.dirty ? (
+								{conflicts.has(active.id) ? (
+									"Autosave paused"
+								) : workspace.drafts.waiting || replies.dirty ? (
 									"Saving…"
 								) : (
 									<>

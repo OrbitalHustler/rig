@@ -1,4 +1,4 @@
-use super::{has_table, load, positions, thread};
+use super::{load, positions, thread};
 use crate::conversations::RollbackReader;
 use crate::uuid;
 use anyhow::{Context, Result, ensure};
@@ -59,9 +59,6 @@ fn running(attempt: &str) -> Result<bool> {
 }
 
 fn next(db: &Connection, after: &str) -> Result<Option<(String, String)>> {
-    if !has_table(db, "journal_auto")? {
-        return Ok(None);
-    }
     Ok(db
         .query_row(
             "SELECT a.rig,version FROM journal_auto a
@@ -95,21 +92,20 @@ struct Setting {
 impl Setting {
     fn load(db: &Connection, rig: &str) -> Result<Self> {
         let native = thread(db, rig)?;
-        if has_table(db, "journal_auto")?
-            && let Some(setting) = db
-                .query_row(
-                    "SELECT binding,version,enabled,attempt FROM journal_auto WHERE rig=?",
-                    [rig],
-                    |r| {
-                        Ok(Self {
-                            binding: r.get(0)?,
-                            version: r.get(1)?,
-                            enabled: r.get(2)?,
-                            attempt: r.get(3)?,
-                        })
-                    },
-                )
-                .optional()?
+        if let Some(setting) = db
+            .query_row(
+                "SELECT binding,version,enabled,attempt FROM journal_auto WHERE rig=?",
+                [rig],
+                |r| {
+                    Ok(Self {
+                        binding: r.get(0)?,
+                        version: r.get(1)?,
+                        enabled: r.get(2)?,
+                        attempt: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?
         {
             return Ok(setting);
         }
@@ -158,11 +154,7 @@ impl Setting {
 }
 
 fn observed(db: &Connection, rig: &str) -> Result<i64> {
-    Ok(if has_table(db, "journal")? {
-        positions(db, rig)?.0
-    } else {
-        0
-    })
+    Ok(positions(db, rig)?.0)
 }
 
 pub(crate) fn handle(db: &mut Connection, request: Request, failed: FailureCheck) -> Result<Value> {
@@ -173,15 +165,6 @@ pub(crate) fn handle(db: &mut Connection, request: Request, failed: FailureCheck
     } else {
         TransactionBehavior::Immediate
     })?;
-    if !read {
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS journal_auto(
-                rig TEXT PRIMARY KEY REFERENCES conversations(rig),
-                binding TEXT NOT NULL,version TEXT NOT NULL,enabled INTEGER NOT NULL,
-                attempt TEXT
-            ) STRICT;",
-        )?;
-    }
     let value = match request {
         Next { after } => match next(&tx, &after)? {
             Some((rig, version)) => json!({"rig":rig,"version":version}),

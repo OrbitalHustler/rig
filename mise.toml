@@ -10,7 +10,7 @@ run = """
 cargo test --locked
 cargo build --locked --bins
 python3 -B tests/wake/list.py
-node --test scripts/*.test.mjs
+node --test scripts/*.test.mjs desktop/cli/pages.test.mjs
 """
 [tasks.check]
 run = """
@@ -47,4 +47,4 @@ depends = ["desktop-build"]
 run = "exec node_modules/electron/dist/electron desktop/main.cjs"
 [tasks.desktop-e2e]
 depends = ["desktop-build"]
-run = "node --test --test-concurrency=1 desktop/window.test.mjs desktop/diagnostics.test.mjs desktop/incidents.test.mjs desktop/pages.test.mjs"
+run = "node --test --test-concurrency=1 desktop/window.test.mjs desktop/diagnostics.test.mjs desktop/incidents.test.mjs desktop/control.test.mjs desktop/live-editor.test.mjs desktop/pages.test.mjs"

@@ -128,9 +128,153 @@ class Listing(unittest.TestCase):
         db = directory / "pages.sqlite"
         lines = subprocess.check_output(
             [BIN / "rig-core", "bridge", db], env=self.env, timeout=5,
-            input=b'{"id":1,"op":"list"}\n{"id":2,"op":"summaries"}\n').splitlines()
+            input=b'{"id":1,"op":"list"}\n{"id":2,"op":"snapshot"}\n').splitlines()
         self.assertEqual([json.loads(line)["id"] for line in lines], [1, 2])
         self.assertTrue(db.is_file())
+
+    def prior_profile(self):
+        base = self.writer.execute("""
+            SELECT sql FROM sqlite_schema WHERE name IN
+            ('pages','siblings','workspace','conversations') ORDER BY rowid
+        """).fetchall()
+        self.writer.close()
+        self.db.unlink()
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            for (statement,) in base:
+                db.execute(statement)
+            db.executescript("""
+                ALTER TABLE pages DROP COLUMN revision;
+                PRAGMA user_version=6;
+                INSERT INTO pages(id,token,title,body,deleted)
+                    VALUES(7,'saved','Title','λ',NULL),(8,'hidden','Other','hidden',1);
+                CREATE TABLE conversation_names(rig TEXT PRIMARY KEY, name TEXT NOT NULL) STRICT;
+                INSERT INTO conversations(rig,page,cwd,account,root) VALUES('a',7,'nodes/7','test','root');
+                INSERT INTO conversation_names VALUES('a','old label');
+            """)
+
+    def test_concurrent_upgrade_and_reopen(self):
+        self.prior_profile()
+        with contextlib.ExitStack() as stack:
+            children = [stack.enter_context(subprocess.Popen(
+                [BIN/"rig-core", "bridge", self.db], env=self.env,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE)) for _ in range(6)]
+            for child in children:
+                child.stdin.write(b'{"id":1,"op":"list"}\n')
+                child.stdin.flush()
+            results = [json.loads(child.communicate(timeout=5)[0]) for child in children]
+        self.assertEqual(results, [self.page("list")] * len(children))
+        self.assertGreater(results[0]["value"]["tree"]["treeVersion"], 0)
+
+    def test_restore_invalidates_revisions_and_tree(self):
+        self.prior_profile()
+        backup = self.root / "backup"
+        shutil.copy(self.db, backup)
+        def upgrade():
+            initial = self.page("list")["value"]
+            self.assertEqual(initial["rows"][0]["name"], "old label")
+            page, = initial["tree"]["pages"]
+            self.assertEqual(page["body"], "λ")
+            self.assertTrue(1 < page["revision"] < 2**53)
+            version = initial["tree"]["treeVersion"]
+            self.assertTrue(0 < version < 2**53)
+            created = self.page("create", treeVersion=version, token="new")["value"]["page"]
+            self.assertEqual(created["revision"], page["revision"])
+            return self.page("snapshot")["value"]
+        first = upgrade()
+        shutil.copy(backup, self.db)
+        second = upgrade()
+        self.assertNotEqual(first["tree"]["treeVersion"], second["tree"]["treeVersion"])
+        for old in first["tree"]["pages"]:
+            conflict = self.page("save", page=dict(old, body="stale"))["value"]
+            self.assertEqual(conflict["status"], "conflict")
+        self.assertEqual(self.page("create", token="bad", treeVersion=first["tree"]["treeVersion"])["value"],
+                         dict(status="stale"))
+        self.assertEqual(second, self.page("snapshot")["value"])
+        page = second["tree"]["pages"][0]
+        self.page("save", page=dict(page, body="edited"))
+        reopened = self.page("list")["value"]
+        self.assertEqual(reopened["sequence"], second["sequence"] + 1)
+        self.assertEqual(reopened["tree"]["pages"][0], dict(page, body="edited", revision=page["revision"]+1))
+        schema = [BIN / "rig-core", "schema"]
+        self.assertEqual(subprocess.check_output(schema, env=self.env), b"7\n")
+        before = self.db.read_bytes(), backup.read_bytes()
+        copy = self.root / "restore-copy"
+        shutil.copy(backup, copy)
+        result = subprocess.check_output(schema + ["--prepare-restore", self.db, copy], env=self.env)
+        self.assertEqual(json.loads(result), dict(added=[9], changed=[7], removed=[]))
+        self.assertEqual(before, (self.db.read_bytes(), backup.read_bytes()))
+        with contextlib.closing(sqlite3.connect(copy)) as db, db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (6,))
+            db.execute("INSERT INTO pages(token) VALUES('on-six')")
+            self.assertEqual(db.execute("SELECT id FROM pages WHERE token='on-six'").fetchone(), (10,))
+        copy.unlink()
+        shutil.copy(backup, copy)
+        subprocess.check_output(schema + ["--prepare-restore", self.db, copy], env=self.env)
+        shutil.copy(copy, self.db)
+        restored = self.page("list")["value"]["tree"]
+        created = self.page("create", treeVersion=restored["treeVersion"], token="on-seven")
+        self.assertEqual(created["value"]["page"]["id"], 10)
+
+    def test_late_bridge_cannot_bootstrap_but_owner_can(self):
+        self.prior_profile()
+        before = self.db.read_bytes()
+        # A supervisor creates the child but exits before it can enter Rust.
+        child = """import os,sys
+sys.stdin.readline()
+os.execv(sys.argv[1],sys.argv[1:])
+"""
+        supervisor = """import os,subprocess,sys
+os.environ['RIG_EDITOR_PID']=str(os.getpid())
+subprocess.Popen([sys.executable,'-c',*sys.argv[1:]])
+os._exit(0)
+"""
+        with subprocess.Popen([sys.executable, "-c", supervisor, child, BIN/"rig-core",
+                               "bridge", self.db, "--subscribe"], env=self.env,
+                              stdin=subprocess.PIPE, stderr=subprocess.PIPE) as parent:
+            self.assertEqual(parent.wait(timeout=3), 0)
+            _, err = parent.communicate(b"go\n", timeout=5)
+            self.assertIn(b"Editor exited", err)
+        for path in [self.db, self.root/"missing"/"pages.sqlite"]:
+            path.parent.mkdir(exist_ok=True)
+            result = subprocess.run([BIN/"rig-core", "bridge", path, "--client"], env=self.env,
+                                    input=b'{"id":1,"op":"list"}\n', capture_output=True, timeout=5)
+            self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root/"missing"/"pages.sqlite").exists())
+        self.assertEqual(self.db.read_bytes(), before)
+        with self.core():
+            self.assertGreater(self.page("list")["value"]["tree"]["pages"][0]["revision"], 1)
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (7,))
+
+    def test_copy_retry_keeps_later_edits(self):
+        version = self.page("snapshot")["value"]["tree"]["treeVersion"]
+        copy = dict(title="copy", body="λ\n")
+        request = dict(token="copy", treeVersion=version, copy=copy)
+        self.assertEqual(self.page("create", **dict(request, copy=dict(copy, title="x\ny")))["outcome"],
+                         "rejected")
+        saved = self.page("create", **request)["value"]
+        self.assertEqual(saved["page"]["body"], copy["body"])
+        self.assertEqual(saved["page"]["revision"], 1)
+        self.page("save", page=dict(saved["page"], body="later"))
+        self.assertEqual(self.page("create", **request)["value"], dict(status="stale"))
+        moved = self.page("change", treeVersion=saved["tree"]["treeVersion"],
+                          change=dict(kind="move", roots=[saved["page"]["id"]], parent=1))["value"]
+        request["treeVersion"] = moved["tree"]["treeVersion"]
+        retry = self.page("create", **request)["value"]
+        self.assertEqual(retry["page"], dict(saved["page"], body="later", revision=2, parent=1))
+        self.assertEqual(len(retry["tree"]["pages"]), 2)
+
+    def test_initialized_bridge_reads_during_reserved_write(self):
+        before = self.page("list")["value"]
+        self.writer.execute("BEGIN IMMEDIATE")
+        try:
+            self.writer.execute("UPDATE pages SET body='pending' WHERE id=1")
+            self.assertEqual(self.page("list")["value"], before)
+            self.assertEqual(self.page("journalLinks", page=1)["value"],
+                             dict(incoming=[], outgoing=[]))
+        finally:
+            self.writer.rollback()
+        self.assertEqual(self.page("list")["value"], before)
 
     def test_helper_reads_require_an_owner_or_shared_lock(self):
         (self.root / ".codex").mkdir()
@@ -175,7 +319,7 @@ class Listing(unittest.TestCase):
             resource.setrlimit(resource.RLIMIT_FSIZE, (size, size))
             signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
 
-        page = dict(id=1, title="incomplete", body="abc" * 200000)
+        page = dict(id=1, revision=1, title="incomplete", body="abc" * 200000)
         result = subprocess.run([BIN / "rig-core", "bridge", self.db], env=self.env,
                                 input=json.dumps(dict(id=1, op="save", page=page)).encode(),
                                 preexec_fn=stop_on_growth, capture_output=True, timeout=10)
@@ -193,7 +337,6 @@ class Listing(unittest.TestCase):
             expected = self.populate()
             self.assertEqual(self.listing(), expected)
             with self.writer as db:
-                db.execute("CREATE TABLE conversation_names(rig,name)")
                 db.execute("INSERT INTO conversation_names VALUES(?,'Worker')", (KEY,))
                 db.execute("UPDATE pages SET title='New' WHERE id=1")
                 self.assertEqual(self.listing(), expected)
@@ -218,19 +361,106 @@ class Listing(unittest.TestCase):
                                 capture_output=True, check=True)
         return json.loads(result.stdout)
 
+    def test_subscription_proof_lost_reply_and_core_handoff(self):
+        import select
+
+        def event(child, expected):
+            self.assertTrue(select.select([child.stdout], [], [], 1)[0])
+            self.assertEqual(json.loads(child.stdout.readline()),
+                             dict(event="change", sequence=expected))
+
+        def snapshot():
+            value = self.page("snapshot")["value"]
+            self.assertNotIn("layout", value)
+            return value
+
+        def subscriber():
+            child = subprocess.Popen([BIN / "rig-core", "bridge", self.db, "--subscribe"],
+                                     env=dict(self.env, RIG_EDITOR_PID=str(os.getpid())), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     bufsize=0)
+            self.addCleanup(child.communicate, timeout=3)
+            return child
+
+        prior = snapshot()
+        draft = prior["tree"]["pages"][0]
+        self.page("save", page=dict(draft, body="before attach"))
+        child = subscriber()
+        baseline = snapshot()
+        event(child, baseline["sequence"])
+        self.assertGreater(baseline["sequence"], prior["sequence"])
+        self.assertEqual(baseline["tree"]["treeVersion"], prior["tree"]["treeVersion"])
+        self.assertEqual(self.page("save", page=dict(draft, body="old"))["value"],
+                         dict(status="conflict", page=baseline["tree"]["pages"][0]))
+        with self.core() as self.pid:
+            header = request(subscribe=self.profile)
+            with self.connect(header) as peer:
+                self.assertEqual(receive(peer)["pid"], self.pid)
+                prove(peer)
+                self.assertEqual(peer.recv(8), b"")
+            with self.connect(header) as slow, self.db.open("rb") as proof:
+                receive(slow)
+                slow.sendmsg([b"R"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS,
+                                       array.array("i", [proof.fileno()]))])
+                online = subscriber()
+                event(online, baseline["sequence"])
+                # Lose the writer's stdout before Core can return the receipt.
+                with subprocess.Popen([BIN / "rig-core", "bridge", self.db], env=self.env,
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL) as writer:
+                    writer.stdout.close()
+                    writer.stdin.write(json.dumps(dict(id=1, op="create", token="once",
+                        treeVersion=baseline["tree"]["treeVersion"])).encode())
+                    writer.stdin.close()
+                    self.assertNotEqual(writer.wait(timeout=4), 0)
+                changed = snapshot()
+                self.assertEqual(len(changed["tree"]["pages"]), 2)
+                event(child, changed["sequence"])
+                event(online, changed["sequence"])
+        self.page("remember", layout=dict(tabs=[1], selected=1, collapsed=[]))
+        offline = snapshot()
+        event(online, offline["sequence"])
+        self.assertEqual(changed["tree"], offline["tree"])
+        with self.core():
+            self.page("save", page=dict(offline["tree"]["pages"][0], body="restarted"))
+            event(online, snapshot()["sequence"])
+
+    def test_structure_stale_and_rollback(self):
+        def tree():
+            return self.page("snapshot")["value"]
+
+        first = tree()
+        version = first["tree"]["treeVersion"]
+        def change(kind, **args):
+            return self.page("change", treeVersion=version, change=dict(kind=kind, **args))["value"]
+
+        stale = dict(status="stale")
+        self.assertEqual(change("move", roots=[1], parent=999), stale)
+        self.assertEqual(change("delete", roots=[1], expected=[1, 999]), stale)
+        self.assertEqual(tree(), first)
+        created = self.page("create", token="child", parent=1, treeVersion=version)["value"]
+        self.assertEqual(created["status"], "changed")
+        self.assertEqual(change("delete", roots=[1], expected=[1, 3]), stale)
+        version = created["tree"]["treeVersion"]
+        self.assertEqual(change("delete", roots=[1], expected=[1, 3])["tree"]["undo"], 1)
+
     def test_save_outcomes_and_exact_retry(self):
-        draft = dict(id=1, title="Saved", body="content")
+        draft = dict(id=1, revision=1, title="Saved", body="content")
         self.writer.executescript("""
             CREATE TABLE saves(page);
             CREATE TRIGGER saved AFTER UPDATE OF title,body ON pages
             BEGIN INSERT INTO saves VALUES(new.id); END;
         """)
+        receipt = dict(status="saved", revision=2)
         for route in [self.core(), contextlib.nullcontext()]:
             with route:
-                self.assertEqual(self.page("save", page=draft), dict(id=1, value=None))
-                for change, outcome in [(dict(title="x\ny"), "rejected"), (dict(id=2), "unknown")]:
-                    self.assertEqual(self.page("save", page=dict(draft, **change)),
-                                     dict(id=1, error=True, outcome=outcome))
+                self.assertEqual(self.page("save", page=draft), dict(id=1, value=receipt))
+                self.assertEqual(self.page("save", page=dict(draft, revision=2))["value"],
+                                 dict(status="saved", revision=2))
+                receipt["adopted"] = True
+                self.assertEqual(self.page("save", page=dict(draft, title="x\ny")),
+                                 dict(id=1, error=True, outcome="rejected"))
+                self.assertEqual(self.page("save", page=dict(draft, id=2))["value"],
+                                 dict(status="conflict", page=None))
         self.assertEqual(self.writer.execute("SELECT * FROM saves").fetchall(), [(1,)])
 
     def test_buffered_list_after_exit_and_replacement(self):
@@ -284,7 +514,7 @@ class Listing(unittest.TestCase):
         self.addCleanup(os.close, lock)
         fcntl.flock(lock, fcntl.LOCK_EX)
         owner = dict(pid=os.getpid(), profile=self.profile, fd=lock)
-        draft = dict(id=1, title="attempt", body="private")
+        draft = dict(id=1, revision=1, title="attempt", body="private")
         seen = set()
         with socket.socket(socket.AF_UNIX) as server:
             server.bind(self.address)
@@ -321,7 +551,7 @@ class Listing(unittest.TestCase):
                         os.close(fd)
                         self.assertEqual((level, kind), (socket.SOL_SOCKET, socket.SCM_RIGHTS))
                         self.assertEqual(peer.recv(1), b"")
-                        receipt = dict(id=req["id"], owner=owner, kind="save", result=dict(Ok=None))
+                        receipt = dict(id=req["id"], owner=owner, kind="save", result=dict(Ok=dict(status="saved", revision=2)))
                         if fault == "spelling":
                             receipt.update(owner=alias)
                         if fault == "id":
@@ -337,7 +567,7 @@ class Listing(unittest.TestCase):
                         if fault != "timeout":
                             peer.shutdown(socket.SHUT_WR)
                         out, _ = child.communicate(timeout=6)
-                        expected = dict(id=17, value=None) if fault == "valid" else dict(
+                        expected = dict(id=17, value=receipt["result"]["Ok"]) if fault == "valid" else dict(
                             id=17, error=True, outcome="unknown")
                         self.assertEqual(json.loads(out), expected)
                         self.assertEqual(child.returncode, 0)
@@ -510,6 +740,27 @@ class Listing(unittest.TestCase):
             self.assertEqual(self.writer.execute("SELECT count(*) FROM pages").fetchone(), (2,))
             self.assertEqual(json.loads(self.submit(create, db.fileno()))["result"]["Ok"]["id"], 3)
 
+    def test_online_command_and_stale_desktop_save(self):
+        start = self.page("snapshot")["value"]
+        draft = start["tree"]["pages"][0]
+        binary = self.root / "rig-core"
+        shutil.copy(BIN / "rig-core", binary)
+        (self.root / "rig").symlink_to(sys.executable)
+        append = dict(op="command", command=dict(Append=dict(id=1, body=" λ\n")))
+        self.assertTrue(self.page(**append)["error"])
+        with self.core(binary) as self.pid, self.db.open("r+b") as proof:
+            with self.db.open("rb") as reader:
+                self.assertFalse(self.submit(append, reader.fileno()))
+            page = json.loads(self.submit(append, proof.fileno()))["result"]["Ok"]
+            self.assertEqual(page, dict(draft, revision=2, body="private λ\n"))
+            stale = dict(op="command", command=dict(Write=dict(
+                id=1, revision=1, title=None, body=page["body"])))
+            self.assertEqual(json.loads(self.submit(stale, proof.fileno()))["result"]["Ok"],
+                             dict(status="stale"))
+        self.assertEqual(self.page("save", page=dict(draft, body="desktop"))["value"],
+                         dict(status="conflict", page=page))
+        self.assertEqual(self.page("snapshot")["value"]["tree"]["pages"], [page])
+
     def test_internal_storage_requires_the_right_client(self):
         self.writer.execute("DELETE FROM conversations")
         self.writer.commit()
@@ -577,7 +828,7 @@ class Listing(unittest.TestCase):
             self.assertFalse(self.submit(payload, db.fileno()))
             self.assertTrue(self.submit(dict(op="state", request="Rows"), db.fileno()))
         self.assertIsNone(self.writer.execute(
-            "SELECT name FROM sqlite_schema WHERE name='delegations'").fetchone())
+            "SELECT client FROM delegations").fetchone())
         (self.root / "rig-core").unlink()
         (self.root / "rig").symlink_to(sys.executable)
         with self.core(binary) as self.pid, self.db.open("r+b") as db:
@@ -759,8 +1010,8 @@ class Listing(unittest.TestCase):
                              dict(id=1, error=True, outcome="notDispatched"))
         with self.core() as self.pid:
             body = "λ" * 600000
-            self.assertIsNone(self.page("save", page=dict(id=1, title="Big", body=body))["value"])
-            self.assertEqual(self.page("summaries")["value"]["pages"][0]["body"], body)
+            self.assertEqual(self.page("save", page=dict(id=1, revision=1, title="Big", body=body))["value"]["revision"], 2)
+            self.assertEqual(self.page("snapshot")["value"]["tree"]["pages"][0]["body"], body)
             self.assertEqual(self.page("create", token="nested", parent=1)["value"]["id"], 3)
         self.assertEqual(self.page("list")["value"]["tree"]["pages"][1]["parent"], 1)
 

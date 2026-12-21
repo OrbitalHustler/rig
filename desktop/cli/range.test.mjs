@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import {
 	mkdirSync,
@@ -33,11 +33,12 @@ test("discover and replay a verified inclusive turn range", async (t) => {
 	);
 	writeFileSync(path, "saved");
 	const file = join(home, "pages.sqlite");
+	execFileSync("target/debug/rig-core", ["bridge", file], {
+		env: { HOME: home },
+		input: "",
+	});
 	const db = new DatabaseSync(file);
-	db.exec(`PRAGMA user_version=6;
-CREATE TABLE pages(id INTEGER PRIMARY KEY,title TEXT,deleted INTEGER);
-CREATE TABLE conversations(number INTEGER PRIMARY KEY,rig TEXT UNIQUE,page INTEGER,cwd TEXT,provider TEXT,root TEXT,session TEXT,account TEXT,nonce TEXT,pin TEXT);
-INSERT INTO pages VALUES(1,'Page',NULL);`);
+	db.exec("INSERT INTO pages(id,token,title) VALUES(1,'first','Page')");
 	db.prepare(
 		"INSERT INTO conversations(rig,page,cwd,provider,root,session,account) VALUES(?,1,'nodes/1','codex',?,?,'')",
 	).run(id, root, threadId);

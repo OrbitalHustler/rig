@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
-import { chromium, expect } from "@playwright/test";
-import { build } from "vite";
+import { expect } from "@playwright/test";
+import { openRenderer } from "./renderer-fixture.mjs";
 
 function fixture() {
 	const rows = ["a", "b"].map((key, i) => ({
@@ -102,10 +102,20 @@ function fixture() {
 				};
 			return { ...window.auto, observed: window.entries.at(-1)?.to };
 		},
-		list: async () => ({ rows, tree: { pages, undo: null }, layout: null }),
+		list: async () => ({
+			sequence: 0,
+			rows,
+			tree: {
+				pages: pages.map((p) => ({ ...p, revision: 1 })),
+				treeVersion: 0,
+				undo: null,
+			},
+			layout: null,
+		}),
 		activity: async () => ({ a: "Idle", b: "Working" }),
-		summaries: async () => ({ rows, pages }),
+		onChange() {},
 		recoverChat: async () => null,
+		saveChat: async () => true,
 		readChat: async () => ({ turns: [turn(8)] }),
 		journal: async (id) => {
 			if (window.fail) throw Error();
@@ -130,42 +140,11 @@ function fixture() {
 }
 
 test("journal in the desktop renderer", async (t) => {
-	const { output } = await build({
-		root: "desktop",
-		configFile: "vite.config.ts",
-		build: { write: false },
-	});
-	const browser = await chromium.launch({
-		executablePath: process.env.RIG_CHROMIUM,
-		env: { PATH: process.env.PATH },
-	});
-	t.after(() => browser.close());
-	const page = await browser.newPage({
-		viewport: { width: 1260, height: 840 },
-		timezoneId: "UTC",
-		locale: "en-US",
-	});
-	const errors = [];
-	page.on("pageerror", (err) => errors.push(err.message));
-	await page.route("**/*", (route) => {
-		const file = output.find(
-			(file) =>
-				file.fileName === new URL(route.request().url()).pathname.slice(1),
-		);
-		return file
-			? route.fulfill({
-					body: file.code ?? file.source,
-					contentType: file.fileName.endsWith(".js")
-						? "text/javascript"
-						: file.fileName.endsWith(".css")
-							? "text/css"
-							: "text/html",
-				})
-			: route.abort();
-	});
-	await page.addInitScript(fixture);
-	await page.goto("https://rig.test/index.html");
-	page.setDefaultTimeout(4000);
+	const { page, errors } = await openRenderer(
+		t,
+		{ width: 1260, height: 840 },
+		fixture,
+	);
 	mkdirSync("artifacts", { recursive: true });
 	const dir = mkdtempSync(resolve("artifacts/journal-"));
 	console.log(dir);

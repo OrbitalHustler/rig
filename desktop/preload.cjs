@@ -26,7 +26,10 @@ contextBridge.exposeInMainWorld("pages", {
 	sendChat: (id, client, text) =>
 		ipcRenderer.invoke("chat", "send", id, client, text),
 	activity: (page) => ipcRenderer.invoke("activity", page),
-	summaries: () => ipcRenderer.invoke("summaries"),
+	snapshot: () => ipcRenderer.invoke("snapshot"),
+	onChange: (changed) => {
+		ipcRenderer.on("change", (_event, sequence) => changed(sequence));
+	},
 	list: () => ipcRenderer.invoke("list"),
 	remember: (layout) => ipcRenderer.invoke("remember", layout),
 	change: (request) => ipcRenderer.invoke("change", request),

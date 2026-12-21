@@ -1,4 +1,5 @@
 mod chat;
+mod page_cli;
 
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -94,6 +95,7 @@ fn main() -> Result<()> {
     match env::args_os().nth(1).as_deref().and_then(|s| s.to_str()) {
         Some("wake" | "core") => std::process::exit(rig::cli()),
         Some("conversation" | "whoami") => std::process::exit(rig::conversation_cli()),
+        Some("page") => std::process::exit(page_cli::run()),
         _ => legacy(),
     }
 }

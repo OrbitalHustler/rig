@@ -93,7 +93,11 @@ fn unavailable_owner_cannot_be_bypassed_by_manual_storage() {
     let entry = commit(&attempt, 0, 0, 1, Some(TEXT));
     assert_eq!(send(path, list(RIG))["error"], true);
     assert_eq!(send(path, entry.clone())["error"], true);
-    assert!(!db.table_exists(None, "journal").unwrap());
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM journal", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
     drop(lock);
     assert_eq!(send(path, entry)["value"]["published"], 1);
 }
@@ -103,11 +107,18 @@ fn quiet_coverage_survives_restart_and_competing_writers() {
     let dir = tempfile::tempdir().unwrap();
     let path = &dir.path().join("pages.sqlite");
     let db = setup(path);
+    let initial_version: i64 = db
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(
         send(path, list(RIG))["value"],
         json!({"rig":RIG,"threadId":THREAD,"observed":0,"published":0,"entries":[]})
     );
-    assert!(!db.table_exists(None, "journal").unwrap());
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM journal", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
     let failed = json!({"id":1,"error":true,"outcome":"unknown"});
     for (expected, from, to, body, published) in [
         (0, 0, 1, None, 0),
@@ -167,7 +178,7 @@ fn quiet_coverage_survives_restart_and_competing_writers() {
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        6
+        initial_version
     );
 }
 
@@ -215,7 +226,12 @@ fn links_follow_only_live_pages_and_published_ranges() {
     };
     let empty = json!({"incoming":[],"outgoing":[]});
     assert_eq!(links(1), empty);
-    assert!(!db.table_exists(None, "journal_pages").unwrap());
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM journal_pages", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
     for token in ["a", "b"] {
         send(path, json!({"id":1,"op":"create","token":token}));
     }

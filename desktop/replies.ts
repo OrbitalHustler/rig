@@ -117,6 +117,9 @@ export const replies = {
 	get dirty() {
 		return dirty.size > 0;
 	},
+	get failures() {
+		return [...failed].map((id) => ({ id, text: drafts.get(id)?.text }));
+	},
 	get failed() {
 		return failed.size > 0;
 	},

@@ -1,7 +1,7 @@
 use crate::{
     RollbackReader,
     conversations::{self, journal},
-    pages::{Change, Layout, Page, Pages},
+    pages::{Change, Edit, Layout, Page, PageCommand, Pages},
     transport::{self, Failure, Header, Outcome, Profile},
 };
 use anyhow::{Context, Result, ensure};
@@ -25,15 +25,23 @@ pub enum PageOperation {
     },
     JournalCommit(journal::Commit),
     List,
-    Summaries,
+    Snapshot,
+    Command {
+        command: PageCommand,
+    },
     Remember {
         layout: Layout,
     },
     Change {
         change: Change,
+        #[serde(rename = "treeVersion")]
+        tree_version: i64,
     },
     Create {
         token: String,
+        copy: Option<crate::pages::PageCopy>,
+        #[serde(rename = "treeVersion")]
+        tree_version: Option<i64>,
         parent: Option<i64>,
     },
     Save {
@@ -55,16 +63,20 @@ impl PageOperation {
             Self::Journal { .. } => "journal",
             Self::JournalCommit(_) => "journalCommit",
             Self::List => "list",
-            Self::Summaries => "summaries",
+            Self::Snapshot => "snapshot",
+            Self::Command { .. } => "command",
             Self::Remember { .. } => "remember",
             Self::Change {
                 change: Change::Move { .. },
+                ..
             } => "move",
             Self::Change {
                 change: Change::Delete { .. },
+                ..
             } => "delete",
             Self::Change {
                 change: Change::Restore { .. },
+                ..
             } => "restore",
             Self::Create { .. } => "create",
             Self::Save { .. } => "save",
@@ -73,10 +85,23 @@ impl PageOperation {
 
     fn validate_input(&self) -> Result<()> {
         match self {
-            Self::Save { page } => ensure!(!page.invalid_title(), "invalid title"),
-            Self::Create { token, .. } => ensure!(!token.is_empty(), "missing creation token"),
+            Self::Save { page } => page.validate()?,
+            Self::Command { command } => command.validate()?,
+            Self::Create {
+                token,
+                copy,
+                tree_version,
+                ..
+            } => {
+                ensure!(!token.is_empty(), "missing creation token");
+                if let Some(copy) = copy {
+                    ensure!(tree_version.is_some(), "missing tree version");
+                    crate::pages::validate_title(&copy.title)?;
+                }
+            }
             Self::Change {
                 change: Change::Move { roots, .. } | Change::Delete { roots, .. },
+                ..
             } => ensure!(!roots.is_empty(), "missing roots"),
             _ => (),
         }
@@ -93,6 +118,7 @@ impl PageOperation {
         ensure!(
             match &self {
                 Self::State { request } => request.allowed(role),
+                Self::Command { .. } => role == StoragePeer::Cli,
                 _ => matches!(role, StoragePeer::Bridge),
             },
             "Unauthorized storage operation"
@@ -109,24 +135,43 @@ impl PageOperation {
             Self::JournalAuto(request) => journal::auto::handle(&mut pages.0, request, failed)?,
             Self::Journal { rig } => journal::list(&mut pages.0, &rig)?,
             Self::JournalCommit(commit) => journal::append(&mut pages.0, commit)?,
-            Self::Change { change } => json!(pages.change(change)?),
-            Self::Summaries => json!({
-                "pages":pages.list()?.pages,
-                "rows":conversations::list(&pages.0)?,
-            }),
-            Self::List => json!({
-                "tree":pages.list()?,
-                "layout":pages.layout()?,
-                "rows":conversations::list(&pages.0)?,
-            }),
+            Self::Change {
+                change,
+                tree_version,
+            } => pages.edit(Edit::Change {
+                change,
+                version: tree_version,
+            })?,
+            Self::List | Self::Snapshot => pages.snapshot(matches!(self, Self::List))?,
             Self::Remember { layout } => json!(pages.remember(layout)?),
-            Self::Create { token, parent } => json!(pages.create(&token, parent)?),
-            Self::Save { page } => json!(pages.save(&page)?),
+            Self::Create {
+                copy,
+                token,
+                parent,
+                tree_version,
+            } => pages.edit(Edit::Create {
+                version: tree_version,
+                copy,
+                token,
+                parent,
+            })?,
+            Self::Save { page } => pages.edit(Edit::Save(page))?,
+            Self::Command { command } => pages.edit(Edit::Command(command))?,
         })
     }
 }
 
+#[cfg(test)]
 pub(super) fn open(path: &Path) -> Result<Profile> {
+    connect(path, Mode::Standalone)
+}
+#[derive(PartialEq)]
+pub(super) enum Mode {
+    Standalone,
+    Subscribe,
+    Client,
+}
+pub(super) fn connect(path: &Path, mode: Mode) -> Result<Profile> {
     let path = std::path::absolute(path)?;
     let dir = path.parent().context("Missing profile")?;
     ensure!(
@@ -141,7 +186,15 @@ pub(super) fn open(path: &Path) -> Result<Profile> {
         Err(fs::TryLockError::WouldBlock) => false,
         Err(e) => return Err(e.into()),
     };
-    if bootstrap {
+    if mode == Mode::Subscribe {
+        let expected = std::env::var("RIG_EDITOR_PID")?.parse::<u32>()?;
+        ensure!(
+            rustix::process::getppid()
+                .is_some_and(|pid| pid.as_raw_nonzero().get() as u32 == expected),
+            "Editor exited"
+        );
+    }
+    if bootstrap && mode != Mode::Client {
         use rustix::fs::{Mode, OFlags, openat};
         openat(
             &lock,
@@ -152,7 +205,11 @@ pub(super) fn open(path: &Path) -> Result<Profile> {
     }
     let profile = Profile::from_root(dir.to_owned(), directory)?;
     if bootstrap {
-        Pages::open(&path)?;
+        if mode == Mode::Client {
+            Pages::current(&path)?;
+        } else {
+            Pages::open(&path)?;
+        }
     }
     Ok(profile)
 }
@@ -169,7 +226,7 @@ pub(super) async fn request(profile: &Profile, operation: PageOperation) -> Outc
         .open(profile.path.join("pages.sqlite"))
         .map_err(|e| (Failure::NotDispatched, e.into()))?;
     let kind = operation.kind();
-    let value = transport::exchange(
+    let value: Value = transport::exchange(
         Header::Pages(profile.clone()),
         kind,
         &file,
@@ -177,7 +234,7 @@ pub(super) async fn request(profile: &Profile, operation: PageOperation) -> Outc
         |operation| operation.apply(&RollbackReader::open(&profile.path)?, None),
     )
     .await?;
-    if kind == "save" && !value.is_null() {
+    if kind == "save" && !matches!(value["status"].as_str(), Some("saved" | "conflict")) {
         return Err((Failure::Unknown, anyhow::anyhow!("Invalid save receipt")));
     }
     Ok(value)
@@ -188,11 +245,11 @@ fn reject_invalid_page_inputs_before_dispatch() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let profile = open(&dir.path().join("pages.sqlite"))?;
     for operation in [
-        json!({"op":"save","page":{"id":1,"title":"a\rb","body":"draft"}}),
-        json!({"op":"save","page":{"id":1,"title":"a\nb","body":"draft"}}),
+        json!({"op":"save","page":{"revision":1,"id":1,"title":"a\rb","body":"draft"}}),
+        json!({"op":"save","page":{"revision":1,"id":1,"title":"a\nb","body":"draft"}}),
         json!({"op":"create","token":""}),
-        json!({"op":"change","change":{"kind":"move","roots":[]}}),
-        json!({"op":"change","change":{"kind":"delete","roots":[],"expected":[]}}),
+        json!({"op":"change","treeVersion":0,"change":{"kind":"move","roots":[]}}),
+        json!({"op":"change","treeVersion":0,"change":{"kind":"delete","roots":[],"expected":[]}}),
     ] {
         assert!(matches!(
             request(&profile, serde_json::from_value(operation)?),
@@ -211,4 +268,16 @@ fn storage_excludes_native_and_generation_commands() {
     ] {
         assert!(serde_json::from_value::<PageOperation>(request).is_err());
     }
+}
+
+pub fn page_command(profile: &Path, command: PageCommand) -> Outcome<Value> {
+    let profile = Profile::open(profile).map_err(|e| (Failure::NotDispatched, e))?;
+    let value = request(&profile, PageOperation::Command { command })?;
+    if value["status"] == "stale" {
+        return Err((
+            Failure::Rejected,
+            anyhow::anyhow!("Stale page revision, tree version or invalid target"),
+        ));
+    }
+    Ok(value)
 }

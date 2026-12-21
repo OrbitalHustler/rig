@@ -110,6 +110,22 @@ test("installed Rig keeps one Core across windows and recovers in the open journ
 	}
 	const launcher = join(tree, "launcher");
 	cpSync("deploy/rig-deploy", launcher);
+	// Exercise the production bridge identity and drain checks on the assembled release.
+	execFileSync(
+		"/usr/bin/python3",
+		[
+			"-I",
+			"-c",
+			`import runpy, sys
+from pathlib import Path
+preflight = runpy.run_path(sys.argv[1])["preflight"]
+for activate in (False, True):
+    preflight(Path.cwd(), Path(sys.argv[2]), activate)`,
+			launcher,
+			tree,
+		],
+		{ env, timeout: 130000 },
+	);
 	execFileSync(join(bin, "rig-deploy"), ["restore", "current"], { env });
 	assert.equal(owner(), null);
 	// Gate the real executable so the second click overlaps the first admission.
@@ -150,7 +166,7 @@ exec "$0" "$@"`);
 			.find(
 				(pid) =>
 					readFileSync(`/proc/${pid}/cmdline`, "utf8") ===
-					`${core}.real\0bridge\0${join(profile, "pages.sqlite")}\0`,
+					`${core}.real\0bridge\0${join(profile, "pages.sqlite")}\0--subscribe\0`,
 			),
 	);
 	assert.ok(bridge);
@@ -196,11 +212,49 @@ exec "$0" "$@"`);
 	assert.equal(readFileSync(join(home, "attempts"), "utf8"), "started\n");
 
 	await win.keyboard.press("Enter");
-	await win.keyboard.insertText("First save");
+	const page = (args, input = "") =>
+		JSON.parse(
+			execFileSync(
+				join(bin, "rig"),
+				["page", ...args.map(String), "--profile", profile],
+				{ env, input, timeout: 6000 },
+			),
+		);
+	const edit = win.getByRole("textbox", { name: "Markdown" });
+	const row = (id) => win.locator(`#page-${id}`);
+	const version = (tree) => ["--tree-version", tree.treeVersion];
+	await win.keyboard.insertText("First");
+	const other = page(["create", "--title", "Worker"], "start\n");
+	await expect(row(other.id)).toHaveText("Worker");
+	await expect(edit).toBeFocused();
+	await win.keyboard.insertText(" save");
 	await expect(win.getByRole("status")).toHaveText("Saved");
+	assert.equal(page(["read", 1]).body, "First save");
+	const more = page(["append", other.id], "done\n");
+	assert.equal(more.body, "start\ndone\n");
+	page(
+		["write", other.id, "--title", "Complete", "--revision", more.revision],
+		more.body,
+	);
+	await expect(row(other.id)).toHaveText("Complete");
+	const moved = page([
+		"move",
+		other.id,
+		"--parent",
+		1,
+		...version(page(["tree"])),
+	]);
+	await expect(row(other.id).locator("xpath=ancestor::li")).toHaveCount(2);
+	const deleted = page(["delete", other.id, ...version(moved)]);
+	await expect(row(other.id)).toHaveCount(0);
+	page(["restore", deleted.undo, ...version(deleted)]);
+	await expect(row(other.id)).toHaveText("Complete");
+	await expect(edit).toBeFocused();
 	// Expire a real incumbent probe, then let its read complete. The
 	// launcher must obtain a fresh healthy response before starting Core.
 	await stop();
+	const offline = page(["append", 1], " offline");
+	await expect(edit).toHaveText(offline.body);
 	const original = readFileSync(launcher, "utf8");
 	writeFileSync(
 		launcher,
@@ -246,6 +300,8 @@ exchange = observe
 		)
 		.toBe(true);
 	await expect(initialTitle).toHaveValue("Session");
+	page(["write", 1, "--revision", offline.revision], "First save");
+	await expect(edit).toHaveText("First save");
 
 	await close();
 	assert.equal(owner(), recovered);

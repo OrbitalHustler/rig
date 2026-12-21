@@ -19,8 +19,9 @@ import subprocess
 import sys
 import time
 import uuid
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
@@ -71,12 +72,19 @@ def validate(directory, *, desktop=True):
 
 
 @dataclass(frozen=True)
+class Migration:
+    backup: str
+    release: str
+
+
+@dataclass(frozen=True)
 class Selection:
     active: str | None = None
     previous: str | None = None
     profile: str | None = None
     pending: str | None = None
     operation: str | None = None
+    migration: Migration | None = None
 
     def check_profile(self, path):
         if self.profile and str(path) != self.profile:
@@ -99,6 +107,14 @@ def selection():
     if ID.fullmatch(line):
         return Selection(active=line)
     data = json.loads(line)
+    if isinstance(data, dict):
+        saved = data.setdefault("migration", None)
+        if saved is not None:
+            if (not isinstance(saved, dict) or set(saved) != {"backup", "release"}
+                    or not re.fullmatch(r"backup-[\w-]+\.sqlite", saved["backup"])
+                    or not ID.fullmatch(saved["release"])):
+                sys.exit("Invalid migration backup")
+            data["migration"] = Migration(**saved)
     if not isinstance(data, dict) or data.keys() != Selection.__annotations__.keys():
         sys.exit("Invalid release state")
     state = Selection(**data)
@@ -136,70 +152,29 @@ def environment_profile():
     return path
 
 
-# Schema 6 as created by Pages::open. Ordered columns (name, type, not-null,
-# default SQL, primary key position, hidden) and unique keys on each core table.
-# Optional tables are independent of this layout.
-SCHEMA = {
-    "pages": ([
-        ('id', 'INTEGER', 0, None, 1, 0),
-        ('token', 'TEXT', 1, None, 0, 0),
-        ('title', 'TEXT', 1, "''", 0, 0),
-        ('body', 'TEXT', 1, "''", 0, 0),
-        ('parent_id', 'INTEGER', 0, None, 0, 0),
-        ('position', 'INTEGER', 1, '0', 0, 0),
-        ('deleted', 'INTEGER', 0, None, 0, 0),
-    ], [('token',)]),
-    "conversations": ([
-        ('number', 'INTEGER', 0, None, 1, 0),
-        ('rig', 'TEXT', 1, None, 0, 0),
-        ('page', 'INTEGER', 1, None, 0, 0),
-        ('cwd', 'TEXT', 1, None, 0, 0),
-        ('account', 'TEXT', 1, None, 0, 0),
-        ('root', 'TEXT', 1, None, 0, 0),
-        ('session', 'TEXT', 0, None, 0, 0),
-        ('nonce', 'TEXT', 0, None, 0, 0),
-        ('pin', 'TEXT', 0, None, 0, 0),
-        ('provider', 'TEXT', 1, "'claude'", 0, 0),
-    ], [('nonce',), ('provider', 'root', 'session'), ('rig',)]),
-    "workspace": ([
-        ('id', 'INTEGER', 0, None, 1, 0),
-        ('layout', 'TEXT', 1, None, 0, 0),
-    ], []),
-}
+def schema(tree, *, previous=False):
+    binary = tree / CORE
+    result = subprocess.run([binary, "schema"], capture_output=True, timeout=5)
+    if not result.returncode:
+        version = int(result.stdout)
+        if version > 0:
+            return version
+    # The last release before the query can still tell us what it creates.
+    if previous and result.stderr.strip() == b"Error: Invalid rig-core command":
+        with TemporaryDirectory() as path:
+            db = Path(path) / "pages.sqlite"
+            subprocess.run([binary, "bridge", db], env={"HOME": path, "PATH": "/usr/bin"},
+                           stdin=subprocess.DEVNULL, timeout=5, check=True)
+            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as probe:
+                version, = probe.execute("PRAGMA user_version").fetchone()
+                if version > 0:
+                    return version
+    sys.exit(f"Cannot determine the supported database version of {tree.name}")
 
 
-def layout(db, table):
-    flags = db.execute(
-        "SELECT type, wr, strict FROM pragma_table_list WHERE schema='main' AND name=?",
-        (table,),
-    ).fetchone()
-    if flags != ("table", 0, 1):
-        return None
-    columns = db.execute(
-        'SELECT name, type, "notnull", dflt_value, pk, hidden '
-        'FROM pragma_table_xinfo(?) ORDER BY cid', (table,)
-    ).fetchall()
-    keys = []
-    for name, partial in db.execute(
-        'SELECT name, partial FROM pragma_index_list(?) WHERE "unique"', (table,)
-    ):
-        if partial:
-            return None
-        key = tuple(row[0] for row in db.execute(
-            "SELECT name FROM pragma_index_info(?) ORDER BY seqno", (name,)
-        ))
-        if None in key:
-            return None
-        keys.append(key)
-    return columns, sorted(keys)
-
-
-def check_schema(db):
-    if db.execute("PRAGMA user_version").fetchone() != (6,):
-        sys.exit("Expected Rig schema 6. Refusing migration.")
-    for table, expected in SCHEMA.items():
-        if layout(db, table) != expected:
-            sys.exit(f"Unsupported schema 6 layout for {table}")
+def integrity(db):
+    if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+        sys.exit("Database failed integrity check")
 
 
 def database(profile, fresh, backup=False, *, mode="ro"):
@@ -207,21 +182,28 @@ def database(profile, fresh, backup=False, *, mode="ro"):
     if fresh and not os.path.lexists(path):
         if any(profile.iterdir()):
             sys.exit("Missing database in nonempty profile")
-        return
+        return 0, None
     if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
         sys.exit(f"Expected regular database at {path}")
     with closing(sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True, timeout=2)) as db:
         db.execute("BEGIN")
-        check_schema(db)
+        version, = db.execute("PRAGMA user_version").fetchone()
         if not backup:
-            return
+            return version, None
         with NamedTemporaryFile(dir=ROOT, prefix="backup-", suffix=".sqlite", delete=False) as out:
             with closing(sqlite3.connect(out.name)) as copy:
                 db.backup(copy)
-                check_schema(copy)
-                if copy.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-                    sys.exit("Backup failed integrity check")
+                integrity(copy)
+            os.fsync(out.fileno())
+        sync_path(ROOT)
         print("Backup:", out.name, flush=True)
+        return version, Path(out.name)
+
+
+def verify_open(profile, supported):
+    actual, _ = database(profile, False)
+    if actual != supported:
+        raise RuntimeError(f"Core expected database version {supported}, found {actual}")
 
 
 def snapshot(source):
@@ -489,7 +471,7 @@ g["ready"](Path(os.environ["RIG_PROFILE_DIR"]), Path(main).parent.parent,
             try {
                 return readlinkSync(`/proc/${pid}/exe`) === helper &&
                     readFileSync(`/proc/${pid}/cmdline`, "utf8") ===
-                    `${helper}\0bridge\0${process.env.RIG_PROFILE_DIR}/pages.sqlite\0`;
+                    `${helper}\0bridge\0${process.env.RIG_PROFILE_DIR}/pages.sqlite\0--subscribe\0`;
             }
             catch { return false; }
         });
@@ -536,9 +518,7 @@ def preflight(source, tree, activate=False):
                     os.waitpid(pid, 0)
         if result.stdout.strip() != "Preflight passed" or not (profile / "pages.sqlite").is_file():
             sys.exit("Missing preflight evidence")
-        if activate:
-            database(profile, False)
-            (tree / "schema").write_bytes(b"6\n")
+        verify_open(profile, schema(tree))
 
 
 def rename_linux(source, target, flags):
@@ -592,14 +572,6 @@ def stage(activate=False):
             sync_path(directory)
         print(f"Preflight passed. Staged {name}", flush=True)
         return name
-
-
-def compatible(name):
-    tree = release(name)
-    marker = tree / "schema"
-    if marker.is_symlink() or marker.read_bytes() != b"6\n":
-        sys.exit("Release lacks compatible preflight evidence")
-    return tree
 
 
 def sidebar_files(tree):
@@ -683,27 +655,80 @@ def awaiting_bootstrap(profile):
     return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size == 0
 
 
-def attempt(state, profile, name, operation, lock, fallback=False):
-    tree = compatible(name)
+def confirm_restore(state, supported, current, target):
+    if not state.migration:
+        sys.exit("No pre-migration backup for this profile. Keeping the current database.")
+    original = ROOT / state.migration.backup
+    with closing(sqlite3.connect(original.as_uri() + "?mode=ro", uri=True)) as copy:
+        integrity(copy)
+        old, = copy.execute("PRAGMA user_version").fetchone()
+    if not 0 < old <= supported:
+        sys.exit(f"The saved backup is version {old}. Target supports {supported}.")
+    # Only the staged copy can change. Keep both checked backups intact.
+    shutil.copy(original, target)
+    binary = release(state.migration.release) / CORE
+    changes = json.loads(subprocess.check_output(
+        [binary, "schema", "--prepare-restore", current, target], timeout=10))
+    when = datetime.fromtimestamp(original.stat().st_mtime, timezone.utc).isoformat(timespec="seconds")
+    print(f"Rollback requires restoring {original.name} from {when}.")
+    print("You will lose all database edits since that backup, including page text, tree changes,")
+    print("conversation links, journals and editor layout. Files and provider sessions stay in place.")
+    print("Reverted pages include changes to text, placement and deletion history.")
+    for key, label in (("added", "Pages removed"), ("changed", "Pages reverted"),
+                       ("removed", "Pages reinstated")):
+        ids = ", ".join(f"#{i}" for i in changes[key])
+        print(f"{label}: {ids or 'none'}")
+    print(f"Current database saved at {current}", flush=True)
+    phrase = "RESTORE " + original.name
+    try:
+        if input(f"Type {phrase} to replace the database: ") == phrase:
+            return
+    except EOFError:
+        pass
+    sys.exit("Restore cancelled. Database and release selection unchanged.")
+
+
+def restore_database(profile, target):
+    sync_path(target)
+    os.replace(target, profile / "pages.sqlite")
+    sync_path(profile)
+
+
+def attempt(state, profile, name, operation, lock, *, rollback=False, fallback=False):
+    tree = release(name)
+    supported = schema(tree, previous=rollback or fallback)
     # A failed launch has not published anything. Preserve even a development
     # preview when automatically reopening the same desktop.
     update = os.path.lexists(CLONE) and not (fallback and name == state.active)
     with checked_sidebar(sidebar_files(tree)) if update else nullcontext() as staged:
         close_desktop(profile, None if state.pending or fallback else state.active)
         drain_core(profile, lock)
-        with exclusive(profile):
+        with exclusive(profile), ExitStack() as scratch:
             fresh = not state.active and not state.previous
-            if not state.pending:
-                database(profile, fresh, backup=True)
-            elif not fresh or not awaiting_bootstrap(profile):
-                check_managed_open(profile, backup=True, fresh=fresh, locked=True)
+            if fresh and state.pending and awaiting_bootstrap(profile):
+                version, backup = 0, None
+            else:
+                version, backup = check_managed_open(profile, backup=True, fresh=fresh, locked=True)
+            prior = state.migration
+            restore = None
+            if version > supported:
+                if not rollback:
+                    sys.exit(f"Database version {version} is newer than {name} supports ({supported}). "
+                             "Keeping it. Run rig-deploy rollback for an explicit restore.")
+                folder = scratch.enter_context(TemporaryDirectory(dir=profile, prefix=".restore-"))
+                restore = Path(folder) / "pages.sqlite"
+                confirm_restore(state, supported, backup, restore)
+            elif 0 < version < supported:
+                prior = Migration(backup.name, name)
             active = state.active if state.profile else None
-            pending = Selection(active, state.previous, str(profile), name, operation)
+            pending = Selection(active, state.previous, str(profile), name, operation, prior)
             pending.save()
-        return activate(state, profile, tree, pending, staged, lock)
+            if restore:
+                restore_database(profile, restore)
+        return activate(state, profile, tree, pending, staged, lock, supported)
 
 
-def activate(state, profile, tree, pending, staged, lock):
+def activate(state, profile, tree, pending, staged, lock, supported):
     name = tree.name
     active = pending.active
     run = uuid.uuid4().hex
@@ -718,7 +743,7 @@ def activate(state, profile, tree, pending, staged, lock):
     deadline = time.monotonic() + STARTUP
     try:
         ready(profile, tree, child.pid, lambda: child.poll() is not None, deadline)
-        database(profile, False)
+        verify_open(profile, supported)
         remaining(deadline)
         if child.poll() is not None:
             raise RuntimeError("Desktop exited before confirmation")
@@ -737,7 +762,7 @@ def activate(state, profile, tree, pending, staged, lock):
     if staged:
         exchange_sidebar(staged)
     try:
-        Selection(name, previous, str(profile)).save()
+        Selection(name, previous, str(profile), migration=pending.migration).save()
     except OSError:
         if staged:
             exchange_sidebar(staged)
@@ -752,7 +777,7 @@ def recovery_target(state, failed):
     # Choose before spawning. Never launch a second fallback.
     if state.active and state.active != failed:
         try:
-            compatible(state.active)
+            release(state.active)
             return state.active
         except (OSError, RuntimeError, SystemExit) as error:
             print(f"Active release unusable: {error}", file=sys.stderr)
@@ -777,24 +802,22 @@ def switch(rollback):
             name = state.previous
         if not name:
             sys.exit("No verified previous release")
-        operation = "recovery" if name == state.active else "rollback"
+        # A retry must keep the user's target even when returning to active
+        # after a failed upgrade. Only automatic fallback is recovery.
+        operation = "rollback"
     else:
         if state.pending:
             sys.exit("Interrupted activation. Check status and use rollback.")
         name = stage(activate=True)
         operation = "upgrade"
     with startup_lock() as lock:
-        switch_desktop(state, profile, name, operation, lock)
+        switch_desktop(state, profile, name, operation, lock, rollback)
 
 
-def switch_desktop(state, profile, name, operation, lock):
-    compatible(name)
+def switch_desktop(state, profile, name, operation, lock, rollback):
     if not state.active:
         profile.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # Pending launches must be closed already. Recover their database after drain.
-    if not state.pending:
-        database(profile, not state.active and not state.previous)
-    if attempt(state, profile, name, operation, lock):
+    if attempt(state, profile, name, operation, lock, rollback=rollback):
         return
     if state.active and state.profile and state.active != name and not state.pending:
         fallback = recovery_target(state, name)
@@ -1075,8 +1098,7 @@ def publish(name):
 
 def check_managed_open(profile, *, backup=False, fresh=False, locked=False):
     try:
-        database(profile, False, backup=backup)
-        return
+        return database(profile, fresh, backup=backup)
     except sqlite3.OperationalError as error:
         if error.sqlite_errorcode != sqlite3.SQLITE_READONLY_ROLLBACK:
             raise
@@ -1096,14 +1118,10 @@ def check_managed_open(profile, *, backup=False, fresh=False, locked=False):
             shutil.copyfile(journal, copy.parent / journal.name)
             with closing(sqlite3.connect(copy.as_uri() + "?mode=rw", uri=True)) as db:
                 empty = fresh and db.execute("PRAGMA page_count").fetchone() == (0,)
-                if not empty:
-                    check_schema(db)
-                if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-                    sys.exit("Recovered database failed integrity check")
+                integrity(db)
                 if empty:
-                    # No committed pages to back up. The bridge rolls back and initializes.
-                    return
-        database(profile, False, backup=backup, mode="rw")
+                    return 0, None
+        return database(profile, False, backup=backup, mode="rw")
 
 
 def spawn_editor(profile, tree, lock, args=(), *, candidate=False, request=None):

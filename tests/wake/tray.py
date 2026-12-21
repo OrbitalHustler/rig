@@ -114,7 +114,6 @@ class Tray(unittest.TestCase):
         for program in ("rig", "rig-core"):
             shutil.copy(BIN / program, tree / "target/debug" / program)
         shutil.copy(self.deploy, tree / "launcher")
-        (tree / "schema").write_text("6\n")
         subprocess.run([BIN / "rig-core", "bridge", self.db], input=b"", check=True, env=self.env, timeout=5)
         subprocess.run([self.deploy, "restore", "current"], check=True, env=self.env, timeout=5)
         self.args = ["--profile", self.profile]

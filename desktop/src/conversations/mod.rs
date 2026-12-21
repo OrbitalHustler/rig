@@ -140,12 +140,6 @@ impl<'a> SavedName<'a> {
 }
 
 fn save_name(tx: &rusqlite::Transaction<'_>, key: &str, name: SavedName<'_>) -> Result<()> {
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS conversation_names (
-            rig TEXT PRIMARY KEY REFERENCES conversations(rig) ON DELETE CASCADE,
-            name TEXT NOT NULL
-        ) STRICT;",
-    )?;
     tx.execute(
         "INSERT INTO conversation_names(rig,name) VALUES(?,?)",
         params![key, name.0],
@@ -153,33 +147,8 @@ fn save_name(tx: &rusqlite::Transaction<'_>, key: &str, name: SavedName<'_>) -> 
     Ok(())
 }
 
-// Consult sqlite_schema inside the row snapshot. SQLite column metadata
-// can use a cached schema without starting a read.
-fn has_table(db: &Connection, name: &str) -> rusqlite::Result<bool> {
-    db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=? AND type='table')",
-        [name],
-        |r| r.get(0),
-    )
-}
-
-fn named_rows(tx: &rusqlite::Transaction<'_>) -> Result<&'static str> {
-    let named = has_table(tx, "conversation_names")?;
-    Ok(if named {
-        "conversations LEFT JOIN conversation_names USING(rig)"
-    } else {
-        "(SELECT *, NULL AS name FROM conversations)"
-    })
-}
-
-// Older schema 6 profiles have no imports. Use within the row snapshot.
-fn imported_sql(db: &Connection) -> Result<&'static str> {
-    Ok(if has_table(db, "codex_imports")? {
-        "rig IN (SELECT rig FROM codex_imports)"
-    } else {
-        "0"
-    })
-}
+const NAMED_ROWS: &str = "conversations LEFT JOIN conversation_names USING(rig)";
+const IMPORTED: &str = "rig IN (SELECT rig FROM codex_imports)";
 
 fn managed_folder(page: i64) -> String {
     format!("nodes/{page}")
@@ -207,11 +176,15 @@ fn check_path(root: &Path, page: i64, cwd: &str, imported: bool) -> Result<()> {
 
 pub fn list(db: &Connection) -> Result<Vec<Summary>> {
     let tx = db.unchecked_transaction()?;
-    let source = named_rows(&tx)?;
-    let imported = imported_sql(&tx)?;
+    summaries(&tx)
+}
+
+pub(crate) fn summaries(db: &rusqlite::Transaction<'_>) -> Result<Vec<Summary>> {
+    let source = NAMED_ROWS;
+    let imported = IMPORTED;
     let mut outgoing = HashMap::<String, BTreeMap<String, String>>::new();
-    if has_table(&tx, "delegations")? {
-        let mut query = tx.prepare("SELECT coordinator,worker,client FROM delegations")?;
+    {
+        let mut query = db.prepare("SELECT coordinator,worker,client FROM delegations")?;
         let mut records = query.query([])?;
         while let Some(record) = records.next()? {
             outgoing
@@ -220,7 +193,7 @@ pub fn list(db: &Connection) -> Result<Vec<Summary>> {
                 .insert(record.get(1)?, record.get(2)?);
         }
     }
-    let mut query = tx.prepare(&format!(
+    let mut query = db.prepare(&format!(
         "SELECT number,rig,page,cwd,account,session IS NOT NULL,provider,name,{imported} FROM {source} ORDER BY number"
     ))?;
     let rows = query.query_map([], |r| {
@@ -310,7 +283,7 @@ fn load(db: &Connection, page: Option<i64>, key: &str) -> Result<Link> {
         },
     )?;
     if matches!(link.profile, Profile::Codex { .. }) {
-        let imported = imported_sql(db)?;
+        let imported = IMPORTED;
         link.imported = db.query_row(
             &format!("SELECT {imported} FROM conversations WHERE rig=?"),
             [key],
@@ -789,11 +762,7 @@ pub fn handle(store: &Store, page: i64, action: Action) -> Result<Value> {
     }
 }
 
-pub(crate) fn check_schema(db: &Connection) -> Result<()> {
-    let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    ensure!(version == 6, "Unsupported profile schema");
-    Ok(())
-}
+use crate::versions::check_schema;
 
 // Closing any raw database descriptor can release another thread's SQLite
 // record locks. Core retains one probe until all its transactions have ended.
@@ -807,9 +776,16 @@ impl RollbackReader {
     // before admitting readers. A clean profile needs only read access.
     pub fn open_owner(profile: &Path) -> Result<Self> {
         let reader = Self::open(profile)?;
-        if profile.join("pages.sqlite-journal").try_exists()? {
-            reader.writer()?;
+        if reader.file.metadata()?.len() > 0
+            && !profile.join("pages.sqlite-journal").try_exists()?
+        {
+            let db = reader.connection()?;
+            if crate::versions::is_current(&db)? {
+                crate::versions::check(&db)?;
+                return Ok(reader);
+            }
         }
+        Pages::open(&reader.path)?;
         Ok(reader)
     }
 
@@ -826,6 +802,12 @@ impl RollbackReader {
     pub(crate) fn writer(&self) -> Result<Pages> {
         check_rollback(&self.file)?;
         Pages::current(&self.path)
+    }
+
+    pub fn sequence(&self) -> Result<i64> {
+        let db = self.connection()?;
+        check_schema(&db)?;
+        crate::versions::sequence(&db)
     }
 
     fn connection(&self) -> Result<Connection> {
@@ -980,12 +962,11 @@ mod tests {
         let old = node_path(&before, 1, true)?;
         node_path(&before, 2, true)?;
         db.execute_batch(
-            "CREATE TABLE codex_imports(rig TEXT PRIMARY KEY);
-            INSERT INTO conversations(rig,page,cwd,account,root,provider) VALUES
-            ('one',1,'nodes/1','Demo','root','claude'),('two',2,'nodes/2','Local','root','codex');
-            INSERT INTO codex_imports VALUES('external');",
+            "INSERT INTO conversations(rig,page,cwd,account,root,provider) VALUES
+            ('one',1,'nodes/1','Demo','root','claude'),('two',2,'nodes/2','Local','root','codex');",
         )?;
         db.execute("INSERT INTO conversations(rig,page,cwd,account,root,provider) VALUES('external',1,?,'Local','root','codex')",[&old])?;
+        db.execute("INSERT INTO codex_imports VALUES('external')", [])?;
         drop(pages);
         fs::rename(&before, &after)?;
         let pages = Pages::open(&after.join("pages.sqlite"))?;
@@ -1011,7 +992,7 @@ mod tests {
         pages.create("page", None)?;
         pages.0.pragma_update(None, "journal_mode", "WAL")?;
         let reader = pages.0.transaction()?;
-        let source = named_rows(&reader)?;
+        assert!(summaries(&reader)?.is_empty());
         let mut other = Connection::open(&path)?;
         let writer = other.transaction()?;
         writer.execute(
@@ -1021,9 +1002,7 @@ mod tests {
         )?;
         save_name(&writer, "first", SavedName::cli("Worker")?)?;
         writer.commit()?;
-        let count: i64 =
-            reader.query_row(&format!("SELECT COUNT(*) FROM {source}"), [], |r| r.get(0))?;
-        assert_eq!(count, 0);
+        assert!(summaries(&reader)?.is_empty());
         drop(reader);
         assert_eq!(list(&pages.0)?[0].name.as_deref(), Some("Worker"));
         Ok(())
