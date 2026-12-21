@@ -149,7 +149,9 @@ The desktop can close or restart without ending accepted work. Keep intent and p
 1. [x] #44 Promote the wait executor to `rig-core`. Keep `rig wake` as a client. Prove ownership, status, exact notifications and recovery through release replacement.
 2. [x] #45 Extract a single headless journal review from the desktop in parallel. Reuse the manual entry path and check keeper isolation, quiet outcomes and uncertain generation.
 3. [x] #46 Complete #40 using Core for opt-in automatic journaling. Use the [recovery rules](CONVERSATIONS.md#journal-recovery) from #48 and the five-turn or five-minute policy in #49. Verify catch-up with the desktop closed, pause during shutdown, restart after interruption and no duplicate provider requests on uncertain outcomes. The desktop-only scheduling prototype is held out of releases.
-4. [ ] #47 Move page and conversation operations behind Core in small steps, starting with conversation listing (#50). Retire the separate `rig-pages` executable once its callers have moved. Exercise CLI and desktop together, including editor recovery and restart. The [public CLI list](CLI.md#listing-through-core) now requires proof of caller read access (#53).
+4. [ ] #47 Follow the [Core recovery goal](GOAL.md) before migrating more clients. The [public CLI list](CLI.md#listing-through-core) requires proof of caller read access (#50, #53). Define the operation contract (#63), authenticate each exchange (#64), distinguish outcomes (#65), interrupt operations deterministically (#66) and audit reconciliation (#67).
+5. [ ] Verify and review the combined changes including #59 in #68. Then move remaining storage callers (#60) and retire the separate `rig-pages` executable (#61). Exercise CLI and desktop together, including editor recovery and restart.
+6. [ ] Run the small refactoring checkpoint (#58) after the migration. Record cumulative evidence before returning to the conversation workspace.
 
 ### Further experiments
 

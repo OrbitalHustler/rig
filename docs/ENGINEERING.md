@@ -17,6 +17,14 @@ For conversation experiments, simulate time, agent events, provider responses an
 
 Check the [architecture map](ARCHITECTURE.md) when changing ownership, interfaces, persistence, process lifetimes or failure handling. Compare it with the code and tests. If a change deliberately moves a boundary, update the map and explain why in the same change. Investigate accidental drift before editing the map to match it.
 
+## Keep operations correct across interruption
+
+Assume Core or a client can exit between any two steps while durable storage remains intact. Graceful shutdown can reduce unfinished work. Correctness must also hold after abrupt exit. For each effect, identify who can confirm it, what evidence survives restart and when retry is safe.
+
+Keep a complete authenticated result valid after the sender exits. Treat missing or invalid confirmation as uncertain once execution was possible. Reconcile from authoritative evidence before repeating an effect. If there is no such evidence, preserve the user's work and show what remains uncertain. Never let a late result overwrite a newer decision.
+
+Test both sides of the confirmation boundary with deterministic gates. Check the visible outcome, reopened state and actual effect count. Verify permission and profile boundaries during recovery.
+
 ## Refactor as behavior changes
 
 Write the simplest code that expresses today's behavior. On every change, read the surrounding code and ask what now has to change together.
