@@ -1,18 +1,13 @@
 //! Private projections for clients with read access. No provider or workspace
 //! probes until the transaction and (offline) profile lock are gone.
 use super::{cli::Bound, *};
-use crate::{
-    storage::Pinned,
-    transport::{self, Header, StoragePeer},
-};
+use crate::transport::{self, Header, StoragePeer};
 use anyhow::bail;
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub enum Query {
     Binding {
         key: String,
-        unique: bool,
     },
     Caller {
         root: String,
@@ -31,7 +26,6 @@ pub enum Query {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub enum Snapshot {
     Binding(Bound),
     Caller {
@@ -92,11 +86,7 @@ impl Query {
             self.kind(),
             reader.file(),
             self,
-            |query| query.execute(&reader, query.role()).map(Ok),
-            |value| {
-                ensure!(value.is_ok(), "Invalid read rejection");
-                Ok(())
-            },
+            |query| query.execute(&reader, query.role()),
         )
         .await
         .map_err(|(_, error)| error)
@@ -108,17 +98,12 @@ impl Query {
         let tx = db.transaction()?;
         check_schema(&tx)?;
         Ok(match self {
-            Self::Binding { key, unique } => Snapshot::Binding(if *unique {
-                cli::unique_saved(&tx, key)?
-            } else {
-                cli::saved_bound(&tx, key)?
-            }),
+            Self::Binding { key } => Snapshot::Binding(cli::saved_bound(&tx, key)?),
             Self::Caller {
                 root,
                 thread,
                 worker,
             } => {
-                ensure!(valid_uuid(thread), "Invalid thread");
                 let id = cli::unique_binding(&tx, root, thread)?;
                 let (source, worker) = match worker {
                     Some(key) => {
@@ -144,7 +129,7 @@ impl Query {
 // the reader by the executing process, never by fields in that saved wait.
 #[derive(Clone, Copy)]
 pub enum Bindings<'a> {
-    Client(&'a Pinned),
+    Client(&'a Store),
     Core(&'a Store, &'a RollbackReader),
 }
 
@@ -155,31 +140,24 @@ impl Bindings<'_> {
             coordinator: coordinator.into(),
         };
         let (store, result) = match self {
-            Self::Client(pin) => (&pin.store, query.read(&pin.store)?),
-            Self::Core(store, reader) => {
-                store.verify(&store.path)?;
-                (store, query.execute(reader, StoragePeer::Cli)?)
-            }
+            Self::Client(store) => (store, query.read(store)?),
+            Self::Core(store, reader) => (store, query.execute(reader, StoragePeer::Cli)?),
         };
         let Snapshot::Pair(pair) = result else {
             bail!("Expected pair")
         };
-        for (link, key) in pair.iter().zip([worker, coordinator]) {
-            link.check(store, key)?;
+        for link in &pair {
+            link.check(store)?;
         }
-        store.verify(&store.path)?;
         Ok(pair)
     }
 }
 
-pub(super) fn helper(path: &Path) -> Result<Pinned> {
-    let path = profile::database(path)?;
-    let pin = Pinned::open(path.parent().context("Missing profile")?)?;
-    ensure!(
-        path == pin.store.path.join("pages.sqlite"),
-        "Wrong database"
-    );
-    Ok(pin)
+pub(super) fn helper(path: &Path) -> Result<Store> {
+    let path = std::path::absolute(path)?;
+    let store = Store::open(path.parent().context("Missing profile")?)?;
+    ensure!(path == store.path.join("pages.sqlite"), "Wrong database");
+    Ok(store)
 }
 
 // Bound aggregate input before collecting it. The transport independently
@@ -205,9 +183,7 @@ fn targets(db: &Connection, page: i64, root: &str) -> Result<Vec<Target>> {
         let key = row.get_ref(0)?.as_str()?;
         let thread = row.get_ref(1)?.as_str()?;
         let imported = row.get(3)?;
-        let Ok(cwd) = working_directory(db, page, row.get_ref(2)?.as_str()?, imported) else {
-            continue;
-        };
+        let cwd = working_directory(db, row.get_ref(2)?.as_str()?, imported)?;
         charge(&mut budget, &[key, thread, &cwd])?;
         result.push(Target {
             key: key.into(),
@@ -274,10 +250,10 @@ fn attachments(db: &rusqlite::Transaction<'_>) -> Result<Vec<Attachment>> {
 }
 
 pub(crate) fn sidebar(path: &Path) -> Result<Value> {
-    let held = helper(path)?;
-    let database = held.store.path.join("pages.sqlite");
+    let store = helper(path)?;
+    let database = store.path.join("pages.sqlite");
     let database = database.to_str().context("Invalid database path")?;
-    let Snapshot::Sidebar(rows) = Query::Sidebar.read(&held.store)? else {
+    let Snapshot::Sidebar(rows) = Query::Sidebar.read(&store)? else {
         bail!("Expected sidebar")
     };
     let mut result = Vec::new();
@@ -302,6 +278,5 @@ pub(crate) fn sidebar(path: &Path) -> Result<Value> {
         display["nonce"] = row.nonce.into();
         result.push(display);
     }
-    held.verify()?;
     Ok(Value::Array(result))
 }

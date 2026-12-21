@@ -51,7 +51,7 @@ From another shell, check the live owner.
 "$rig" core status --profile "$profile"
 ```
 
-Exit 0 prints JSON with `pid` and `profile`. The profile contains the physical `path` and `directory` and `database` pairs of device number and inode. Status checks the responding process and its exclusive directory lock through Linux procfs. Use the same PID namespace with readable peer descriptors and fdinfo. Exit 1 means ownership could not be confirmed, including during startup, with an older executor or after database replacement. Status starts nothing, registers no wait and makes no provider request. Success is a snapshot. Inspect individual waits separately.
+Exit 0 prints JSON with `pid` and `profile`. Status verifies the replying process and its exclusive directory lock through Linux procfs. Use the same PID namespace with readable peer descriptors and fdinfo. Exit 1 means ownership could not be confirmed. Status starts nothing and makes no provider request. Inspect individual waits separately.
 
 In desktop chat, choose **Notify on completion** on an active or completed user assignment. It needs one user input with text and a unique client UUID in history. Choose another bound Codex conversation on the same page and confirm **Notify once**. The first registration sets a 20 minute deadline. A repeat keeps the original recipient and deadline. To inspect a saved result even with the service offline, close chat, right-click the conversation and choose **Saved watches**. If registration is unknown, inspect before acting. The service can finish registering after a lost reply.
 
@@ -63,11 +63,11 @@ From another shell with the same variables, submit a new wait for an assignment 
 "$rig" wake inspect "$worker" --client-id "$task" --profile "$profile"
 ```
 
-For these two commands exit 0 returns a saved wait. Read its `state` even on success. Registration does not confirm delivery. Use the CLI paired with the running Core. Both commands check the replying process, its exclusive lock and sibling executable, then read the saved state for the matching registration. Submit requires the requested recipient. Inspect shows the original recipient. If Core exits before verification or a reply goes missing, inspect the original key before acting. The CLI never automatically repeats a submit. The first registration wins. Submit cannot take over a foreground wait. Use list while the executor is down.
+Both commands require a verified running Core. The CLI reads the two conversation bindings with [the caller’s own access](ARCHITECTURE.md#read-ownership-and-direct-sqlite-access) before registering a new wait. The first registration fixes the recipient and deadline. Submit cannot take over a foreground watch. Registration, replay and inspection sync the directory before confirming a wait. Registration alone does not establish delivery. Inspect the original key after an interruption. Use list while Core is down.
 
-Restart serve against the same profile to resume pending submissions. Each sweep checks them serially, skips busy keys and waits one second before repeating. Outages can delay other waits past their deadline. For uncertain sends use explicit reconciliation. Stopping serve leaves claims and waits intact. Avoid older writers which can discard the background registration.
+Restart serve against the same profile to resume pending submissions. Each sweep checks them serially, skips busy keys and waits one second before repeating. Outages can delay other waits past their deadline. For uncertain sends use explicit reconciliation. Stopping serve leaves claims and waits intact.
 
-Use a trusted profile and trusted clients under the same Linux user and network namespace. Keep paths, filesystem device numbers and inodes of the profile and database stable. Replacing the database or moving the profile can strand waits. The [offline test](../tests/wake/offline.mjs) acts as a disposable supervisor, races starts and restarts after SIGKILL without touching a service manager.
+Use the same Linux user and network namespace. The [offline test](../tests/wake/offline.mjs) uses a disposable supervisor to race starts and recover after SIGKILL.
 
 ## Supervise a disposable profile on Linux
 
@@ -83,7 +83,7 @@ Run `~/.local/bin/rig-deploy supervise "$profile"` in a dedicated user session i
 
 Look for the Rig mark while the installed supervisor runs Core in your KDE session. Closing the window leaves the icon in place. Right-click and choose **Quit Rig Core** to finish admitted work. During a drain the mark turns amber and **Stopping Rig Core…** replaces the action. The icon disappears on exit. The supervisor exits too. An open already waiting for the desktop cannot undo Quit. Open Rig again after exit to bring the icon back. If Rig cannot record the quit in the profile, the tooltip explains the refusal and Core keeps running.
 
-An open editor stays open with its drafts. Background waits and automatic journals resume when Core starts again. Herdr and native conversations continue independently. If the tooltip reports an unverified owner, check the original profile and Core status before retrying. A changed profile can also cause Core to exit independently.
+An open editor stays open with its drafts. Background waits and automatic journals resume when Core starts again. Herdr and native conversations continue independently. If the tooltip reports an unverified owner, check the original profile and Core status before retrying.
 
 Direct `rig-core serve` runs and launches without a session bus address stay headless. Registration retries if the KDE watcher starts late. The panel controls icon placement and visibility.
 
@@ -91,7 +91,7 @@ To exercise this without touching the desktop, use Linux with D-Bus, Python dbus
 
 ## What counts
 
-Run foreground watches and reconciliation with the CLI paired with the active Core. They [read both bindings together](ARCHITECTURE.md#read-ownership-and-direct-sqlite-access) through Core or under the offline lock. A foreground watch from another release can report unavailable until its matching Core returns or Core stops. Background registration and polling use Core’s local reader. The wait and claim files remain independent of SQLite.
+Registration, foreground watches and reconciliation [read both bindings together](ARCHITECTURE.md#read-ownership-and-direct-sqlite-access). Background sweeps use the running owner’s reader. Foreground work can use the shared lock with Core offline. Waits and claims are separate from SQLite.
 
 The [watcher](../src/wake.rs) shares the CLI messaging adapter. It checks history immediately and polls with one second between checks. Set 1 to 86400 seconds from registration. Rig must verify completion and start dispatch before the deadline. A worker that finished earlier but was first observed too late gets no notice. An in-flight CLI operation can finish later under its own budget. History and queue limits from [the CLI](CLI.md) apply.
 
@@ -108,13 +108,13 @@ Use a fresh ID per task. Duplicate matches, mixed inputs and a queued copy of a 
 
 If saving a confirmed result fails, the foreground command still exits 0 with the queued receipt or observed wait. It adds `waitSaved: false` and a warning. Keep that result. A later inspection may show uncertainty because the permanent claim prevents another send but cannot prove acceptance. Reconcile against coordinator history. Do not resend.
 
-Rig retains a private wait file and a per-task lock file in the profile. Immediately before dispatch it exclusively publishes the same permanent claim used by older binaries. The claim takes precedence even if Rig died before updating the wait. Check the actual destination and notice ID there if an older binary may have competed.
+Rig retains a wait and a lock file per task. Immediately before dispatch it publishes a permanent claim. A local claim write error stops delivery and is reported to the caller. That claim wins even if Rig exits before the wait is updated. Check the destination and notice ID in the claim.
 
 ```sh
 cat "$profile/.wake-$worker-$task.json"
 ```
 
-Only waits registered by new binaries appear in the list. Legacy claims still block delivery. Old binaries ignore pending waits, coordinator choices and deadlines. After rollback, leave pending tasks alone until a compatible binary can reconcile them. A crash between claiming and sending can lose a notice. Keep these records together in one trusted local profile with stable paths and bindings. Deleting claims or operating independent copies defeats duplicate protection.
+A crash between claiming and sending can leave delivery uncertain. Inspect coordinator history before acting. Automatic recovery never sends a second notice.
 
 ## Verify offline
 
@@ -129,6 +129,4 @@ python3 -B deploy/test_activation.py
 python3 tests/wake/run.py
 ```
 
-The [fixture](../tests/wake/offline.mjs) uses a private home, network and PID namespace, a real managed daemon and a simulated Responses server. It counts queue additions, drops a receipt and checks actual history. It drops simultaneous reads, kills watchers, completes an assignment with Rig stopped, races recoveries and checks cold history. To exercise both claim directions against a trusted old build, set `RIG_OLD_BINARY` to its absolute path when running the fixture. Tested with Codex 0.179.0.
-
-Keep the physical profile stable during waits. A saved executor registration requires its original path, directory and database. Finish or reconcile pending work before a manual migration.
+The [fixture](../tests/wake/offline.mjs) uses a private home, network and PID namespace, a real managed daemon and a simulated Responses server. It counts queue additions, drops a receipt and checks actual history. It drops simultaneous reads, kills watchers, completes an assignment with Rig stopped, races recoveries and checks cold history.

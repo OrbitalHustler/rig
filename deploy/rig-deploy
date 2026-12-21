@@ -75,6 +75,10 @@ class Selection:
     pending: str | None = None
     operation: str | None = None
 
+    def check_profile(self, path):
+        if self.profile and str(path) != self.profile:
+            sys.exit("Set RIG_PROFILE_DIR to the original physical absolute profile directory")
+
     def save(self):
         publish(json.dumps(asdict(self)))
 
@@ -113,7 +117,7 @@ def selected():
     return name
 
 
-def profile_for(state):
+def environment_profile():
     env = os.environ
     if "RIG_PROFILE" in env:
         sys.exit("Unset RIG_PROFILE")
@@ -124,7 +128,7 @@ def profile_for(state):
         value = str(root / "rig")
     path = Path(value)
     if (not path.is_absolute() or ".." in path.parts or path.resolve() != path
-            or path.is_relative_to(ROOT) or (state.profile and str(path) != state.profile)):
+            or path.is_relative_to(ROOT)):
         sys.exit("Set RIG_PROFILE_DIR to the original physical absolute profile directory")
     return path
 
@@ -531,6 +535,23 @@ def rename_linux(source, target, flags):
         raise OSError(error, os.strerror(error), target)
 
 
+def sync_path(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def sync_tree(tree):
+    for entry in tree.iterdir():
+        if entry.is_dir():
+            sync_tree(entry)
+        else:
+            sync_path(entry)
+    sync_path(tree)
+
+
 def stage(activate=False):
     with TemporaryDirectory(dir="/tmp") as scratch, TemporaryDirectory(dir=ROOT) as temp:
         source = Path(scratch)
@@ -549,9 +570,13 @@ def stage(activate=False):
             preflight(source, tree, True)
         else:
             preflight(source, tree)
+        sync_tree(tree)
         destination = RELEASES / name
         # Linux renameat2 with RENAME_NOREPLACE also protects empty directories.
         rename_linux(tree, destination, 1)
+        # On first install even ~/.local/opt/rig/releases can be new.
+        for directory in (RELEASES, ROOT, *ROOT.parents[:3]):
+            sync_path(directory)
         print(f"Preflight passed. Staged {name}", flush=True)
         return name
 
@@ -657,7 +682,7 @@ def attempt(state, profile, name, operation, fallback=False):
         if not state.pending:
             database(profile, fresh, backup=True)
         elif not fresh or not awaiting_bootstrap(profile):
-            check_managed_open(tree, profile, backup=True, fresh=fresh)
+            check_managed_open(profile, backup=True, fresh=fresh)
         return activate(state, profile, tree, operation, staged)
 
 
@@ -722,7 +747,8 @@ def recovery_target(state, failed):
 
 def switch(rollback):
     state = selection()
-    profile = profile_for(state)
+    profile = environment_profile()
+    state.check_profile(profile)
     if rollback:
         if state.pending:
             if state.operation == "rollback" or not state.active:
@@ -773,7 +799,8 @@ def settled_selection():
 
 def executor_release(profile, session=False):
     state = settled_selection()
-    if profile_for(state) != profile:
+    state.check_profile(profile)
+    if environment_profile() != profile:
         sys.exit("Executor profile changed")
     database(profile, False)
     return release(state.active) if session else compatible(state.active)
@@ -1044,15 +1071,23 @@ def deploy(args):
 
 
 def publish(name):
-    with NamedTemporaryFile(dir=ACTIVE.parent, delete=False) as output:
-        output.write(f"{name}\n".encode("ascii"))
+    output = NamedTemporaryFile(dir=ROOT, delete=False)
     try:
+        with output:
+            output.write(f"{name}\n".encode("ascii"))
+            output.flush()
+            os.fsync(output.fileno())
         os.replace(output.name, ACTIVE)
     finally:
         Path(output.name).unlink(missing_ok=True)
+    try:
+        sync_path(ROOT)
+    except OSError as error:
+        # The new selection is visible. Do not undo its sidebar exchange.
+        sys.exit(f"Selection replaced but durability uncertain ({error}). Check rig-deploy status.")
 
 
-def check_managed_open(tree, profile, *, backup=False, fresh=False):
+def check_managed_open(profile, *, backup=False, fresh=False):
     try:
         database(profile, False, backup=backup)
         return
@@ -1065,21 +1100,10 @@ def check_managed_open(tree, profile, *, backup=False, fresh=False):
     fd = os.open(profile, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if os.path.lexists(profile / ".rig-profile.json"):
-            selected = subprocess.check_output(
-                [tree / PROGRAMS["Rig"], tree / "desktop/profile.cjs"],
-                env={"ELECTRON_RUN_AS_NODE": "1", "RIG_PROFILE_DIR": str(profile)}, timeout=5,
-            )
-            if json.loads(selected) != str(profile):
-                sys.exit("Cannot verify profile for recovery")
-        # SQLite also reports READONLY_ROLLBACK for arbitrary nonzero junk.
         journal = profile / "pages.sqlite-journal"
         if (journal.is_symlink() or not journal.is_file() or journal.stat().st_nlink != 1
                 or not os.access(journal, os.R_OK | os.W_OK)):
             sys.exit("Expected a regular rollback journal")
-        with journal.open("rb") as source:
-            if source.read(8) != bytes.fromhex("d9d505f920a163d7"):
-                sys.exit("Unrecognized rollback journal")
         # An interrupted append can leave page 1 ahead of the file length.
         # Validate SQLite's rollback on a private pair before touching either original.
         with TemporaryDirectory(dir=ROOT) as scratch:
@@ -1101,13 +1125,14 @@ def check_managed_open(tree, profile, *, backup=False, fresh=False):
 
 
 def open_desktop(args):
-    opened = quit_generation(profile_for(Selection()))
+    profile = environment_profile()
+    opened = quit_generation(profile)
     with startup_lock(wait=True) as lock:
         state = settled_selection()
-        profile = profile_for(state)
+        state.check_profile(profile)
         tree = release(state.active)
         if state.profile:
-            check_managed_open(tree, profile)
+            check_managed_open(profile)
         deadline = time.monotonic() + STARTUP
         incumbent = exchange(profile, tree, deadline)
         child = None

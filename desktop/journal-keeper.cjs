@@ -19,13 +19,11 @@ function excerpt(turns) {
 	let remaining = limit;
 	let count = 4096;
 	function text(value) {
-		check(typeof value === "string");
 		if (value.length > remaining) throw new ExcerptTooLarge();
 		remaining -= value.length;
 		return value;
 	}
 	function list(values, project) {
-		check(Array.isArray(values));
 		if (values.length > count) throw new ExcerptTooLarge();
 		count -= values.length;
 		return Array.from(values, project);
@@ -36,7 +34,6 @@ function excerpt(turns) {
 		messages: list(messages, (m) => {
 			if (m.role === "user")
 				return { role: m.role, texts: list(m.texts, text) };
-			check(m.role === "assistant");
 			return {
 				role: m.role,
 				phase: m.phase === null ? null : text(m.phase),
@@ -45,7 +42,6 @@ function excerpt(turns) {
 		}),
 	}));
 	const json = JSON.stringify(input);
-	check(input.length);
 	if (Buffer.byteLength(json) > limit) throw new ExcerptTooLarge();
 	return json;
 }
@@ -167,7 +163,7 @@ function launch() {
 	}
 }
 
-async function run(input, signal, verify) {
+async function run(input, signal) {
 	const child = launch();
 	let failed = false;
 	function stop() {
@@ -203,7 +199,6 @@ async function run(input, signal, verify) {
 	const events = messages();
 	async function request(id, method, params) {
 		check(!failed);
-		verify?.();
 		child.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
 		for (;;) {
 			const { value: m } = await events.next();
@@ -297,10 +292,10 @@ async function run(input, signal, verify) {
 	}
 }
 
-async function generate({ turns, signal, admit, verify }, execute = run) {
+async function generate({ turns, signal, admit }, execute = run) {
 	let input;
 	try {
-		check(!signal || (signal instanceof AbortSignal && !signal.aborted));
+		check(!signal?.aborted);
 		input = excerpt(turns);
 	} catch (error) {
 		if (error instanceof ExcerptTooLarge) throw error;
@@ -308,8 +303,7 @@ async function generate({ turns, signal, admit, verify }, execute = run) {
 	}
 	try {
 		if (admit) await admit();
-		verify?.();
-		return await execute(input, signal, verify);
+		return await execute(input, signal);
 	} catch {
 		throw new Error("Journal generation failed");
 	}

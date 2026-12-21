@@ -147,7 +147,7 @@ The [scenario](../desktop/cli/offline.mjs) runs headless Electron, the CLI, a pr
 
 ## Listing through Core
 
-Run the same `rig conversation list --profile DIR` command with or without Core. Keep `rig` and `rig-core` from the same build together. On Linux the CLI opens the database read-only, verifies the running sibling executable and its profile lock, then passes proof of access. Core returns one committed snapshot. The CLI accepts a complete matching receipt even after Core exits, provided the physical profile still matches. Linux must support SO_PEERPIDFD. The entire reply including ownership metadata must fit in 1 MiB.
+Run the same `rig conversation list --profile DIR` command with or without Core. Keep `rig` and `rig-core` from the same build together. On Linux the CLI opens the database read-only, verifies the running sibling executable and its profile lock, then passes proof of access. Core returns one committed snapshot. The CLI accepts a complete matching receipt even after Core exits. Linux must support SO_PEERPIDFD. The entire reply including ownership metadata must fit in 1 MiB.
 
 If the connection is refused and a shared directory lock confirms no Core owns the profile, the CLI reads locally without a transport limit. A busy owner, failed identity check, interrupted exchange or oversized reply returns an error and exit 1. There is no local retry after connecting. Check `rig core status --profile DIR` and retry after the matching Core is ready or fully stopped.
 

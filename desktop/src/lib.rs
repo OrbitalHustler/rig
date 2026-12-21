@@ -1,6 +1,6 @@
 mod storage;
 pub mod transport;
-pub use storage::{PageOperation, Pinned};
+pub use storage::PageOperation;
 mod conversations;
 mod pages;
 mod profile;
@@ -106,11 +106,11 @@ pub fn desktop() -> Result<()> {
 }
 
 fn bridge(path: &std::path::Path) -> Result<()> {
-    let pinned = storage::open(path)?;
+    let profile = storage::open(path)?;
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().lines() {
         let Request { id, operation } = serde_json::from_str(&line?)?;
-        let reply = match handle(&pinned.store, operation) {
+        let reply = match handle(&profile, operation) {
             Ok(value) => json!({"id":id,"value":value}),
             Err((outcome, error)) => {
                 eprintln!("page request {id} failed: {error}");

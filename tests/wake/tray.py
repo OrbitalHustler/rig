@@ -210,16 +210,9 @@ class Tray(unittest.TestCase):
         self.assertEqual(first, self.name)
         running = self.icons()
         key = self.action("Quit Rig Core")
-        original = self.db.with_suffix(".original")
-        self.db.rename(original)
-        self.db.touch()
-        self.click(key)
-        self.assertIn("refused", self.item.Get(ITEM, "ToolTip")[3])
-        original.replace(self.db)
         self.assert_owner()
         editor = self.editor("drain")
         self.assertEqual(self.line(editor), "ready")
-        key = self.action("Retry Quit Rig Core")
         profile = dict(path=str(self.profile), directory=identity(self.profile),
                        database=identity(self.db))
         with socket.socket(socket.AF_UNIX) as peer, self.db.open("rb") as db:
@@ -319,15 +312,16 @@ class Tray(unittest.TestCase):
         editor = self.editor("open")
         self.assertEqual(self.line(editor), "ready")
         # Fail publication without stopping the verified owner.
-        marker = self.profile / ".core-quit"
         rig = self.deploy.with_name("Rig")
         rig.symlink_to(self.deploy)
-        marker.mkdir()
-        self.click(self.action("Quit Rig Core"))
-        self.assertIn("record quit", self.item.Get(ITEM, "ToolTip")[3])
+        self.profile.chmod(0o500)
+        try:
+            self.click(self.action("Quit Rig Core"))
+            self.assertIn("record quit", self.item.Get(ITEM, "ToolTip")[3])
+        finally:
+            self.profile.chmod(0o700)
         self.assert_owner()
         self.assertEqual(self.process(rig).wait(timeout=6), 0)
-        marker.rmdir()
         # Missing status alone must never authorize a speculative session.
         missed = subprocess.run(["python3", "-I", "-c", """
 import runpy, sys
@@ -367,14 +361,6 @@ g["open_desktop"]([])
         self.assertEqual(self.line(editor), "offline")
         status = [BIN / "rig", "core", "status", *self.args]
         self.assertEqual(subprocess.run(status, env=self.env, capture_output=True, timeout=5).returncode, 1)
-        # Bad quit metadata must not stall desktop access or authorize startup.
-        marker.rename(self.profile / "saved-quit")
-        os.mkfifo(marker)
-        invalid = subprocess.run([rig], env=self.env, capture_output=True, timeout=6)
-        self.assertEqual(invalid.returncode, 1)
-        self.assertIn(b"quit generation", invalid.stderr)
-        marker.unlink()
-        (self.profile / "saved-quit").rename(marker)
         self.assertEqual(self.process(rig).wait(timeout=8), 0)
         self.pid = json.loads(subprocess.check_output(status, env=self.env, timeout=5))["pid"]
         self.registration()
@@ -419,7 +405,7 @@ g["open_desktop"]([])
         self.assertEqual(supervisor.wait(timeout=6), 0)
         self.assertEqual(other_pid(), unrelated.pid)
 
-    def test_reload_and_profile_loss(self):
+    def test_reload(self):
         self.bus.request_name(WATCHER)
         supervisor = self.start()
         self.registration()
@@ -430,10 +416,6 @@ g["open_desktop"]([])
         self.assertNotEqual(self.name, old)
         self.assertFalse(self.bus.name_has_owner(old))
         self.assert_owner()
-        self.db.rename(self.profile / "old")
-        self.db.touch()
-        self.assertEqual(supervisor.wait(timeout=6), 1)
-        until(lambda: not self.bus.name_has_owner(self.name))
 
 
 if __name__ == "__main__":

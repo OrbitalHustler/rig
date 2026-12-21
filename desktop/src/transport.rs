@@ -25,8 +25,6 @@ pub struct Profile {
     pub path: PathBuf,
     directory: [u64; 2],
     pub database: [u64; 2],
-    #[serde(skip_serializing_if = "Option::is_none")]
-    marker: Option<String>,
 }
 
 // Path equality normalizes separators and trailing dots. Authentication
@@ -36,47 +34,24 @@ impl PartialEq for Profile {
         self.path.as_os_str() == other.path.as_os_str()
             && self.directory == other.directory
             && self.database == other.database
-            && self.marker == other.marker
     }
 }
 
 impl Profile {
-    pub(crate) fn verify_database(&self, file: &fs::File) -> Result<()> {
-        let meta = file.metadata()?;
-        ensure!(
-            meta.is_file() && meta.nlink() == 1 && [meta.dev(), meta.ino()] == self.database,
-            "Wrong database"
-        );
-        Ok(())
-    }
-
-    pub(crate) fn verify_directory(&self, file: &fs::File) -> Result<()> {
-        let meta = file.metadata()?;
-        ensure!(
-            [meta.dev(), meta.ino()] == self.directory,
-            "Profile directory changed"
-        );
-        Ok(())
-    }
-
     pub fn open(dir: &Path) -> Result<Self> {
         let path = std::path::absolute(dir)?;
-        let marker = crate::profile::validate_root(&path)?;
-        let directory = path.metadata()?;
+        let directory = crate::profile::validate_root(&path)?;
+        Self::from_root(path, directory)
+    }
+
+    pub(crate) fn from_root(path: PathBuf, directory: fs::Metadata) -> Result<Self> {
         let database = crate::profile::database_metadata(&path.join("pages.sqlite"))?
             .context("Missing database")?;
-        ensure!(directory.is_dir() && database.is_file(), "Invalid profile");
         Ok(Self {
             path,
-            marker,
             directory: [directory.dev(), directory.ino()],
             database: [database.dev(), database.ino()],
         })
-    }
-
-    pub fn verify(&self, dir: &Path) -> Result<()> {
-        ensure!(*self == Self::open(dir)?, "Wait profile changed");
-        Ok(())
     }
 
     pub fn address(&self) -> String {
@@ -107,7 +82,7 @@ impl Owner {
             pid.is_some_and(|p| p > 0 && p as u32 == self.pid) && *profile == self.profile,
             "Wrong core owner"
         );
-        profile.verify(&profile.path)?;
+
         let proc = PathBuf::from(format!("/proc/{}", self.pid));
         let dir = proc.join(format!("fd/{}", self.fd)).metadata()?;
         ensure!(
@@ -152,12 +127,10 @@ pub async fn send(stream: &mut UnixStream, message: &impl Serialize) -> Result<(
     Ok(())
 }
 
-pub async fn frame<T: serde::de::DeserializeOwned + Serialize>(
-    stream: &mut UnixStream,
-) -> Result<T> {
+pub async fn frame<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> Result<T> {
     let mut bytes = vec![0; stream.read_u16().await? as usize];
     stream.read_exact(&mut bytes).await?;
-    canonical(&bytes, u16::MAX as usize)
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 async fn prove(
@@ -237,7 +210,6 @@ async fn route(profile: &Profile) -> Result<Route> {
         let lock = fs::File::open(&profile.path)?;
         match lock.try_lock_shared() {
             Ok(()) => {
-                profile.verify(&profile.path)?;
                 return Ok(Route::Offline(lock));
             }
             Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
@@ -336,7 +308,6 @@ async fn connect(request: &Request) -> Result<Connection> {
     let profile = header.profile();
     let mut retried = false;
     loop {
-        profile.verify(&profile.path)?;
         let mut socket = match route(profile).await? {
             Route::Online(socket) => socket,
             Route::Offline(lock) => return Ok(Connection::Offline(lock)),
@@ -410,8 +381,8 @@ impl Header {
 }
 
 #[derive(Serialize, Deserialize)]
-pub enum Rejection {
-    InvalidTitle,
+enum Success<T> {
+    Ok(T),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -420,7 +391,7 @@ struct Receipt<T> {
     id: String,
     owner: Owner,
     kind: String,
-    result: Result<T, Rejection>,
+    result: Success<T>,
 }
 
 struct Bounded(Vec<u8>, usize);
@@ -444,62 +415,45 @@ fn encode(value: &impl Serialize, limit: usize) -> Result<Vec<u8>> {
 }
 
 impl Request {
-    pub fn reply<T: Serialize>(
-        self,
-        owner: Owner,
-        kind: &str,
-        result: Result<T, Rejection>,
-    ) -> Result<Vec<u8>> {
+    pub fn reply<T: Serialize>(self, owner: Owner, kind: &str, result: T) -> Result<Vec<u8>> {
         encode(
             &Receipt {
                 id: self.id,
                 owner,
                 kind: kind.into(),
-                result,
+                result: Success::Ok(result),
             },
             self.header.limit(),
         )
     }
 }
 
-pub fn canonical<T: serde::de::DeserializeOwned + Serialize>(
-    bytes: &[u8],
-    limit: usize,
-) -> Result<T> {
-    ensure!(bytes.len() <= limit, "Oversized reply");
-    let value: T =
-        serde_json::from_slice(bytes).map_err(|_| anyhow::anyhow!("Invalid storage reply"))?;
-    ensure!(
-        encode(&value, limit)? == bytes,
-        "Noncanonical storage reply"
-    );
-    Ok(value)
-}
-
-fn decode<T: serde::de::DeserializeOwned + Serialize>(
+fn decode<T: serde::de::DeserializeOwned>(
     bytes: &[u8],
     limit: usize,
     id: &str,
     owner: &Owner,
     kind: &str,
-) -> Result<Result<T, Rejection>> {
-    let receipt: Receipt<T> = canonical(bytes, limit)?;
+) -> Result<T> {
+    ensure!(bytes.len() <= limit, "Oversized reply");
+    let receipt: Receipt<T> =
+        serde_json::from_slice(bytes).map_err(|_| anyhow::anyhow!("Invalid storage reply"))?;
     ensure!(
         receipt.id == id && receipt.owner == *owner && receipt.kind == kind,
         "Unmatched storage reply"
     );
-    Ok(receipt.result)
+    let Success::Ok(value) = receipt.result;
+    Ok(value)
 }
 
 // Only this path can send proof. The timeout inherits the phase reached by
 // the future, including cancellation during sendmsg or half-close.
-pub async fn exchange<P: Serialize, T: serde::de::DeserializeOwned + Serialize>(
+pub async fn exchange<P: Serialize, T: serde::de::DeserializeOwned>(
     header: Header,
     kind: &str,
     file: &fs::File,
     payload: P,
-    offline: impl FnOnce(P) -> Result<Result<T, Rejection>>,
-    validate: impl FnOnce(&Result<T, Rejection>) -> Result<()>,
+    offline: impl FnOnce(P) -> Result<T>,
 ) -> Outcome<T> {
     let mut phase = Failure::NotDispatched;
     let deadline = Instant::now() + Duration::from_secs(4);
@@ -508,25 +462,20 @@ pub async fn exchange<P: Serialize, T: serde::de::DeserializeOwned + Serialize>(
             id: crate::uuid()?,
             header,
         };
-        let profile = request.header.profile();
-        profile.verify_database(file)?;
-        profile.verify(&profile.path)?;
+
         match connect(&request).await? {
             Connection::Offline(_lock) => {
                 phase = Failure::Unknown;
-                let value = offline(payload)?;
-                validate(&value)?;
-                profile.verify(&profile.path)?;
-                Ok(value)
+                offline(payload)
             }
             Connection::Online(mut socket, owner) => {
                 if let Some(limit) = request.header.payload_limit() {
                     let bytes = encode(&payload, limit)?;
-                    profile.verify(&profile.path)?;
+
                     socket.write_u32(bytes.len().try_into()?).await?;
                     socket.write_all(&bytes).await?;
                 }
-                profile.verify(&profile.path)?;
+
                 prove(&mut socket, file, deadline, &mut phase).await?;
                 let limit = request.header.limit();
                 let mut bytes = Vec::new();
@@ -538,23 +487,16 @@ pub async fn exchange<P: Serialize, T: serde::de::DeserializeOwned + Serialize>(
                     read.await?;
                 }
                 let result = decode(&bytes, limit, &request.id, &owner, kind)?;
-                validate(&result)?;
-                profile.verify(&profile.path)?;
+
                 ensure!(Instant::now() < deadline, "Receipt deadline");
                 Ok(result)
             }
         }
     };
-    match tokio::time::timeout_at(deadline, attempt)
+    tokio::time::timeout_at(deadline, attempt)
         .await
         .unwrap_or_else(|e| Err(e.into()))
-    {
-        Ok(Ok(value)) => Ok(value),
-        Ok(Err(Rejection::InvalidTitle)) => {
-            Err((Failure::Rejected, anyhow::anyhow!("invalid title")))
-        }
-        Err(e) => Err((phase, e)),
-    }
+        .map_err(|e| (phase, e))
 }
 
 #[tokio::test]
@@ -607,7 +549,7 @@ fn limits_include_envelope_and_exact_eof() -> Result<()> {
         header: Header::Pages(profile.clone()),
     };
     let id = request.id.clone();
-    let bytes = request.reply(owner.clone(), "save", Ok(()))?;
+    let bytes = request.reply(owner.clone(), "save", ())?;
     for limit in [bytes.len() - 1, bytes.len(), bytes.len() + 1] {
         assert_eq!(
             decode::<()>(&bytes, limit, &id, &owner, "save").is_ok(),
@@ -624,27 +566,6 @@ fn limits_include_envelope_and_exact_eof() -> Result<()> {
     assert_eq!(Header::Pages(profile.clone()).limit(), 256 * 1024 * 1024);
     assert_eq!(Header::ListV1(profile).limit(), 1024 * 1024);
     assert_eq!(PAGE_LIMIT, 64 * 1024 * 1024);
-    Ok(())
-}
-
-#[test]
-fn profile_includes_optional_marker_identity() -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir()?;
-    let root = dir.path();
-    fs::write(root.join("pages.sqlite"), [])?;
-    let unmarked = Profile::open(root)?;
-    let marker = root.join(".rig-profile.json");
-    let mark = || -> Result<()> {
-        fs::write(&marker,serde_json::json!({"version":1,"id":crate::uuid()?,"inode":root.metadata()?.ino().to_string()}).to_string())?;
-        fs::set_permissions(&marker, fs::Permissions::from_mode(0o600))?;
-        Ok(())
-    };
-    mark()?;
-    assert!(unmarked.verify(root).is_err());
-    let marked = Profile::open(root)?;
-    mark()?;
-    assert!(marked.verify(root).is_err());
     Ok(())
 }
 

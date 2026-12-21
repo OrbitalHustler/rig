@@ -230,6 +230,10 @@ def probe(source, tree):
     assert (tree / "desktop/main.cjs").read_text() == "main"
     if mode == "veto":
         sys.exit("Probe failed")
+if mode == "sync-failure":
+    def fail(fd):
+        raise OSError("release sync failed")
+    g["os"].fsync = fail
 g.update(build=build, preflight=probe)
 stage(["stage"])
 """
@@ -246,7 +250,7 @@ stage(["stage"])
             self.assertEqual((old / "desktop/main.cjs").read_text(), "old")
             return output
 
-        for failure in ("broken", "missing-core", "linked", "veto"):
+        for failure in ("broken", "missing-core", "linked", "veto", "sync-failure"):
             attempt(failure)
             self.assertFalse(destination.exists())
         destination.mkdir()

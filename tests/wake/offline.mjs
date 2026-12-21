@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { execFile, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
-	copyFileSync,
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	readFileSync,
@@ -90,13 +90,7 @@ async function finished(link, key) {
 		key,
 	);
 }
-function wake(
-	task,
-	dest = coordinator,
-	seconds = 20,
-	source = worker,
-	binary = waitCli,
-) {
+function wake(task, dest = coordinator, seconds = 20, source = worker) {
 	const args = [
 		"wake",
 		source.id,
@@ -109,7 +103,7 @@ function wake(
 		"--timeout",
 		String(seconds),
 	];
-	return invoke(args, binary);
+	return invoke(args, waitCli);
 }
 function inspect(task) {
 	return JSON.parse(
@@ -381,10 +375,6 @@ assert.equal(
 	suspended,
 );
 const beforeRecovery = adds.length;
-const rebind = db.prepare("UPDATE conversations SET session=? WHERE rig=?");
-rebind.run(key(), coordinator.id);
-assert.equal((await recover(suspended, sleeping)).state, "pending");
-rebind.run(coordinator.threadId, coordinator.id);
 targetMode = "disabled";
 assert.equal((await recover(suspended, sleeping)).state, "pending");
 assert.ok(!existsSync(path(suspended, sleeping)));
@@ -411,7 +401,7 @@ assert.deepEqual(
 	],
 );
 console.log(
-	"PASS stopped watcher, rebind, input disabled, concurrent recovery",
+	"PASS stopped watcher, input disabled, concurrent recovery",
 	JSON.stringify(recovered[0]),
 );
 const race = key(),
@@ -511,25 +501,25 @@ const probe = (profile = "/fixture", task = bg) =>
 		"--profile",
 		profile,
 	]);
-const submit = (
+const submitArgs = (
 	profile = "/fixture",
 	task = bg,
 	dest = coordinator,
 	seconds = 60,
-) =>
-	waitRequest([
-		"wake",
-		"submit",
-		worker.id,
-		"--client-id",
-		task,
-		"--coordinator",
-		dest.id,
-		"--profile",
-		profile,
-		"--timeout",
-		String(seconds),
-	]);
+) => [
+	"wake",
+	"submit",
+	worker.id,
+	"--client-id",
+	task,
+	"--coordinator",
+	dest.id,
+	"--profile",
+	profile,
+	"--timeout",
+	String(seconds),
+];
+const submit = (...args) => waitRequest(submitArgs(...args));
 await cli(worker, "send", bg, "RIGbackground");
 await until(() => seen.includes("RIGbackground"), "held background task");
 const initialAdds = adds.length;
@@ -574,63 +564,27 @@ const partial = connect(registration.executor);
 partial.write("{");
 assert.equal((await probe()).clientId, registration.clientId);
 partial.destroy();
-const request = { profile: registration.executor, worker: worker.id, task: bg };
-for (const message of [
-	{ ...request, start: null },
-	{ ...request, start: { coordinator: coordinator.id, seconds: 20 } },
-	{ op: "status", profile: registration.executor },
-]) {
-	const wrong = connect(separate.executor);
-	wrong.end(JSON.stringify(message));
-	let result = "";
-	for await (const chunk of wrong) result += chunk;
-	assert.deepEqual(JSON.parse(result), { Err: "Wrong executor profile" });
-}
+const wrong = connect(separate.executor);
+wrong.end(JSON.stringify({ op: "status", profile: registration.executor }));
+let result = "";
+for await (const chunk of wrong) result += chunk;
+assert.deepEqual(JSON.parse(result), { Err: "Wrong executor profile" });
 await stopOther();
-renameSync(`${other}/pages.sqlite`, `${other}/original`);
-copyFileSync(`${other}/original`, `${other}/pages.sqlite`);
-const replacement = await supervise(other);
-await until(
-	async () =>
-		(await probe(other)).error === "Not registered with this executor",
-	"replacement refused",
-);
-assert.equal(
-	(
-		await invoke([
-			"wake",
-			"reconcile",
-			worker.id,
-			"--client-id",
-			bg,
-			"--profile",
-			other,
-		])
-	).error,
-	"Wait profile changed",
-);
-await replacement();
 
-// Discard the reply before reading it and retry from the durable record.
+// Lose the CLI receipt after publication. Inspect before explicit replay.
 const unconfirmed = key();
-const disconnected = connect(registration.executor);
-disconnected.end(
-	JSON.stringify({
-		...request,
-		task: unconfirmed,
-		start: { coordinator: coordinator.id, seconds: 2 },
-	}),
+const disconnected = spawn(
+	waitCli,
+	submitArgs("/fixture", unconfirmed, coordinator, 2),
 );
-await once(disconnected, "finish");
-disconnected.destroy();
-const persisted = await until(
-	() => inspect(unconfirmed),
-	"lost registration reply",
-);
-assert.equal(
-	(await submit("/fixture", unconfirmed)).clientId,
-	persisted.clientId,
-);
+disconnected.stdout.destroy();
+await once(disconnected, "close");
+const persisted = await probe("/fixture", unconfirmed);
+assert.equal(persisted.task, unconfirmed);
+assert.equal(persisted.coordinator, coordinator.id);
+const replay = await submit("/fixture", unconfirmed);
+assert.equal(replay.clientId, persisted.clientId);
+assert.equal(replay.deadlineMs, persisted.deadlineMs);
 const manual = key();
 const observer = wake(manual);
 const first = await until(() => inspect(manual), "foreground registration");
@@ -843,20 +797,6 @@ console.log(
 	"PASS supervised upgrade, rollback, failed startup recovery, uncertain receipt and foreground delivery",
 );
 
-if (existsSync("/old")) {
-	assert.equal(
-		(await wake(race, coordinator, 10, worker, "/old")).error,
-		"claimed",
-	);
-	const upgrade = key();
-	await cli(worker, "send", upgrade, "RIGupgrade");
-	await finished(worker, upgrade);
-	const old = await wake(upgrade, coordinator, 10, worker, "/old");
-	assert.equal(old.delivery, "queued");
-	await finished(coordinator, old.clientId);
-	assert.equal((await wake(upgrade)).error, "claimed");
-	console.log("PASS old and new binaries honor both claim generations");
-}
 await new Promise((resolve) => http.close(resolve));
 renameSync(`${socket}.real`, socket);
 creator.close();
@@ -879,6 +819,15 @@ assert.equal((await recover(cold)).reason, "Coordinator unavailable");
 assert.ok(!existsSync(path(cold)));
 const resumed = await client();
 await resumed.call("thread/resume", { threadId: coordinator.threadId });
+chmodSync("/fixture", 0o500);
+try {
+	const denied = await recover(cold);
+	assert.equal(denied.code, 1, JSON.stringify(denied));
+	assert.match(denied.error, /claim/i);
+	assert.ok(!existsSync(path(cold)));
+} finally {
+	chmodSync("/fixture", 0o700);
+}
 const coldResult = await recover(cold);
 assert.equal(coldResult.delivery, "queued");
 await finished(coordinator, coldResult.clientId);

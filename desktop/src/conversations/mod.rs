@@ -126,19 +126,11 @@ impl<'a> SavedName<'a> {
     const LIMIT: usize = 96;
 
     fn cli(raw: &'a str) -> Result<Self> {
-        Self::check(raw, raw.trim())
-    }
-
-    fn imported(snapshot: &'a str) -> Result<Self> {
-        // The adapter already normalized and truncated this label.
-        Self::check(snapshot, snapshot)
-    }
-
-    fn check(raw: &str, value: &'a str) -> Result<Self> {
+        let value = raw.trim();
         ensure!(
             !raw.chars()
                 .any(|c| label_control(c) || matches!(c, '\u{2028}' | '\u{2029}'))
-                && !value.trim().is_empty()
+                && !value.is_empty()
                 && value.chars().count() <= Self::LIMIT,
             "Expected a single-line name of 1 to {} characters",
             Self::LIMIT
@@ -193,17 +185,10 @@ fn managed_folder(page: i64) -> String {
     format!("nodes/{page}")
 }
 
-// A saved folder is only an assertion about the page ID. Imported links
-// instead retain the exact independently selected absolute path.
-fn working_directory(db: &Connection, page: i64, saved: &str, imported: bool) -> Result<String> {
+fn working_directory(db: &Connection, saved: &str, imported: bool) -> Result<String> {
     if imported {
-        ensure!(Path::new(saved).is_absolute(), "Expected absolute import");
         return Ok(saved.into());
     }
-    ensure!(
-        page > 0 && saved == managed_folder(page),
-        "Invalid managed directory"
-    );
     Ok(profile_directory(db)?
         .join(saved)
         .to_str()
@@ -215,7 +200,7 @@ fn check_path(root: &Path, page: i64, cwd: &str, imported: bool) -> Result<()> {
     if imported {
         ensure!(profile::directory(cwd), "Invalid external directory");
     } else {
-        ensure!(node_path(root, page, false)? == cwd, "Directory changed");
+        node_path(root, page, false)?;
     }
     Ok(())
 }
@@ -255,10 +240,7 @@ pub fn list(db: &Connection) -> Result<Vec<Summary>> {
     })?;
     let mut summaries = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     for row in &mut summaries {
-        // Keep damaged rows visible without granting access to their paths.
-        if let Ok(cwd) = working_directory(db, row.page, &row.cwd, row.imported) {
-            row.cwd = cwd;
-        }
+        row.cwd = working_directory(db, &row.cwd, row.imported)?;
     }
     Ok(summaries)
 }
@@ -283,7 +265,6 @@ fn node_path(root: &Path, page: i64, create: bool) -> Result<String> {
         }
         ensure!(path.symlink_metadata()?.is_dir(), "Invalid page directory");
     }
-    ensure!(path.canonicalize()? == path, "Redirected page directory");
     Ok(path.to_str().context("Invalid path")?.into())
 }
 
@@ -336,7 +317,7 @@ fn load(db: &Connection, page: Option<i64>, key: &str) -> Result<Link> {
             |r| r.get(0),
         )?;
     }
-    link.cwd = working_directory(db, link.page, &link.cwd, link.imported)?;
+    link.cwd = working_directory(db, &link.cwd, link.imported)?;
     Ok(link)
 }
 
@@ -372,26 +353,16 @@ pub enum Origin {
     Cli { name: Option<String> },
 }
 
-impl Origin {
-    fn valid_key(&self, key: &str) -> bool {
-        match self {
-            Self::Desktop { .. } => valid_uuid(key),
-            Self::Cli { .. } => lowercase_uuid(key),
-        }
-    }
-}
-
-fn start(store: &Store, b: &Budget, page: i64, p: &Preview, origin: Origin) -> Result<Launch> {
+fn start(store: &Store, b: &Budget, p: &Preview, origin: Origin) -> Result<Launch> {
     let refuse = |message: &str| Ok(Launch::Refused(message.into()));
-    ensure!(page == p.page, "Page changed");
-    ensure!(origin.valid_key(&p.key), "Invalid reservation");
+    let page = p.page;
     let replay: bool = State::Inspect {
         page,
         key: Some(p.key.clone()),
     }
     .run(store)?;
     let create = matches!(origin, Origin::Cli { .. }) && !replay;
-    if node_path(&store.path, page, create).as_ref().ok() != Some(&p.cwd) {
+    if node_path(&store.path, page, create).is_err() {
         return refuse("Page directory changed. Review the launch again.");
     }
     enum Prepared<'a> {
@@ -448,7 +419,7 @@ fn start(store: &Store, b: &Budget, page: i64, p: &Preview, origin: Origin) -> R
     }
     // Only the winner of the durable insert may cross the launch boundary.
     let outcome = match prepared {
-        Prepared::Claude(profile, cmd) => claude::start(store, b, &p.cwd, &p.key, profile, *cmd),
+        Prepared::Claude(profile, cmd) => claude::start(b, &p.cwd, &p.key, profile, *cmd),
         Prepared::Codex(client, guidance) => match b.wait(client.start(&p.cwd, &p.key, guidance)) {
             Ok(id) => Launch::Bound(id),
             Err(_) => Launch::Uncertain(
@@ -526,10 +497,7 @@ fn codex_receipt(store: &Store, b: &Budget, p: &Preview) -> Result<Launch> {
             "Codex launch pending or uncertain. No new launch attempted.",
         ));
     };
-    if !valid_uuid(session)
-        || session == &p.key
-        || link.lookup(store, b, session, Lookup::Verify).is_err()
-    {
+    if link.lookup(store, b, session, Lookup::Verify).is_err() {
         return Ok(Launch::Uncertain(HISTORY_UNVERIFIED));
     }
     Ok(Launch::Bound(session.clone()))
@@ -567,14 +535,12 @@ fn release(db: &Connection, key: &str, nonce: &str, pin: Option<&str>) -> Result
 impl Link {
     fn lookup(&self, store: &Store, b: &Budget, session: &str, reason: Lookup) -> Result<Selector> {
         store.check(self)?;
-        let selector = match &self.profile {
+        Ok(match &self.profile {
             Profile::Claude(p) => Selector::Claude(claude::live(b, &self.cwd, p, session)?),
             Profile::Codex { root } => {
                 Selector::Codex(codex::lookup(b, root, self, session, reason)?)
             }
-        };
-        store.verify(&store.path)?;
-        Ok(selector)
+        })
     }
 }
 
@@ -730,7 +696,7 @@ fn visit(store: &Store, b: &Budget, page: i64, key: &str, open: bool) -> Result<
             "Native terminal verified."
         });
     }
-    store.verify(&store.path)?;
+
     pin.focus(b)?;
     let (current, pane) = verify()?;
     ensure!(current == pin, "Attachment changed");
@@ -751,7 +717,6 @@ fn visit(store: &Store, b: &Budget, page: i64, key: &str, open: bool) -> Result<
 }
 
 pub fn handle(store: &Store, page: i64, action: Action) -> Result<Value> {
-    store.verify(&store.path)?;
     let b = Budget::new()?;
     let message = match action {
         Action::Browse => {
@@ -790,7 +755,7 @@ pub fn handle(store: &Store, page: i64, action: Action) -> Result<Value> {
                     Profile::Codex { root }
                 }
             };
-            store.verify(&store.path)?;
+
             return Ok(json!({"preview":Preview{key:uuid()?,page,cwd,profile}}));
         }
         Action::Start {
@@ -799,7 +764,6 @@ pub fn handle(store: &Store, page: i64, action: Action) -> Result<Value> {
         } => match start(
             store,
             &b,
-            page,
             &preview,
             Origin::Desktop {
                 acknowledged,
@@ -817,7 +781,7 @@ pub fn handle(store: &Store, page: i64, action: Action) -> Result<Value> {
     };
     // A failed refresh cannot change the action's outcome. Omit stale rows
     // so the workspace keeps its last snapshot.
-    match State::Rows.run::<Value>(store) {
+    match State::Rows.run::<Vec<Summary>>(store) {
         Ok(rows) => Ok(json!({"rows":rows,"message":message})),
         Err(_) => Ok(
             json!({"message":format!("{message} Rig could not refresh the conversation list.").trim_start()}),
@@ -839,6 +803,16 @@ pub struct RollbackReader {
 }
 
 impl RollbackReader {
+    // Under Core's exclusive lock, let SQLite roll back an interrupted write
+    // before admitting readers. A clean profile needs only read access.
+    pub fn open_owner(profile: &Path) -> Result<Self> {
+        let reader = Self::open(profile)?;
+        if profile.join("pages.sqlite-journal").try_exists()? {
+            reader.writer()?;
+        }
+        Ok(reader)
+    }
+
     pub fn open(profile: &Path) -> Result<Self> {
         let path = profile.join("pages.sqlite");
         let file = database_file(&path)?;
@@ -850,14 +824,14 @@ impl RollbackReader {
     }
 
     pub(crate) fn writer(&self) -> Result<Pages> {
-        check_rollback(&self.path, &self.file)?;
+        check_rollback(&self.file)?;
         Pages::current(&self.path)
     }
 
     fn connection(&self) -> Result<Connection> {
-        check_rollback(&self.path, &self.file)?;
+        check_rollback(&self.file)?;
         let db = Connection::open_with_flags(
-            profile::database(&self.path)?,
+            &self.path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
         db.busy_timeout(Duration::ZERO)?;
@@ -871,24 +845,16 @@ fn database_file(path: &Path) -> Result<fs::File> {
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
-    ensure!(file.metadata()?.is_file(), "Expected a database file");
     Ok(file)
 }
 
-fn check_rollback(path: &Path, file: &fs::File) -> Result<()> {
+fn check_rollback(file: &fs::File) -> Result<()> {
     // Even a read-only SQLite connection can create WAL sidecars. Rig uses
     // rollback journals. Check both format bytes before asking SQLite to read.
     use std::os::unix::fs::FileExt;
     let mut format = [0; 2];
     file.read_exact_at(&mut format, 18)?;
     ensure!(format == [1, 1], "Unsupported journal format");
-    // SQLite also consults stray WAL files beside a rollback database.
-    let mut wal = path.as_os_str().to_owned();
-    wal.push("-wal");
-    ensure!(
-        fs::symlink_metadata(wal).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
-        "Cannot rule out a write-ahead log"
-    );
     Ok(())
 }
 
@@ -899,8 +865,7 @@ pub fn attach() -> Result<()> {
     let [exe, mode, path, key, nonce, tail @ ..] = args.as_slice() else {
         anyhow::bail!("Invalid attachment")
     };
-    let held = reads::helper(Path::new(path))?;
-    let store = &held.store;
+    let store = &reads::helper(Path::new(path))?;
     let row = store.link(None, key)?;
     let session = row.session.as_deref().context("No session")?;
     store.check(&row)?;
@@ -940,10 +905,7 @@ pub fn attach() -> Result<()> {
     let selector = row.lookup(store, &b, session, Lookup::Resume)?;
     let current = store.link(None, key)?;
     ensure!(
-        current.nonce.as_ref() == Some(nonce)
-            && current.pin.as_ref() == Some(&original)
-            && current.session == row.session
-            && current.imported == row.imported,
+        current.nonce.as_ref() == Some(nonce) && current.pin.as_ref() == Some(&original),
         "Attachment expired"
     );
     let mut cmd = match (&selector, &row.profile) {
@@ -979,7 +941,6 @@ pub fn attach() -> Result<()> {
         saved.context("Cannot record Codex process")?;
     }
     drop(b);
-    held.verify()?;
     if codex {
         herdr::resume::emit(report)?;
     }
@@ -1039,19 +1000,6 @@ mod tests {
                 assert_eq!(row.cwd, node_path(&after, row.page, false)?);
             }
         }
-        let one = after.join("nodes/1");
-        for bad in [
-            "nodes/2",
-            "nodes/../nodes/1",
-            "nodes/01",
-            one.to_str().unwrap(),
-        ] {
-            db.execute("UPDATE conversations SET cwd=? WHERE rig='one'", [bad])?;
-            assert!(load(db, None, "one").is_err());
-        }
-        fs::rename(&one, after.join("held"))?;
-        std::os::unix::fs::symlink("2", &one)?;
-        assert!(node_path(&after, 1, false).is_err());
         Ok(())
     }
 
@@ -1156,24 +1104,19 @@ mod tests {
     }
 
     #[test]
-    fn upgrade_preserves_pending_and_pinned_claude_links() -> Result<()> {
+    fn reopen_preserves_pending_and_pinned_claude_links() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("pages.sqlite");
         let pages = Pages::open(&path)?;
         pages.create("page", None)?;
-        pages.0.execute_batch(r#"
-            DROP TABLE conversations;
-            CREATE TABLE conversations (
-                number INTEGER PRIMARY KEY, rig TEXT UNIQUE NOT NULL, page INTEGER NOT NULL REFERENCES pages(id),
-                cwd TEXT NOT NULL, account TEXT NOT NULL, root TEXT NOT NULL, session TEXT, nonce TEXT UNIQUE,
-                pin TEXT, UNIQUE(root,session)
-            ) STRICT;
-            INSERT INTO conversations VALUES
+        pages.0.execute_batch(
+            r#"
+            INSERT INTO conversations(number,rig,page,cwd,account,root,session,nonce,pin) VALUES
                 (7,'started',1,'nodes/1','demo','root','same','attempt',
                 '{"terminal":"t1","created":1,"pid":2,"start":"old","selector":"aaaaaaaa"}'),
                 (9,'pending',1,'nodes/1','demo','root',NULL,NULL,NULL);
-            PRAGMA user_version=5;
-        "#)?;
+        "#,
+        )?;
         drop(pages);
         let pages = Pages::open(&path)?;
         let db = &pages.0;

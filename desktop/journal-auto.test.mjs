@@ -34,7 +34,6 @@ function setup(t) {
 		"INSERT INTO conversations(rig,page,cwd,account,root,session,provider) VALUES(?,1,'nodes/1','Local','fixture',?,'codex')",
 	).run(rig, threadId);
 	const f = {
-		db,
 		turns: [turn("a")],
 		calls: [],
 
@@ -44,8 +43,6 @@ function setup(t) {
 			await f.service?.stop();
 			f.options = {
 				profile,
-				valid: Boolean,
-
 				closing: () => !!f.closing,
 				execute: (input) => {
 					const turns = JSON.parse(input);
@@ -63,7 +60,6 @@ function setup(t) {
 						return { code: 0, stdout };
 					}
 					assert.equal(binary, "rig");
-					if (args[0] === "core") return { code: 1, stdout: "{}" };
 					assert.ok(["turns", "range"].includes(args[1]));
 					f.reads++;
 					const turns =
@@ -115,7 +111,7 @@ function setup(t) {
 	return f;
 }
 
-test("desktop never schedules, and legacy consent cannot start Core", async (t) => {
+test("desktop restart leaves automatic reviews to Core", async (t) => {
 	const f = setup(t);
 	await f.restart();
 	await f.set("enable");
@@ -123,12 +119,7 @@ test("desktop never schedules, and legacy consent cannot start Core", async (t) 
 	await f.tick();
 	assert.equal(f.reads, 0);
 	assert.equal((await f.status()).online, false);
-	f.db.exec("UPDATE journal_auto SET binding=substr(binding,6)");
-	assert.equal((await f.status()).enabled, false);
-	await f.set("enable");
 	assert.equal((await f.status()).enabled, true);
-	f.db.exec("UPDATE conversations SET root='other'");
-	await assert.rejects(f.status());
 });
 
 test("a concurrent enable invalidates a manual snapshot before admission", async (t) => {

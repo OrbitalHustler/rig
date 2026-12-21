@@ -164,9 +164,7 @@ export function Journal({ id }: { id: string }) {
 			setRevision((n) => n + 1);
 		});
 		async function sample() {
-			const setting = await window.pages
-				.journalAuto?.(id)
-				.catch(() => undefined);
+			const setting = await window.pages.journalAuto(id).catch(() => undefined);
 			if (!active) return;
 			setState(setting);
 			if (
@@ -191,7 +189,7 @@ export function Journal({ id }: { id: string }) {
 			}
 		}
 		if (revision) void sample();
-		else if (window.pages.journalAuto) timer = window.setTimeout(sample, 2000);
+		else timer = window.setTimeout(sample, 2000);
 		return () => {
 			active = false;
 			window.clearTimeout(timer);
@@ -254,9 +252,7 @@ export function Journal({ id }: { id: string }) {
 						{loading && runs.has(id) ? "Generating…" : "Generate entry…"}
 					</button>
 				</div>
-				{window.pages.journalAuto && (
-					<Automatic id={id} state={state} refresh={refresh} />
-				)}
+				<Automatic id={id} state={state} refresh={refresh} />
 				{/* Keep focused entries mounted across background publication. */}
 				<div ref={trackFocus} className="timeline">
 					{entries?.length === 0 && (

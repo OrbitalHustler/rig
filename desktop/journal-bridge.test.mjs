@@ -30,15 +30,17 @@ function fixture() {
 				assert.equal(key, rig);
 				assert.equal(id, 1);
 				if (op === "journalAuto" && data.action === "status")
-					return reply({ id, value: { enabled: false, held: false } });
+					return reply({
+						id,
+						value: { enabled: false, held: false, ...f.status },
+					});
 				if (op === "journalAuto" && data.action === "claim")
 					return reply({ id, value: { attempt: data.attempt } });
 				if (op === "journal") return reply({ id, value: saved });
 				assert.equal(op, "journalCommit");
 				assert.equal(signal, undefined);
 				f.commits.push(data);
-				const { threadId: thread, expected, ...entry } = data;
-				assert.equal(thread, threadId);
+				const { expected, ...entry } = data;
 				if (expected !== saved.observed || entry.from !== saved.published)
 					return reply({ id, error: true });
 				saved.entries.push({ ...entry, timestampMs: 100 });
@@ -80,7 +82,6 @@ function fixture() {
 	};
 	f.service = createJournal({
 		profile: "/fixture",
-		valid: (id) => [rig, threadId].includes(id),
 		closing: () => f.closing,
 		run: (...args) => f.run(...args),
 		execute: (input, signal) => {
@@ -90,6 +91,16 @@ function fixture() {
 	});
 	return f;
 }
+
+test("automatic status carries the verified Core hint in one bridge read", async () => {
+	const f = fixture();
+	f.status = { enabled: true, online: true, failed: true };
+	assert.deepEqual(await f.service.journalAuto(rig), {
+		...f.status,
+		held: false,
+	});
+	assert.deepEqual(f.requests, [["bridge", "/fixture/pages.sqlite"]]);
+});
 
 test("quiet overlap, frozen upper bound, exact published source and current", async () => {
 	const f = fixture();
@@ -236,32 +247,8 @@ test("a lost commit receipt reconciles on retry without regeneration", async () 
 	assert.equal(f.saved.entries.length, 1);
 });
 
-test("reject malformed storage and duplicate IDs before generation", async () => {
-	for (const change of [
-		(f) => {
-			f.run = () => reply({ id: 2, value: f.saved });
-		},
-		(f) => {
-			f.saved.threadId = rig;
-		},
-		(f) => {
-			f.saved.observed = 1;
-		},
-		(f) => {
-			f.turns.push(turn("a"));
-		},
-	]) {
-		const f = fixture();
-		change(f);
-		await assert.rejects(f.service.journalNow(rig));
-		assert.equal(f.calls.length, 0);
-	}
-});
-
-test("failed generation, invalid output and competing progress cannot publish", async () => {
+test("failed generation and competing progress cannot publish", async () => {
 	for (const result of [
-		() => undefined,
-		() => " ",
 		() => {
 			throw Error("private text");
 		},

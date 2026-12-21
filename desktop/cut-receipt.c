@@ -11,9 +11,7 @@
 ssize_t send(int fd, const void *data, size_t size, int flags) {
     const char *gate = getenv("CUT_RECEIPT");
     const char prefix[] = "{\"id\":\"";
-    const char wake[] = "{\"Ok\":[";
-    if (gate && ((size >= sizeof(prefix)-1 && !memcmp(data, prefix, sizeof(prefix)-1)) ||
-                 (size >= sizeof(wake)-1 && !memcmp(data, wake, sizeof(wake)-1)))) {
+    if (gate && size >= sizeof(prefix)-1 && !memcmp(data, prefix, sizeof(prefix)-1)) {
         int file = open(gate, O_RDONLY);
         if (file >= 0) {
             char kind[128];

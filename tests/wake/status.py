@@ -53,21 +53,6 @@ class Status(unittest.TestCase):
             return {p.name: p.read_bytes() for p in self.root.iterdir()}
 
         self.assertEqual(listing(0), {"conversations": []})
-        marker = self.root / ".rig-profile.json"
-        marker.write_text('{"version":"PRIVATE_SENTINEL"}')
-        marker.chmod(0o600)
-        before = snapshot()
-        self.assertEqual(listing(1), {"error": "Cannot open profile"})
-        self.assertEqual(snapshot(), before)
-        marker.unlink()
-        self.assertEqual(listing(0), {"conversations": []})
-
-        wal = self.root / "pages.sqlite-wal"
-        wal.write_bytes(b"private")
-        before = snapshot()
-        self.assertEqual(listing(1), {"error": "Cannot open profile"})
-        self.assertEqual(snapshot(), before)
-        wal.unlink()
         db = sqlite3.connect(self.db)
         self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone(), ("wal",))
         db.close()
@@ -88,7 +73,6 @@ class Status(unittest.TestCase):
                 ("no lock", "Unverified core lock"),
                 ("different pid", "Wrong core owner"),
                 ("wrong database", "Wrong core owner"),
-                ("replacement", "Wait profile changed"),
             ):
                 with self.subTest(variant), self.probe() as child:
                     peer, _ = server.accept()
@@ -102,24 +86,20 @@ class Status(unittest.TestCase):
                             reply["pid"] = child.pid
                         if variant == "wrong database":
                             reply["profile"] = dict(self.profile, database=[0, 0])
-                        if variant == "replacement":
-                            self.db.rename(self.root / "original")
-                            self.db.touch()
                         peer.sendall(json.dumps({"Ok": reply}).encode())
                     output, _ = child.communicate(timeout=5)
                     self.assertEqual(child.returncode, 1)
                     self.assertEqual(json.loads(output), {"error": error})
 
-    def test_wait_receipt_requires_owner_and_saved_registration(self):
+    def test_wait_inspection_and_replay_require_live_owner(self):
         worker, task, recipient, other, client = (str(uuid.uuid4()) for _ in range(5))
         link = dict(page=1, cwd="nodes/1", root="fixture", imported=False)
-        pending = dict(worker=worker, task=task, coordinator=recipient, clientId=client,
-                       executor=self.profile, deadlineMs=123456789, state="pending",
-                       reason="registered", links=[dict(link, thread=str(uuid.uuid4()))
-                                                  for _ in range(2)])
+        observed = dict(worker=worker, task=task, coordinator=recipient, clientId=client,
+                        executor=self.profile, deadlineMs=123456789, state="observed",
+                        links=[dict(link, thread=str(uuid.uuid4())) for _ in range(2)])
         record = self.root / f".wait-{worker}-{task}.json"
         claim = self.root / f".wake-{worker}-{task}.json"
-        record.write_text(json.dumps(dict(pending, state="observed")))
+        record.write_text(json.dumps(observed))
         fd = os.open(self.root, os.O_DIRECTORY)
         self.addCleanup(os.close, fd)
         owner = dict(profile=self.profile, pid=os.getpid(), fd=fd)
@@ -128,9 +108,9 @@ class Status(unittest.TestCase):
             server.bind("\0rig-wake-%s-%s" % tuple(self.profile["directory"]))
             server.listen()
 
-            def exchange(reply, dest=None, code=1, binary=BIN / "rig"):
+            def exchange(binary, dest=None, task_id=task, code=1, disconnect=False):
                 args = [binary, "wake", "submit" if dest else "inspect", worker,
-                        "--client-id", task]
+                        "--client-id", task_id]
                 if dest:
                     args.extend(["--coordinator", dest, *self.args, "--timeout", "10"])
                 else:
@@ -139,10 +119,10 @@ class Status(unittest.TestCase):
                     peer, _ = server.accept()
                     with peer:
                         peer.settimeout(5)
-                        request = json.loads(peer.makefile("rb").read())
-                        self.assertEqual(request["start"], dict(coordinator=dest, seconds=10)
-                                         if dest else None)
-                        peer.sendall(json.dumps({"Ok": reply}).encode())
+                        self.assertEqual(json.loads(peer.makefile("rb").read()),
+                                         dict(op="status", profile=self.profile))
+                        if not disconnect:
+                            peer.sendall(json.dumps({"Ok": owner}).encode())
                     output, _ = child.communicate(timeout=5)
                     self.assertEqual(child.returncode, code, output)
                     result = json.loads(output)
@@ -150,33 +130,21 @@ class Status(unittest.TestCase):
                         self.assertEqual(set(result), {"error"})
                     return result
 
-            exchange(pending, other)
-            exchange([owner, pending], recipient)
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            exchange([owner, pending])
-            # Make this fixture the expected sibling to exercise correlation independently.
             cli = self.root / "rig"
             shutil.copy(BIN / "rig", cli)
             (self.root / "rig-core").symlink_to(sys.executable)
-
-            def answer(wait, dest=None, code=1):
-                return exchange([owner, wait], dest, code, cli)
-
-            answer(pending, other)
-            for field, value in dict(worker=other, task=other, coordinator=other, clientId=other,
-                                     deadlineMs=1, links=pending["links"][::-1],
-                                     executor=dict(self.profile, database=[0, 0])).items():
-                with self.subTest(field=field):
-                    answer(dict(pending, **{field: value}))
-                    answer({k: v for k, v in pending.items() if k != field})
-            self.assertEqual(answer(pending, recipient, 0)["state"], "observed")
-            record.write_text(json.dumps(pending))
+            self.assertEqual(exchange(cli, recipient), {"error": "Unverified core lock"})
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(exchange(BIN / "rig"), {"error": "Wrong peer executable"})
+            exchange(cli, recipient, disconnect=True)
+            self.assertEqual(exchange(cli, task_id=other), {"error": "Unknown wait"})
+            self.assertEqual(exchange(cli, other), {"error": "Coordinator changed"})
+            self.assertEqual(exchange(cli, code=0), observed)
+            self.assertEqual(exchange(cli, recipient, code=0), observed)
+            record.write_text(json.dumps(dict(observed, state="pending", reason="registered")))
             claim.write_text(json.dumps(dict(worker=worker, task=task, coordinator=recipient,
                                              clientId=client, turn=str(uuid.uuid4()))))
-            self.assertEqual(answer(pending, code=0)["state"], "uncertain")
-            record.unlink()
-            answer(pending, recipient)
-            self.assertFalse(record.exists())
+            self.assertEqual(exchange(cli, code=0)["state"], "uncertain")
 
     def test_compatibility_exec_preserves_admission_and_pid(self):
         control, peer = socket.socketpair()

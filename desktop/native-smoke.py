@@ -315,7 +315,7 @@ trust_level = "trusted"
     assert [s["id"] for s in spaces()] == order
 
     if custom:
-        # Emulate a pre-upgrade pin. The link must still open, without decoration.
+        # Claude can attach even if saving the optional sidebar selector fails.
         with sqlite3.connect(DB) as db:
             saved = db.execute("SELECT pin FROM conversations WHERE rig=?", (keys[1],)).fetchone()[0]
             legacy = json.loads(saved)
@@ -339,14 +339,16 @@ trust_level = "trusted"
         assert len(read("./rig-core", "--sidebar", DB)) == 2
         time.sleep(2.4)
         # Read failure must clear prior decoration without writing to the profile.
-        away = ROOT / "temporarily-unavailable"
-        DB.rename(away)
+        before = DB.stat()
+        DB.chmod(0)
         try:
+            result = sp.run(["./rig-core", "--sidebar", DB], capture_output=True, timeout=5)
+            assert result.returncode != 0
             time.sleep(2.4)
             capture("unavailable")
-            assert not DB.exists()
+            assert DB.stat().st_mtime_ns == before.st_mtime_ns
         finally:
-            away.rename(DB)
+            DB.chmod(before.st_mode)
 
     # A personal label and a collision must not influence selection.
     command("space.rename", id=original[1][0], name="My review")
@@ -627,6 +629,23 @@ def codex():
     db.executescript("DROP TRIGGER refuse_evidence;")
     assert "Attachment ended" in conversation("check", key=empty)["message"]
     assert show(empty) != failed["terminal"]
+
+    # Keep the live terminal and command, but omit usable creation evidence.
+    detach(empty)
+    hc = ROOT / ".local/bin/hc"
+    hc.rename(hc.with_suffix(".real"))
+    hc.write_text("""#!/usr/bin/python3
+import json, pathlib, subprocess, sys
+info = json.loads(subprocess.check_output(["/fixture/.local/bin/hc.real", *sys.argv[1:]]))
+assert sys.argv[1] == "get" and info["created_ms"] > 0
+info["created_ms"] = 0
+pathlib.Path("/fixture/zero-time").touch()
+print(json.dumps(info))
+""")
+    hc.chmod(0o700)
+    result = conversation("open", key=empty)["message"]
+    assert (ROOT / "zero-time").exists()
+    assert "unverified" in result and record(empty)[1] is None, result
     db.close()
     print("Mixed native focus, empty recovery, daemon loss and switched thread passed")
 

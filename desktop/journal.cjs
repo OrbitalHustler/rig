@@ -12,28 +12,9 @@ function text(value) {
 	return typeof value === "string" && value.trim().length > 0;
 }
 
-function validate(saved, rig, valid) {
-	check(
-		saved.rig === rig && valid(saved.threadId) && Array.isArray(saved.entries),
-	);
-	let observed = 0;
-	let published = 0;
-	for (const entry of saved.entries) {
-		check(
-			entry.from === published &&
-				Number.isSafeInteger(entry.to) &&
-				entry.to > observed &&
-				text(entry.firstTurnId) &&
-				text(entry.lastTurnId) &&
-				text(entry.fingerprint) &&
-				Number.isSafeInteger(entry.timestampMs) &&
-				(entry.body === null || text(entry.body)),
-		);
-		observed = entry.to;
-		if (entry.body !== null) published = observed;
-	}
-	check(observed === saved.observed && published === saved.published);
-}
+const valid = (id) =>
+	typeof id === "string" &&
+	/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);
 
 // Only the explicit desktop action carries this authority. Missing discovery
 // data must never turn an automatic request into a manual one.
@@ -82,15 +63,7 @@ function reviewWindow(turns, observed, manual, nowMs) {
 	return { outcome: "deferred" };
 }
 
-function pipeline({
-	profile,
-	verify,
-	run,
-	valid,
-	closing = () => false,
-	execute,
-	signal,
-}) {
+function pipeline({ profile, run, closing = () => false, execute, signal }) {
 	function available() {
 		check(!signal.aborted && !closing());
 	}
@@ -103,7 +76,6 @@ function pipeline({
 			input,
 			commit ? undefined : signal,
 		);
-		if (binary === "rig-core" && !commit) verify?.();
 		check(code === 0);
 		return JSON.parse(stdout);
 	}
@@ -116,7 +88,7 @@ function pipeline({
 				operation.op === "setJournalLink" ||
 				(operation.op === "journalAuto" && operation.action === "set"),
 		);
-		check(reply.id === 1 && !reply.error && reply.value);
+		check(!reply.error);
 		return reply.value;
 	}
 	async function history(saved, action, ...flags) {
@@ -128,24 +100,11 @@ function pipeline({
 			profile,
 			...flags,
 		]);
-		check(
-			reply.id === saved.rig &&
-				reply.threadId === saved.threadId &&
-				Array.isArray(reply.turns),
-		);
+		check(reply.id === saved.rig && reply.threadId === saved.threadId);
 		return reply;
 	}
-	async function headers(saved) {
-		const { turns } = await history(saved, "turns");
-		const ids = new Set();
-		for (const turn of turns) {
-			check(text(turn.id) && !ids.has(turn.id));
-			ids.add(turn.id);
-		}
-		return turns;
-	}
 	async function index(saved) {
-		const turns = await headers(saved);
+		const { turns } = await history(saved, "turns");
 		for (const entry of saved.entries) {
 			check(
 				turns[entry.from]?.id === entry.firstTurnId &&
@@ -173,24 +132,19 @@ function pipeline({
 			...(fingerprint ? ["--fingerprint", fingerprint] : []),
 		);
 		check(
-			text(reply.fingerprint) &&
-				(!fingerprint || fingerprint === reply.fingerprint) &&
+			(!fingerprint || fingerprint === reply.fingerprint) &&
 				reply.turns.length === to - from &&
 				reply.turns.every(
 					(t, i) =>
 						t.status === "completed" &&
 						t.id === turns[from + i].id &&
-						turns[from + i].status === "completed" &&
-						Array.isArray(t.messages),
+						turns[from + i].status === "completed",
 				),
 		);
 		return reply;
 	}
-	async function snapshot(rig) {
-		check(valid(rig));
-		const saved = await store({ op: "journal", rig });
-		validate(saved, rig, valid);
-		return saved;
+	function snapshot(rig) {
+		return store({ op: "journal", rig });
 	}
 	function review(rig, version) {
 		const attempt = randomUUID();
@@ -207,7 +161,7 @@ function pipeline({
 		)
 			return { outcome: "refused" };
 		const turns = await index(saved);
-		const { threadId, observed, published: from } = saved;
+		const { observed, published: from } = saved;
 		const window = reviewWindow(turns, observed, manual, Date.now());
 		if (window.outcome) return window;
 		const { to } = window;
@@ -236,22 +190,17 @@ function pipeline({
 		available();
 		let body;
 		try {
-			body = await generate(
-				{ turns: excerpt.turns, signal, admit, verify },
-				execute,
-			);
+			body = await generate({ turns: excerpt.turns, signal, admit }, execute);
 		} catch (error) {
 			if (error instanceof ExcerptTooLarge) return { outcome: "tooLarge" };
 			throw error;
 		}
-		check(body === null || text(body));
 		const evidence = { ...span, fingerprint: excerpt.fingerprint };
 		await range(saved, await index(saved), evidence);
 		const receipt = await store({
 			op: "journalCommit",
 			attempt,
 			rig,
-			threadId,
 			expected: observed,
 			...evidence,
 			body,
@@ -267,20 +216,14 @@ function pipeline({
 		const { entries } = saved;
 		const entry = entries.find((e) => e.to === to && e.body !== null);
 		check(entry);
-		const { turns } = await range(saved, await headers(saved), entry);
+		const { turns: headers } = await history(saved, "turns");
+		const { turns } = await range(saved, headers, entry);
 		return { turns };
 	}
 	return { available, store, snapshot, review, source };
 }
 
-module.exports = function createJournal({
-	profile,
-	verify,
-	run,
-	valid,
-	closing,
-	execute,
-}) {
+module.exports = function createJournal({ profile, run, closing, execute }) {
 	const controller = new AbortController();
 	const { signal } = controller;
 	const active = new Set();
@@ -288,9 +231,7 @@ module.exports = function createJournal({
 	let linkWrite;
 	const { available, store, snapshot, review, source } = pipeline({
 		profile,
-		verify,
 		run,
-		valid,
 		closing,
 		execute,
 		signal,
@@ -309,25 +250,7 @@ module.exports = function createJournal({
 				attempt,
 			});
 		}
-		const state = await store({ op: "journalAuto", action: "status", rig });
-		try {
-			const { code, stdout } = await run(
-				"rig",
-				["core", "journal", rig, "--profile", profile],
-				undefined,
-				signal,
-			);
-			const result = JSON.parse(stdout);
-			check(code === 0 && result.rig === rig);
-			return {
-				...state,
-				online: true,
-				failed: result.failed === state.version,
-			};
-		} catch {
-			verify?.();
-			return { ...state, online: false };
-		}
+		return store({ op: "journalAuto", action: "status", rig });
 	}
 	async function perform(action, rig, to) {
 		if (action === "journalAuto") return control(rig, to);
@@ -396,6 +319,8 @@ module.exports = function createJournal({
 		},
 	};
 };
+
+module.exports.validUUID = valid;
 
 module.exports.reviewAutomatic = (options, rig, version) => {
 	const { dev, ino } = statSync(options.profile, { bigint: true });

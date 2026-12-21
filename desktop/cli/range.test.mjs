@@ -38,10 +38,9 @@ test("discover and replay a verified inclusive turn range", async (t) => {
 CREATE TABLE pages(id INTEGER PRIMARY KEY,title TEXT,deleted INTEGER);
 CREATE TABLE conversations(number INTEGER PRIMARY KEY,rig TEXT UNIQUE,page INTEGER,cwd TEXT,provider TEXT,root TEXT,session TEXT,account TEXT,nonce TEXT,pin TEXT);
 INSERT INTO pages VALUES(1,'Page',NULL);`);
-	const bind = db.prepare(
+	db.prepare(
 		"INSERT INTO conversations(rig,page,cwd,provider,root,session,account) VALUES(?,1,'nodes/1','codex',?,?,'')",
-	);
-	bind.run(id, root, threadId);
+	).run(id, root, threadId);
 	const original = readFileSync(file);
 	const http = createServer();
 	const { wsServer: Server } = createRequire(import.meta.url)(
@@ -236,7 +235,4 @@ INSERT INTO pages VALUES(1,'Page',NULL);`);
 	writeFileSync(path, "saved");
 	assert.deepEqual(await replay(), result);
 	assert.deepEqual(readFileSync(file), original);
-	bind.run(crypto.randomUUID(), root, threadId);
-	await refused(range());
-	await refused(cli("turns"));
 });

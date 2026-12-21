@@ -130,23 +130,13 @@ def restore(imported=False):
         terminal = old["terminal"]
         nonce, = db.execute("SELECT nonce FROM conversations WHERE rig=?", (key,)).fetchone()
         expired = (ROOT / "expired").read_text()
-        # A valid ticket in the original terminal still cannot claim a profile copy.
-        foreign = ROOT / "copy/pages.sqlite"
-        foreign.parent.mkdir()
-        with sqlite3.connect(foreign) as copy:
-            db.backup(copy)
-        original_pin = record()[1]
         (ROOT / ".bashrc").write_text(
             f'if test "$HC_TERMINAL_ID" = "{terminal}"; then '
             f'/fixture/rig-core --restore-codex {DB} {key} {nonce} {expired} || touch ~/rejected; '
-            f'/fixture/rig-core --restore-codex {foreign} {key} {nonce} {old["ticket"]} || touch ~/mismatch; '
             'touch ~/blocked; while test -f ~/blocked; do sleep .05; done; fi\n'
         )
         start_app()
         until(gate.exists)
-        assert (ROOT / "mismatch").exists()
-        with sqlite3.connect(foreign) as copy:
-            assert copy.execute("SELECT pin FROM conversations WHERE rig=?", (key,)).fetchone() == (original_pin,)
         thread, data = record()
         assert json.loads(data) == old
         assert (ROOT / "rejected").exists()
@@ -165,7 +155,7 @@ def restore(imported=False):
         show()
         winner = json.loads(record()[1])
         gate.unlink()
-        until(lambda: screen().count("could not verify") == 3)
+        until(lambda: screen().count("could not verify") == 2)
         assert winner["terminal"] != old["terminal"] and clients() == [winner["pid"]]
         show()
         snapshot.write_text(json.dumps([key, thread, winner, [s["id"] for s in read(APP, "ls")["spaces"]]]))
@@ -244,18 +234,6 @@ def restore(imported=False):
 
     if phase == "launch":
         select(alternate)
-    if imported:
-        # Imported cwd remains valid even when the database is copied after recovery.
-        foreign = ROOT / f"foreign-{phase}/pages.sqlite"
-        foreign.parent.mkdir()
-        with sqlite3.connect(foreign) as copy:
-            db.backup(copy)
-        before = focus_other()
-        for action in ("check", "open"):
-            result = request(database=foreign, op="conversation", page=1, request=dict(action=action, key=key))
-            assert "unverified" in result["message"], result["message"]
-            assert read(APP, "status")["focused_pane"] == before
-            unchanged()
 
     def send(text):
         output("hc", "keys", terminal, *text)

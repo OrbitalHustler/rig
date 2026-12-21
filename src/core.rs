@@ -36,115 +36,53 @@ async fn read<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> Result
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 enum Control {
     Status { profile: Profile },
-    Journal { profile: Profile, rig: String },
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Request {
-    Control(Control),
-    Wait(background::Request),
 }
 
 #[tokio::main(flavor = "current_thread")]
-pub(crate) async fn call<T: serde::de::DeserializeOwned>(
-    profile: &Profile,
-    request: &impl Serialize,
-) -> Result<(Option<i32>, T)> {
+pub(crate) async fn owner_status(profile: &Profile) -> Result<(Option<i32>, Owner)> {
+    let request = Control::Status {
+        profile: profile.clone(),
+    };
     timeout(Duration::from_secs(4), async {
         let mut stream = UnixStream::connect(profile.address())
             .await
             .context("Cannot reach wait executor")?;
         let pid = peer(&stream)?;
-        stream.write_all(&serde_json::to_vec(request)?).await?;
+        stream.write_all(&serde_json::to_vec(&request)?).await?;
         stream.shutdown().await?;
-        let reply: Result<T, String> = read(&mut stream).await?;
+        let reply: Result<Owner, String> = read(&mut stream).await?;
         Ok((pid, reply.map_err(anyhow::Error::msg)?))
     })
     .await?
 }
 
-pub(crate) fn status(dir: &Path, journal: Option<&str>) -> Result<(i32, Value)> {
+pub(crate) fn status(dir: &Path) -> Result<(i32, Value)> {
     let profile = Profile::open(dir)?;
-    let (pid, owner, failed) = if let Some(rig) = journal {
-        ensure!(rig_pages::valid_uuid(rig));
-        let (pid, (owner, failed)): (_, (Owner, Option<String>)) = call(
-            &profile,
-            &Control::Journal {
-                profile: profile.clone(),
-                rig: rig.into(),
-            },
-        )?;
-        (pid, owner, failed)
-    } else {
-        let (pid, owner) = call(
-            &profile,
-            &Control::Status {
-                profile: profile.clone(),
-            },
-        )?;
-        (pid, owner, None)
-    };
+    let (pid, owner) = owner_status(&profile)?;
     owner.verify(pid, &profile)?;
-    Ok((
-        0,
-        match journal {
-            Some(rig) => json!({"rig":rig,"failed":failed}),
-            None => json!({"pid":owner.pid,"profile":profile}),
-        },
-    ))
+    Ok((0, json!({"pid":owner.pid,"profile":profile})))
 }
 
-fn handle(
-    owner: &Owner,
-    reader: &RollbackReader,
-    request: Request,
-    checks: &journal::Checks,
-) -> Result<Value> {
-    let profile = match &request {
-        Request::Control(Control::Status { profile } | Control::Journal { profile, .. }) => profile,
-        Request::Wait(wait) => &wait.profile,
-    };
-    ensure!(*profile == owner.profile, "Wrong executor profile");
-    owner.profile.verify(&owner.profile.path)?;
-    match request {
-        Request::Control(Control::Status { .. }) => Ok(json!(owner)),
-        Request::Control(Control::Journal { rig, .. }) => Ok(json!((owner, checks.failure(&rig)))),
-        Request::Wait(wait) => wait.handle(owner, reader),
-    }
-}
-
-async fn exchange(
-    owner: &Owner,
-    reader: &RollbackReader,
-    checks: &journal::Checks,
-    mut stream: UnixStream,
-) -> Result<()> {
+async fn exchange(owner: &Owner, mut stream: UnixStream) -> Result<()> {
     peer(&stream)?;
-    let request: Request = read(&mut stream).await?;
-    let reply = handle(owner, reader, request, checks).map_err(|e| e.to_string());
+    let Control::Status { profile } = read(&mut stream).await?;
+    let reply = if profile == owner.profile {
+        Ok(owner)
+    } else {
+        Err("Wrong executor profile")
+    };
     stream.write_all(&serde_json::to_vec(&reply)?).await?;
     Ok(())
 }
 
-async fn listen(
-    listener: UnixListener,
-    owner: &Owner,
-    reader: &RollbackReader,
-    checks: &journal::Checks,
-    stop: &CancellationToken,
-) -> Result<()> {
+async fn listen(listener: UnixListener, owner: &Owner, stop: &CancellationToken) -> Result<()> {
     loop {
         let (stream, _) = tokio::select! {
             biased;
             _ = stop.cancelled() => return Ok(()),
             result = listener.accept() => result?,
         };
-        let _ = timeout(
-            Duration::from_secs(2),
-            exchange(owner, reader, checks, stream),
-        )
-        .await;
+        let _ = timeout(Duration::from_secs(2), exchange(owner, stream)).await;
     }
 }
 
@@ -172,8 +110,7 @@ pub(super) fn serve(dir: &Path, supervised: bool) -> Result<Exit> {
             Err(error) => return Err(error).context("Cannot acquire wait executor lock"),
         }
     }
-    profile.verify(dir)?;
-    let reader = Arc::new(RollbackReader::open(&profile.path)?);
+    let reader = Arc::new(RollbackReader::open_owner(&profile.path)?);
     // Keep the directory lock through every drain and runtime destruction.
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -213,7 +150,7 @@ async fn run_executor(
     use tokio::signal::unix::{SignalKind, signal};
     let mut term = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    let checks = journal::Checks::default();
+    let checks = Arc::new(journal::Checks::default());
     let stop = CancellationToken::new();
     let quit = CancellationToken::new();
     if supervised {
@@ -248,7 +185,7 @@ async fn run_executor(
     let background = async {
         let result = tokio::join!(
             shutdown,
-            run(&stop, listen(listener, &owner, reader, &checks, &stop)),
+            run(&stop, listen(listener, &owner, &stop)),
             run(&stop, background::poll(&owner.profile, reader, &stop)),
             run(&stop, checks.poll(&owner.profile, reader, &stop)),
         );
@@ -257,7 +194,10 @@ async fn run_executor(
     };
     let (((), accepted, swept, polled), listed) = tokio::join!(
         background,
-        run(&stop, list::listen(reads, &owner, reader, &storage_stop)),
+        run(
+            &stop,
+            list::listen(reads, &owner, reader, &checks, &stop, &storage_stop)
+        ),
     );
     accepted?;
     listed?;
@@ -268,34 +208,4 @@ async fn run_executor(
     } else {
         Exit::Stopped
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn wait_owner_requires_original_path_directory_and_database() -> Result<()> {
-        let home = tempfile::tempdir()?;
-        let root = home.path().canonicalize()?.join("profile");
-        let moved = home.path().join("moved");
-        fs::create_dir(&root)?;
-        let db = root.join("pages.sqlite");
-        fs::write(&db, [])?;
-        let owner = Profile::open(&root)?;
-        let link = home.path().join("alias");
-        std::os::unix::fs::symlink(&root, &link)?;
-        assert!(Profile::open(&link).is_err());
-        owner.verify(&root)?;
-        fs::rename(&root, &moved)?;
-        assert!(owner.verify(&moved).is_err());
-        fs::create_dir(&root)?;
-        fs::copy(moved.join("pages.sqlite"), &db)?;
-        assert!(owner.verify(&root).is_err());
-        let saved = Profile::open(&root)?;
-        fs::rename(&db, root.join("backup"))?;
-        fs::write(&db, [])?;
-        assert!(saved.verify(&root).is_err());
-        Ok(())
-    }
 }

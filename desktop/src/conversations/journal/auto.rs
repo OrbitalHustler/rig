@@ -1,6 +1,6 @@
 use super::{has_table, load, positions, thread};
 use crate::conversations::RollbackReader;
-use crate::{uuid, valid_uuid};
+use crate::uuid;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -16,7 +16,7 @@ use std::{
 };
 
 #[derive(Deserialize, Serialize)]
-#[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
+#[serde(tag = "action", rename_all = "camelCase")]
 pub enum Request {
     Next {
         after: String,
@@ -47,24 +47,9 @@ pub enum Mode {
     Resolve,
 }
 
-fn binding(db: &Connection, rig: &str) -> Result<String> {
-    let link = load(db, None, rig)?;
-    let native = thread(db, rig)?;
-    let identity = serde_json::to_vec(&(
-        rig,
-        link.profile,
-        native,
-        link.page,
-        link.cwd,
-        link.imported,
-    ))?;
-    Ok(URL_SAFE_NO_PAD.encode(Sha256::digest(identity)))
-}
-
 // The reviewer owns this Linux abstract address from before admission through
 // commit. Core can die first. Only a successful bind proves the owner is gone.
 fn running(attempt: &str) -> Result<bool> {
-    ensure!(valid_uuid(attempt), "Invalid attempt");
     let address = SocketAddr::from_abstract_name(format!("rig-review-{attempt}"))?;
     match UnixListener::bind_addr(&address) {
         Ok(_) => Ok(false),
@@ -77,13 +62,12 @@ fn next(db: &Connection, after: &str) -> Result<Option<(String, String)>> {
     if !has_table(db, "journal_auto")? {
         return Ok(None);
     }
-    // Older consent covered only an open desktop. Require a fresh opt-in.
     Ok(db
         .query_row(
             "SELECT a.rig,version FROM journal_auto a
         JOIN conversations c ON c.rig=a.rig JOIN pages p ON p.id=c.page
         WHERE p.deleted IS NULL AND enabled=1 AND attempt IS NULL
-        AND binding GLOB 'core:*' AND a.rig>? ORDER BY a.rig LIMIT 1",
+        AND a.rig>? ORDER BY a.rig LIMIT 1",
             [after],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -99,6 +83,8 @@ impl RollbackReader {
     }
 }
 
+pub(crate) type FailureCheck<'a> = Option<&'a dyn Fn(&str, &str) -> bool>;
+
 struct Setting {
     binding: String,
     version: String,
@@ -108,32 +94,35 @@ struct Setting {
 
 impl Setting {
     fn load(db: &Connection, rig: &str) -> Result<Self> {
-        let key = binding(db, rig)?;
+        let native = thread(db, rig)?;
         if has_table(db, "journal_auto")?
-            && let Some((saved, version, enabled, attempt)) = db
+            && let Some(setting) = db
                 .query_row(
                     "SELECT binding,version,enabled,attempt FROM journal_auto WHERE rig=?",
                     [rig],
                     |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get(1)?,
-                            r.get::<_, bool>(2)?,
-                            r.get(3)?,
-                        ))
+                        Ok(Self {
+                            binding: r.get(0)?,
+                            version: r.get(1)?,
+                            enabled: r.get(2)?,
+                            attempt: r.get(3)?,
+                        })
                     },
                 )
                 .optional()?
         {
-            let scoped = saved.strip_prefix("core:");
-            ensure!(scoped.unwrap_or(&saved) == key, "Journal binding changed");
-            return Ok(Self {
-                binding: key,
-                version,
-                enabled: enabled && scoped.is_some(),
-                attempt,
-            });
+            return Ok(setting);
         }
+        let link = load(db, None, rig)?;
+        let identity = serde_json::to_vec(&(
+            rig,
+            link.profile,
+            native,
+            link.page,
+            link.cwd,
+            link.imported,
+        ))?;
+        let key = URL_SAFE_NO_PAD.encode(Sha256::digest(identity));
         Ok(Self {
             binding: key.clone(),
             version: key,
@@ -147,18 +136,12 @@ impl Setting {
             "INSERT INTO journal_auto(rig,binding,version,enabled,attempt) VALUES(?,?,?,?,?)
              ON CONFLICT(rig) DO UPDATE SET binding=excluded.binding, version=excluded.version,
              enabled=excluded.enabled, attempt=excluded.attempt",
-            params![
-                rig,
-                format!("core:{}", self.binding),
-                self.version,
-                self.enabled,
-                self.attempt
-            ],
+            params![rig, self.binding, self.version, self.enabled, self.attempt],
         )?;
         Ok(())
     }
 
-    fn status(&self, db: &Connection, rig: &str) -> Result<Value> {
+    fn status(&self, db: &Connection, rig: &str, failed: FailureCheck) -> Result<Value> {
         let active = self
             .attempt
             .as_deref()
@@ -168,6 +151,7 @@ impl Setting {
         Ok(json!({
             "version":self.version,"enabled":self.enabled, "off":self.version == self.binding,
             "held":self.attempt.is_some(), "attempt":self.attempt, "running":active,
+            "online":failed.is_some(), "failed":failed.is_some_and(|check| check(rig,&self.version)),
             "observed":observed(db,rig)?
         }))
     }
@@ -175,13 +159,13 @@ impl Setting {
 
 fn observed(db: &Connection, rig: &str) -> Result<i64> {
     Ok(if has_table(db, "journal")? {
-        positions(db, rig, &thread(db, rig)?)?.0
+        positions(db, rig)?.0
     } else {
         0
     })
 }
 
-pub(crate) fn handle(db: &mut Connection, request: Request) -> Result<Value> {
+pub(crate) fn handle(db: &mut Connection, request: Request, failed: FailureCheck) -> Result<Value> {
     use Request::*;
     let read = matches!(request, Next { .. } | Status { .. });
     let tx = db.transaction_with_behavior(if read {
@@ -203,7 +187,7 @@ pub(crate) fn handle(db: &mut Connection, request: Request) -> Result<Value> {
             Some((rig, version)) => json!({"rig":rig,"version":version}),
             None => json!({}),
         },
-        Status { rig } => Setting::load(&tx, &rig)?.status(&tx, &rig)?,
+        Status { rig } => Setting::load(&tx, &rig)?.status(&tx, &rig, failed)?,
         Set {
             rig,
             version,
@@ -230,7 +214,7 @@ pub(crate) fn handle(db: &mut Connection, request: Request) -> Result<Value> {
             };
             current.version = uuid()?;
             current.save(&tx, &rig)?;
-            current.status(&tx, &rig)?
+            current.status(&tx, &rig, failed)?
         }
         Claim {
             rig,
@@ -261,8 +245,8 @@ pub(super) fn finish(tx: &rusqlite::Transaction<'_>, rig: &str, attempt: &str) -
     // Pause changes the setting version but leaves the admitted attempt intact.
     ensure!(
         tx.execute(
-            "UPDATE journal_auto SET attempt=NULL WHERE rig=? AND binding=? AND attempt=?",
-            params![rig, format!("core:{}", binding(tx, rig)?), attempt]
+            "UPDATE journal_auto SET attempt=NULL WHERE rig=? AND attempt=?",
+            [rig, attempt]
         )? == 1,
         "Wrong journal attempt"
     );

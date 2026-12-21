@@ -65,7 +65,7 @@ fn claim(path: &Path, rig: &str, expected: i64) -> (UnixListener, String) {
 }
 
 fn commit(attempt: &str, expected: i64, from: i64, to: i64, body: Option<&str>) -> Value {
-    json!({"id":1,"op":"journalCommit","attempt":attempt,"rig":RIG,"threadId":THREAD,
+    json!({"id":1,"op":"journalCommit","attempt":attempt,"rig":RIG,
         "firstTurnId":TURNS[from as usize],"lastTurnId":TURNS[to as usize - 1],
         "expected":expected,"from":from,"to":to,"fingerprint":" opaque λ ","body":body})
 }
@@ -134,7 +134,6 @@ fn quiet_coverage_survives_restart_and_competing_writers() {
         commit(&attempt, 5, 0, 6, Some(TEXT)),
         commit(&attempt, 5, 3, 5, Some(TEXT)),
         commit(&attempt, 5, 3, 4, None),
-        commit(&attempt, 5, 3, 6, Some("  ")),
     ] {
         assert_eq!(send(path, invalid), failed);
     }
@@ -178,10 +177,7 @@ fn only_the_active_binding_owns_saved_history() {
     let path = &dir.path().join("pages.sqlite");
     let db = setup(path);
     let (_owner, attempt) = claim(path, RIG, 0);
-    let mut wrong = commit(&attempt, 0, 0, 1, Some(TEXT));
-    wrong["threadId"] = json!(OTHER);
     let failed = json!({"id":1,"error":true,"outcome":"unknown"});
-    assert_eq!(send(path, wrong), failed);
     assert_eq!(
         send(path, commit(&attempt, 0, 0, 1, Some(TEXT)))["value"]["published"],
         1
@@ -198,79 +194,11 @@ fn only_the_active_binding_owns_saved_history() {
     db.execute("DELETE FROM conversations WHERE rig=?", [OTHER])
         .unwrap();
     let (_owner, attempt) = claim(path, RIG, 1);
-    for change in [
-        "UPDATE pages SET deleted=1",
-        "UPDATE conversations SET provider='claude'",
-        "UPDATE conversations SET session=NULL",
-        "UPDATE conversations SET session='eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee'",
-    ] {
-        db.execute(change, []).unwrap();
-        assert_eq!(send(path, list(RIG)), failed);
-        assert_eq!(send(path, commit(&attempt, 1, 1, 2, None)), failed);
-        let mut rebound = commit(&attempt, 1, 1, 2, None);
-        rebound["threadId"] = json!("eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee");
-        assert_eq!(send(path, rebound), failed);
-        db.execute_batch("UPDATE pages SET deleted=NULL").unwrap();
-        db.execute(
-            "UPDATE conversations SET provider='codex',session=?",
-            [THREAD],
-        )
-        .unwrap();
-        assert_eq!(send(path, list(RIG)), saved);
-    }
-}
-
-#[test]
-fn both_native_ids_are_required_before_advancing() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = &dir.path().join("pages.sqlite");
-    let _db = setup(path);
-    for (expected, body) in [(0, None), (1, Some(TEXT))] {
-        let (_owner, attempt) = claim(path, RIG, expected);
-        let before = send(path, list(RIG));
-        let valid = commit(&attempt, expected, 0, expected + 1, body);
-        for key in ["firstTurnId", "lastTurnId"] {
-            let mut missing = valid.clone();
-            missing.as_object_mut().unwrap().remove(key);
-            assert!(!run(path, missing).status.success());
-            for blank in ["", "  "] {
-                let mut invalid = valid.clone();
-                invalid[key] = json!(blank);
-                assert_eq!(
-                    send(path, invalid),
-                    json!({"id":1,"error":true,"outcome":"unknown"})
-                );
-            }
-        }
-        assert_eq!(send(path, list(RIG)), before);
-        assert_eq!(send(path, valid)["value"]["observed"], expected + 1);
-    }
-}
-
-#[test]
-fn experimental_rows_without_anchors_are_never_reinterpreted() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = &dir.path().join("pages.sqlite");
-    let db = setup(path);
-    let (_owner, attempt) = claim(path, RIG, 0);
-    assert_eq!(
-        send(path, commit(&attempt, 0, 0, 1, None))["value"]["observed"],
-        1
-    );
-    let (_owner, attempt) = claim(path, RIG, 1);
-    db.execute_batch(
-        "ALTER TABLE journal DROP COLUMN first_turn_id;
-                      ALTER TABLE journal DROP COLUMN last_turn_id;",
-    )
-    .unwrap();
-    let failed = json!({"id":1,"error":true,"outcome":"unknown"});
+    db.execute("UPDATE pages SET deleted=1", []).unwrap();
     assert_eq!(send(path, list(RIG)), failed);
-    assert_eq!(send(path, commit(&attempt, 1, 0, 2, Some(TEXT))), failed);
-    assert_eq!(
-        db.query_one("SELECT stop FROM journal", [], |r| r.get::<_, i64>(0))
-            .unwrap(),
-        1
-    );
+    assert_eq!(send(path, commit(&attempt, 1, 1, 2, None)), failed);
+    db.execute("UPDATE pages SET deleted=NULL", []).unwrap();
+    assert_eq!(send(path, list(RIG)), saved);
 }
 
 #[test]
@@ -314,21 +242,9 @@ fn links_follow_only_live_pages_and_published_ranges() {
     db.execute_batch("UPDATE pages SET title='Same'; UPDATE pages SET parent_id=3 WHERE id=2;")
         .unwrap();
     assert_eq!(links(1), original);
-    for (hide, restore) in [
-        (
-            "UPDATE pages SET deleted=1 WHERE id=1",
-            "UPDATE pages SET deleted=NULL",
-        ),
-        (
-            "UPDATE conversations SET session=NULL",
-            "UPDATE conversations SET session='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'",
-        ),
-        (
-            "UPDATE pages SET deleted=1 WHERE id=2",
-            "UPDATE pages SET deleted=NULL",
-        ),
-    ] {
-        db.execute_batch(hide).unwrap();
+    for page in [1, 2] {
+        db.execute("UPDATE pages SET deleted=1 WHERE id=?", [page])
+            .unwrap();
         assert_eq!(links(2), empty);
         assert_eq!(set(2, 3, false), failed);
         assert!(
@@ -338,7 +254,7 @@ fn links_follow_only_live_pages_and_published_ranges() {
                 .iter()
                 .any(|r| r["page"] == 2)
         );
-        db.execute_batch(restore).unwrap();
+        db.execute("UPDATE pages SET deleted=NULL", []).unwrap();
         assert_eq!(links(1), original);
     }
     set(2, 4, true);
@@ -382,8 +298,13 @@ fn identical_publications_from_distinct_sources_are_independent() {
     for (rig, thread, attempt) in [(RIG, THREAD, first), (OTHER, second, other)] {
         let mut publication = commit(&attempt, 0, 0, 1, Some(TEXT));
         publication["rig"] = json!(rig);
-        publication["threadId"] = json!(thread);
         send(path, publication);
+        let saved: String = db
+            .query_row("SELECT thread FROM journal WHERE rig=?", [rig], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(saved, thread);
         assert_eq!(link(rig, true)["value"], true);
     }
     assert_eq!(link(RIG, false)["value"], true);
@@ -451,7 +372,7 @@ fn resolution_revokes_publication_and_quiet_progress_across_restart() {
     for body in [None, Some(TEXT)] {
         let dir = tempfile::tempdir().unwrap();
         let path = &dir.path().join("pages.sqlite");
-        let db = setup(path);
+        setup(path);
         let failed = json!({"id":1,"error":true,"outcome":"unknown"});
         let check = |held: Option<&str>, count: usize| {
             // Each request opens the same profile in a fresh process.
@@ -484,25 +405,11 @@ fn resolution_revokes_publication_and_quiet_progress_across_restart() {
             check(held, 0);
             assert_eq!(send(path, stale.clone()), failed);
             check(held, 0);
-            let mut missing = stale.clone();
-            missing.as_object_mut().unwrap().remove("attempt");
-            assert!(!run(path, missing).status.success());
-            check(held, 0);
-            let mut null = stale.clone();
-            null["attempt"] = Value::Null;
-            assert!(!run(path, null).status.success());
-            check(held, 0);
         };
         reject(None);
         let (_owner, new) = claim(path, RIG, 0);
         reject(Some(&new));
         let current = commit(&new, 0, 0, 1, body);
-        db.execute("UPDATE conversations SET root='different'", [])
-            .unwrap();
-        assert_eq!(send(path, current.clone()), failed);
-        db.execute("UPDATE conversations SET root='missing'", [])
-            .unwrap();
-        check(Some(&new), 0);
         assert_eq!(send(path, current.clone())["value"]["observed"], 1);
         check(None, 1);
         assert_eq!(send(path, current), failed);
