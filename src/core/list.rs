@@ -82,8 +82,7 @@ async fn serve_storage(
             if matches!(request.header, Header::Read(_)) {
                 let query: rig_pages::ReadQuery = serde_json::from_slice(&payload)?;
                 let kind = query.kind();
-                let snapshot = query.execute(&reader, role)?;
-                return request.reply(owner, kind, snapshot);
+                return request.reply(owner, kind, query.execute(&reader, role));
             }
             let operation: rig_pages::PageOperation = serde_json::from_slice(&payload)?;
             let kind = operation.kind();
@@ -105,10 +104,13 @@ async fn serve_storage(
                     true
                 });
             }
-            return request.reply(owner, kind, value?);
+            return request.reply(owner, kind, value);
         }
-        let list = reader.conversation_list(LIMIT)?;
-        request.reply(owner, "conversation_list_v1", list)
+        request.reply(
+            owner,
+            "conversation_list_v1",
+            reader.conversation_list(LIMIT),
+        )
     })
     .await??;
     // On failure close without sending any partial result or diagnostic.

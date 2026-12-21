@@ -5196,6 +5196,43 @@ test("lost binding receipt stops dispatch, buffered binding survives Core exit",
 	core.noReplay();
 });
 
+for (const kind of ["inspect", "load"])
+	test(`CLI creation replay detects page deletion after ${kind}`, async (t) => {
+		const d = await dispatchFixture(t);
+		const page = (...args) =>
+			JSON.parse(
+				execFileSync(
+					"target/debug/rig",
+					["page", ...args, "--profile", d.profile],
+					{ env: { HOME: d.home }, input: "" },
+				),
+			);
+		const parent = String(page("create", "--title", "Group").id);
+		const change = (...args) =>
+			page(...args, "--tree-version", String(page("tree").treeVersion));
+		change("move", "1", "--parent", parent);
+		const worker = await d.create();
+		assert.equal(worker.code, 0);
+		const core = coreFixture(t, d);
+		await core.startCore();
+		const calls = d.daemon.calls.length;
+		let replay;
+		await core.buffered(
+			kind,
+			() => {
+				replay = d.create(worker.id);
+			},
+			() => d.pid,
+			() => change("delete", parent),
+		);
+		const result = await replay;
+		core.noReplay();
+		assert.equal(result.code, 1, JSON.stringify(result));
+		assert.equal(result.outcome, "notDispatched");
+		assert.match(result.error, /Page 1 is deleted.*rig page restore 2/);
+		assert.equal(d.daemon.calls.length, calls);
+	});
+
 test("CLI checks creation input before preparing or replaying a launch", async (t) => {
 	const { daemon, profile, invoke, inspect } = await dispatchFixture(t);
 	const key = "aaaaaaaa-1111-2222-3333-444444444444";
@@ -5371,6 +5408,10 @@ for (const action of ["send", "delegate"]) {
 				delegate ? source : undefined,
 			);
 			assert.equal(result.code, code, JSON.stringify(result));
+			if (scenario === "deleted" || scenario === "caller wait") {
+				assert.equal(result.outcome, "notDispatched");
+				assert.match(result.error, /Page 1 is deleted.*rig page restore 1/);
+			}
 			assert.equal(checkpoint, scenario !== "denied");
 			assert.equal(
 				daemon.calls.slice(start).filter((c) => c.method === "thread/queue/add")
@@ -6036,7 +6077,7 @@ function coreFixture(t, d) {
 		assert.equal(committed(), true);
 		await stopCore();
 	}
-	async function buffered(kind, action, receiver) {
+	async function buffered(kind, action, receiver, whileStopped) {
 		await holdReceipt(kind, action);
 		const pid = receiver();
 		process.kill(pid, "SIGSTOP");
@@ -6044,6 +6085,7 @@ function coreFixture(t, d) {
 			await stopped(pid);
 			service.kill("SIGCONT");
 			await stopCore("SIGTERM");
+			whileStopped?.();
 			writeFileSync(gate, `"kind":"${kind}"`);
 			await startCore();
 		} finally {

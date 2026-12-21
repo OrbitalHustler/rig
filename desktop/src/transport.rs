@@ -398,10 +398,17 @@ impl Header {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-enum Success<T> {
-    Ok(T),
+// Only explicit, user-facing refusals may cross the storage boundary. Never
+// send arbitrary errors or turn a lost write receipt into a definite refusal.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Refusal(pub String);
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
+impl std::error::Error for Refusal {}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -409,7 +416,7 @@ struct Receipt<T> {
     id: String,
     owner: Owner,
     kind: String,
-    result: Success<T>,
+    result: Result<T, Refusal>,
 }
 
 struct Bounded(Vec<u8>, usize);
@@ -433,13 +440,22 @@ fn encode(value: &impl Serialize, limit: usize) -> Result<Vec<u8>> {
 }
 
 impl Request {
-    pub fn reply<T: Serialize>(self, owner: Owner, kind: &str, result: T) -> Result<Vec<u8>> {
+    pub fn reply<T: Serialize>(
+        self,
+        owner: Owner,
+        kind: &str,
+        result: Result<T>,
+    ) -> Result<Vec<u8>> {
+        let result = match result {
+            Ok(value) => Ok(value),
+            Err(error) => Err(error.downcast::<Refusal>()?),
+        };
         encode(
             &Receipt {
                 id: self.id,
                 owner,
                 kind: kind.into(),
-                result: Success::Ok(result),
+                result,
             },
             self.header.limit(),
         )
@@ -453,6 +469,7 @@ fn decode<T: serde::de::DeserializeOwned>(
     owner: &Owner,
     kind: &str,
 ) -> Result<T> {
+    ensure!(!bytes.is_empty(), "Core closed without a storage reply");
     ensure!(bytes.len() <= limit, "Oversized reply");
     let receipt: Receipt<T> =
         serde_json::from_slice(bytes).map_err(|_| anyhow::anyhow!("Invalid storage reply"))?;
@@ -460,8 +477,7 @@ fn decode<T: serde::de::DeserializeOwned>(
         receipt.id == id && receipt.owner == *owner && receipt.kind == kind,
         "Unmatched storage reply"
     );
-    let Success::Ok(value) = receipt.result;
-    Ok(value)
+    receipt.result.map_err(Into::into)
 }
 
 // Only this path can send proof. The timeout inherits the phase reached by
@@ -505,10 +521,10 @@ pub async fn exchange<P: Serialize, T: serde::de::DeserializeOwned>(
                 } else {
                     read.await?;
                 }
-                let result = decode(&bytes, limit, &request.id, &owner, kind)?;
+                let result = decode(&bytes, limit, &request.id, &owner, kind);
 
                 ensure!(Instant::now() < deadline, "Receipt deadline");
-                Ok(result)
+                result
             }
         }
     };
@@ -597,22 +613,27 @@ async fn only_empty_disconnect_precedes_the_greeting() -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+fn receipt_owner(dir: &Path) -> Result<Owner> {
+    fs::write(dir.join("pages.sqlite"), [])?;
+    Ok(Owner {
+        profile: Profile::open(dir)?,
+        pid: 10,
+        fd: 5,
+    })
+}
+
 #[test]
 fn limits_include_envelope_and_exact_eof() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    fs::write(dir.path().join("pages.sqlite"), [])?;
-    let profile = Profile::open(dir.path())?;
-    let owner = Owner {
-        profile: profile.clone(),
-        pid: 10,
-        fd: 5,
-    };
+    let owner = receipt_owner(dir.path())?;
+    let profile = owner.profile.clone();
     let request = Request {
         id: crate::uuid()?,
         header: Header::Pages(profile.clone()),
     };
     let id = request.id.clone();
-    let bytes = request.reply(owner.clone(), "save", ())?;
+    let bytes = request.reply(owner.clone(), "save", Ok(()))?;
     for limit in [bytes.len() - 1, bytes.len(), bytes.len() + 1] {
         assert_eq!(
             decode::<()>(&bytes, limit, &id, &owner, "save").is_ok(),
@@ -629,6 +650,30 @@ fn limits_include_envelope_and_exact_eof() -> Result<()> {
     assert_eq!(Header::Pages(profile.clone()).limit(), 256 * 1024 * 1024);
     assert_eq!(Header::ListV1(profile).limit(), 1024 * 1024);
     assert_eq!(PAGE_LIMIT, 64 * 1024 * 1024);
+    Ok(())
+}
+
+#[test]
+fn only_a_matching_receipt_can_report_a_refusal() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let owner = receipt_owner(dir.path())?;
+    let request = || Request {
+        id: "request".into(),
+        header: Header::Read(owner.profile.clone()),
+    };
+    let reply = |error| request().reply::<()>(owner.clone(), "binding", Err(error));
+    let read =
+        |bytes: &[u8]| decode::<()>(bytes, READ_LIMIT, "request", &owner, "binding").unwrap_err();
+    assert!(reply(anyhow::anyhow!("private diagnostic")).is_err());
+    let bytes = reply(Refusal("No active conversation".into()).into())?;
+    assert!(read(&bytes).is::<Refusal>());
+    assert!(
+        !decode::<()>(&bytes, READ_LIMIT, "another", &owner, "binding")
+            .unwrap_err()
+            .is::<Refusal>()
+    );
+    assert_eq!(read(&[]).to_string(), "Core closed without a storage reply");
+    assert_eq!(read(b"{").to_string(), "Invalid storage reply");
     Ok(())
 }
 

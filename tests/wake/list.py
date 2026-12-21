@@ -623,7 +623,8 @@ os._exit(0)
             self.assertEqual([link["page"] for link in read(pair)["Pair"]], [3, 1])
             caller = dict(root="", thread=THREAD, worker=None)
             self.assertEqual(read(dict(Caller=caller))["Caller"]["id"], KEY)
-            self.assertFalse(read(dict(Caller=dict(caller, worker=other))))
+            refused = self.submit(dict(Caller=dict(caller, worker=other)), file.fileno(), route="read")
+            self.assertEqual(json.loads(refused)["result"], {"Err": "Delegate within the same page"})
         sibling.unlink()
         (self.root / "rig-core").symlink_to(sys.executable)
         with self.core(binary) as self.pid, self.db.open("rb") as file:
@@ -642,6 +643,67 @@ os._exit(0)
             db.execute("""INSERT INTO conversations(rig,page,cwd,account,root,session,provider)
                        VALUES(?,1,'nodes/1','','',?,'codex')""", (other, str(uuid.uuid4())))
         return other
+
+    def test_deleted_conversation_page_online_and_offline(self):
+        worker = self.wake_pair()
+        codex = self.root / ".codex"
+        codex.mkdir()
+        self.env.update(CODEX_THREAD_ID=THREAD, CODEX_SESSION_ID=THREAD)
+        with self.writer as db:
+            db.execute("UPDATE conversations SET root=? WHERE provider='codex'", (str(codex),))
+            db.execute("INSERT INTO pages(id,token,title) VALUES(3,'parent','Parent'),(4,'next','Next')")
+            db.execute("UPDATE pages SET parent_id=3 WHERE id=1")
+
+        def run(*args, code=0):
+            result = subprocess.run([BIN / "rig", *args], cwd=self.root / "nodes/1", env=self.env,
+                                    capture_output=True, input=b"test", timeout=6)
+            self.assertEqual(result.returncode, code, (args, result.stdout))
+            self.assertEqual(result.stderr, b"")
+            reply = json.loads(result.stdout)
+            if code:
+                self.assertEqual(set(reply), {"error", "outcome"})
+                self.assertEqual(reply["outcome"], "notDispatched")
+            return reply
+
+        def change(verb, page):
+            version = run("page", "tree", *self.args)["treeVersion"]
+            return run("page", verb, str(page), *self.args, "--tree-version", str(version))["undo"]
+
+        before = self.listing()
+        self.assertEqual([c["id"] for c in before["conversations"]], [KEY, worker])
+        client = str(uuid.uuid4())
+        for online in [False, True]:
+            with self.subTest(online=online), self.core() if online else contextlib.nullcontext():
+                self.assertEqual(change("delete", 3), 3)
+                self.assertEqual(self.listing(), {"conversations": []})
+                self.assertEqual(change("delete", 4), 4)
+                for verb, extra in [
+                    ("turns", []), ("read", []), ("status", []), ("usage", []),
+                    ("range", ["--from", "first", "--through", "last"]),
+                    ("send", ["--client-id", client]), ("delegate", ["--client-id", client]),
+                ]:
+                    with self.subTest(verb=verb):
+                        reply = run("conversation", verb, worker, *self.args, *extra, code=1)
+                        self.assertIn("Page 1 is deleted", reply["error"])
+                        self.assertIn("rig page restore 3", reply["error"])
+                        self.assertIn("undo", reply["error"])
+                for request_id in [worker, str(uuid.uuid4())]:
+                    reply = run("conversation", "create", *self.args, "--page", "1",
+                                "--request-id", request_id, code=1)
+                    self.assertIn("Page 1 is deleted", reply["error"])
+                self.assertIn("deleted", run("whoami", *self.args, code=1)["error"])
+                missing = run("conversation", "read", str(uuid.uuid4()), *self.args, code=1)
+                self.assertIn("No active conversation", missing["error"])
+                self.assertEqual(change("restore", 4), 3)
+                self.assertFalse(self.listing()["conversations"])
+                self.assertEqual(change("restore", 3), 2)
+                self.assertEqual(self.listing(), before)
+                restored = run("conversation", "turns", worker, *self.args, code=1)
+                self.assertIn("Codex daemon", restored["error"])
+                unlinked = str(uuid.uuid4())
+                self.env.update(CODEX_THREAD_ID=unlinked, CODEX_SESSION_ID=unlinked)
+                self.assertIn("Expected one matching Rig conversation", run("whoami", *self.args, code=1)["error"])
+                self.env.update(CODEX_THREAD_ID=THREAD, CODEX_SESSION_ID=THREAD)
 
     def test_submit_reports_unknown_only_after_publication(self):
         other = self.wake_pair()
@@ -884,7 +946,9 @@ os._exit(0)
             delegate["client"] = str(uuid.uuid4())
             with self.writer as writer:
                 writer.execute("UPDATE pages SET deleted=2 WHERE id=1")
-            self.assertFalse(self.submit(payload, db.fileno()))
+            refused = json.loads(self.submit(payload, db.fileno()))["result"]
+            self.assertEqual(set(refused), {"Err"})
+            self.assertIn("Page 1 is deleted", refused["Err"])
         self.assertEqual(self.writer.execute("SELECT client FROM delegations").fetchall(), [(client,)])
 
     def test_pending_launch_ownership_across_restart(self):

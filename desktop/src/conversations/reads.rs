@@ -108,7 +108,10 @@ impl Query {
                 let (source, worker) = match worker {
                     Some(key) => {
                         let [worker, source] = Bound::saved_pair(&tx, key, &id)?;
-                        ensure!(worker.same_page(&source), "Delegate within the same page");
+                        ensure!(
+                            worker.same_page(&source),
+                            Refusal("Delegate within the same page".into())
+                        );
                         (source, Some(worker))
                     }
                     None => (cli::saved_bound(&tx, &id)?, None),

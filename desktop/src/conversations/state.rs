@@ -39,7 +39,7 @@ fn reserve(db: &mut Connection, p: Preview, origin: Origin) -> Result<Reservatio
         params![p.key, page, managed_folder(page), account, root, provider],
     )?;
     if fresh == 0 {
-        return refuse("Launch already handled or page unavailable. Check the list.");
+        return Err(unavailable_page(&tx, page)?.into());
     }
     if let Some(name) = name {
         save_name(&tx, &p.key, SavedName(name))?;
@@ -166,9 +166,15 @@ impl Request {
     }
 
     pub(super) fn run<T: DeserializeOwned>(self, store: &Store) -> Result<T> {
-        let value = storage::request(store, PageOperation::State { request: self })
-            .map_err(|(_, error)| error)
-            .context("Cannot verify conversation storage")?;
+        let value = storage::request(store, PageOperation::State { request: self }).map_err(
+            |(_, error)| {
+                if error.is::<Refusal>() {
+                    error
+                } else {
+                    error.context("Cannot verify conversation storage")
+                }
+            },
+        )?;
         Ok(serde_json::from_value(value)?)
     }
 
@@ -180,14 +186,18 @@ impl Request {
         match self {
             Self::Inspect { page, key } => {
                 let tx = db.transaction()?;
-                ensure!(visible(&tx, page)?, "Missing page");
+                if !visible(&tx, page)? {
+                    return Err(unavailable_page(&tx, page)?.into());
+                }
                 return Ok(json!(match key {
                     Some(key) => reserved(&tx, &key)?,
                     None => false,
                 }));
             }
             Self::Reserve { preview, origin } => return Ok(json!(reserve(db, preview, origin)?)),
-            Self::Load { page, key } => return Ok(json!(load(&*db.transaction()?, page, &key)?)),
+            Self::Load { page, key } => {
+                return Ok(json!(client_link(&*db.transaction()?, page, &key)?));
+            }
             Self::Rows => return Ok(json!(list(db)?)),
             Self::Bind {
                 provider,

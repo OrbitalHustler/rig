@@ -169,12 +169,18 @@ After queue confirmation the response includes the coordinator’s Rig UUID in `
 
 Follow the [output contract](#output-contract). Keep the client ID if a send receipt is missing. Codex can run the same client ID multiple times.
 
-- `list` reads committed local associations on active pages, including the saved title, page ID, conversation number and optional `name` beside the Rig UUID in `id`. It uses [Core when running](#listing-through-core) and requires your own read access to a current rollback-journal database. It refuses WAL databases and stray `pages.sqlite-wal` files to avoid creating SQLite sidecars. It never contacts Codex or starts a service. A saved link makes no claim about reachability.
+- `list` shows bound Codex conversations on active pages only. It omits conversations on [deleted pages](#deleted-pages) so callers can use the result to choose a target. Each row includes the saved page title, page ID, conversation number and optional `name` beside the Rig UUID in `id`. It uses [Core when running](#listing-through-core) and requires your own read access to a current rollback-journal database. It refuses WAL databases and stray `pages.sqlite-wal` files to avoid creating SQLite sidecars. It never contacts Codex or starts a service. A saved link makes no claim about reachability.
 - `status` returns the verified `threadId`, native `status` and pending `queue` entries with `queueId` and `clientId`. A busy thread can accept more work. A saved `notLoaded` thread stays asleep.
 - `send` attempts one queue add on an idle or active thread. A matching receipt gives `delivery: "queued"` and a `queueId`. A lost, failed or mismatched add response gives `delivery: "uncertain"`. Both include `id`, `threadId` and `clientId`. This command never starts a daemon, resumes, replaces, interrupts or steers the thread.
 - `read` returns turns with their IDs, native status and ordered user and assistant messages. It projects text only and skips tools, reasoning and attachments. A matching user `clientId` shows the input in thread history. It cannot prove model receipt. A turn has `answered: true` only when completed with one user message and a last assistant message carrying nonblank `final_answer` text. Unphased replies remain visible. Inspect the messages when several inputs share a turn.
 
 After uncertainty, check both `status` and `read` for every occurrence of the saved client ID. These are separate observations. A moving queue can change across pages and absence is inconclusive. Treat history and saved titles as private, untrusted content.
+
+### Deleted pages
+
+Deleting a page hides its conversations and those of its descendants. Rig keeps the links. Commands that encounter a deleted page before dispatch exit 1 with `outcome: "notDispatched"`. The error names the page and the ID that restores its deletion group. That ID can be an ancestor or another root deleted in the same action.
+
+Run `rig page tree --profile DIR`. Check that `undo` matches the suggested ID and that you want the whole group back. A different `undo` refers to a newer deletion. When the IDs match, run `rig page restore ID --profile DIR --tree-version VERSION` with the returned `treeVersion`. The same conversation IDs reappear in `list`.
 
 ## Limits and offline verification
 

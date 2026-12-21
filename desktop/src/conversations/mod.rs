@@ -8,14 +8,17 @@ pub(crate) use reads::sidebar;
 mod herdr;
 pub(crate) mod journal;
 pub(crate) mod state;
-use crate::{profile, transport::Profile as Store};
+use crate::{
+    profile,
+    transport::{Profile as Store, Refusal},
+};
 use state::{Request as State, Reservation};
 
 use crate::pages::{Pages, visible};
 use anyhow::{Context, Result, ensure};
 use codex::Lookup;
 use command::Budget;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -254,15 +257,52 @@ struct Link {
     nonce: Option<String>,
     pin: Option<String>,
 }
+
+fn unavailable_page(db: &Connection, page: i64) -> Result<Refusal> {
+    Ok(Refusal(match crate::pages::undo_root(db, Some(page))? {
+        Some(root) => format!(
+            "Page {page} is deleted. Run rig page tree --profile DIR. If undo is {root}, \
+             restore the entire group with rig page restore {root} --profile DIR --tree-version VERSION \
+             using the returned treeVersion."
+        ),
+        None => format!("Page {page} not found"),
+    }))
+}
+
 fn load(db: &Connection, page: Option<i64>, key: &str) -> Result<Link> {
-    let mut link = db.query_row(
-        "SELECT number,cwd,account,root,session,nonce,pin,p.title,provider,page
-         FROM conversations c JOIN pages p ON p.id=c.page
-         WHERE rig=?1 AND (?2 IS NULL OR page=?2) AND deleted IS NULL",
+    find_active(db, page, key)?.context("No active conversation")
+}
+
+// Resolve the reason in the same snapshot as the missed lookup. Journal
+// operations only need the active link and keep their own failure semantics.
+fn client_link(tx: &Connection, page: Option<i64>, key: &str) -> Result<Link> {
+    if let Some(link) = find_active(tx, page, key)? {
+        return Ok(link);
+    }
+    let actual = tx
+        .query_row("SELECT page FROM conversations WHERE rig=?", [key], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .with_context(|| Refusal("No active conversation".into()))?;
+    ensure!(
+        page.is_none_or(|id| id == actual),
+        Refusal("Request belongs to another page".into())
+    );
+    Err(unavailable_page(tx, actual)?.into())
+}
+
+fn find_active(db: &Connection, page: Option<i64>, key: &str) -> Result<Option<Link>> {
+    let link = db.query_row(
+        &format!(
+            "SELECT number,cwd,account,root,session,nonce,pin,p.title,provider,page,{IMPORTED}
+             FROM conversations c JOIN pages p ON p.id=c.page
+             WHERE rig=?1 AND (?2 IS NULL OR page=?2) AND p.deleted IS NULL"
+        ),
         params![key, page],
         |r| {
             Ok(Link {
-                imported: false,
+                imported: r.get(10)?,
                 key: key.into(),
                 number: r.get(0)?,
                 cwd: r.get(1)?,
@@ -281,17 +321,12 @@ fn load(db: &Connection, page: Option<i64>, key: &str) -> Result<Link> {
                 title: r.get(7)?,
             })
         },
-    )?;
-    if matches!(link.profile, Profile::Codex { .. }) {
-        let imported = IMPORTED;
-        link.imported = db.query_row(
-            &format!("SELECT {imported} FROM conversations WHERE rig=?"),
-            [key],
-            |r| r.get(0),
-        )?;
-    }
+    );
+    let Some(mut link) = link.optional()? else {
+        return Ok(None);
+    };
     link.cwd = working_directory(db, &link.cwd, link.imported)?;
-    Ok(link)
+    Ok(Some(link))
 }
 
 fn bind(db: &Connection, provider: Provider, key: &str, session: &str) -> Result<()> {
@@ -454,9 +489,7 @@ fn approved(db: &Connection, page: i64, acknowledged: &[String]) -> Result<bool>
 const HISTORY_UNVERIFIED: &str = "Codex ID saved. Rig could not verify the thread history. Keep the daemon running and choose Check before opening.";
 
 fn codex_receipt(store: &Store, b: &Budget, p: &Preview) -> Result<Launch> {
-    let link = store
-        .link(Some(p.page), &p.key)
-        .context("Request belongs to another or deleted page")?;
+    let link = store.link(Some(p.page), &p.key)?;
     let (Profile::Codex { root }, Profile::Codex { root: expected }) = (&link.profile, &p.profile)
     else {
         anyhow::bail!("Request belongs to another provider");
@@ -470,10 +503,11 @@ fn codex_receipt(store: &Store, b: &Budget, p: &Preview) -> Result<Launch> {
             "Codex launch pending or uncertain. No new launch attempted.",
         ));
     };
-    if link.lookup(store, b, session, Lookup::Verify).is_err() {
-        return Ok(Launch::Uncertain(HISTORY_UNVERIFIED));
+    match link.lookup(store, b, session, Lookup::Verify) {
+        Ok(_) => Ok(Launch::Bound(session.clone())),
+        Err(error) if error.is::<Refusal>() => Err(error),
+        Err(_) => Ok(Launch::Uncertain(HISTORY_UNVERIFIED)),
     }
-    Ok(Launch::Bound(session.clone()))
 }
 
 enum Launch {

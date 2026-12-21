@@ -1,12 +1,12 @@
 use super::{
-    Budget, Launch, Preview, Profile, State, Store, check_schema,
+    Budget, Launch, Preview, Profile, Refusal, State, Store, check_schema, client_link,
     codex::{self, Operation, Outcome, ThreadKind},
-    load, managed_folder,
+    managed_folder,
     reads::{Bindings, Query, Snapshot},
     start, valid_uuid,
 };
 use anyhow::{Context, Result, bail, ensure};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::json;
 use std::{
     env,
@@ -38,7 +38,7 @@ pub(super) fn unique_binding(db: &Connection, root: &str, thread: &str) -> Resul
     db.query_one(
         "SELECT rig FROM conversations WHERE provider='codex' AND root=? AND session=? COLLATE NOCASE",
         [root, thread], |r| r.get(0)
-    ).context("Expected one matching Rig conversation")
+    ).optional()?.with_context(|| Refusal("Expected one matching Rig conversation".into()))
 }
 
 #[derive(serde::Serialize)]
@@ -311,7 +311,7 @@ impl Bound {
         let pair = [saved_bound(tx, worker)?, saved_bound(tx, coordinator)?];
         ensure!(
             !pair[0].thread.eq_ignore_ascii_case(&pair[1].thread),
-            "Expected two distinct Codex threads"
+            Refusal("Expected two distinct Codex threads".into())
         );
         Ok(pair)
     }
@@ -336,9 +336,9 @@ impl Bindings<'_> {
 }
 
 pub(super) fn saved_bound(tx: &Connection, id: &str) -> Result<Bound> {
-    let link = load(tx, None, id).context("No active conversation")?;
+    let link = client_link(tx, None, id)?;
     let (Profile::Codex { root }, Some(thread)) = (link.profile, link.session) else {
-        bail!("Expected a bound Codex conversation");
+        bail!(Refusal("Expected a bound Codex conversation".into()));
     };
     Ok(Bound {
         page: link.page,

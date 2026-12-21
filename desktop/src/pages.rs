@@ -443,7 +443,7 @@ fn apply_change(db: &Connection, change: Change) -> Result<bool> {
         } => move_pages(db, &roots, parent, before)?,
         Change::Delete { roots, expected } => return delete_pages(db, &roots, Some(&expected)),
         Change::Restore { id } => {
-            ensure!(latest(db)? == Some(id), Stale);
+            ensure!(undo_root(db, None)? == Some(id), Stale);
             db.execute(
                 "UPDATE pages SET deleted=NULL
                  WHERE deleted=(SELECT deleted FROM pages WHERE id=?)",
@@ -462,13 +462,15 @@ pub(crate) fn visible(db: &Connection, id: i64) -> Result<bool> {
     )?)
 }
 
-fn latest(db: &Connection) -> Result<Option<i64>> {
-    // Use one deterministic root to identify and focus a restored group.
+// The same root identifies a deletion group in the tree, restore and CLI
+// guidance. Only the latest group (no page specified) can be restored.
+pub(crate) fn undo_root(db: &Connection, page: Option<i64>) -> Result<Option<i64>> {
     Ok(db
         .query_row(
             "SELECT p.id FROM pages p LEFT JOIN pages parent ON parent.id=p.parent_id
-             WHERE p.deleted=(SELECT max(deleted) FROM pages) AND parent.deleted IS NOT p.deleted ORDER BY p.id LIMIT 1",
-            [],
+             WHERE p.deleted=(SELECT max(deleted) FROM pages WHERE ?1 IS NULL OR id=?1)
+               AND parent.deleted IS NOT p.deleted ORDER BY p.id LIMIT 1",
+            [page],
             |row| row.get(0),
         )
         .optional()?)
@@ -526,7 +528,7 @@ fn query_tree<T>(
         .collect::<rusqlite::Result<_>>()?;
     Ok(Tree {
         pages,
-        undo: latest(db)?,
+        undo: undo_root(db, None)?,
         tree_version: versions::topology(db)?,
     })
 }

@@ -209,12 +209,14 @@ Only a refused connection and a shared profile lock permit offline execution. If
 
 The [bridge](../desktop/src/lib.rs) correlates each reply with the request ID. Callers check the operation, owner and complete response before acting on it. A profile open establishes identity. A request establishes authority and an outcome.
 
+The [storage receipt](../desktop/src/transport.rs) carries either a result or an explicit user-facing refusal. Unclassified failures close the connection without sending internal diagnostics. A deleted conversation page is a refusal. The lookup reads the [restore target](../desktop/src/pages.rs) in the same snapshot, using the same deletion group rule as Undo.
+
 | Boundary | Evidence | Caller result |
 | --- | --- | --- |
 | Before local execution or descriptor send attempt | Core cannot execute a header or payload alone | `notDispatched` on failure, subject to the limited routing above |
 | Local execution or proof attempted | Timeout, crash, bad receipt or unclassified failure | `unknown`. Never repeat automatically. List exits 1 without rows |
 | Validation refused | Exact invalid-title decision for that save | `rejected` without a write |
-| Complete result | Local completion under lock or matching bounded receipt and EOF within budget, including after Core exits | Accept the typed result. Save requires null. Delete can return null on changed membership. An empty list is valid |
+| Complete result | Local completion under lock or matching bounded receipt and EOF within budget, including after Core exits | Accept the typed result. Save requires `saved` or `conflict`. A deleted conversation page stops dispatch. An empty list is valid |
 
 [Save](../desktop/src/pages.rs) checks the live ID and compares title and body in one immediate transaction. It skips an equal update and acknowledges only after commit. Explicit retry of the same draft therefore fires no second update. A different draft remains a separate write.
 
