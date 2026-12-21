@@ -332,7 +332,7 @@ fn discovery_preserves_concurrent_wait_snapshot() {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("pages.sqlite");
     let db = setup(&path);
-    let discovery = rig_pages::JournalReader::open(home.path()).unwrap();
+    let discovery = rig_pages::RollbackReader::open(home.path()).unwrap();
     // SQLite record locks are process-wide. Only another process can test them.
     let writer = || {
         let result = Command::new("/usr/bin/python3")
@@ -359,6 +359,8 @@ except sqlite3.OperationalError as exc:
     db.execute_batch("BEGIN; SELECT * FROM pages;").unwrap();
     assert_eq!(writer(), 2);
     assert_eq!(discovery.next("").unwrap(), None);
+    assert_eq!(writer(), 2);
+    discovery.conversation_list(1024).unwrap();
     assert_eq!(writer(), 2);
     db.execute_batch("ROLLBACK").unwrap();
     assert_eq!(writer(), 0);

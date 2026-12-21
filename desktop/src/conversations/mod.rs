@@ -781,6 +781,29 @@ fn read_only(path: &Path) -> Result<Connection> {
     Ok(db)
 }
 
+// Closing any raw database descriptor can release another thread's SQLite
+// record locks. Core retains one probe until all its transactions have ended.
+pub struct RollbackReader {
+    path: std::path::PathBuf,
+    file: fs::File,
+}
+
+impl RollbackReader {
+    pub fn open(profile: &Path) -> Result<Self> {
+        let path = profile.join("pages.sqlite");
+        let file = database_file(&path)?;
+        Ok(Self { path, file })
+    }
+
+    pub fn file(&self) -> &fs::File {
+        &self.file
+    }
+
+    fn connection(&self) -> Result<Connection> {
+        checked_reader(&self.path, &self.file)
+    }
+}
+
 fn rollback_reader(path: &Path) -> Result<Connection> {
     checked_reader(path, &database_file(path)?)
 }

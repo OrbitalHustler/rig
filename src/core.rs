@@ -1,11 +1,11 @@
-#[cfg(test)]
-mod list;
+pub(super) mod admission;
+pub(super) mod list;
 
 mod journal;
 use crate::wake::background;
 use anyhow::{Context, Result, ensure};
 use nix::unistd::Uid;
-use rig_pages::JournalReader;
+use rig_pages::RollbackReader;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::os::unix::fs::MetadataExt;
@@ -132,12 +132,7 @@ pub(crate) fn status(dir: &Path, journal: Option<&str>) -> Result<(i32, Value)> 
         )?;
         (pid, owner, None)
     };
-    ensure!(
-        pid.is_some_and(|p| p > 0 && p as u32 == owner.pid) && profile == owner.profile,
-        "Wrong core owner"
-    );
-    owner.verify_lock()?;
-    profile.verify(dir)?;
+    owner.verify(pid, &profile)?;
     Ok((
         0,
         match journal {
@@ -148,7 +143,12 @@ pub(crate) fn status(dir: &Path, journal: Option<&str>) -> Result<(i32, Value)> 
 }
 
 impl Owner {
-    fn verify_lock(&self) -> Result<()> {
+    fn verify(&self, pid: Option<i32>, profile: &Profile) -> Result<()> {
+        ensure!(
+            pid.is_some_and(|p| p > 0 && p as u32 == self.pid) && *profile == self.profile,
+            "Wrong core owner"
+        );
+        profile.verify(&profile.path)?;
         let proc = PathBuf::from(format!("/proc/{}", self.pid));
         let dir = proc.join(format!("fd/{}", self.fd)).metadata()?;
         ensure!(
@@ -201,7 +201,7 @@ pub(super) fn serve(dir: &Path, supervised: bool) -> Result<()> {
         .try_lock()
         .context("Cannot acquire wait executor lock")?;
     profile.verify(dir)?;
-    let reader = Arc::new(JournalReader::open(&profile.path)?);
+    let reader = Arc::new(RollbackReader::open(&profile.path)?);
     // Runtime shutdown joins any blocking sweep left behind by an accept error.
     // Keep the directory lock until that work can no longer write.
     tokio::runtime::Builder::new_current_thread()
@@ -218,8 +218,9 @@ pub(super) fn serve(dir: &Path, supervised: bool) -> Result<()> {
         ))
 }
 
-async fn run_executor(owner: Owner, supervised: bool, reader: &Arc<JournalReader>) -> Result<()> {
+async fn run_executor(owner: Owner, supervised: bool, reader: &Arc<RollbackReader>) -> Result<()> {
     let listener = UnixListener::bind(owner.profile.address())?;
+    let reads = UnixListener::bind(list::address(&owner.profile))?;
     let mut control = if supervised {
         use std::os::fd::AsFd;
         let fd = io::stdin().as_fd().try_clone_to_owned()?;
@@ -255,18 +256,31 @@ async fn run_executor(owner: Owner, supervised: bool, reader: &Arc<JournalReader
             let _ = timeout(Duration::from_secs(2), exchange(&owner, &checks, stream)).await;
         }
     };
+    let listing = list::listen(reads, &owner, reader, &stop);
+    tokio::pin!(listing);
     let result = tokio::select! {
         biased;
         _ = term.recv() => Ok(()),
         _ = interrupt.recv() => Ok(()),
         result = shutdown => result,
         result = background::poll(&owner.profile) => result,
-        result = &mut polling => return result,
+        result = &mut polling => {
+            stop.cancel();
+            listing.await?;
+            return result;
+        },
+        result = &mut listing => {
+            stop.cancel();
+            polling.await?;
+            return result;
+        },
         result = accepting => result,
     };
     drop(listener);
     stop.cancel();
-    polling.await?;
+    let (listed, polled) = tokio::join!(listing, polling);
+    listed?;
+    polled?;
     result
 }
 

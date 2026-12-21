@@ -86,9 +86,9 @@ fn handle(pages: &mut Pages, operation: Operation) -> Result<Value> {
 }
 
 pub use conversations::{
-    cli::{Bound, ConversationList, conversation_cli, conversation_list},
+    RollbackReader,
+    cli::{Bound, ConversationList, conversation_cli},
     codex::{Operation as MessageOperation, Outcome},
-    journal::auto::JournalReader,
     uuid, valid_uuid,
 };
 

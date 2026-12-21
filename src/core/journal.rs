@@ -1,4 +1,4 @@
-use super::{Arc, JournalReader, Profile};
+use super::{Arc, Profile, RollbackReader};
 use anyhow::{Context, Result, ensure};
 use nix::{
     sys::signal::{Signal, kill, killpg},
@@ -27,7 +27,7 @@ impl Checks {
     pub(super) async fn poll(
         &self,
         profile: &Profile,
-        reader: &Arc<JournalReader>,
+        reader: &Arc<RollbackReader>,
         stop: &CancellationToken,
     ) -> Result<()> {
         let mut after = String::new();

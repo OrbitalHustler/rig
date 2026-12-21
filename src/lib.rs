@@ -23,6 +23,10 @@ fn command(run: fn(&[&str]) -> Result<(i32, Value)>) -> i32 {
     code
 }
 
+pub fn conversation_cli() -> i32 {
+    rig_pages::conversation_cli(core::list::client)
+}
+
 pub fn cli() -> i32 {
     command(|args| match *args {
         ["wake", ref rest @ ..] => wake::watch(rest),
@@ -34,6 +38,10 @@ pub fn cli() -> i32 {
 
 pub fn core_main() -> i32 {
     command(|args| match *args {
+        ["verify-read", dev, ino] => {
+            core::admission::verify([dev.parse()?, ino.parse()?])?;
+            Ok((0, Value::Null))
+        }
         [mode @ ("serve" | "supervised"), "--profile", dir] => {
             core::serve(Path::new(dir), mode == "supervised")?;
             Ok((0, json!({"status":"stopped"})))

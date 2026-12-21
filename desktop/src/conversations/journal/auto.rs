@@ -1,5 +1,5 @@
 use super::{has_table, load, positions, thread};
-use crate::conversations::{check_schema, checked_reader, database_file};
+use crate::conversations::RollbackReader;
 use crate::{uuid, valid_uuid};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -8,13 +8,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::File,
     io::ErrorKind,
     os::{
         linux::net::SocketAddrExt,
         unix::net::{SocketAddr, UnixListener},
     },
-    path::{Path, PathBuf},
 };
 
 #[derive(Deserialize)]
@@ -92,24 +90,11 @@ fn next(db: &Connection, after: &str) -> Result<Option<(String, String)>> {
         .optional()?)
 }
 
-// Closing a raw descriptor releases process-wide SQLite record locks.
-// Core holds this probe across all concurrent wait and discovery transactions.
-pub struct JournalReader {
-    path: PathBuf,
-    file: File,
-}
-
-impl JournalReader {
-    pub fn open(profile: &Path) -> Result<Self> {
-        let path = profile.join("pages.sqlite");
-        let file = database_file(&path)?;
-        Ok(Self { path, file })
-    }
-
+impl RollbackReader {
     pub fn next(&self, after: &str) -> Result<Option<(String, String)>> {
-        let mut db = checked_reader(&self.path, &self.file)?;
+        let mut db = self.connection()?;
         let tx = db.transaction()?;
-        check_schema(&tx)?;
+        crate::conversations::check_schema(&tx)?;
         next(&tx, after)
     }
 }

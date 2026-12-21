@@ -117,7 +117,7 @@ After queue confirmation the response includes the coordinator’s Rig UUID in `
 
 Each invocation writes one JSON object on stdout. Exit 0 means verified creation, a requested snapshot or a queue receipt was obtained. Exit 1 returns an `error` and no queue add was attempted. Exit 2 indicates uncertainty or output failure. **If a send receipt is missing, do not resend automatically.** Codex can run the same client ID multiple times. A killed command or broken pipe can leave no usable output.
 
-- `list` reads committed local associations on active pages, including the saved title, page ID, conversation number and optional `name` beside the Rig UUID in `id`. It reads the existing schema 6 rollback database directly with your permissions, even when Core is running. It refuses WAL databases and stray `pages.sqlite-wal` files to avoid creating SQLite sidecars. It never contacts Codex or starts a service. A saved link makes no claim about reachability.
+- `list` reads committed local associations on active pages, including the saved title, page ID, conversation number and optional `name` beside the Rig UUID in `id`. It uses [Core when running](#listing-through-core) and requires your own read access to the existing schema 6 rollback database. It refuses WAL databases and stray `pages.sqlite-wal` files to avoid creating SQLite sidecars. It never contacts Codex or starts a service. A saved link makes no claim about reachability.
 - `status` returns the verified `threadId`, native `status` and pending `queue` entries with `queueId` and `clientId`. A busy thread can accept more work. A saved `notLoaded` thread stays asleep.
 - `send` attempts one queue add on an idle or active thread. A matching receipt gives `delivery: "queued"` and a `queueId`. A lost, failed or mismatched add response gives `delivery: "uncertain"`. Both include `id`, `threadId` and `clientId`. This command never starts a daemon, resumes, replaces, interrupts or steers the thread.
 - `read` returns turns with their IDs, native status and ordered user and assistant messages. It projects text only and skips tools, reasoning and attachments. A matching user `clientId` shows the input in thread history. It cannot prove model receipt. A turn has `answered: true` only when completed with one user message and a last assistant message carrying nonblank `final_answer` text. Unphased replies remain visible. Inspect the messages when several inputs share a turn.
@@ -140,8 +140,10 @@ python3 desktop/cli/offline.py
 
 The [scenario](../desktop/cli/offline.mjs) runs headless Electron, the CLI, a private managed Codex daemon and a simulated Responses server in an isolated network and temporary home. It checks contention, identity, named workers, activity during edits, delivery and recovery. It prints the screenshot directory under `artifacts/`. Tested with Codex 0.177.3. No live account is needed.
 
-## Private Core list experiment
+## Listing through Core
 
-Run `cargo test --locked -p rig --lib core::list::private_list` on Linux. The [test](../src/core/list.rs) runs Core with a disposable profile. Its one-shot socket pair carries a typed list request beside the normal wake listener. Replies are limited to 1 MiB. The public listener refuses this request.
+Run the same `rig conversation list --profile DIR` command with or without Core. Keep `rig` and `rig-core` from the same build together. On Linux the CLI opens the database read-only, verifies the running sibling executable and its profile lock, then passes proof of access. Core returns one committed snapshot. The entire reply including ownership metadata must fit in 1 MiB.
 
-Matching user IDs cannot establish that a sandboxed caller can read the database. Before exposing this operation, prove read authority for the exact file and preserve SQLite locks across concurrent reads. Closing an independently opened database descriptor in the same process can release another transaction’s locks.
+If the connection is refused and a shared directory lock confirms no Core owns the profile, the CLI reads locally without a transport limit. A busy owner, failed identity check, interrupted exchange or oversized reply returns an error and exit 1. There is no local retry after connecting. Check `rig core status --profile DIR` and retry after the matching Core is ready or fully stopped.
+
+After `cargo build --locked`, run `python3 -B tests/wake/list.py` and `python3 tests/wake/status.py` as an ordinary Linux user. These tests use disposable profiles and require no provider.
