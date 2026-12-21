@@ -12,7 +12,7 @@ Coordinate Rig pages #73 and #77 here. Mathieu's current order supersedes the tw
 
 ## After #73 deployment
 
-Mathieu requested one small schema cleanup after the approved rollout. Collapse steps 1 through 6 to one version 6 baseline, then apply 7. Make the migration registry show all table creation, including names, delegations, imports and journal tables. Keep the previous-release probe until **both** active and previous release binaries answer `rig-core schema`. Verify a fresh database and an unchanged copy of a real version 7 database. Self-check and one focused review. Do not change the live database for this check.
+Complete. The registry owns all tables through the version 6 baseline and migration 7. A real version 7 copy stayed byte-identical, and a fresh install matched all 49 schema objects. After the next switch, both active and previous releases reported version 7 through `rig-core schema`, so the launcher's temporary probe was removed from source.
 
 ## Tracks and ownership
 
@@ -29,6 +29,7 @@ Ask Mathieu before **a third review round, a live data migration or any deploy**
 
 ## Ledger
 
+- 2026-12-21 19:54 UTC Mathieu approved deployment. Installed a4c8e0e with its normal backup ~/.local/opt/rig/backup-cceo7q0t.sqlite. Desktop healthy, Core active and both a4c8e0e and previous 2894e9b report schema 7. Installed CLI returned 113 bytes and the exact 1 MiB note in an isolated copy. Removed the previous-release probe in source. Both direct queries, the full local check and 42 installer tests passed. The installed dispatcher remains a separately approved update.
 - 2026-12-21 19:40 UTC CLI tree change complete locally. Review page-outline-code-MHhlDG cleared. Identical two-page fixture before and after, 1,048,757 → 113 bytes offline and online, with exact single-page reads. Full check, packaged session and 15 targeted editor checks passed. Live release remains 2894e9b. After the next approved rollout, check both installed schema commands before removing the probe.
 - 2026-12-21 19:35 UTC Schema cleanup landed at 525d8a0. CLI listing design cleared in page-outline-design-uGRIr0. A parent and child with one large note produced 1,048,757 output bytes per listing offline and online. Share the CLI outline for tree, move, delete and restore. Preserve editor snapshots and single-page reads.
 - 2026-12-21 19:35 UTC Post-deploy cleanup verified locally against 2894e9b. The v6 baseline and v7 registry cleared one focused review (schema73-GjKW4R), check, 153 desktop, 42 installer and 38 journal tests. A real v7 copy stayed byte-identical, all 49 fresh schema objects matched, and isolated restore and re-upgrade passed. Keep the probe for b2fca62. Next the queued CLI tree change, design page-outline-design-uGRIr0.

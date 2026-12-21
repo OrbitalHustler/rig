@@ -152,23 +152,12 @@ def environment_profile():
     return path
 
 
-def schema(tree, *, previous=False):
-    binary = tree / CORE
-    result = subprocess.run([binary, "schema"], capture_output=True, timeout=5)
+def schema(tree):
+    result = subprocess.run([tree / CORE, "schema"], capture_output=True, timeout=5)
     if not result.returncode:
         version = int(result.stdout)
         if version > 0:
             return version
-    # The last release before the query can still tell us what it creates.
-    if previous and result.stderr.strip() == b"Error: Invalid rig-core command":
-        with TemporaryDirectory() as path:
-            db = Path(path) / "pages.sqlite"
-            subprocess.run([binary, "bridge", db], env={"HOME": path, "PATH": "/usr/bin"},
-                           stdin=subprocess.DEVNULL, timeout=5, check=True)
-            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as probe:
-                version, = probe.execute("PRAGMA user_version").fetchone()
-                if version > 0:
-                    return version
     sys.exit(f"Cannot determine the supported database version of {tree.name}")
 
 
@@ -696,7 +685,7 @@ def restore_database(profile, target):
 
 def attempt(state, profile, name, operation, lock, *, rollback=False, fallback=False):
     tree = release(name)
-    supported = schema(tree, previous=rollback or fallback)
+    supported = schema(tree)
     # A failed launch has not published anything. Preserve even a development
     # preview when automatically reopening the same desktop.
     update = os.path.lexists(CLONE) and not (fallback and name == state.active)
