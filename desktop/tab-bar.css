@@ -135,6 +135,7 @@
 }
 .matches {
 	padding: 6px;
+	scroll-padding-block: 6px;
 	max-height: min(52vh, 370px);
 	overflow: auto;
 }

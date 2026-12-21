@@ -6,6 +6,7 @@ import {
 	useState,
 } from "react";
 import { Icon } from "./icon";
+import { revealOnResize } from "./reveal";
 
 import {
 	type Branches,
@@ -63,6 +64,8 @@ function TreeDialog({
 		</dialog>
 	);
 }
+
+const trackFocusedRow = revealOnResize(".row:focus-within");
 
 export function revealPage(row: HTMLElement | null) {
 	row?.scrollIntoView({ block: "nearest" });
@@ -349,6 +352,7 @@ export function PageTree({ workspace }: { workspace: Workspace }) {
 	return (
 		<>
 			<nav
+				ref={trackFocusedRow}
 				aria-label="Pages"
 				aria-busy={busy}
 				onContextMenu={(e) => {

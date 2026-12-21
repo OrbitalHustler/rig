@@ -9,6 +9,7 @@ import {
 } from "react";
 import { Icon } from "./icon";
 import { Automatic, type Setting } from "./journal-auto";
+import { revealOnResize } from "./reveal";
 import { type Turn, Turns } from "./turns";
 import "./journal.css";
 
@@ -121,14 +122,7 @@ const clock = new Intl.DateTimeFormat(undefined, {
 	hourCycle: "h23",
 });
 
-function trackFocus(timeline: HTMLDivElement | null) {
-	if (!timeline) return;
-	const observer = new ResizeObserver(() => {
-		timeline.querySelector(":focus")?.scrollIntoView({ block: "nearest" });
-	});
-	observer.observe(timeline);
-	return () => observer.disconnect();
-}
+const trackFocus = revealOnResize(":focus");
 
 export const LinkAction = createContext<
 	((key: { rig: string; to: number }) => React.ReactNode) | null

@@ -816,6 +816,59 @@ test("keyboard moves keep the focused row within the scrolling sidebar", async (
 	await close();
 });
 
+test("shrinking the window keeps the Quick open highlight and focused tree row visible", async (t) => {
+	const d = desktop(t);
+	seedTree(
+		t,
+		d.profile,
+		d.database,
+		Array.from({ length: 39 }, (_, i) => [
+			i + 1,
+			String(i),
+			`Note ${i + 1}`,
+			"",
+			null,
+		]),
+	);
+	const win = await d.launch(d.profile, undefined, [1260, 840]);
+	await expect(d.rows()).toHaveCount(39);
+	await win.keyboard.press("Control+k");
+	const results = win.locator(".matches button");
+	await expect(results).toHaveCount(39);
+	await win.keyboard.press("ArrowUp");
+	const highlight = win.locator(".matches .highlight");
+	await expect(highlight.locator("small")).toHaveText("#39");
+	await expect(highlight).toBeInViewport();
+	await d.resize(560, 360);
+	await expect(highlight).toBeInViewport({ ratio: 1 });
+	await expect(highlight.locator("small")).toHaveText("#39");
+	await expect(win.locator(".finder input")).toBeFocused();
+
+	// Tab through Close and the first result. Enter acts on the focused button.
+	await d.resize(1260, 840);
+	await win.keyboard.press("Tab");
+	await win.keyboard.press("Tab");
+	await win.keyboard.press("Tab");
+	const second = results.nth(1);
+	await expect(second).toBeFocused();
+	await d.resize(560, 360);
+	await expect(second).toBeInViewport({ ratio: 1 });
+	await expect(highlight).toBeFocused();
+	await win.keyboard.press("Enter");
+	await expect(win.locator("#page-2")).toHaveAttribute("aria-current", "page");
+
+	await d.resize(1260, 840);
+	// Keyboard focus can be on a different page than the open editor.
+	const last = win.locator("#page-39");
+	await last.focus();
+	await expect(last).toBeInViewport();
+	await d.resize(560, 360);
+	await expect(win.locator('.row[data-id="39"]')).toBeInViewport({ ratio: 1 });
+	await expect(last).toBeFocused();
+	await expect(win.locator("#page-2")).toHaveAttribute("aria-current", "page");
+	await d.close();
+});
+
 test("move, delete and recover ordered subtrees", {
 	timeout: 60000,
 }, async (t) => {

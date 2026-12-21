@@ -1,5 +1,8 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "./icon";
+import { revealOnResize } from "./reveal";
+
+const trackHighlight = revealOnResize(".highlight");
 
 export function Finder<T extends { id: number | string }>({
 	title,
@@ -27,7 +30,6 @@ export function Finder<T extends { id: number | string }>({
 	const dialog = useRef<HTMLDialogElement>(null);
 	const [query, setQuery] = useState("");
 	const [selected, setSelected] = useState<T["id"]>();
-	const results = useRef<HTMLDivElement>(null);
 	const needle = query.trim().toLowerCase();
 	const matches = getMatches(items, needle);
 	useLayoutEffect(() => {
@@ -43,7 +45,11 @@ export function Finder<T extends { id: number | string }>({
 	const current = matches[cursor]?.id;
 	useLayoutEffect(() => {
 		if (selected !== current) setSelected(current);
-		results.current?.children[cursor]?.scrollIntoView({ block: "nearest" });
+		const button = dialog.current?.querySelector(".matches")?.children[cursor];
+		// A pointer press focuses the button. Moving it before release loses the click.
+		if (button && !button.matches(":active")) {
+			button.scrollIntoView({ block: "nearest" });
+		}
 	}, [current, cursor, selected]);
 	function select(item: T) {
 		close();
@@ -89,13 +95,14 @@ export function Finder<T extends { id: number | string }>({
 					Esc
 				</button>
 			</div>
-			<div ref={results} key={query} className="matches">
+			<div ref={trackHighlight} key={query} className="matches">
 				{matches.length ? (
 					matches.map((item, i) => (
 						<button
 							type="button"
 							key={item.id}
 							className={cursor === i ? "highlight" : ""}
+							onFocus={() => setSelected(item.id)}
 							onClick={() => select(item)}
 						>
 							{render(item)}
