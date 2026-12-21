@@ -25,6 +25,7 @@ Ask Mathieu before **a third review round, a live data migration or any deploy**
 
 ## Ledger
 
+- 2026-12-21 18:09 UTC C #85/#86 c531c85 integrated with A #79 and B #80 to #82 at 342bdf2. One coordinator combined singleton admission, activation and diagnostic events in desktop/main.cjs. Next #75 storage and live updates, D after revisions.
 - 2026-12-21 18:09 UTC A #79/#83 77342c5 confirmed. R1 pending job and R2/R4 handoff reproduced, fixed and verified individually. Both reopen orders, veto, launcher death and pending stop passed. Disposable systemd unit removed. No third review. Next integrate incidents and hand off #75.
 - 2026-12-21 18:06 UTC C #85/#86 C1 and C5 reproduced after focused review. Corrected and verified both alone, 13 checks passed, terminal write warning delivered to a test sink. A #79 R1 + R2/R4 in targeted verification, no third review.
 - 2026-12-21 17:59 UTC A #79/#83 lifecycle79-code-HXeFYY and C #85/#86 incidents85-code-JPB6JB full implementation reviews complete. Reproduced late stop, old retry, bridge loss, failed startup, shutdown overrun and premature recovery. Corrections on d1df90d, real temporary service + isolated two-wait replay passed. Focused verification next. No live rollout.

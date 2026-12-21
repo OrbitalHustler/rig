@@ -11,6 +11,7 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { Conversations } from "./conversations";
 import { Icon } from "./icon";
+import { Incidents } from "./incidents";
 import { PageTree, revealPage } from "./page-tree";
 import { TabBar } from "./tab-bar";
 import { nameOf } from "./tree";
@@ -247,6 +248,7 @@ function App() {
 						Undo deletion <kbd>Ctrl Z</kbd>
 					</button>
 				)}
+				<Incidents loaded={loaded} openFailed={failure === "open"} />
 			</aside>
 			<main>
 				<TabBar workspace={workspace} />
