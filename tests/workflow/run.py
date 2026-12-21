@@ -18,7 +18,7 @@ output = mkdtemp(prefix="workflow-", dir=artifacts)
 print("Screenshots", output, flush=True)
 mounts = []
 for entry in ("node_modules", "desktop", "target/desktop", "target/debug/rig",
-              "target/debug/rig-pages", "tests/workflow"):
+              "target/debug/rig-core", "tests/workflow"):
     mounts.extend(["--ro-bind", repo / entry, "/app/" + entry.replace("target/debug", "Rig tools")])
 
 subprocess.run(

@@ -21,7 +21,6 @@ subprocess.run(
         "--ro-bind", here.parents[1] / "node_modules", "/node_modules",
         "--ro-bind", here.parents[1] / "deploy/rig-deploy", "/dispatcher",
         "--ro-bind", target / "debug/rig-core", "/rig-core",
-        "--ro-bind", target / "debug/rig-pages", "/pages",
         "--ro-bind", here, "/wake", "--ro-bind", target / "debug/rig", "/rig",
         *(["--ro-bind", Path(old).resolve(strict=True), "/old"] if old else []),
         "--chdir", "/fixture/work", "node", "/wake/offline.mjs",

@@ -89,8 +89,8 @@ export function coreScenarios(setup) {
 	test("only the verified bridge can read and change journals with Core online", async (t) => {
 		const f = await setup(t);
 		const { rig, threadId } = f;
-		const copy = join(f.home, "rig-pages");
-		copyFileSync(resolve("target/debug/rig-pages"), copy);
+		const copy = join(f.home, "rig-core");
+		copyFileSync(core, copy);
 		const service = await start(t, f);
 		function verified(op, fields) {
 			assert.deepEqual(f.request(op, fields, copy), {

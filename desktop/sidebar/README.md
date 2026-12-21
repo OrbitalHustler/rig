@@ -18,7 +18,7 @@ On adopted installations, `rig-deploy` generates `source.js` with the absolute
 [launcher](../../docs/LAUNCHER.md) path. For example,
 
 ```js
-export const source = { binary: "/home/example/.local/bin/rig-pages" };
+export const source = { binary: "/home/example/.local/bin/rig" };
 ```
 
 Keep the dispatcher link intact. Only the development
@@ -45,7 +45,7 @@ Supply a new screenshot directory.
 ```sh
 cargo build --locked
 python3 desktop/native-smoke.py --sidebar
-python3 desktop/sidebar/restart.py target/debug/rig-pages sidebar-shots
+python3 desktop/sidebar/restart.py target/debug/rig-core sidebar-shots
 ```
 
 The preview writes screenshots under `artifacts/`. The restart command delegates to `desktop/native-smoke.py --restart BINARY SHOTS`. The shared

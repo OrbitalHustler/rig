@@ -103,14 +103,14 @@ function pipeline({
 			input,
 			commit ? undefined : signal,
 		);
-		if (binary === "rig-pages" && !commit) verify?.();
+		if (binary === "rig-core" && !commit) verify?.();
 		check(code === 0);
 		return JSON.parse(stdout);
 	}
 	async function store(operation) {
 		const reply = await request(
-			"rig-pages",
-			[join(profile, "pages.sqlite")],
+			"rig-core",
+			["bridge", join(profile, "pages.sqlite")],
 			`${JSON.stringify({ id: 1, ...operation })}\n`,
 			operation.op === "journalCommit" ||
 				operation.op === "setJournalLink" ||

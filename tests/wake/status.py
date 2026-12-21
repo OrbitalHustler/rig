@@ -39,7 +39,7 @@ class Status(unittest.TestCase):
         )
 
     def test_local_list_refuses_invalid_profiles_without_side_effects(self):
-        subprocess.run([BIN / "rig-pages", self.db], env=self.env, input=b"",
+        subprocess.run([BIN / "rig-core", "bridge", self.db], env=self.env, input=b"",
                        check=True, timeout=5)
 
         def listing(code):

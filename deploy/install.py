@@ -39,7 +39,7 @@ Categories=Development;
         icon: ((source.parent / "desktop/rig.png").read_bytes(), 0o644),
         data / "applications/dev.rig.Rig.desktop": (menu.encode(), 0o644),
     }
-    aliases = [commands / name for name in ("rig", "Rig", "rig-pages")]
+    aliases = [commands / name for name in ("rig", "Rig")]
 
     for path in aliases:
         if os.path.lexists(path) and (

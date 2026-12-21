@@ -103,18 +103,22 @@ assert.deepEqual(initial, [
 await win.screenshot({ path: "/screens/coordinator.png" });
 
 // A broken installation must fail before reserving another conversation.
-copyFileSync("/app/target/debug/rig-pages", "/fixture/renamed-core");
+copyFileSync("/app/target/debug/rig-core", "/fixture/renamed-core");
 function core(request) {
 	return JSON.parse(
-		execFileSync("/fixture/renamed-core", [`${profile}/pages.sqlite`], {
-			input: JSON.stringify({
-				id: 1,
-				op: "conversation",
-				page: lead.page,
-				request,
-			}),
-			timeout: 10000,
-		}),
+		execFileSync(
+			"/fixture/renamed-core",
+			["bridge", `${profile}/pages.sqlite`],
+			{
+				input: JSON.stringify({
+					id: 1,
+					op: "conversation",
+					page: lead.page,
+					request,
+				}),
+				timeout: 10000,
+			},
+		),
 	).value;
 }
 const { preview } = core({ action: "preview", provider: "codex" });

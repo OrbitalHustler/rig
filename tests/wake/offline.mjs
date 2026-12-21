@@ -47,7 +47,7 @@ trust_level = "trusted"
 const daemon = (cmd) => JSON.parse(run("codex", "app-server", "daemon", cmd));
 daemon("start");
 console.log(daemon("version"));
-run("/pages", "/fixture/pages.sqlite");
+run("/rig-core", "bridge", "/fixture/pages.sqlite");
 const db = new DatabaseSync("/fixture/pages.sqlite");
 db.exec(
 	"INSERT INTO pages(id,token,title,position) VALUES(1,'one','saved',0);",

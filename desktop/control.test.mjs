@@ -224,9 +224,9 @@ function storage(pid, profile) {
 			try {
 				return (
 					readlinkSync(`/proc/${id}/exe`) ===
-						resolve("target/debug/rig-pages") &&
-					readFileSync(`/proc/${id}/cmdline`, "utf8").split("\0")[1] ===
-						join(profile, "pages.sqlite")
+						resolve("target/debug/rig-core") &&
+					readFileSync(`/proc/${id}/cmdline`, "utf8") ===
+						`${resolve("target/debug/rig-core")}\0bridge\0${join(profile, "pages.sqlite")}\0`
 				);
 			} catch (error) {
 				if (error.code !== "ENOENT") throw error;

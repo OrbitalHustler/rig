@@ -52,7 +52,7 @@ class Listing(unittest.TestCase):
         self.env = {"HOME": str(self.root), "PATH": "/usr/bin"}
         self.args = ["--profile", self.root]
         self.cli = [BIN / "rig", "conversation", "list", *self.args]
-        subprocess.run([BIN / "rig-pages", self.db], env=self.env, input=b"",
+        subprocess.run([BIN / "rig-core", "bridge", self.db], env=self.env, input=b"",
                        check=True, timeout=5)
         self.profile = dict(path=str(self.root), directory=identity(self.root),
                             database=identity(self.db))
@@ -125,6 +125,16 @@ class Listing(unittest.TestCase):
             self.assertEqual(owner["pid"], self.pid)
         return peer
 
+    def test_bridge_bootstrap_and_json_lines(self):
+        directory = self.root / "profile with spaces"
+        directory.mkdir()
+        db = directory / "pages.sqlite"
+        lines = subprocess.check_output(
+            [BIN / "rig-core", "bridge", db], env=self.env, timeout=5,
+            input=b'{"id":1,"op":"list"}\n{"id":2,"op":"summaries"}\n').splitlines()
+        self.assertEqual([json.loads(line)["id"] for line in lines], [1, 2])
+        self.assertTrue(db.is_file())
+
     def test_helper_reads_require_an_owner_or_shared_lock(self):
         (self.root / ".codex").mkdir()
         lock = os.open(self.root, os.O_DIRECTORY)
@@ -135,7 +145,7 @@ class Listing(unittest.TestCase):
         def helpers(allowed):
             for args, expected in [(["--sidebar", self.db], []),
                                    (["--activity", self.db, "1"], {})]:
-                result = subprocess.run([BIN / "rig-pages", *args], env=self.env,
+                result = subprocess.run([BIN / "rig-core", *args], env=self.env,
                                         capture_output=True, timeout=6)
                 if allowed:
                     self.assertEqual(result.returncode, 0, result.stderr)
@@ -145,6 +155,9 @@ class Listing(unittest.TestCase):
                     self.assertFalse(result.stdout)
 
         helpers(True)
+        self.db.chmod(0)
+        helpers(False)
+        self.db.chmod(0o400)
         fcntl.flock(lock, fcntl.LOCK_EX)
         helpers(False)
         fcntl.flock(lock, fcntl.LOCK_UN)
@@ -189,7 +202,7 @@ class Listing(unittest.TestCase):
             self.assertEqual(self.listing(), expected)
 
     def page(self, op, **fields):
-        result = subprocess.run([BIN / "rig-pages", self.db], env=self.env, timeout=6,
+        result = subprocess.run([BIN / "rig-core", "bridge", self.db], env=self.env, timeout=6,
                                 input=json.dumps(dict(id=1, op=op, **fields)).encode(),
                                 capture_output=True, check=True)
         return json.loads(result.stdout)
@@ -198,7 +211,7 @@ class Listing(unittest.TestCase):
         copy = self.root / "copy"
         shutil.copy(self.db, copy)
         self.writer.execute("BEGIN EXCLUSIVE")
-        with subprocess.Popen([BIN / "rig-pages", self.db], env=self.env, stdin=subprocess.PIPE,
+        with subprocess.Popen([BIN / "rig-core", "bridge", self.db], env=self.env, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
             try:
                 # The exclusive lock stalls schema inspection on the original file.
@@ -273,8 +286,8 @@ class Listing(unittest.TestCase):
     def test_unconfirmed_save_never_reroutes(self):
         # A disposable sibling holds the real profile lock and accepts proof.
         # Control the exact bytes and EOF without altering production binaries.
-        bridge = self.root / "rig-pages"
-        shutil.copy(BIN / "rig-pages", bridge)
+        bridge = self.root / "fixture-client"
+        shutil.copy(BIN / "rig-core", bridge)
         (self.root / "rig-core").symlink_to(sys.executable)
         lock = os.open(self.root, os.O_DIRECTORY)
         self.addCleanup(os.close, lock)
@@ -289,7 +302,7 @@ class Listing(unittest.TestCase):
             for fault in ["greeting", "spelling", "empty", "prefix", "surplus", "id", "kind", "owner", "value",
                           "rejection", "timeout", "replacement", "valid"]:
                 with self.subTest(fault=fault), subprocess.Popen(
-                    [bridge, self.db], env=self.env, stdin=subprocess.PIPE,
+                    [bridge, "bridge", self.db], env=self.env, stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 ) as child:
                     child.stdin.write(json.dumps(dict(id=17, op="save", page=draft)).encode()+b"\n")
@@ -367,7 +380,7 @@ class Listing(unittest.TestCase):
             db.execute("INSERT INTO pages(id,token,title) VALUES(3,'three','Other')")
             db.execute("""INSERT INTO conversations(rig,page,cwd,account,root,session,provider)
                        VALUES(?,3,'nodes/3','','',?,'codex')""", (other, second))
-        binary = self.root / "rig-core"
+        binary = self.root / "fixture-server"
         shutil.copy(BIN / "rig-core", binary)
         binding = dict(Binding=dict(key=KEY, unique=True))
         activity = dict(Activity=dict(page=1, root=""))
@@ -404,7 +417,7 @@ class Listing(unittest.TestCase):
             self.assertEqual(read(binding)["Binding"]["thread"], THREAD)
             self.assertEqual([link["page"] for link in read(pair)["Pair"]], [3, 1])
         sibling.unlink()
-        (self.root / "rig-pages").symlink_to(sys.executable)
+        (self.root / "rig-core").symlink_to(sys.executable)
         with self.core(binary) as self.pid, self.db.open("rb") as file:
             self.assertFalse(read(binding))
             self.assertFalse(read(pair))
@@ -472,9 +485,9 @@ class Listing(unittest.TestCase):
                 self.db.chmod(0o600)
 
         # Stand in for the release sibling only in this disposable copy.
-        binary = self.root / "rig-core"
+        binary = self.root / "fixture-server"
         shutil.copy(BIN / "rig-core", binary)
-        (self.root / "rig-pages").symlink_to(sys.executable)
+        (self.root / "rig-core").symlink_to(sys.executable)
         wrong = self.root / "wrong"
         wrong.write_bytes(self.db.read_bytes())
 
@@ -497,7 +510,7 @@ class Listing(unittest.TestCase):
         reserve = dict(op="state", request=dict(Reserve=dict(
             preview=preview, origin=dict(Cli=dict(name=None)))))
         self.assertTrue(self.page(**reserve)["error"])
-        binary = self.root / "rig-core"
+        binary = self.root / "fixture-server"
         shutil.copy(BIN / "rig-core", binary)
         (self.root / "rig").symlink_to(sys.executable)
 
@@ -567,7 +580,7 @@ class Listing(unittest.TestCase):
         delegate = dict(coordinator=KEY, worker=worker, client=client, expected=pair)
         payload = dict(op="state", request=dict(Delegate=delegate))
         (self.root / "rig").unlink()
-        (self.root / "rig-pages").symlink_to(sys.executable)
+        (self.root / "rig-core").symlink_to(sys.executable)
         with self.core(binary) as self.pid, self.db.open("r+b") as db:
             self.assertFalse(self.submit(reserve, db.fileno()))
             invalid = dict(Import=dict(page=1, root="synthetic", id="bad", cwd=str(cwd), label=None))
@@ -577,7 +590,7 @@ class Listing(unittest.TestCase):
             self.assertTrue(self.submit(dict(op="state", request="Rows"), db.fileno()))
         self.assertIsNone(self.writer.execute(
             "SELECT name FROM sqlite_schema WHERE name='delegations'").fetchone())
-        (self.root / "rig-pages").unlink()
+        (self.root / "rig-core").unlink()
         (self.root / "rig").symlink_to(sys.executable)
         with self.core(binary) as self.pid, self.db.open("r+b") as db:
             self.assertIsNone(json.loads(self.submit(payload, db.fileno()))["result"]["Ok"])
@@ -596,7 +609,7 @@ class Listing(unittest.TestCase):
         with self.writer as writer:
             writer.execute("DELETE FROM conversations")
             writer.execute("UPDATE pages SET deleted=NULL")
-        binary = self.root / "rig-core"
+        binary = self.root / "fixture-server"
         shutil.copy(BIN / "rig-core", binary)
         cwd = str(self.root / "nodes/1")
         preview = dict(key=KEY, page=1, cwd=cwd, profile=dict(provider="codex", root="fixture"))
@@ -624,7 +637,7 @@ class Listing(unittest.TestCase):
         def bind(provider, key, session):
             return dict(Bind=dict(provider=provider, key=key, session=session))
 
-        with peer("rig-pages") as state:
+        with peer("rig-core") as state:
             for key in ["", "bad"]:
                 self.assertIsNone(state(Inspect=dict(page=1, key=key)))
             for key in [KEY.upper(), None]:
@@ -638,7 +651,7 @@ class Listing(unittest.TestCase):
             self.assertIn("Refused", collision)
             self.assertEqual(state(**reserve), "Fresh")
             self.assertIs(state(**bind("codex", KEY, THREAD)), False)
-        with peer("rig-pages") as state:
+        with peer("rig-core") as state:
             self.assertEqual(state(Inspect=dict(page=1, key=KEY)), {"Ok": True})
             self.assertIsNone(state(Inspect=dict(page=1, key="bad")))
             self.assertIs(state(Discard=dict(key=KEY)), False)
@@ -656,7 +669,7 @@ class Listing(unittest.TestCase):
                 self.assertIs(state(**bind(provider, claude, session)), False)
         with self.writer as writer:
             writer.execute("UPDATE pages SET deleted=1 WHERE id=1")
-        with peer("rig-pages") as state:
+        with peer("rig-core") as state:
             self.assertIsNone(state(**bind("codex", KEY, session)))
             self.assertIs(state(Import=link(session)), False)
             self.assertIsNone(state(**bind("claude", claude, session)))
@@ -669,9 +682,9 @@ class Listing(unittest.TestCase):
 
     def test_attachment_claims_survive_restart_and_reject_stale_updates(self):
         self.populate()
-        binary = self.root / "rig-core"
+        binary = self.root / "fixture-server"
         shutil.copy(BIN / "rig-core", binary)
-        bridge = self.root / "rig-pages"
+        bridge = self.root / "rig-core"
         cli = self.root / "rig"
         nonce = str(uuid.uuid4())
 
@@ -679,7 +692,7 @@ class Listing(unittest.TestCase):
         ticket = str(uuid.uuid4())
         info = self.db.stat()
         binding = dict(database=str(self.db), db_dev=str(info.st_dev), db_ino=str(info.st_ino),
-                       key=KEY, nonce=nonce, launch_exe=str(BIN / "rig-pages"))
+                       key=KEY, nonce=nonce, launch_exe=str(BIN / "rig-core"))
         first = dict(terminal="t1", created=1, pid=42, start=boot + ":123", binding=binding)
         daemon = dict(pid=43, start=boot + ":100")
         selector = dict(thread=THREAD, daemon=daemon)
@@ -832,7 +845,7 @@ class Listing(unittest.TestCase):
             server.settimeout(5)
             server.bind(self.address)
             server.listen()
-            with subprocess.Popen([BIN / "rig-pages", self.db], env=self.env,
+            with subprocess.Popen([BIN / "rig-core", "bridge", self.db], env=self.env,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
                 child.stdin.write(b'{"id":1,"op":"create","token":"impostor"}\n')
                 child.stdin.flush()

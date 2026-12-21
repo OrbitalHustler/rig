@@ -13,7 +13,7 @@ shots = tempfile.mkdtemp(prefix="codex-rows-", dir=repo / "artifacts")
 print(shots, flush=True)
 mounts = ["--bind", shots, "/shots"]
 for entry in ("node_modules", "desktop", "target/desktop",
-              "target/debug/rig", "target/debug/rig-pages"):
+              "target/debug/rig", "target/debug/rig-core"):
     mounts.extend(["--ro-bind", repo / entry, "/app/" + entry])
 
 subprocess.run(

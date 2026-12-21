@@ -14,12 +14,12 @@ function saveResult(reply) {
 	return "unknown";
 }
 
-// Keep one request in flight. rig-pages selects the profile Core per page
+// Keep one request in flight. The bridge selects the profile Core per page
 // operation and keeps native actions local. Only the editor can retry a draft.
 function start(database) {
 	const child = spawn(
-		resolve(__dirname, "../target/debug/rig-pages"),
-		[database],
+		resolve(__dirname, "../target/debug/rig-core"),
+		["bridge", database],
 		{
 			env: Object.fromEntries(
 				[

@@ -313,7 +313,7 @@ pub enum StoragePeer {
 pub fn storage_peer(socket: &UnixStream) -> Result<StoragePeer> {
     let process = pin(socket)?;
     let pid = peer(socket)?.context("Missing peer")?;
-    let role = if sibling(pid, "rig-pages").is_ok() {
+    let role = if sibling(pid, "rig-core").is_ok() {
         StoragePeer::Bridge
     } else {
         sibling(pid, "rig")?;

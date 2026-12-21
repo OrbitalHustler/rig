@@ -30,7 +30,7 @@ else app.whenReady().then(openWindow);
 // Recheck reads on return. A confirmed effect still counts after a swap.
 function boundedJob(binary, args, timeout, input, signal) {
 	const [command, action] = args;
-	const activity = binary === "rig-pages" && command === "--activity";
+	const activity = binary === "rig-core" && command === "--activity";
 	const mutation =
 		(command === "conversation" && action === "send") ||
 		(command === "wake" && action === "submit");
@@ -40,7 +40,7 @@ function boundedJob(binary, args, timeout, input, signal) {
 		signal,
 		env: { HOME: process.env.HOME },
 		// Keep admitted mutations alive across terminal Ctrl+C.
-		detached: mutation || (binary === "rig-pages" && !activity),
+		detached: mutation || command === "bridge",
 		stdio: ["pipe", "pipe", "ignore"],
 		timeout,
 		killSignal: "SIGKILL",
@@ -130,7 +130,7 @@ function openWindow() {
 			return;
 		try {
 			probe = boundedJob(
-				"rig-pages",
+				"rig-core",
 				["--activity", pin.database, String(page)],
 				1500,
 			);

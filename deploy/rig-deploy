@@ -31,7 +31,6 @@ ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 CORE = "target/debug/rig-core"
 PROGRAMS = {
     "rig": "target/debug/rig",
-    "rig-pages": "target/debug/rig-pages",
     "Rig": "node_modules/electron/dist/electron",
 }
 SIDEBAR = (
@@ -296,7 +295,7 @@ def build(source, tree):
     run("unzip", "-q", matches[0], "-d", dist)
 
     for item in (*modules, "desktop/rig.png", *(f"desktop/sidebar/{name}" for name in SIDEBAR),
-                 PROGRAMS["rig"], PROGRAMS["rig-pages"], CORE):
+                 PROGRAMS["rig"], CORE):
         target = tree / item
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(source / item, target, follow_symlinks=False)
@@ -367,12 +366,28 @@ def exchange(profile, tree, deadline, pid=None, instance=None):
 DRAIN = 20
 
 
+def desktop_locked(lock):
+    # Electron leaves hostname-PID after a crash and reclaims the link on launch.
+    try:
+        host, _, pid = os.readlink(lock).rpartition("-")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    if host == socket.gethostname() and re.fullmatch(r"[1-9][0-9]*", pid):
+        try:
+            os.close(os.pidfd_open(int(pid)))
+        except ProcessLookupError:
+            return False
+    return True
+
+
 def close_desktop(profile, active):
     tree = RELEASES / (active or "")
     reply = exchange(profile, tree, time.monotonic() + 3)
     lock = profile / "SingletonLock"
     if not reply:
-        if os.path.lexists(lock):
+        if desktop_locked(lock):
             sys.exit("Desktop lock without control. Close Rig normally and check status.")
         return
     if not active or reply.get("status") != "healthy":
@@ -389,7 +404,7 @@ def close_desktop(profile, active):
     finally:
         os.close(fd)
     print("Desktop drained and exited", flush=True)
-    if os.path.lexists(lock):
+    if desktop_locked(lock):
         sys.exit("Desktop still locked")
 
 
@@ -410,7 +425,8 @@ PROBE = r"""
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readlinkSync } from "node:fs";
+import { resolve, dirname } from "node:path";
 import { _electron, expect } from "@playwright/test";
 
 const [electron, main, dispatcher] = process.argv.slice(2);
@@ -451,11 +467,16 @@ g["ready"](Path(os.environ["RIG_PROFILE_DIR"]), Path(main).parent.parent,
            int(pid), lambda: False, time.monotonic() + g["STARTUP"])
 `, dispatcher, main, String(child.pid)], {timeout: 18000});
         const children = readFileSync(`/proc/${child.pid}/task/${child.pid}/children`, "utf8");
-        const core = children.trim().split(" ").find(pid => {
-            try { return readFileSync(`/proc/${pid}/comm`, "utf8").trim() === "rig-pages"; }
+        const helper = resolve(dirname(main), "../target/debug/rig-core");
+        const bridge = children.trim().split(" ").find(pid => {
+            try {
+                return readlinkSync(`/proc/${pid}/exe`) === helper &&
+                    readFileSync(`/proc/${pid}/cmdline`, "utf8") ===
+                    `${helper}\0bridge\0${process.env.RIG_PROFILE_DIR}/pages.sqlite\0`;
+            }
             catch { return false; }
         });
-        assert(core);
+        assert(bridge);
         const exited = once(child, "exit");
         await app.evaluate(({ BrowserWindow, ipcMain }, marker) => {
             ipcMain.once("drained", (_, ok) => {
@@ -464,7 +485,7 @@ g["ready"](Path(os.environ["RIG_PROFILE_DIR"]), Path(main).parent.parent,
             BrowserWindow.getAllWindows()[0].close();
         }, process.env.HOME + "/closed-" + reopen);
         assert.deepEqual(await exited, [0, null]);
-        assert(!existsSync(`/proc/${core}`));
+        assert(!existsSync(`/proc/${bridge}`));
         assert(!crashed && existsSync("closed-" + reopen));
     } finally {
         if (child.exitCode === null && !child.signalCode) child.kill("SIGKILL");
@@ -575,7 +596,7 @@ def checked_sidebar(files):
         staged.mkdir()
         for name, data in files.items():
             (staged / name).write_bytes(data)
-        source = {"binary": str(ROOT.parents[1] / "bin/rig-pages")}
+        source = {"binary": str(ROOT.parents[1] / "bin/rig")}
         (staged / "source.js").write_text(f"export const source = {json.dumps(source)};\n")
         (staged / ".rig-managed").touch()
         subprocess.run(["herdr-app", "check", staged], check=True, timeout=10)
@@ -615,6 +636,15 @@ def watch_sidebar():
         time.sleep(0.25)
 
 
+def awaiting_bootstrap(profile):
+    # First launch can leave Electron files before the bridge commits its schema.
+    try:
+        info = (profile / "pages.sqlite").lstat()
+    except FileNotFoundError:
+        return True
+    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size == 0
+
+
 def attempt(state, profile, name, operation, fallback=False):
     tree = compatible(name)
     # A failed launch has not published anything. Preserve even a development
@@ -623,7 +653,11 @@ def attempt(state, profile, name, operation, fallback=False):
     with checked_sidebar(sidebar_files(tree)) if update else nullcontext() as staged:
         close_desktop(profile, None if state.pending or fallback else state.active)
         drain_core(tree, profile)
-        database(profile, not state.active and not state.previous, backup=True)
+        fresh = not state.active and not state.previous
+        if not state.pending:
+            database(profile, fresh, backup=True)
+        elif not fresh or not awaiting_bootstrap(profile):
+            check_managed_open(tree, profile, backup=True, fresh=fresh)
         return activate(state, profile, tree, operation, staged)
 
 
@@ -715,8 +749,9 @@ def switch_desktop(state, profile, name, operation, lock):
     compatible(name)
     if not state.active:
         profile.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fresh = not state.active and not state.previous
-    database(profile, fresh)
+    # Pending launches must be closed already. Recover their database after drain.
+    if not state.pending:
+        database(profile, not state.active and not state.previous)
     if attempt(state, profile, name, operation):
         ensure_core(RELEASES / name, profile, lock, managed=True)
         return
@@ -1017,9 +1052,9 @@ def publish(name):
         Path(output.name).unlink(missing_ok=True)
 
 
-def check_managed_open(tree, profile):
+def check_managed_open(tree, profile, *, backup=False, fresh=False):
     try:
-        database(profile, False)
+        database(profile, False, backup=backup)
         return
     except sqlite3.OperationalError as error:
         if error.sqlite_errorcode != sqlite3.SQLITE_READONLY_ROLLBACK:
@@ -1052,10 +1087,15 @@ def check_managed_open(tree, profile):
             shutil.copyfile(profile / copy.name, copy)
             shutil.copyfile(journal, copy.parent / journal.name)
             with closing(sqlite3.connect(copy.as_uri() + "?mode=rw", uri=True)) as db:
-                check_schema(db)
+                empty = fresh and db.execute("PRAGMA page_count").fetchone() == (0,)
+                if not empty:
+                    check_schema(db)
                 if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                     sys.exit("Recovered database failed integrity check")
-        database(profile, False, mode="rw")
+                if empty:
+                    # No committed pages to back up. The bridge rolls back and initializes.
+                    return
+        database(profile, False, backup=backup, mode="rw")
     finally:
         os.close(fd)
 
@@ -1108,7 +1148,12 @@ def main():
     if command == "Rig":
         open_desktop(args)
         return
-    program = release(selected()) / PROGRAMS[command]
+    program = PROGRAMS[command]
+    if command == "rig" and args[:1] == ["--sidebar"]:
+        if args != ["--sidebar"]:
+            sys.exit("Expected rig --sidebar")
+        program = CORE
+    program = release(selected()) / program
     os.execv(program, [program, *args])
 
 

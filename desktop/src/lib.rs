@@ -57,9 +57,6 @@ pub use conversations::{
 };
 
 fn sidebar_database() -> Result<PathBuf> {
-    if let Some(path) = env::args_os().nth(2) {
-        return Ok(path.into());
-    }
     let exe = env::current_exe()?;
     let release = exe.ancestors().nth(3).context("Missing release")?;
     let result = std::process::Command::new(release.join("node_modules/electron/dist/electron"))
@@ -79,23 +76,37 @@ fn sidebar_database() -> Result<PathBuf> {
 }
 
 pub fn desktop() -> Result<()> {
-    let path = PathBuf::from(env::args_os().nth(1).context("missing database path")?);
-    if path == std::path::Path::new("--attach") || path == std::path::Path::new("--restore-codex") {
-        return conversations::attach().map_err(|_| {
-            anyhow::anyhow!("Rig could not verify this attachment. Check the conversation in Rig.")
-        });
+    let mut args = env::args_os().skip(1);
+    let mode = args.next();
+    let args: Vec<_> = args.collect();
+    match (mode.as_deref().and_then(|s| s.to_str()), args.as_slice()) {
+        (Some("bridge"), [path]) => bridge(path.as_ref()),
+        (Some("--attach"), [_, _, _]) | (Some("--restore-codex"), [_, _, _, _]) => {
+            conversations::attach().map_err(|_| {
+                anyhow::anyhow!(
+                    "Rig could not verify this attachment. Check the conversation in Rig."
+                )
+            })
+        }
+        (Some("--activity"), [db, page]) => {
+            let page = page.to_str().context("Invalid page")?.parse()?;
+            println!("{}", conversations::activity(db.as_ref(), page)?);
+            Ok(())
+        }
+        (Some("--sidebar"), [] | [_]) => {
+            let db = match args.first() {
+                Some(path) => PathBuf::from(path),
+                None => sidebar_database()?,
+            };
+            println!("{}", conversations::sidebar(&db)?);
+            Ok(())
+        }
+        _ => anyhow::bail!("Invalid rig-core command"),
     }
-    if path == std::path::Path::new("--activity") {
-        let db = PathBuf::from(env::args_os().nth(2).context("Missing profile")?);
-        let page = env::args().nth(3).context("Missing page")?.parse()?;
-        println!("{}", conversations::activity(&db, page)?);
-        return Ok(());
-    }
-    if path == std::path::Path::new("--sidebar") {
-        println!("{}", conversations::sidebar(&sidebar_database()?)?);
-        return Ok(());
-    }
-    let pinned = storage::open(&path)?;
+}
+
+fn bridge(path: &std::path::Path) -> Result<()> {
+    let pinned = storage::open(path)?;
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().lines() {
         let Request { id, operation } = serde_json::from_str(&line?)?;

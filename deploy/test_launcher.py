@@ -63,7 +63,6 @@ class Launcher(unittest.TestCase):
             path.write_text(name)
         for item in (
             "target/debug/rig",
-            "target/debug/rig-pages",
             "target/debug/rig-core",
             "node_modules/electron/dist/electron",
         ):
@@ -154,6 +153,7 @@ except subprocess.CalledProcessError as error:
 
         tree = self.home / "release"
         assemble(tree)
+        self.assertFalse((tree / "target/debug/rig-pages").exists())
         core = tree / "target/debug/rig-core"
         self.assertEqual(core.read_bytes(), (source / "target/debug/rig-core").read_bytes())
         core.chmod(0o600)
@@ -221,7 +221,7 @@ def build(source, tree):
     shutil.copytree(g["RELEASES"] / "old", tree)
     shutil.copy(source / "marker", tree / "desktop/main.cjs")
     if mode == "broken":
-        (tree / "target/debug/rig-pages").unlink()
+        (tree / "target/debug/rig").unlink()
     if mode == "missing-core":
         (tree / "target/debug/rig-core").unlink()
     if mode == "linked":
@@ -308,21 +308,19 @@ stage(["stage"])
         )
         self.assertIn("Active: first", self.manage("status"))
         self.manage("restore", "second")
-        for name in ("rig", "rig-pages"):
-            for command, version in [
-                (self.bin / name, second),
-                (first / "target/debug" / name, first),
-            ]:
-                self.assertEqual(
-                    self.call(command, "a b", "*", code=7).splitlines(),
-                    [
-                        str(version / "target/debug" / name),
-                        str(self.home),
-                        self.env["RIG_PROFILE_DIR"],
-                        "a b",
-                        "*",
-                    ],
-                )
+        self.assertEqual({p.name for p in self.bin.iterdir()}, {"rig", "Rig", "rig-deploy"})
+        for command, version, name, args in [
+            (self.bin / "rig", second, "rig", ["a b", "*", "--sidebar"]),
+            (first / "target/debug/rig", first, "rig", ["a b", "*"]),
+            (self.bin / "rig", second, "rig-core", ["--sidebar"]),
+            (first / "target/debug/rig-core", first, "rig-core", ["bridge", "a b"]),
+        ]:
+            self.assertEqual(
+                self.call(command, *args, code=7).splitlines(),
+                [str(version / "target/debug" / name), str(self.home),
+                 self.env["RIG_PROFILE_DIR"], *args],
+            )
+        self.call(self.bin / "rig", "--sidebar", "extra", code=1)
         self.assertEqual(tool.st_ino, (self.bin / "rig-deploy").stat().st_ino)
 
     def test_selection_snapshot(self):
@@ -387,7 +385,7 @@ main()
             self.assertIn("Active: good", self.manage("status"))
         (self.root / "active").write_text("bad\n")
         self.assertIn("Active: bad", self.manage("status", code=1))
-        self.call(self.bin / "rig-pages", code=1)
+        self.call(self.bin / "rig", "--sidebar", code=1)
         self.manage("restore", "good")
 
 
