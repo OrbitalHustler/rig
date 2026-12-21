@@ -1,3 +1,4 @@
+pub(crate) mod auto;
 pub(crate) mod links;
 use super::{Profile, has_table, load, valid_uuid};
 use anyhow::{Result, bail, ensure};
@@ -10,6 +11,7 @@ use serde_json::{Value, json};
 pub(crate) struct Commit {
     rig: String,
     thread_id: String,
+    attempt: Option<String>,
     expected: i64,
     from: i64,
     to: i64,
@@ -84,6 +86,7 @@ pub(crate) fn append(db: &mut Connection, commit: Commit) -> Result<Value> {
     let Commit {
         rig,
         thread_id,
+        attempt,
         expected,
         from,
         to,
@@ -128,6 +131,7 @@ pub(crate) fn append(db: &mut Connection, commit: Commit) -> Result<Value> {
         )? == 1,
         "Journal append failed"
     );
+    auto::finish(&tx, &rig, attempt)?;
     tx.commit()?;
     Ok(json!({"observed":to,"published":if body.is_some() {to} else {published}}))
 }

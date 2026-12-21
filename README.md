@@ -74,6 +74,22 @@ Exit a stale client before reattaching, even if it reconnected on its own. If th
 
 For offline verification, run `python3 desktop/native-smoke.py --codex` after building. This uses the sidebar prerequisites below. It mounts the installed standalone package read-only, starts a disposable shared daemon inside the fixture and uses a loopback simulated model. Inspect `codex-empty.png`, `codex-mixed.png`, `codex-recovered.png` and `codex-switched.png` in the printed directory. Use `--codex-drift` instead to exercise standalone 0.177.3 with the installed 0.157.1 Linux x86_64 managed daemon package mounted read-only. Both modes check the reported CLI and daemon versions and retry Open with a missing rollout before restoring it.
 
+### Keep a Codex journal with the window closed
+
+Open a bound Codex conversation and choose **Journal**. **Generate entry…** works on demand, including while paused. **Enable…** saves consent for that conversation. Rig Core checks for 5 new completed turns or 5 minutes idle with new work. The isolated keeper sends Codex an excerpt since the last published entry. Reviews can consume usage even when the keeper stays quiet. Settings from the earlier desktop-only prototype require fresh consent.
+
+After `mise run desktop-build`, use the same existing physical profile directory as the desktop and the same Linux user, HOME and network namespace. Keep the build in place. In a separate terminal run
+
+```sh
+./target/debug/rig-core serve --profile "$profile"
+```
+
+One Core handles both journals and [waits](docs/WAKE.md). No service is installed. The desktop can close. Check the owner with `./target/debug/rig core status --profile "$profile"`. The Journal panel shows the saved setting separately from Core availability. An unavailable Core can catch up when restarted. History requires the existing Codex daemon.
+
+**Pause** blocks new automatic reviews. Work already admitted can finish. Ctrl+C in Core's terminal requests a drain. Wait for exit before replacing the build. After a crash a surviving worker can still publish. If a review remains unconfirmed after the worker exits, inspect the journal before using **Resolve…**. This clears that attempt and leaves automation paused. Resuming or generating again may repeat a charge.
+
+See the [isolated tests](tests/keeper/review.md#offline-verification) for scenarios without a live model.
+
 ### Develop the Rig sidebar
 
 With the installed release and adopted sidebar, run `rig-deploy dev herdr` from the checkout root. Save edits in [desktop/sidebar](desktop/sidebar/README.md) to update the running Herdr App. Stop the watcher with Ctrl+C before [deploying or rolling back](docs/LAUNCHER.md#iterate-on-the-herdr-app-sidebar).

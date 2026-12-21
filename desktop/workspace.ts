@@ -69,6 +69,14 @@ declare global {
 				page: number,
 				change: import("./journal-links").Membership,
 			): Promise<boolean>;
+			journalAuto?(
+				id: string,
+				change?: {
+					mode: "enable" | "pause" | "resolve";
+					version: string;
+					attempt?: string;
+				},
+			): Promise<import("./journal-auto").Setting>;
 			journal(id: string): Promise<import("./journal").Snapshot>;
 			journalSource(
 				id: string,

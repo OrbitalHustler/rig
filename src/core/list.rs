@@ -125,9 +125,10 @@ async fn private_list() -> Result<()> {
         fd: lock.as_raw_fd(),
         profile: Profile::open(&dir)?,
     };
+    let reader = Arc::new(JournalReader::open(&owner.profile.path)?);
     tokio::select! {
         biased;
-        result = run_executor(owner.clone(), false) => panic!("Core stopped early: {result:?}"),
+        result = run_executor(owner.clone(), false, &reader) => panic!("Core stopped early: {result:?}"),
         result = exercise(&owner, &path) => result,
     }
 }

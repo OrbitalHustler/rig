@@ -76,6 +76,7 @@ INSERT INTO pages VALUES(1,'Page',NULL);`);
 	const history = ["before", "z", "mid", "a", "after"].map(turn);
 	const headers = () => history.map(({ id, status }) => ({ id, status }));
 	let fault = "";
+	let completion = 1797809916;
 	const fetched = [];
 	server.on("connection", (socket) => {
 		let reading = false;
@@ -110,6 +111,12 @@ INSERT INTO pages VALUES(1,'Page',NULL);`);
 			if (method === "thread/turns/list") {
 				assert.equal(p.itemsView, "notLoaded");
 				const rows = headers();
+				rows[0].completedAt = null;
+				rows[1].completedAt = "123";
+				rows[2].completedAt = reading && fault === "timing" ? null : completion;
+				rows[3].completedAt = -1;
+				rows[4].completedAt = 0;
+				if (rows[5]) rows[5].completedAt = 1797809917;
 				if (reading && fault === "revert") rows.splice(3);
 				const result = page(rows);
 				if (fault === "cycle" && p.cursor === "c4") result.nextCursor = "c2";
@@ -161,7 +168,9 @@ INSERT INTO pages VALUES(1,'Page',NULL);`);
 			assert.deepEqual(Object.keys(JSON.parse(error.stdout)), ["error"]);
 			return true;
 		});
-	assert.deepEqual(await cli("turns"), { id, threadId, turns: headers() });
+	const expected = headers();
+	expected[2].completedAt = 1797809916;
+	assert.deepEqual(await cli("turns"), { id, threadId, turns: expected });
 	const read = await cli("read");
 	const result = await range();
 	assert.deepEqual(fetched, ["z", "z", "mid", "mid", "a", "a"]);
@@ -174,7 +183,14 @@ INSERT INTO pages VALUES(1,'Page',NULL);`);
 	assert.match(result.fingerprint, /^v1:.+/);
 	const replay = () => range("z", "a", "--fingerprint", result.fingerprint);
 	history.push({ ...turn("new"), status: "inProgress" });
+	assert.deepEqual((await cli("turns")).turns.at(-1), {
+		id: "new",
+		status: "inProgress",
+	});
 	assert.deepEqual(await replay(), result);
+	completion = null;
+	assert.deepEqual(await replay(), result);
+	completion = 1797809916;
 	const middle = history[2];
 	middle.items[3].text = "MID";
 	await refused(replay());
@@ -202,6 +218,7 @@ INSERT INTO pages VALUES(1,'Page',NULL);`);
 	await refused(cli("turns"));
 	history.pop();
 	for (fault of [
+		"timing",
 		"changed",
 		"redirect",
 		"revert",

@@ -296,7 +296,7 @@ async function run(input, signal) {
 	}
 }
 
-async function generate({ turns, signal }, execute = run) {
+async function generate({ turns, signal, admit }, execute = run) {
 	let input;
 	try {
 		check(!signal || (signal instanceof AbortSignal && !signal.aborted));
@@ -306,6 +306,7 @@ async function generate({ turns, signal }, execute = run) {
 		throw new Error("Journal generation failed");
 	}
 	try {
+		if (admit) await admit();
 		return await execute(input, signal);
 	} catch {
 		throw new Error("Journal generation failed");

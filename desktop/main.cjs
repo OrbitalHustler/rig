@@ -265,26 +265,27 @@ function openWindow() {
 
 	let closing = false;
 	let journal;
+	try {
+		journal = require("./journal.cjs")({
+			profile: directory,
+			valid,
+			closing: () => closing || stopping,
+			run: (binary, args, input, signal) =>
+				boundedJob(binary, args, 8000, input, signal).closed,
+		});
+	} catch {
+		/* Retained installations may lack journal support. */
+	}
 	for (const channel of [
 		"journal",
 		"journalSource",
 		"journalNow",
 		"journalLinks",
+		"journalAuto",
 	]) {
 		ipcMain.handle(channel, (event, id, to) => {
-			if (!trusted(event) || closing || stopping)
+			if (!trusted(event) || closing || stopping || !journal)
 				throw new Error("Journal unavailable");
-			try {
-				journal ??= require("./journal.cjs")({
-					profile: directory,
-					valid,
-					closing: () => closing || stopping,
-					run: (binary, args, input, signal) =>
-						boundedJob(binary, args, 8000, input, signal).closed,
-				});
-			} catch {
-				throw new Error("Journal unavailable in this installation.");
-			}
 			return journal[channel](id, to);
 		});
 	}

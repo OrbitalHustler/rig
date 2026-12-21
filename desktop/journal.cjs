@@ -1,3 +1,6 @@
+const { randomUUID } = require("node:crypto");
+const { createServer } = require("node:net");
+const { statSync } = require("node:fs");
 const { join } = require("node:path");
 const { generate, ExcerptTooLarge } = require("./journal-keeper.cjs");
 
@@ -32,18 +35,61 @@ function validate(saved, rig, valid) {
 	check(observed === saved.observed && published === saved.published);
 }
 
-module.exports = function createJournal({
+// Only the explicit desktop action carries this authority. Missing discovery
+// data must never turn an automatic request into a manual one.
+const manualAction = Symbol("manual");
+
+// Linux releases an abstract address even on SIGKILL. No messages or
+// credentials pass over these sockets. A surviving worker keeps its own lock.
+async function owned(name, work) {
+	const server = createServer((socket) => socket.destroy());
+	try {
+		await new Promise((resolve, reject) => {
+			server.once("error", reject);
+			server.listen(`\0rig-review-${name}`, resolve);
+		});
+	} catch (error) {
+		if (error.code === "EADDRINUSE") return { outcome: "held" };
+		throw error;
+	}
+	try {
+		return await work();
+	} finally {
+		server.close();
+	}
+}
+
+const automaticTurns = 5;
+const idleMs = 5 * 60 * 1000;
+
+function reviewWindow(turns, observed, manual, nowMs) {
+	let to = observed;
+	while (turns[to]?.status === "completed") to++;
+	const active = to < turns.length;
+	if (active && (to !== turns.length - 1 || turns[to].status !== "inProgress"))
+		return { outcome: "incomplete" };
+	if (to === observed) return { outcome: "current" };
+	if (manual || to - observed >= automaticTurns) return { to };
+
+	const seconds = turns[to - 1].completedAt;
+	if (
+		!active &&
+		Number.isSafeInteger(seconds) &&
+		seconds > 0 &&
+		seconds * 1000 <= nowMs - idleMs
+	)
+		return { to };
+	return { outcome: "deferred" };
+}
+
+function pipeline({
 	profile,
 	run,
 	valid,
-	closing,
+	closing = () => false,
 	execute,
+	signal,
 }) {
-	const controller = new AbortController();
-	const { signal } = controller;
-	const active = new Set();
-	let generation;
-	let linkWrite;
 	function available() {
 		check(!signal.aborted && !closing());
 	}
@@ -64,7 +110,9 @@ module.exports = function createJournal({
 			"rig-pages",
 			[join(profile, "pages.sqlite")],
 			`${JSON.stringify({ id: 1, ...operation })}\n`,
-			operation.op === "journalCommit" || operation.op === "setJournalLink",
+			operation.op === "journalCommit" ||
+				operation.op === "setJournalLink" ||
+				(operation.op === "journalAuto" && operation.action === "set"),
 		);
 		check(reply.id === 1 && !reply.error && reply.value);
 		return reply.value;
@@ -136,17 +184,31 @@ module.exports = function createJournal({
 		);
 		return reply;
 	}
-	async function update(saved) {
-		const turns = await index(saved);
-		const { rig, threadId, observed, published: from } = saved;
-		let to = observed;
-		while (turns[to]?.status === "completed") to++;
+	async function snapshot(rig) {
+		check(valid(rig));
+		const saved = await store({ op: "journal", rig });
+		validate(saved, rig, valid);
+		return saved;
+	}
+	function review(rig, version) {
+		const attempt = randomUUID();
+		return owned(attempt, () => reviewOnce(rig, version, attempt));
+	}
+	async function reviewOnce(rig, version, attempt) {
+		const manual = version === manualAction;
+		const saved = await snapshot(rig);
+		const state = await store({ op: "journalAuto", action: "status", rig });
+		if (state.held) return { outcome: "held" };
 		if (
-			to < turns.length &&
-			(to !== turns.length - 1 || turns[to].status !== "inProgress")
+			!manual &&
+			(!text(version) || !state.enabled || state.version !== version)
 		)
-			return { outcome: "incomplete" };
-		if (to === observed) return { outcome: "current" };
+			return { outcome: "refused" };
+		const turns = await index(saved);
+		const { threadId, observed, published: from } = saved;
+		const window = reviewWindow(turns, observed, manual, Date.now());
+		if (window.outcome) return window;
+		const { to } = window;
 		// Quiet observations suppress repeated requests but remain evidence
 		// for the next publication. Freeze the upper bound across generation.
 		const span = {
@@ -156,10 +218,23 @@ module.exports = function createJournal({
 			lastTurnId: turns[to - 1].id,
 		};
 		const excerpt = await range(saved, turns, span);
+		async function admit() {
+			const claim = await store({
+				op: "journalAuto",
+				action: "claim",
+				rig,
+				version: state.version,
+				expected: observed,
+				manual,
+				attempt,
+			});
+			check(claim.attempt === attempt);
+			available();
+		}
 		available();
 		let body;
 		try {
-			body = await generate({ turns: excerpt.turns, signal }, execute);
+			body = await generate({ turns: excerpt.turns, signal, admit }, execute);
 		} catch (error) {
 			if (error instanceof ExcerptTooLarge) return { outcome: "tooLarge" };
 			throw error;
@@ -169,6 +244,7 @@ module.exports = function createJournal({
 		await range(saved, await index(saved), evidence);
 		const receipt = await store({
 			op: "journalCommit",
+			attempt,
 			rig,
 			threadId,
 			expected: observed,
@@ -181,16 +257,80 @@ module.exports = function createJournal({
 		);
 		return { outcome: body === null ? "quiet" : "published" };
 	}
-	async function perform(action, rig, to) {
-		const saved = await store({ op: "journal", rig });
-		validate(saved, rig, valid);
-		const { observed, published, entries } = saved;
-		if (action === "journal") return { observed, published, entries };
-		if (action === "journalNow") return update(saved);
+	async function source(rig, to) {
+		const saved = await snapshot(rig);
+		const { entries } = saved;
 		const entry = entries.find((e) => e.to === to && e.body !== null);
 		check(entry);
 		const { turns } = await range(saved, await headers(saved), entry);
 		return { turns };
+	}
+	return { available, store, snapshot, review, source };
+}
+
+module.exports = function createJournal({
+	profile,
+	run,
+	valid,
+	closing,
+	execute,
+}) {
+	const controller = new AbortController();
+	const { signal } = controller;
+	const active = new Set();
+	let generation;
+	let linkWrite;
+	const { available, store, snapshot, review, source } = pipeline({
+		profile,
+		run,
+		valid,
+		closing,
+		execute,
+		signal,
+	});
+
+	async function control(rig, change) {
+		if (change) {
+			const { mode, version, attempt } = change;
+			check(["enable", "pause", "resolve"].includes(mode) && text(version));
+			return store({
+				op: "journalAuto",
+				action: "set",
+				rig,
+				mode,
+				version,
+				attempt,
+			});
+		}
+		const state = await store({ op: "journalAuto", action: "status", rig });
+		try {
+			const { code, stdout } = await run(
+				"rig",
+				["core", "journal", rig, "--profile", profile],
+				undefined,
+				signal,
+			);
+			const result = JSON.parse(stdout);
+			check(code === 0 && result.rig === rig);
+			return {
+				...state,
+				online: true,
+				failed: result.failed === state.version,
+			};
+		} catch {
+			return { ...state, online: false };
+		}
+	}
+	async function perform(action, rig, to) {
+		if (action === "journalAuto") return control(rig, to);
+		if (action === "journalNow") {
+			const result = await review(rig, to);
+			check(result.outcome !== "held" && result.outcome !== "refused");
+			return result;
+		}
+		if (action === "journalSource") return source(rig, to);
+		const { observed, published, entries } = await snapshot(rig);
+		return { observed, published, entries };
 	}
 	async function links(page, change) {
 		check(Number.isSafeInteger(page) && page > 0);
@@ -224,7 +364,9 @@ module.exports = function createJournal({
 		const task =
 			action === "journalLinks" ? links(rig, to) : perform(action, rig, to);
 		active.add(task);
-		if (action === "journalNow") generation = task;
+		if (action === "journalNow") {
+			generation = task;
+		}
 		try {
 			return await task;
 		} catch {
@@ -236,12 +378,20 @@ module.exports = function createJournal({
 	}
 	return {
 		journalLinks: (page, change) => dispatch("journalLinks", page, change),
+		journalAuto: (rig, change) => dispatch("journalAuto", rig, change),
 		journal: (rig) => dispatch("journal", rig),
 		journalSource: (rig, to) => dispatch("journalSource", rig, to),
-		journalNow: (rig) => dispatch("journalNow", rig),
+		journalNow: (rig) => dispatch("journalNow", rig, manualAction),
 		stop() {
 			controller.abort();
-			return Promise.allSettled(active);
+			return Promise.allSettled([...active]);
 		},
 	};
+};
+
+module.exports.reviewAutomatic = (options, rig, version) => {
+	const { dev, ino } = statSync(options.profile, { bigint: true });
+	return owned(`auto-${dev}-${ino}`, () =>
+		pipeline(options).review(rig, version),
+	);
 };

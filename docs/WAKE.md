@@ -41,6 +41,8 @@ On Linux, start one core in an independent shell with an existing disposable pro
 ./target/debug/rig-core serve --profile "$profile"
 ```
 
+The same Core checks [enabled journals](../README.md#keep-a-codex-journal-with-the-window-closed) even with no registered waits. This can use Codex. Pause in the desktop to stop new automatic reviews.
+
 The existing `"$rig" wake serve --profile "$profile"` replaces itself with the sibling `rig-core`, keeping the PID. Keep both executables together. A second start against the same directory fails. Foreground watches, list and reconcile remain available without a core.
 
 From another shell, check the live owner.
@@ -76,7 +78,7 @@ The updated supervisor launches the selected release’s `rig-core supervised --
 Run `~/.local/bin/rig-deploy supervise "$profile"` in a dedicated user session instead of serve. It stays in the foreground and prints the supervisor PID, ready release and child PID. Check the release and inspect your wait. Ready means the executor acquired the profile and bound its listener. Codex can still be unavailable.
 
 - **Manual switch.** Finish selecting the desired release first. Check `rig-deploy status`. Send SIGHUP to the running supervisor only. Wait for the next ready line before another switch. The supervisor reads one selection per request. Invalid, pending or mismatched selection leaves the old executor running. Desktop deployment and rollback never signal the supervisor. For closed-window trials, manual restore selects a retained build without starting Electron and clears managed history.
-- **Automatic handoff.** The supervisor closes its private channel and waits for the executor to finish the current sweep and exit. This can take a long time. Registration replies can be lost during shutdown. Inspect after restart. Each new child has five seconds to signal readiness before admission. A failed change gets one recovery attempt with the last running release, leaving desktop selection unchanged. Check stderr and the next ready line for divergence. Resolve the selection manually before restarting the supervisor.
+- **Automatic handoff.** The supervisor closes its private channel and waits for the executor to finish the current sweep, drain any journal worker within its 150-second launch budget and exit. This can take a long time. Registration replies can be lost during shutdown. Inspect after restart. Each new child has five seconds to signal readiness before admission. A failed change gets one recovery attempt with the last running release, leaving desktop selection unchanged. Check stderr and the next ready line for divergence. Resolve the selection manually before restarting the supervisor.
 - **Stop and recover.** Send TERM or INT to the supervisor only. Avoid group signals and forced stop timeouts. Initial startup failure, failed recovery or unexpected executor exit requires manual intervention. Check list and inspect, especially for uncertain delivery. No automatic resend, restart after a crash, login startup or logout survival is provided. No user unit is installed.
 
 ## What counts

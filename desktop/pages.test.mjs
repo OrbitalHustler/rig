@@ -4889,3 +4889,49 @@ test("journal links survive restart and hide deleted sources until undo", async 
 	);
 	await d.close();
 });
+
+test("journal controls save offline, detect Core and reopen paused", async (t) => {
+	const d = desktop(t);
+	const db = seedTree(t, d.profile, d.database, [
+		[1, "one", "Notes", "", null],
+	]);
+	execFileSync(resolve("target/debug/rig-pages"), [d.database], {
+		env: { HOME: d.home },
+		input: '{"id":1,"op":"list"}\n',
+	});
+	db.prepare(
+		"INSERT INTO conversations(rig,page,cwd,account,root,session,provider) VALUES(?,1,'nodes/1','Local',?,?,'codex')",
+	).run(crypto.randomUUID(), join(d.home, ".codex"), crypto.randomUUID());
+	async function journal() {
+		const win = await d.launch();
+		await win.locator(".session-open").click();
+		await win.getByRole("button", { name: "Journal", exact: true }).click();
+		return win;
+	}
+	const win = await journal();
+	await win.evaluate(() => {
+		window.confirm = () => true;
+	});
+	await win.getByRole("button", { name: "Enable…" }).press("Enter");
+	await expect(win.getByText("Automatic on · Core unavailable")).toBeVisible();
+	const service = spawn(
+		resolve("target/debug/rig-core"),
+		["serve", "--profile", d.profile],
+		{ env: { HOME: d.home } },
+	);
+	const exited = once(service, "exit");
+	t.after(() => {
+		if (service.exitCode === null) service.kill("SIGKILL");
+	});
+	await expect(win.getByText("Automatic on · Core online")).toBeVisible();
+	await expect(win.getByText(/Check failed/)).toBeVisible();
+	await d.shot("core-online");
+	await win.getByRole("button", { name: "Pause", exact: true }).press("Enter");
+	await d.close();
+	service.kill("SIGTERM");
+	assert.deepEqual(await exited, [0, null]);
+	await expect(
+		(await journal()).getByText("Automatic paused · Core unavailable"),
+	).toBeVisible();
+	await d.close();
+});
