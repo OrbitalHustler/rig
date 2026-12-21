@@ -1,38 +1,194 @@
-# Finish Rig Core with safe recovery
+# Finish Core lean, simplify, then hand back for real use
 
-Coordinate the work from Rig development #13. Finish the migration and the small refactoring checkpoint. The first user-visible test is a page saved while Core quits. A confirmed edit survives reopening. An uncertain edit stays recoverable without duplicating work.
+## Why we are changing course
 
-## Resume safely
+Rig Core is the right foundation, so keep it. One owner process per profile for background work, journals and waits that survive the desktop closing, and explicit unknown outcomes for provider actions are what the product needs.
 
-1. Read AGENTS.md and its required context. Read the current order on #13 and #47 in the active profile, then the relevant tickets. Use the installed Rig tools and respect `RIG_PROFILE_DIR` (default `~/.local/share/rig`). The checkout is separate from the live profile. Use live data only for authorized project coordination. Keep the coordinator running.
-2. Reconcile exact request IDs against worker status, queue, history, registered wakes, Git and review reports. Delayed notices are common. #56 finished at `48a1f20` and #59 at `96bcf80`. Neither needs redispatch for that work. Start at the first unverified step. Preserve user edits, including README and mockups.
-3. Inspect `git worktree list`, status, staged and unstaged diffs. Start from the verified tip of local main for each new step. Preserve the uncommitted README and mockups, earlier worktrees and their private review records. Never reset a candidate. The earlier integration snapshots are historical.
+The recent rounds went too far, though. Most findings and fixes guarded against conditions that cannot occur in supported personal-beta use: profile or database files replaced while Rig runs, and malformed input re-validated deep inside writers that only our own callers reach. #68 took nine review rounds. About 26k lines were added from Dec 20 onwards, and every guard is now maintenance cost. Meanwhile nobody has used Rig for a real morning of work. The release test in docs/PLAN.md is still unchecked and the friction log has three entries.
 
-## Current checkpoint
+The goal now is a smaller, clearer system with the same user-facing guarantees, handed back quickly so real use can decide what comes next. Deleting code that protects only unsupported scenarios is success, not regression.
 
-The combined #63 through #68 work, including #59, and the remaining storage reads in #60 are verified locally. Next retire the standalone executable in #61, then finish the #58 ownership and refactoring checkpoint. See #13 and #47 for current assignments and evidence. Keep desktop, CLI and integrations on the same current release.
+## Supported-use contract
 
-## Delivery order
+This contract is the scope for all implementation, review and testing. Step 1 makes AGENTS.md its single owner.
 
-1. **#63 Define the contract.** Reproduce the shutdown failure first. Map the visible result, evidence and permitted recovery at each boundary for a read, a save and a provider action. Get independent design review before implementation.
-2. **#64 Authenticate one exchange.** Share the Rust transport for page storage and listing. Bind a verified owner to one socket and one request. Validate bounded, complete, matching replies against that identity and recheck the physical profile. Preserve permission checks and locked offline access.
-3. **#65 Make outcomes explicit.** Separate proven non-dispatch, definite rejection, success and unknown outcome. Bound safe routing before dispatch. Never repeat an uncertain effect on a timeout. Separate the provider action from saving its receipt.
-4. **#66 Prove recovery.** Add tests with each change, then finish deterministic interruption coverage through restart. Contrast complete replies after sender exit with missing, truncated and mismatched replies. Check superseded edits, cross-profile isolation, effect counts, pending opens across quit and a fresh launch.
-5. **#67 Audit reconciliation.** Trace durable evidence for page operations, launches, attachments, messages, delegation, waits, generation and publication. Reuse existing identities. Leave unverifiable effects visibly unresolved. Fix concrete gaps at their owners.
-6. **#68 Integrate and verify.** Include #52 and #54 through #57. Adapt only `5ea6ae6..96bcf80` from #59 once. Repeat the interruption matrix on the combined tree. Include repeated terminal restart, CLI and desktop concurrency, permissions, tray, journal, wake and isolated install. Verify the actual merge candidate against current main before landing it.
-7. **#60, then #61.** Move remaining direct storage callers, document necessary local access, then retire the standalone `rig-pages` executable. Verify a fresh installation and recovery with one Core per profile.
-8. **#58 Refactoring checkpoint.** Review ownership and invariants across the integrated result. Implement only low-risk improvements with concrete evidence. Record the cumulative outcome, then hand back for conversation workspace work. Leave #62 for later.
+**In scope.** Failures here must be handled correctly:
 
-## Review and execution
+- One profile, used by the desktop, CLI, Core, Herdr sidebar and launcher from the same current release, including concurrently.
+- Death of any process at any point: desktop, Core, CLI, worker, Herdr, the Codex daemon. Also power loss and OS restart, followed by recovery on the next launch.
+- Provider and network failures: lost replies, timeouts, daemon restarts, refused requests.
+- Release staging, activation, rollback and backup through rig-deploy.
+- Access boundaries: a caller without proof of access cannot read or act through Core.
+- I/O errors on Rig's own writes, such as a full disk or denied permissions. Report them honestly and keep the user's text. Do not build recovery machinery for them.
 
-The full #68 review covered the combined integration against 7819742. Focused verification closed R4-4 in round 5 and R4-5 in round 6. The review records are in `artifacts/core-ready/.rig/reviews/session/round-4` and `artifacts/core-final/.rig/reviews/session/`. The [roadmap](PLAN.md#review-history) records the operational findings.
+**Out of scope.** Do not guard, test, ticket or document these beyond one statement in the contract:
 
-Track R4-1 through R4-3 together under [profile migration](PLAN.md#beta-follow-ups). They require external replacement of a profile or database. Keep the existing isolation checks. Reopen if supported use can cause the same failure.
+- Any process other than a Rig component creating, modifying, replacing, moving, deleting or restoring files inside the profile while any Rig component runs. That covers users editing by hand, the sqlite3 shell, sync tools, backup restores and editors. The rule for users is: Rig owns the profile while it runs.
+- A database hand-edited or corrupted beyond what SQLite recovery and the startup integrity check already handle.
+- Malformed input crossing an internal boundary between Rig components. Validate user-supplied input once, where it enters (CLI arguments, renderer requests through preload, provider replies), then pass typed values inward.
+- Mixed versions, older builds and migration from them (already excluded in AGENTS.md).
+- Scale beyond a personal profile until pain is measured in real use.
 
-Use Rig to create scoped Codex workers on the relevant tickets in separate worktrees. Keep dependent edits together and parallelize only independent scopes. Require rig-design and fresh independent rig-review checkpoints per AGENTS.md. Save each assignment ID before sending. Register `rig wake` for that exact ID. Reconcile on every continuation and at least every two minutes while workers are active. Read replies before following up. Never resend uncertain work blindly.
+**Structural guarantee replacing per-call checks.** Core holds the exclusive owner lock for a profile, clients hold shared locks, and the launcher takes the exclusive lock and drains clients before it replaces files. Verify a profile's identity once, when a process opens it. Do not re-verify on every request. If a supported path turns out to replace files while a client runs, fix that path so it drains and locks first. Do not compensate with scattered rechecks.
 
-Verify independently with isolated profiles and simulated providers. Run the full local check and affected end-to-end suites. Preserve prior review evidence and numbering. Use [focused verification](REVIEW.md#when-to-repeat-a-review) for ordinary corrections after a full pass. At #58 check startup recovery ownership and how callers preserve each confirmed effect if a later step fails.
+## Blocking bar and review policy
 
-Record evidence and gaps on #13 and the affected tickets. Merge reviewed work locally, preserving both sides of roadmap edits. No pushes, live deployment, personal data migration, settings changes or legacy compatibility work.
+- A finding blocks only with a reproduction, or a precise call path through current code, that starts from a supported action and ends in a user-visible consequence. "Another process could replace the file" is not a path.
+- A finding whose only path needs an out-of-scope precondition is closed as out of scope. It gets no follow-up item, no test and no doc note.
+- Rounds: one full review, then one focused verification of the corrections. If focused verification finds a new blocker that meets the bar, fix it and verify that fix alone. Never start a third round of any checkpoint without asking Mathieu. Suggestions never trigger a round.
+- Every review brief you write must include this contract and blocking bar verbatim. It must also state that removing a protection for an out-of-scope scenario, together with its tests, is intended and is not a "weakened check". Reviewers who lack the contract will try to restore the guards.
+- Keep work proportional. A doc-only or mechanical change needs a self-check, not an independent review.
 
-Finish only after integrated verification, cumulative review and the #58 assessment. If blocked, document the exact decision or missing evidence, continue independent work and leave a resumable handoff. Report what is verified, what is merged and what remains undeployed.
+## What must keep working (do not remove)
+
+- The draft queue: Saved appears only after commit, drafts survive failed saves, retry is explicit, and pending edits are drained before tree writes and close.
+- Explicit outcomes for provider actions: not sent, rejected, succeeded, unknown. Rig never resends automatically after an unknown outcome. Client IDs and request UUIDs stay idempotent, and replay returns the original result.
+- Exactly one notice per wake. No duplicate provider request for a journal review. Recovery and catch-up after Core restarts.
+- One Core per profile, the owner and shared locks, drain on quit, and tray behavior.
+- The launcher's drain, backup, activation, rollback, SQLite recovery of a private copy, and startup integrity and schema checks.
+- Caller access proof for Core reads (#50, #53).
+- Validation of user input at its entry point (see the contract). Consolidate rules duplicated further in, but do not drop them.
+
+## Work plan
+
+Steps 1 and 2 can run in parallel. Step 3's inventory can start in parallel too, but no deletion lands until #61 is merged.
+
+### Step 0: install this brief
+
+1. Replace docs/GOAL.md with this brief verbatim (everything between the markers), then append a `## Ledger` section (format below).
+2. Reconcile in-flight work as the previous goal's "Resume safely" did. Use exact request IDs against worker status, queue, history, registered wakes, git and review reports. Record the actual state in the ledger. #60 is merged at e1a029b. A #61 worktree exists at /home/matt/.local/share/rig/nodes/61/rig on beta/core-bridge-61.
+3. Commit docs/GOAL.md alone. Update #13, #47, #58, #60 and #61 in the active profile with a one-line pointer to the new goal.
+
+Done when: GOAL.md holds the brief and an accurate ledger, the commit has landed on local main, and the tickets point to it.
+
+### Step 1: put the policy where workers and reviewers read it
+
+Edit existing text. Add no parallel document, and the net size of the docs should go down.
+
+- **AGENTS.md** ("Iterate quickly on the personal beta"): becomes the single owner of the supported-use contract and the structural guarantee.
+- **docs/REVIEW.md**: "Decide what must change" currently says to "record the limit and the trigger for revisiting it" for unsupported manipulation. Change it to: close it as out of scope, with nothing recorded. "When to repeat a review": add the round cap and the ask-before-a-third-round rule. "When confidence becomes misleading": state that removing an out-of-scope protection together with its tests is not a weakened check.
+- **.agents/skills/rig-review** (SKILL.md, perspectives.md, references/) and **.agents/skills/rig-design**: link to the contract and require it in every brief. The Correctness perspective asks about supported actions only.
+- **docs/ENGINEERING.md** ("Keep operations correct across interruption", "Test the behavior that could break"): align with the contract. Do not add tests for out-of-scope preconditions.
+- **README.md**: one plain sentence telling users not to modify, move or restore the profile while Rig runs. Mathieu has an uncommitted one-line change in README.md: keep it, and do not commit or stage his line with yours unless he asks.
+
+Done when: a fresh worker reading AGENTS.md and the review skill would reject a "database swapped mid-request" finding without needing to ask. Self-check, then commit.
+
+### Step 2: finish #61 minimally
+
+The goal is a single storage path through Core and retirement of the standalone `rig-pages` executable. Verify a fresh install, concurrent desktop and CLI use, and restart. Add no new protections. If a worker is already on #61, send it this contract and the blocking bar, and tell it to drop any in-progress work that serves only out-of-scope scenarios. Review under the new policy, then merge to local main.
+
+Done when: `rig-pages` is gone, the verification above passes, and review has cleared within the round cap.
+
+### Step 3: #58 as a deletion pass
+
+The previous #58 was "review ownership and record evidence". It is now a simplification pass, with the evidence recorded as part of it.
+
+**3a. Inventory (read-only, parallel).** Split the sweep across up to four workers by area:
+
+- desktop main, preload and the renderer bridge (`desktop/*.cjs`, `desktop/*.ts(x)`)
+- Rust storage, transport and Core (`desktop/src/storage.rs`, `desktop/src/transport.rs`, `src/core.rs`, `src/wake*`)
+- the CLI and conversations (`desktop/src/conversations/`, `desktop/cli/`)
+- deploy and test fixtures (`deploy/`, `tests/`, `desktop/*.test.mjs`, `desktop/native-smoke.py`)
+
+Each worker returns rows for every profile-identity recheck, file or database substitution guard, duplicated input validation, and the tests and doc passages that exist only for those. Known starting points, which are not exhaustive and should be verified:
+
+- the physical profile pin in desktop/profile.cjs and its rechecks in desktop/main.cjs (before dispatch, on receipt, before reads, before recovery file operations)
+- the CLI rechecking the profile and bindings immediately before submission
+- the shared native lookup rechecking the original profile before returning a selector
+- the manual keeper rechecking before each provider request
+- per-request profile checks in the storage bridge
+- reservation and binding validation repeated in writers after the CLI has already validated
+- substitution tests in desktop/pages.test.mjs, tests/wake/list.py and tests/wake/offline.mjs
+- R4-1 to R4-3 and the "profile moves or restores" follow-ups in docs/PLAN.md
+
+Row format, as a markdown table:
+
+| ID | Location (file:line) | What it guards | Class | Evidence | Action | Tests and docs affected | Approx. lines |
+
+- Class: S (supported scenario), X (out of scope by the contract), V (validation duplicated behind an entry point).
+- Evidence: for S, the supported path that reaches it. For X, why no supported path reaches it, including a check that the launcher drains and locks on that path.
+- Action: keep / delete / consolidate into (named entry point).
+
+Merge the rows into one inventory. Save it in artifacts/simplify-58/inventory.md and summarize it on #58.
+
+**3b. Gate: Mathieu approves the inventory.** Post it in this conversation as a summary: counts per class and action, estimated net lines, and any row you are unsure about, listed first with the question you need answered. Then wait for approval. Continue Step 2 or the Step 4 drafts while waiting. Delete nothing before approval.
+
+**3c. Delete and consolidate.** After #61 is merged, dispatch the approved rows to workers grouped by file ownership so that no two workers edit the same file. Remove the code, its tests and its doc passages together. Where a launcher path is found not to drain or lock, fix that path. Run `mise run check`, `mise run test`, `mise run desktop-e2e` and the native smoke modes that touch the changed areas. Review the whole deletion as one change: one full pass plus one focused pass, with the contract in the brief. Merge to local main.
+
+Done when: the approved rows are applied, every in-scope guarantee listed above still passes its tests, review has cleared, and the net lines removed are measured separately for production code, tests and docs.
+
+### Step 4: prune the docs
+
+- docs/PLAN.md "Beta follow-ups": delete every item that concerns only out-of-scope scenarios. Keep scaling and usability items, but do not work on them.
+- docs/PLAN.md "Review history": compress it to the lessons that still apply under the contract, a few lines each. Git history keeps the detail.
+- docs/ARCHITECTURE.md: replace the per-call profile pin descriptions with the structural guarantee, and keep the "what exists today" table accurate.
+- Mark milestone 4 steps 7 and 8 complete, with one line of evidence each.
+
+Done when: `mise run check` passes, including local Markdown links, and the docs describe the system as it now is.
+
+### Step 5: hand back
+
+Stop all development and post the hand-back report (template below). Afterwards, keep only the coordination Mathieu asks for.
+
+## Do not do now
+
+- No new protection mechanisms, no new outcome states, and no profile move, restore or migration tooling.
+- No unattended-use verification (logout recovery with a disposable user manager, a failed Pause on close).
+- No scaling work: pagination near the 8 MiB caps, idle polling cost, the Codex picker scan, lazy page bodies, undo-history memory, a parallel wake executor or per-worker time budgets.
+- Not #62. No journal comparisons of excerpts against forks. No time-based observation, selective memory, silent reviewer or intent guardian.
+- No milestone 3 or 5 implementation and no conversation workspace build. Real use will shape these.
+- No review of upstream Herdr sheet-side changes unless something breaks.
+- No third review round without asking. No findings about external file tampering or hand-crafted input.
+- Do not touch the uncommitted files in mockups/ or Mathieu's line in README.md.
+- No pushes, live deployment, live data changes, settings changes or compatibility work. Do not add agent co-author trailers to commits.
+
+## When to stop and ask Mathieu
+
+Ask only at these points, with a specific question and your recommendation. Keep working on anything independent while you wait.
+
+- The Step 3b inventory approval.
+- A third review round seems necessary.
+- A supported path turns out to depend on a guard you planned to delete, and fixing that path is not small.
+- Any action would touch live data, the installed release, or files outside the checkout, its worktrees and artifacts/.
+- Removing old worktrees (see the hand-back report).
+
+## Operating rules
+
+- Use Rig to create scoped Codex workers in separate worktrees, as before. Save each assignment ID before sending, register `rig wake` for that exact ID, reconcile on every continuation and at least every two minutes while workers are active, read replies before following up, and never blindly resend uncertain work.
+- Brief every worker as a peer that starts from zero. Include the contract, the exact scope, the files involved, what to leave alone, the definition of done and the checks to run. Ask for a short report: what changed, commands run with pass or fail, open questions. Do not ask for transcripts.
+- Keep dependent edits in one worker, and only run truly independent scopes in parallel. Give no two workers the same file.
+- Start each step from the verified tip of local main. Merge locally after review clears.
+
+## Context hygiene (you compact at about 250k tokens)
+
+- The ledger in docs/GOAL.md is your memory. Update it at every transition: dispatch, result, gate, merge, decision. After any compaction or resume, re-read docs/GOAL.md in full and then AGENTS.md, and reconcile against Rig and git before acting. Trust the ledger, Rig and git over your recollection of earlier conversation for IDs, commits and verdicts.
+- Do not read large files whole. desktop/pages.test.mjs is 6.4k lines: grep and read ranges, or delegate. Redirect long command output to a file under artifacts/ and read the summary or tail.
+- Delegate sweeps and investigations to workers and keep their conclusions, not their file dumps.
+- Commit the ledger with each merge so main always shows where things stand.
+
+Ledger format, newest first. Keep it under about 40 lines and fold finished items into one line each:
+
+```
+## Ledger
+- <YYYY-MM-DD HH:MM> <step> <ticket> <worker request ID> <worktree> <commit> <status> -> <next action>
+```
+
+## Hand-back report
+
+When finished, post this in the conversation and save a copy on #13:
+
+1. Outcome in three sentences: what is simpler now, and what is guaranteed.
+2. Net lines changed for production code, tests and docs, plus the change in test suite runtime.
+3. Kept guarantees, each with the test that proves it.
+4. Deleted protections, grouped by class, with the reason in one line each.
+5. Anything found and fixed in a supported path (such as a launcher drain gap).
+6. Review rounds used for each checkpoint, and any finding closed as out of scope.
+7. Stale worktrees: those whose branch is merged into main and that have no uncommitted changes. List them, propose removal, and wait for approval. Do not remove any.
+8. What Mathieu should try in his first real morning of use, in five steps or fewer.
+
+## Ledger
+- 2026-12-21 08:06 UTC Step 0 #13 #47 #58 main e1a029b. Mathieu replaced the previous course. No new dispatch before this commit -> point five tickets here, then Steps 1, 2 and read-only 3a. Approval required before #58 deletions.
+- 2026-12-21 08:06 UTC Step 2 #61 423c6bc1-9e7b-4661-8b2a-f05d1ed677d0 nodes/61/rig beta/core-bridge-61 e1a029b. Worker c07c8351-93ef-459c-bb21-8c47e79404a6 active on turn 01a2979a-af0e-7031-a880-fae80e575006, queue empty, wake pending, design approved, 40 staged files, packaging check running -> send contract after reading reply, verify and review.
+- 2026-12-21 08:05 UTC Step 0 #60 0cdef2b1-b15a-45b5-b78a-1f7abb68580a and 63b8a896-cf77-4eca-a6c8-86835a8910fa nodes/60/rig e1a029b. Completed, notices queued, focused verification cleared and merged locally -> no replay.
+- 2026-12-21 08:05 UTC Step 0 #68 98c6a50b-ee06-43fb-838b-00741c42b241 nodes/68/launch-recovery 713e7b2. Delayed notice matched turn 01a29775-8c6a-7091-9b42-5ad6eaca27a1. Recovery files match the verified merge -> no replay.
+- 2026-12-21 08:05 UTC Step 0 #46 5a9a37ef-8a70-4490-a469-90af58fba9c2 nodes/46/rig 5f59a4b, #50 dc311622-fecb-4273-97cf-dde14e7f373e nodes/50/rig f284fa3 and #56 ce75dc2c-a189-4ddb-8480-6e5c566c2816 nodes/56/rig 48a1f20. Three older pending waits match interrupted turns with empty queues, clean trees and cleared reports -> no active assignments or resend.
