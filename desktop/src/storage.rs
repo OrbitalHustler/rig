@@ -272,12 +272,17 @@ fn storage_excludes_native_and_generation_commands() {
 
 pub fn page_command(profile: &Path, command: PageCommand) -> Outcome<Value> {
     let profile = Profile::open(profile).map_err(|e| (Failure::NotDispatched, e))?;
+    let root = match command {
+        PageCommand::Subtree { root, .. } => Some(root),
+        _ => None,
+    };
     let value = request(&profile, PageOperation::Command { command })?;
     if value["status"] == "stale" {
-        return Err((
-            Failure::Rejected,
-            anyhow::anyhow!("Stale page revision, tree version or invalid target"),
-        ));
+        let error = match root {
+            Some(id) => anyhow::anyhow!("Root page {id} not found (missing or deleted)"),
+            None => anyhow::anyhow!("Stale page revision, tree version or invalid target"),
+        };
+        return Err((Failure::Rejected, error));
     }
     Ok(value)
 }

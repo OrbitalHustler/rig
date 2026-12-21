@@ -66,8 +66,15 @@ function fixture(t) {
 		if (status) assert.ok(value.error);
 		return value;
 	}
-	return { profile, options, flags, start, invoke, bridge };
+	function create(parent) {
+		const location = parent === undefined ? [] : ["--parent", parent];
+		return invoke(["create", ...location]).id;
+	}
+	return { profile, options, flags, start, invoke, bridge, create };
 }
+
+const ids = (tree) => tree.pages.map((page) => page.id);
+const version = (tree) => ["--tree-version", tree.treeVersion];
 
 test("page validates arguments and UTF-8 before dispatch", (t) => {
 	const { invoke, flags } = fixture(t);
@@ -81,6 +88,13 @@ test("page validates arguments and UTF-8 before dispatch", (t) => {
 		["read", "1.5"],
 		["tree", 1],
 		["tree", ...flags],
+		["tree", "--root", 0],
+		["tree", "--root", 1, "--root", 2],
+		["tree", "--depth", 1],
+		["tree", "--root", 1, "--depth", -1],
+		["tree", "--root", 1, "--depth", "1.5"],
+		["tree", "--root", 1, "--depth", 0, "--depth", 1],
+		["read", 1, "--root", 1],
 		["create", "--parent", 0],
 		["create", "--title", "a", "--title", "b"],
 		["append", 1, "--title", "a"],
@@ -109,17 +123,14 @@ test("page validates arguments and UTF-8 before dispatch", (t) => {
 
 for (const online of [false, true]) {
 	test(`tree keeps each branch together ${online ? "with Core" : "offline"}`, async (t) => {
-		const { invoke, start } = fixture(t);
+		const { invoke, start, create } = fixture(t);
 		if (online) await start();
-		const root = () => invoke(["create"]).id;
-		const child = (parent) => invoke(["create", "--parent", parent]).id;
-		const ids = (tree) => tree.pages.map((page) => page.id);
-		const a = root();
-		const b = root();
-		const a1 = child(a);
-		const b1 = child(b);
-		const a2 = child(a);
-		const leaf = child(a1);
+		const a = create();
+		const b = create();
+		const a1 = create(a);
+		const b1 = create(b);
+		const a2 = create(a);
+		const leaf = create(a1);
 		const tree = invoke(["tree"]);
 		assert.deepEqual(ids(tree), [a, a1, leaf, a2, b, b1]);
 
@@ -130,11 +141,57 @@ for (const online of [false, true]) {
 			a,
 			"--before",
 			a1,
-			"--tree-version",
-			tree.treeVersion,
+			...version(tree),
 		]);
 		assert.deepEqual(ids(moved), [a, a2, a1, leaf, b, b1]);
 		assert.deepEqual(invoke(["tree"]), moved);
+	});
+
+	test(`scoped trees keep global versions ${online ? "with Core" : "offline"}`, async (t) => {
+		const { invoke, start, create } = fixture(t);
+		if (online) await start();
+		const parent = create();
+		const root = create(parent);
+		const outside = create(parent);
+		const a = create(root);
+		const b = create(root);
+		const leaf = create(a);
+		const branch = (...flags) => invoke(["tree", "--root", root, ...flags]);
+		const full = invoke(["tree"]);
+		const scoped = branch();
+		assert.deepEqual(ids(scoped), [root, a, leaf, b]);
+		assert.equal(scoped.pages[0].parent, parent);
+		assert.equal(scoped.treeVersion, full.treeVersion);
+		assert.deepEqual(ids(branch("--depth", 0)), [root]);
+		assert.deepEqual(ids(branch("--depth", 1)), [root, a, b]);
+		assert.deepEqual(invoke(["tree", "--depth", 2, "--root", root]), scoped);
+
+		const moved = invoke([
+			"move",
+			b,
+			"--parent",
+			root,
+			"--before",
+			a,
+			...version(scoped),
+		]);
+		assert.deepEqual(ids(moved), [parent, root, b, a, leaf, outside]);
+		const shallow = branch("--depth", 1);
+		assert.deepEqual(ids(shallow), [root, b, a]);
+		const remove = (snapshot) => ["delete", a, ...version(snapshot)];
+		create(outside);
+		assert.equal(invoke(remove(shallow), "", 1).outcome, "rejected");
+		const deleted = invoke(remove(branch("--depth", 1)));
+		assert.deepEqual(branch(), {
+			...deleted,
+			pages: deleted.pages.filter((page) => page.id === root || page.id === b),
+		});
+		for (const id of [a, leaf, 99999]) {
+			const error = invoke(["tree", "--root", id], "", 1);
+			assert.equal(error.outcome, "rejected");
+			assert.match(error.error, new RegExp(`root page ${id} .*not found`, "i"));
+		}
+		assert.deepEqual(invoke(["tree"]), deleted);
 	});
 
 	test(`page lifecycle ${online ? "with Core" : "offline"}`, async (t) => {
@@ -142,7 +199,6 @@ for (const online of [false, true]) {
 		const owner = online && (await start());
 		const tree = () => invoke(["tree"]);
 		const read = (id) => invoke(["read", id]);
-		const version = (snapshot) => ["--tree-version", snapshot.treeVersion];
 		const reject = (args, input) =>
 			assert.equal(invoke(args, input, 1).outcome, "rejected");
 		const initial = tree();

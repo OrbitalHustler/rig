@@ -8,7 +8,7 @@ use std::{
 };
 
 const USAGE: &str = "rig page VERB [ID] --profile DIR [OPTIONS]
-  tree  (IDs, titles and parents)
+  tree [--root ID [--depth N]]  (IDs, titles and parents, depth 0 is the root)
   read ID  (includes body and revision)
   create [--parent ID] [--title TEXT]
   append ID
@@ -69,6 +69,8 @@ fn parse() -> Result<(PathBuf, PageCommand)> {
         _ => bail!(USAGE),
     };
     let mut profile = None;
+    let mut root = None;
+    let mut depth = None;
     let mut parent = None;
     let mut title = None;
     let mut before = None;
@@ -82,6 +84,8 @@ fn parse() -> Result<(PathBuf, PageCommand)> {
             (_, "--profile") if profile.is_none() && !value.is_empty() => {
                 profile = Some(PathBuf::from(value))
             }
+            ("tree", "--root") if root.is_none() => root = Some(number(value, "root ID", 1)?),
+            ("tree", "--depth") if depth.is_none() => depth = Some(number(value, "depth", 0)?),
             ("create" | "move", "--parent") if parent.is_none() => {
                 parent = Some(number(value, "parent ID", 1)?)
             }
@@ -103,7 +107,13 @@ fn parse() -> Result<(PathBuf, PageCommand)> {
     let body = || io::read_to_string(io::stdin().lock()).context("Cannot read UTF-8 page body");
     let version = || tree_version.context("Missing --tree-version N");
     let command = match (verb, id) {
-        ("tree", None) => PageCommand::Tree,
+        ("tree", None) => match root {
+            Some(root) => PageCommand::Subtree { root, depth },
+            None => {
+                ensure!(depth.is_none(), "--depth requires --root ID");
+                PageCommand::Tree
+            }
+        },
         ("read", Some(id)) => PageCommand::Read { id },
         ("create", None) => PageCommand::Create {
             parent,

@@ -146,9 +146,9 @@ impl Pages {
 
     pub fn edit(&mut self, edit: Edit) -> Result<Value> {
         let behavior = match edit {
-            Edit::Command(PageCommand::Tree | PageCommand::Read { .. }) => {
-                rusqlite::TransactionBehavior::Deferred
-            }
+            Edit::Command(
+                PageCommand::Tree | PageCommand::Subtree { .. } | PageCommand::Read { .. },
+            ) => rusqlite::TransactionBehavior::Deferred,
             _ => rusqlite::TransactionBehavior::Immediate,
         };
         let tx = self.0.transaction_with_behavior(behavior)?;
@@ -194,6 +194,10 @@ impl std::error::Error for Stale {}
 #[derive(Serialize, Deserialize)]
 pub enum PageCommand {
     Tree,
+    Subtree {
+        root: i64,
+        depth: Option<i64>,
+    },
     Read {
         id: i64,
     },
@@ -325,6 +329,9 @@ impl PageCommand {
         let current = |id| read(db, id)?.ok_or_else(|| anyhow::Error::new(Stale));
         match self {
             Self::Tree => (),
+            Self::Subtree { root, depth } => {
+                return Ok(json!(read_outline(db, Some(root), depth)?));
+            }
             Self::Read { id } => return Ok(json!(current(id)?)),
             Self::Create {
                 parent,
@@ -378,7 +385,7 @@ impl PageCommand {
                 apply_change(db, Change::Restore { id })?;
             }
         }
-        Ok(json!(read_outline(db)?))
+        Ok(json!(read_outline(db, None, None)?))
     }
 }
 
@@ -471,7 +478,11 @@ fn read_tree(db: &Connection) -> Result<Tree> {
     query_tree(db, "id,title,body,parent_id,revision", page)
 }
 
-fn read_outline(db: &Connection) -> Result<Tree<PageSummary>> {
+fn read_outline(
+    db: &Connection,
+    root: Option<i64>,
+    depth: Option<i64>,
+) -> Result<Tree<PageSummary>> {
     let mut tree = query_tree(db, "id,title,parent_id", |row| {
         Ok(PageSummary {
             id: row.get(0)?,
@@ -482,13 +493,20 @@ fn read_outline(db: &Connection) -> Result<Tree<PageSummary>> {
     // Positions are local to each parent. Stack siblings in reverse query
     // order so each pop visits the next child before the parent's sibling.
     let mut children = HashMap::<_, Vec<_>>::new();
+    let mut stack = Vec::new();
     for page in tree.pages.drain(..).rev() {
-        children.entry(page.parent).or_default().push(page);
+        if root.map_or(page.parent.is_none(), |id| page.id == id) {
+            stack.push((page, 0));
+        } else if let Some(parent) = page.parent {
+            children.entry(parent).or_default().push(page);
+        }
     }
-    let mut stack = children.remove(&None).unwrap_or_default();
-    while let Some(page) = stack.pop() {
-        if let Some(branch) = children.remove(&Some(page.id)) {
-            stack.extend(branch);
+    ensure!(root.is_none() || !stack.is_empty(), Stale);
+    while let Some((page, level)) = stack.pop() {
+        if depth.is_none_or(|limit| level < limit)
+            && let Some(branch) = children.remove(&page.id)
+        {
+            stack.extend(branch.into_iter().map(|child| (child, level + 1)));
         }
         tree.pages.push(page);
     }

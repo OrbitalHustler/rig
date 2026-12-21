@@ -15,6 +15,7 @@ Use `"$rig" page` with an explicit `--profile` pointing to an existing absolute 
 ```sh
 "$rig" page tree --profile "$profile"
 printf '# Plan\n' | "$rig" page create --profile "$profile" --title Plan
+"$rig" page tree --profile "$profile" --root "$page" --depth 1
 "$rig" page read "$page" --profile "$profile"
 printf '\n- Review\n' | "$rig" page append "$page" --profile "$profile"
 "$rig" page write "$page" --profile "$profile" --revision "$revision" < plan.md
@@ -22,7 +23,11 @@ printf '\n- Review\n' | "$rig" page append "$page" --profile "$profile"
 
 Set `page` to the returned `id` and `revision` to the version of the text you edited. Each success prints one JSON object. Read, create, append and write return `id`, `parent` (null for roots), `title`, `body` and `revision`. Create, append and write take exact UTF-8 on stdin through EOF. Append adds no separator. Empty input clears the body on write. Create accepts `--parent ID`. Write preserves the title unless you supply `--title TEXT` and rejects stale revisions even for identical text.
 
-Tree, move, delete and restore return `pages`, `undo` and `treeVersion`. Pages appear in depth-first order. Each parent is followed by its descendants before the next sibling, with siblings in sidebar order. Each row contains only `id`, `title` and `parent` (null for roots). Use `page read ID` for the body and revision.
+Tree, move, delete and restore return `pages`, `undo` and `treeVersion`. Pages appear in depth-first order. Each parent is followed by its descendants before the next sibling, with siblings in sidebar order. Each row contains only `id`, `title` and `parent` (null for top-level pages). Use `page read ID` for the body and revision.
+
+Plain `page tree` lists the whole profile. Add `--root ID` to list that page and its live descendants. The selected page keeps its actual parent ID. Add `--depth 0` for the page alone or `--depth 1` to include its immediate children. Depth counts levels below the selected page and requires `--root`. A missing or deleted root returns an error.
+
+Scoping limits only `pages`. The `treeVersion` and `undo` still cover the whole profile. You can use a scoped read's version for move or delete. A structural change anywhere in the profile invalidates it.
 
 Creating a page changes the tree. Run `page tree` again before moving and set `version` to its `treeVersion`. Move defaults to the end of the root list. Use `--parent ID` for a child and `--before ID` to insert before a destination sibling.
 
