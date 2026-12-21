@@ -1080,6 +1080,35 @@ test("page menu cannot target a pending deletion", async (t) => {
 	await close();
 });
 
+test("Quick open ranks exact and partial page numbers before matching titles", async (t) => {
+	const { launch, profile, database, title, close, shot } = desktop(t);
+	seedTree(t, profile, database, [
+		[1, "a", "Release 17", "", null, 0],
+		[1170, "b", "Follow-up", "", 1, 1],
+		[117, "c", "Research", "", 1, 2],
+		[170, "d", "Updates 17", "", 1, 3],
+		[17, "e", "Plan", "", 1, 4],
+	]);
+	const win = await launch();
+	await win.getByRole("button", { name: "Collapse Release 17" }).click();
+	await win.keyboard.press("Control+k");
+	const input = win.getByRole("dialog").getByRole("textbox");
+	const ids = win.locator(".matches small");
+	const selected = win.locator(".matches .highlight small");
+	await input.fill("17");
+	await expect(ids).toHaveText(["#17", "#170", "#117", "#1170", "#1"]);
+	await expect(selected).toHaveText("#17");
+	await input.press("ArrowDown");
+	await expect(selected).toHaveText("#170");
+	await input.fill("#17");
+	await expect(ids).toHaveText(["#17", "#170", "#117", "#1170"]);
+	await expect(selected).toHaveText("#17");
+	await shot("page-number");
+	await input.press("Enter");
+	await expect(title()).toHaveValue("Plan");
+	await close();
+});
+
 test("tabs, quick open and history track moved descendants across restart and undo", async (t) => {
 	const { launch, profile, database, title, body, resize, shot, close } =
 		desktop(t);

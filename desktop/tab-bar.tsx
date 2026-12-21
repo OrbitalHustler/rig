@@ -16,6 +16,29 @@ function revealTab(node: HTMLDivElement | null) {
 	return () => observer.disconnect();
 }
 
+const pageSearch = "Search page titles or #ID";
+
+function matchingPages(pages: readonly Page[], query: string) {
+	const digits = /^#?(\d+)$/.exec(query)?.[1];
+	const byTitle = (page: Page) => nameOf(page).toLowerCase().includes(query);
+	if (!digits) return pages.filter(byTitle);
+
+	const exact: Page[] = [];
+	const prefixes: Page[] = [];
+	const suffixes: Page[] = [];
+	const partial: Page[] = [];
+	const titles: Page[] = [];
+	for (const page of pages) {
+		const id = String(page.id);
+		if (id === digits) exact.push(page);
+		else if (id.startsWith(digits)) prefixes.push(page);
+		else if (id.endsWith(digits)) suffixes.push(page);
+		else if (id.includes(digits)) partial.push(page);
+		else if (byTitle(page)) titles.push(page);
+	}
+	return exact.concat(prefixes, suffixes, partial, titles);
+}
+
 function QuickOpen({
 	workspace,
 	path,
@@ -28,10 +51,10 @@ function QuickOpen({
 	return (
 		<Finder
 			title="Quick open"
-			search="Search page titles"
+			search={pageSearch}
 			empty="No matching pages"
 			items={workspace.pages}
-			matches={(page, q) => nameOf(page).toLowerCase().includes(q)}
+			getMatches={matchingPages}
 			close={close}
 			choose={(page) => workspace.select(page.id)}
 			render={(page) => (
@@ -189,7 +212,7 @@ export function TabBar({ workspace }: { workspace: Workspace }) {
 					type="button"
 					disabled={!canNavigate}
 					aria-label="Quick open"
-					title="Search page titles (Ctrl+K)"
+					title={`${pageSearch} (Ctrl+K)`}
 					onClick={() => setSearch(true)}
 				>
 					<Icon name="search" />

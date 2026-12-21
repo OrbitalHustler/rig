@@ -180,9 +180,11 @@ export function Conversations({
 							"Loading conversations…"
 						)
 					}
-					matches={(t, q) =>
-						[t.name, t.preview, t.cwd, t.id, t.source].some((v) =>
-							v?.toLowerCase().includes(q),
+					getMatches={(threads, q) =>
+						threads.filter((t) =>
+							[t.name, t.preview, t.cwd, t.id, t.source].some((v) =>
+								v?.toLowerCase().includes(q),
+							),
 						)
 					}
 					choose={(item) => act({ action: "link", key: item.id })}

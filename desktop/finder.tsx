@@ -7,7 +7,7 @@ export function Finder<T extends { id: number | string }>({
 	empty,
 	noMatch = empty,
 	items,
-	matches: filter,
+	getMatches,
 	close,
 	choose,
 	render,
@@ -18,7 +18,7 @@ export function Finder<T extends { id: number | string }>({
 	empty: ReactNode;
 	noMatch?: ReactNode;
 	items: T[];
-	matches: (item: T, q: string) => boolean;
+	getMatches: (items: readonly T[], query: string) => T[];
 	close: () => void;
 	choose: (item: T) => void;
 	render: (item: T) => ReactNode;
@@ -29,7 +29,7 @@ export function Finder<T extends { id: number | string }>({
 	const [selected, setSelected] = useState<T["id"]>();
 	const results = useRef<HTMLDivElement>(null);
 	const needle = query.trim().toLowerCase();
-	const matches = items.filter((item) => filter(item, needle));
+	const matches = getMatches(items, needle);
 	useLayoutEffect(() => {
 		const node = dialog.current;
 		node?.showModal();
