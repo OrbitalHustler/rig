@@ -78,7 +78,8 @@ fn offline_lifecycle_and_non_reusable_versions() {
         tree_version: version(),
     });
     stale(movement());
-    assert_eq!(run(Tree)["pages"][0], child);
+    let summary = json!({"id": 2, "title": "Title", "parent": null});
+    assert_eq!(run(Tree)["pages"][0], summary);
     let delete = || {
         run(Delete {
             id: 1,
@@ -93,7 +94,7 @@ fn offline_lifecycle_and_non_reusable_versions() {
     };
     run(restore());
     create(Some(1));
-    assert_eq!(delete()["pages"], json!([child]));
+    assert_eq!(delete()["pages"], json!([summary]));
     stale(restore());
     stale(Read { id: 3 });
     assert_eq!(

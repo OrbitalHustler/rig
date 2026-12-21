@@ -22,7 +22,11 @@ printf '\n- Review\n' | "$rig" page append "$page" --profile "$profile"
 
 Set `page` to the returned `id` and `revision` to the version of the text you edited. Each success prints one JSON object. Read, create, append and write return `id`, `parent` (null for roots), `title`, `body` and `revision`. Create, append and write take exact UTF-8 on stdin through EOF. Append adds no separator. Empty input clears the body on write. Create accepts `--parent ID`. Write preserves the title unless you supply `--title TEXT` and rejects stale revisions even for identical text.
 
-Tree, move, delete and restore return ordered `pages`, `undo` and `treeVersion`. Use `version` from tree, `movedVersion` from move and `deletedVersion` from delete. Move defaults to the end of the root list. Use `--parent ID` for a child and `--before ID` to insert before a destination sibling. Delete hides a whole subtree. To undo, take both the non-null `undo` ID and `treeVersion` from the same result.
+Tree, move, delete and restore return ordered `pages`, `undo` and `treeVersion`. Each row contains only `id`, `title` and `parent` (null for roots). Use `page read ID` for the body and revision.
+
+Creating a page changes the tree. Run `page tree` again before moving and set `version` to its `treeVersion`. Move defaults to the end of the root list. Use `--parent ID` for a child and `--before ID` to insert before a destination sibling.
+
+Use the move result's `treeVersion` as `movedVersion`. Delete hides a whole subtree. To restore it, take `undo` and `deletedVersion` from the same delete result's `undo` and `treeVersion` fields.
 
 ```sh
 "$rig" page move "$page" --profile "$profile" --tree-version "$version" --parent "$parent" --before "$sibling"

@@ -109,7 +109,7 @@ test("page validates arguments and UTF-8 before dispatch", (t) => {
 
 for (const online of [false, true]) {
 	test(`page lifecycle ${online ? "with Core" : "offline"}`, async (t) => {
-		const { invoke, start } = fixture(t);
+		const { invoke, start, bridge } = fixture(t);
 		const owner = online && (await start());
 		const tree = () => invoke(["tree"]);
 		const read = (id) => invoke(["read", id]);
@@ -132,10 +132,13 @@ for (const online of [false, true]) {
 		assert.deepEqual(read(root.id), root);
 		const first = tree();
 		assert.ok(first.treeVersion > initial.treeVersion);
-		const suffix = "🦀\n\t ";
+		assert.deepEqual(first.pages, [{ id: root.id, title, parent: null }]);
+		const suffix = "🦀\n\t ".repeat(16 * 1024);
 		const appended = invoke(["append", root.id], suffix);
 		assert.equal(appended.body, body + suffix);
 		assert.ok(appended.revision > root.revision);
+		assert.deepEqual(tree(), first);
+		assert.deepEqual(bridge({ op: "snapshot" }).tree.pages, [appended]);
 		const write = (page) => ["write", page.id, "--revision", page.revision];
 		reject(write(root), appended.body);
 		reject(write(root), "obsolete");
@@ -165,7 +168,10 @@ for (const online of [false, true]) {
 		assert.ok(moved.treeVersion > current.treeVersion);
 		assert.deepEqual(
 			moved.pages.filter((p) => p.parent === root.id),
-			[{ ...other, parent: root.id }, child],
+			[
+				{ id: other.id, title: other.title, parent: root.id },
+				{ id: child.id, title: child.title, parent: root.id },
+			],
 		);
 		assert.deepEqual(tree(), moved);
 		const remove = (snapshot) =>

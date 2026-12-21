@@ -8,8 +8,8 @@ use std::{
 };
 
 const USAGE: &str = "rig page VERB [ID] --profile DIR [OPTIONS]
-  tree
-  read ID
+  tree  (IDs, titles and parents)
+  read ID  (includes body and revision)
   create [--parent ID] [--title TEXT]
   append ID
   write ID --revision N [--title TEXT]

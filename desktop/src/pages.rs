@@ -35,9 +35,16 @@ fn page(row: &Row<'_>) -> rusqlite::Result<Page> {
     })
 }
 
-#[derive(Serialize, Deserialize)]
-pub struct Tree {
-    pub(crate) pages: Vec<Page>,
+#[derive(Serialize)]
+struct PageSummary {
+    id: i64,
+    title: String,
+    parent: Option<i64>,
+}
+
+#[derive(Serialize)]
+pub struct Tree<T = Page> {
+    pub(crate) pages: Vec<T>,
     undo: Option<i64>,
     #[serde(rename = "treeVersion")]
     tree_version: i64,
@@ -367,7 +374,7 @@ impl PageCommand {
                 apply_change(db, Change::Restore { id })?;
             }
         }
-        Ok(json!(read_tree(db)?))
+        Ok(json!(read_outline(db)?))
     }
 }
 
@@ -457,11 +464,29 @@ fn latest(db: &Connection) -> Result<Option<i64>> {
 }
 
 fn read_tree(db: &Connection) -> Result<Tree> {
-    let mut query = db.prepare(
-        "SELECT id,title,body,parent_id,revision FROM pages WHERE deleted IS NULL ORDER BY position,id",
-    )?;
+    query_tree(db, "id,title,body,parent_id,revision", page)
+}
+
+fn read_outline(db: &Connection) -> Result<Tree<PageSummary>> {
+    query_tree(db, "id,title,parent_id", |row| {
+        Ok(PageSummary {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            parent: row.get(2)?,
+        })
+    })
+}
+
+fn query_tree<T>(
+    db: &Connection,
+    columns: &str,
+    decode: fn(&Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Tree<T>> {
+    let mut query = db.prepare(&format!(
+        "SELECT {columns} FROM pages WHERE deleted IS NULL ORDER BY position,id"
+    ))?;
     let pages = query
-        .query_map([], page)?
+        .query_map([], decode)?
         .collect::<rusqlite::Result<_>>()?;
     Ok(Tree {
         pages,
