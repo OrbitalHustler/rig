@@ -87,20 +87,32 @@ test("installed Rig keeps one Core across windows and recovers in the open journ
 	}
 	execFileSync(join(bin, "rig-deploy"), ["restore", "current"], { env });
 	assert.equal(owner(), null);
+	// Count every supervisor attempt in the disposable dispatcher, including
+	// launches after the executable gate has been removed.
+	const dispatcher = join(bin, "rig-deploy");
+	writeFileSync(
+		dispatcher,
+		readFileSync(dispatcher, "utf8").replace(
+			"def deploy(args):",
+			`def deploy(args):
+    if args[:1] == ["_session"]:
+        with (Path.home() / "attempts").open("a") as log:
+            print("started", file=log)`,
+		),
+	);
 	// Gate the real executable so the second click overlaps the first admission.
 	renameSync(core, `${core}.real`);
 	writeFileSync(
 		core,
 		`#!/bin/sh
 echo $$ > "$HOME/candidate"
-echo started >> "$HOME/attempts"
 while ! test -e "$HOME/release"; do sleep 0.02; done
 exec "$0" "$@"
 `,
 		{ mode: 0o700 },
 	);
 	let win = await launch();
-	await expect.poll(() => existsSync(join(home, "attempts"))).toBe(true);
+	await expect.poll(() => existsSync(join(home, "candidate"))).toBe(true);
 	const second = click();
 	const waiting = (pid) => readFileSync(`/proc/${pid}/wchan`, "utf8");
 	await expect.poll(() => waiting(second.child.pid)).toMatch(/lock/);
@@ -195,7 +207,10 @@ main()
 	const status = win.locator(".journal-auto");
 	await expect(status).toContainText("Core online");
 	assert.equal(owner(), recovered);
-	assert.equal(readFileSync(join(home, "attempts"), "utf8"), "started\n");
+	assert.equal(
+		readFileSync(join(home, "attempts"), "utf8"),
+		"started\nstarted\n",
+	);
 	await stop();
 	await expect(status).toContainText("Core unavailable");
 	renameSync(core, `${core}.real`);

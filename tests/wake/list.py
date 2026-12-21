@@ -242,6 +242,24 @@ class Listing(unittest.TestCase):
             wrong.rename(self.db)
             self.listing(1)
 
+    def test_disappearing_impostor_cannot_redirect_a_save(self):
+        with socket.socket(socket.AF_UNIX) as server:
+            server.settimeout(5)
+            server.bind(self.address)
+            server.listen()
+            with subprocess.Popen([BIN / "rig-pages", self.db], env=self.env,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+                child.stdin.write(b'{"id":1,"op":"create","token":"impostor"}\n')
+                child.stdin.flush()
+                peer, _ = server.accept()
+                with peer:
+                    server.close()
+                    peer.settimeout(5)
+                    self.assertEqual(peer.recv(1), b"")
+                output, _ = child.communicate(timeout=5)
+                self.assertTrue(json.loads(output)["error"])
+        self.assertEqual(self.writer.execute("SELECT count(*) FROM pages").fetchone(), (2,))
+
     def test_false_owner_never_gets_rights(self):
         expected = self.populate()
         fd = os.open(self.root, os.O_DIRECTORY)

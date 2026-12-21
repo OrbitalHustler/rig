@@ -12,6 +12,7 @@ import shutil
 import signal
 import socket
 import sqlite3
+import stat
 import struct
 import subprocess
 import sys
@@ -798,10 +799,10 @@ def core_pid(tree, profile):
     return pid
 
 
-def core_idle(profile):
+def lock_available(profile, mode):
     fd = os.open(profile, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, mode | fcntl.LOCK_NB)
         return True
     except BlockingIOError:
         return False
@@ -810,7 +811,7 @@ def core_idle(profile):
 
 
 def drain_core(tree, profile):
-    if core_idle(profile):
+    if lock_available(profile, fcntl.LOCK_EX):
         return
     pid = core_pid(tree, profile)
     if not pid:
@@ -823,16 +824,47 @@ def drain_core(tree, profile):
                 or core_pid(tree, profile) != pid):
             raise RuntimeError("Cannot verify installed Core. Stop its supervisor before switching.")
         signal.pidfd_send_signal(fd, signal.SIGTERM)
-        if not select.select([fd], [], [], 165)[0] or not core_idle(profile):
+        if not select.select([fd], [], [], 165)[0] or not lock_available(profile, fcntl.LOCK_EX):
             raise RuntimeError("Core still busy. Check status before retrying.")
     finally:
         os.close(fd)
     print("Core drained and exited", flush=True)
 
 
-def ensure_core(tree, profile, lock, *, managed=False):
+def quit_generation(profile):
+    # A missing marker precedes the first quit. Unknown ordering blocks
+    # a new Core start, but must never prevent opening the editor.
+    try:
+        fd = os.open(profile / ".core-quit", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                value = os.read(fd, 37).decode("ascii")
+                if str(uuid.UUID(value)) == value:
+                    return value
+        finally:
+            os.close(fd)
+    except FileNotFoundError:
+        return ""
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def ensure_core(tree, profile, lock, *, managed=False, opened=None):
     try:
         pid = core_pid(tree, profile)
+        if not pid and not managed:
+            # A status timeout can hide an owner still able to quit. Exclude
+            # it before comparing generations, without excluding offline saves.
+            available = lock_available(profile, fcntl.LOCK_SH)
+            current = quit_generation(profile)
+            if opened is None or current is None:
+                raise RuntimeError("cannot verify quit generation")
+            if current != opened:
+                print("Core quit during launch. Leaving Core offline.", file=sys.stderr)
+                return True
+            if not available:
+                raise RuntimeError("profile busy without verified owner")
         if not pid:
             # Core acquires the lock itself, waiting through brief offline saves.
             # Keep an inherited reference to the launch lock until admission.
@@ -986,6 +1018,7 @@ def publish(name):
 
 
 def open_desktop(args):
+    opened = quit_generation(profile_for(Selection()))
     with startup_lock(wait=True) as lock:
         state = settled_selection()
         profile = profile_for(state)
@@ -1015,7 +1048,7 @@ def open_desktop(args):
                     raise
                 print("Desktop closed before health confirmation. Checking profile.", file=sys.stderr)
             database(profile, False)
-            confirmed = ensure_core(tree, profile, lock)
+            confirmed = ensure_core(tree, profile, lock, opened=opened)
         except (OSError, RuntimeError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as error:
             print(f"Desktop startup unconfirmed ({error}). Check the window and reopen Rig.",
                   file=sys.stderr)

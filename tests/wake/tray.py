@@ -1,6 +1,7 @@
 """Run the installed supervisor and Core on a private Linux session bus."""
 import fcntl
 import json
+import os
 from pathlib import Path
 import select
 import shutil
@@ -241,7 +242,9 @@ class Tray(unittest.TestCase):
         self.assertIn(b"lock", duplicate.stdout)
         editor.stdin.write(b"continue")
         editor.stdin.flush()
-        self.assertEqual(editor.wait(timeout=20), 0)
+        electron = int(self.line(editor))
+        children = Path(f"/proc/{electron}/task/{electron}/children").read_text().split()
+        bridge, = [pid for pid in children if Path(f"/proc/{pid}/comm").read_text().strip() == "rig-pages"]
         self.assertIsNone(supervisor.poll())
         self.bus.release_name(WATCHER)
         # During reload the supervisor drops its private control socket
@@ -260,6 +263,19 @@ class Tray(unittest.TestCase):
             self.assertEqual(receive(stalled)["pid"], self.pid)
             queued.connect(address)
             queued.sendall(frame(dict(conversation_list_v1=profile)))
+            editor.stdin.write(b"save")
+            editor.stdin.flush()
+
+            # The bridge pins the storage peer only during its greeting.
+            def awaiting_greeting():
+                for info in Path(f"/proc/{bridge}/fdinfo").iterdir():
+                    try:
+                        if f"Pid:\t{self.pid}" in info.read_text().splitlines():
+                            return True
+                    except FileNotFoundError:
+                        pass
+
+            until(awaiting_greeting)
             gate.close()
             Path(gate.name).unlink()
             self.assertEqual(supervisor.wait(timeout=6), 0)
@@ -268,6 +284,7 @@ class Tray(unittest.TestCase):
                 self.assertEqual(queued.recv(1), b"")
             except ConnectionResetError:
                 pass
+        self.assertEqual(editor.wait(timeout=20), 0)
         until(lambda: not self.bus.name_has_owner(first))
         self.assertFalse(self.watcher.items)
 
@@ -291,6 +308,78 @@ class Tray(unittest.TestCase):
         with socket.socket(socket.AF_UNIX) as client:
             with self.assertRaises(ConnectionRefusedError):
                 client.connect("\0rig-wake-%s-%s" % tuple(profile["directory"]))
+
+    def test_open_cannot_reverse_a_later_quit(self):
+        self.bus.request_name(WATCHER)
+        supervisor = self.start()
+        self.registration()
+        editor = self.editor("open")
+        self.assertEqual(self.line(editor), "ready")
+        # Fail publication without stopping the verified owner.
+        marker = self.profile / ".core-quit"
+        rig = self.deploy.with_name("Rig")
+        rig.symlink_to(self.deploy)
+        marker.mkdir()
+        self.click(self.action("Quit Rig Core"))
+        self.assertIn("record quit", self.item.Get(ITEM, "ToolTip")[3])
+        self.assert_owner()
+        self.assertEqual(self.process(rig).wait(timeout=6), 0)
+        marker.rmdir()
+        # Missing status alone must never authorize a speculative session.
+        missed = subprocess.run(["python3", "-I", "-c", """
+import runpy, sys
+g = runpy.run_path(sys.argv[1])["open_desktop"].__globals__
+g["core_pid"] = lambda *args: None
+g["open_desktop"]([])
+""", self.deploy], env=self.env, capture_output=True, timeout=6)
+        self.assertEqual(missed.returncode, 1)
+        self.assertIn(b"profile busy", missed.stderr)
+        self.assert_owner()
+        # Hold the installed launcher between incumbent discovery and its
+        # fresh health check. A second launch waits on startup serialization.
+        script = """
+import runpy, sys
+g = runpy.run_path(sys.argv[1])["open_desktop"].__globals__
+ready = g["ready"]
+def delayed(*args):
+    print("waiting", flush=True)
+    sys.stdin.readline()
+    ready(*args)
+g["ready"] = delayed
+g["open_desktop"]([])
+"""
+        launch = self.process("python3", "-I", "-c", script, self.deploy,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.assertEqual(self.line(launch), "waiting")
+        second = self.process(rig)
+        until(lambda: "lock" in Path(f"/proc/{second.pid}/wchan").read_text())
+        self.click(self.action("Retry Quit Rig Core"), ignore_reply=True)
+        self.assertEqual(supervisor.wait(timeout=6), 0)
+        launch.stdin.write(b"go\n")
+        launch.stdin.flush()
+        self.assertEqual(launch.wait(timeout=8), 0)
+        self.assertEqual(second.wait(timeout=8), 0)
+        editor.stdin.write(b"save")
+        editor.stdin.flush()
+        self.assertEqual(self.line(editor), "offline")
+        status = [BIN / "rig", "core", "status", *self.args]
+        self.assertEqual(subprocess.run(status, env=self.env, capture_output=True, timeout=5).returncode, 1)
+        # Bad quit metadata must not stall desktop access or authorize startup.
+        marker.rename(self.profile / "saved-quit")
+        os.mkfifo(marker)
+        invalid = subprocess.run([rig], env=self.env, capture_output=True, timeout=6)
+        self.assertEqual(invalid.returncode, 1)
+        self.assertIn(b"quit generation", invalid.stderr)
+        marker.unlink()
+        (self.profile / "saved-quit").rename(marker)
+        self.assertEqual(self.process(rig).wait(timeout=8), 0)
+        self.pid = json.loads(subprocess.check_output(status, env=self.env, timeout=5))["pid"]
+        self.registration()
+        self.click(self.action("Quit Rig Core"), ignore_reply=True)
+        until(lambda: not self.bus.name_has_owner(self.name))
+        editor.stdin.write(b"close")
+        editor.stdin.flush()
+        self.assertEqual(editor.wait(timeout=10), 0)
 
     def test_abrupt_exit_and_unrelated_owner(self):
         self.bus.request_name(WATCHER)

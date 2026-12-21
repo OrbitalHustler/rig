@@ -176,15 +176,14 @@ pub enum Route {
     Online(UnixStream),
 }
 
-pub async fn connect(header: &Header) -> Result<Route> {
-    let profile = header.profile();
+async fn route(profile: &Profile) -> Result<Route> {
     // Retry only before dispatch, across the brief gap between the
     // directory lock changing hands and the listener binding or closing.
     let deadline = Instant::now() + Duration::from_millis(250);
-    let mut socket = loop {
+    loop {
         match UnixStream::connect(address(profile)).await {
             Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => (),
-            other => break other?,
+            other => return Ok(Route::Online(other?)),
         }
         let lock = fs::File::open(&profile.path)?;
         match lock.try_lock_shared() {
@@ -197,12 +196,73 @@ pub async fn connect(header: &Header) -> Result<Route> {
             }
             Err(error) => return Err(error).context("Core unavailable"),
         }
-    };
-    let pid = peer(&socket)?;
-    send(&mut socket, header).await?;
-    let owner: Owner = frame(&mut socket).await?;
-    verify_owner(&owner, pid, profile)?;
-    Ok(Route::Online(socket))
+    }
+}
+
+// Peek so a truncated greeting can never be mistaken for an empty disconnect.
+async fn greeting_started(socket: &UnixStream) -> io::Result<bool> {
+    use rustix::net::{RecvFlags, recv};
+    socket
+        .async_io(Interest::READABLE, || {
+            recv(socket, &mut [0u8][..], RecvFlags::PEEK)
+                .map(|(_, n)| n != 0)
+                .map_err(Into::into)
+        })
+        .await
+}
+
+fn disconnected(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+    )
+}
+
+pub async fn connect(header: &Header) -> Result<Route> {
+    use rustix::process::{Pid, PidfdFlags, pidfd_open};
+    use tokio::io::unix::AsyncFd;
+    let profile = header.profile();
+    let mut retried = false;
+    loop {
+        let mut socket = match route(profile).await? {
+            Route::Online(socket) => socket,
+            offline => return Ok(offline),
+        };
+        let pid = peer(&socket)?;
+        if matches!(header, Header::Pages(_)) {
+            // Only the routing header can be repeated. The caller sends
+            // operation bytes and descriptor proof after we return.
+            let raw = pid.context("Missing peer")?;
+            let process = pidfd_open(
+                Pid::from_raw(raw).context("Invalid PID")?,
+                PidfdFlags::empty(),
+            )?;
+            sibling(raw, "rig-core")?;
+            let started = match send(&mut socket, header).await {
+                Ok(()) => greeting_started(&socket).await,
+                Err(e) => Err(e.downcast::<io::Error>()?),
+            };
+            match started {
+                Ok(true) => (),
+                Err(e) if !disconnected(&e) => return Err(e.into()),
+                _ => {
+                    ensure!(!retried, "Replacement Core disconnected");
+                    drop(socket);
+                    // SAFETY: AsyncFd owns this unique pidfd until drop.
+                    let exit = unsafe { AsyncFd::register(process) }?;
+                    let _ready =
+                        tokio::time::timeout(Duration::from_millis(250), exit.readable()).await??;
+                    retried = true;
+                    continue;
+                }
+            }
+        } else {
+            send(&mut socket, header).await?;
+        }
+        let owner: Owner = frame(&mut socket).await?;
+        verify_owner(&owner, pid, profile)?;
+        return Ok(Route::Online(socket));
+    }
 }
 
 pub fn verify_owner(owner: &Owner, pid: Option<i32>, profile: &Profile) -> Result<()> {
@@ -226,5 +286,17 @@ async fn refusal_waits_for_lock_handoff_before_offline_access() -> Result<()> {
         owner.try_lock(),
         Err(fs::TryLockError::WouldBlock)
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_empty_disconnect_precedes_the_greeting() -> Result<()> {
+    for bytes in [&b""[..], &[0], &[0, 1, b'{']] {
+        let (mut client, mut server) = UnixStream::pair()?;
+        server.write_all(bytes).await?;
+        server.shutdown().await?;
+        assert_eq!(greeting_started(&client).await?, !bytes.is_empty());
+        assert!(frame::<Owner>(&mut client).await.is_err());
+    }
     Ok(())
 }

@@ -81,7 +81,7 @@ Run `~/.local/bin/rig-deploy supervise "$profile"` in a dedicated user session i
 
 ## Rig Core in the KDE tray
 
-Look for the Rig mark while the installed supervisor runs Core in your KDE session. Closing the window leaves the icon in place. Right-click and choose **Quit Rig Core** to finish admitted work. During a drain the mark turns amber and **Stopping Rig Core…** replaces the action. The icon disappears on exit. The supervisor exits too. The next explicit start of supervised Core brings the icon back.
+Look for the Rig mark while the installed supervisor runs Core in your KDE session. Closing the window leaves the icon in place. Right-click and choose **Quit Rig Core** to finish admitted work. During a drain the mark turns amber and **Stopping Rig Core…** replaces the action. The icon disappears on exit. The supervisor exits too. An open already waiting for the desktop cannot undo Quit. Open Rig again after exit to bring the icon back. If Rig cannot record the quit in the profile, the tooltip explains the refusal and Core keeps running.
 
 An open editor stays open with its drafts. Background waits and automatic journals resume when Core starts again. Herdr and native conversations continue independently. If the tooltip reports an unverified owner, check the original profile and Core status before retrying. A changed profile can also cause Core to exit independently.
 

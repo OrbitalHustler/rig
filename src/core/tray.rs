@@ -17,7 +17,7 @@ pub(super) fn start(owner: &Owner, stop: &CancellationToken, quit: &Cancellation
             owner,
             stop: stop.clone(),
             quit,
-            refused: false,
+            refused: None,
             icons: icons(),
         };
         // Wait for confirmed registration. Treating a missing watcher as
@@ -48,18 +48,32 @@ struct CoreTray {
     owner: Owner,
     stop: CancellationToken,
     quit: CancellationToken,
-    refused: bool,
+    refused: Option<&'static str>,
     icons: Vec<Icon>,
 }
 
 impl CoreTray {
+    // Publish before closing admission so pending opens can observe this
+    // decision even after Core exits. A fresh open sees the new generation.
+    fn record_quit(&self) -> anyhow::Result<()> {
+        use std::io::Write;
+        let profile = &self.owner.profile.path;
+        let mut marker = tempfile::NamedTempFile::new_in(profile)?;
+        marker.write_all(rig_pages::uuid()?.as_bytes())?;
+        marker.persist(profile.join(".core-quit"))?;
+        Ok(())
+    }
+
     fn request_quit(&mut self) {
         if self.stop.is_cancelled() {
             return;
         }
         let pid = i32::try_from(std::process::id()).ok();
-        self.refused = self.owner.verify(pid, &self.owner.profile).is_err();
-        if !self.refused {
+        if self.owner.verify(pid, &self.owner.profile).is_err() {
+            self.refused = Some("Could not verify the profile owner. Quit refused.");
+        } else if self.record_quit().is_err() {
+            self.refused = Some("Could not record quit in the profile. Quit refused.");
+        } else {
             self.quit.cancel();
             self.stop.cancel();
         }
@@ -82,10 +96,8 @@ impl Tray for CoreTray {
             title: self.title(),
             description: if self.stop.is_cancelled() {
                 "Stopping… Finishing current work."
-            } else if self.refused {
-                "Could not verify the profile owner. Quit refused."
             } else {
-                "Running in the background"
+                self.refused.unwrap_or("Running in the background")
             }
             .into(),
             ..Default::default()
@@ -112,7 +124,7 @@ impl Tray for CoreTray {
             StandardItem {
                 label: if stopping {
                     "Stopping Rig Core…"
-                } else if self.refused {
+                } else if self.refused.is_some() {
                     "Retry Quit Rig Core"
                 } else {
                     "Quit Rig Core"
