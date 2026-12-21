@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Installed once. Independent release selection and desktop supervision."""
+"""Stable release selection and the snapshot used for session launches."""
 
 import ctypes
 import fcntl
@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import select
 import shutil
 import signal
@@ -18,13 +19,13 @@ import subprocess
 import sys
 import time
 import uuid
-from contextlib import ExitStack, closing, contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
-from threading import Thread
 
-ROOT = Path(__file__).resolve().parents[1] / "opt/rig"
+TOOL = Path(__file__).resolve()
+ROOT = TOOL.parents[2] if TOOL.name == "launcher" else TOOL.parents[1] / "opt/rig"
 ACTIVE = ROOT / "active"
 RELEASES = ROOT / "releases"
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
@@ -48,16 +49,18 @@ DESKTOP = (
 )
 
 
-def release(name):
+def release(name, *, desktop=True):
     if not ID.fullmatch(name):
         sys.exit("Invalid release ID")
     directory = RELEASES / name
-    validate(directory)
+    validate(directory, desktop=desktop)
     return directory
 
 
-def validate(directory):
+def validate(directory, *, desktop=True):
     programs = (*PROGRAMS.values(), CORE)
+    if desktop:
+        programs += ("launcher",)
     for item in (*programs, *DESKTOP, "target/desktop/index.html"):
         path = directory / item
         if path.resolve(strict=True) != path or not path.is_file():
@@ -263,7 +266,8 @@ def build(source, tree):
     )
 
     env = {k: os.environ[k] for k in (
-        "PATH", "HOME", "CARGO_HOME", "RUSTUP_HOME", "XDG_CACHE_HOME",
+        "CARGO_NET_OFFLINE", "CARGO_INCREMENTAL", "PATH", "HOME",
+        "CARGO_HOME", "RUSTUP_HOME", "XDG_CACHE_HOME",
         "npm_config_cache", "NPM_CONFIG_CACHE",
     ) if k in os.environ}
     # Resolve the user's warm cache without forwarding registry credentials.
@@ -303,6 +307,7 @@ def build(source, tree):
         target = tree / item
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(source / item, target, follow_symlinks=False)
+    shutil.copy(source / "deploy/rig-deploy", tree / "launcher")
     shutil.copytree(source / "target/desktop", tree / "target/desktop", symlinks=True)
 
 
@@ -388,13 +393,21 @@ def desktop_locked(lock):
 
 def close_desktop(profile, active):
     tree = RELEASES / (active or "")
-    reply = exchange(profile, tree, time.monotonic() + 3)
     lock = profile / "SingletonLock"
+    deadline = time.monotonic() + 3
+    reply = exchange(profile, tree, deadline)
+    # If a launcher died before readiness, the singleton can precede
+    # the control listener. Wait for that same editor under startup_lock.
+    while not reply and active and desktop_locked(lock) and time.monotonic() < deadline:
+        time.sleep(0.05)
+        reply = exchange(profile, tree, deadline)
     if not reply:
         if desktop_locked(lock):
             sys.exit("Desktop lock without control. Close Rig normally and check status.")
         return
-    if not active or reply.get("status") != "healthy":
+    if active and reply.get("status") == "unavailable":
+        reply = ready(profile, tree, reply["pid"], lambda: False, deadline)
+    if not active or not reply or reply.get("status") != "healthy":
         sys.exit("Cannot verify active desktop")
     pid = reply["pid"]
     fd = os.pidfd_open(pid)
@@ -420,7 +433,7 @@ def ready(profile, tree, pid, exited, deadline):
         reply = exchange(profile, tree, deadline, pid)
         if reply and reply.get("status") == "healthy" and not exited():
             remaining(deadline)
-            return
+            return reply
         time.sleep(min(0.1, remaining(deadline)))
     raise RuntimeError("Desktop exited before readiness")
 
@@ -670,36 +683,36 @@ def awaiting_bootstrap(profile):
     return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size == 0
 
 
-def attempt(state, profile, name, operation, fallback=False):
+def attempt(state, profile, name, operation, lock, fallback=False):
     tree = compatible(name)
     # A failed launch has not published anything. Preserve even a development
     # preview when automatically reopening the same desktop.
     update = os.path.lexists(CLONE) and not (fallback and name == state.active)
     with checked_sidebar(sidebar_files(tree)) if update else nullcontext() as staged:
         close_desktop(profile, None if state.pending or fallback else state.active)
-        drain_core(tree, profile)
-        fresh = not state.active and not state.previous
-        if not state.pending:
-            database(profile, fresh, backup=True)
-        elif not fresh or not awaiting_bootstrap(profile):
-            check_managed_open(profile, backup=True, fresh=fresh)
-        return activate(state, profile, tree, operation, staged)
+        drain_core(profile, lock)
+        with exclusive(profile):
+            fresh = not state.active and not state.previous
+            if not state.pending:
+                database(profile, fresh, backup=True)
+            elif not fresh or not awaiting_bootstrap(profile):
+                check_managed_open(profile, backup=True, fresh=fresh, locked=True)
+            active = state.active if state.profile else None
+            pending = Selection(active, state.previous, str(profile), name, operation)
+            pending.save()
+        return activate(state, profile, tree, pending, staged, lock)
 
 
-def activate(state, profile, tree, operation, staged):
+def activate(state, profile, tree, pending, staged, lock):
     name = tree.name
-    # Only managed records carry verified history.
-    active = state.active if state.profile else None
-    pending = Selection(active, state.previous, str(profile), name, operation)
-    pending.save()
-    print(f"Starting {operation} {name} on {profile}", flush=True)
+    active = pending.active
+    run = uuid.uuid4().hex
+    event(profile, tree, run, "start")
+    print(f"Starting {pending.operation} {name} on {profile}", flush=True)
     try:
-        child = subprocess.Popen(
-            [tree / PROGRAMS["Rig"], tree / MAIN], cwd=profile,
-            env=dict(os.environ, RIG_PROFILE_DIR=str(profile)), start_new_session=True,
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
+        child = spawn_editor(profile, tree, lock, candidate=True)
     except OSError as error:
+        event(profile, tree, run, "failed", "startup")
         print(f"Launch failed: {error}", file=sys.stderr)
         return False
     deadline = time.monotonic() + STARTUP
@@ -710,6 +723,7 @@ def activate(state, profile, tree, operation, staged):
         if child.poll() is not None:
             raise RuntimeError("Desktop exited before confirmation")
     except (OSError, RuntimeError, ValueError) as error:
+        event(profile, tree, run, "failed", "startup")
         print(f"Startup failed: {error}", file=sys.stderr)
         # The socket can close before Electron finishes handling a renderer crash.
         try:
@@ -729,6 +743,8 @@ def activate(state, profile, tree, operation, staged):
             exchange_sidebar(staged)
         raise
     print("Confirmed:", name)
+    if not confirm_core(tree, profile, run, lock):
+        sys.exit("Desktop confirmed. Core offline.")
     return True
 
 
@@ -778,14 +794,12 @@ def switch_desktop(state, profile, name, operation, lock):
     # Pending launches must be closed already. Recover their database after drain.
     if not state.pending:
         database(profile, not state.active and not state.previous)
-    if attempt(state, profile, name, operation):
-        ensure_core(RELEASES / name, profile, lock, managed=True)
+    if attempt(state, profile, name, operation, lock):
         return
     if state.active and state.profile and state.active != name and not state.pending:
         fallback = recovery_target(state, name)
         print("Attempting one recovery of", fallback, flush=True)
-        if attempt(state, profile, fallback, "recovery", fallback=True):
-            ensure_core(RELEASES / fallback, profile, lock, managed=True)
+        if attempt(state, profile, fallback, "recovery", lock, fallback=True):
             sys.exit("Switch failed. Recovered a confirmed release.")
     sys.exit("Activation failed. Check pending state before manual recovery.")
 
@@ -797,50 +811,12 @@ def settled_selection():
     return state
 
 
-def executor_release(profile, session=False):
-    state = settled_selection()
-    state.check_profile(profile)
-    if environment_profile() != profile:
-        sys.exit("Executor profile changed")
-    database(profile, False)
-    return release(state.active) if session else compatible(state.active)
-
-
-def start_executor(tree, profile, stopping):
-    # Private lifetime channel. Only an unadmitted child can be killed.
-    control, peer = socket.socketpair()
-    try:
-        with peer:
-            child = subprocess.Popen(
-                [tree / CORE, "supervised", "--profile", profile],
-                stdin=peer, stdout=subprocess.DEVNULL, start_new_session=True,
-            )
-        try:
-            control.settimeout(5)
-            if control.recv(1) != b"1":
-                raise RuntimeError("Missing executor readiness")
-            if stopping():
-                raise RuntimeError("Supervisor stopping")
-            control.sendall(b"G")
-        except (OSError, RuntimeError):
-            child.kill()
-            child.wait()
-            raise
-        return child, control
-    except BaseException:
-        control.close()
-        raise
-
-
 @contextmanager
-def startup_lock(*, wait=False, inherited=None):
-    # Separate from the release writer lock held throughout staging and dev.
-    # Close (never unlock) so an interrupted launcher cannot release the
-    # supervisor's copy before admission.
-    fd = os.open(ROOT, os.O_DIRECTORY) if inherited is None else inherited
+def startup_lock(*, wait=False):
+    # Close, never unlock. An editor approaching the singleton or a delayed
+    # manager command must finish admission before the next session starts.
+    fd = os.open(ROOT, os.O_DIRECTORY)
     try:
-        if not os.path.samestat(os.fstat(fd), ROOT.stat()):
-            raise RuntimeError("Invalid startup lock")
         fcntl.flock(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield fd
     finally:
@@ -872,27 +848,6 @@ def lock_available(profile, mode):
         os.close(fd)
 
 
-def drain_core(tree, profile):
-    if lock_available(profile, fcntl.LOCK_EX):
-        return
-    pid = core_pid(tree, profile)
-    if not pid:
-        raise RuntimeError("Core lock busy without verified owner. Retry after drain.")
-    fd = os.pidfd_open(pid)
-    try:
-        exe = Path(os.readlink(f"/proc/{pid}/exe"))
-        if (not exe.is_relative_to(RELEASES)
-                or exe.relative_to(RELEASES).parts[1:] != Path(CORE).parts
-                or core_pid(tree, profile) != pid):
-            raise RuntimeError("Cannot verify installed Core. Stop its supervisor before switching.")
-        signal.pidfd_send_signal(fd, signal.SIGTERM)
-        if not select.select([fd], [], [], 165)[0] or not lock_available(profile, fcntl.LOCK_EX):
-            raise RuntimeError("Core still busy. Check status before retrying.")
-    finally:
-        os.close(fd)
-    print("Core drained and exited", flush=True)
-
-
 def quit_generation(profile):
     # A missing marker precedes the first quit. Unknown ordering blocks
     # a new Core start, but must never prevent opening the editor.
@@ -912,121 +867,153 @@ def quit_generation(profile):
     return None
 
 
-def ensure_core(tree, profile, lock, *, managed=False, opened=None):
+def event(profile, tree, run, name, reason=None, component="launcher"):
+    row = dict(time=time.time_ns() // 1_000_000, component=component, event=name,
+               run=run, release=tree.name)
+    if reason:
+        row["reason"] = reason
     try:
-        pid = core_pid(tree, profile)
-        if not pid and not managed:
-            # A status timeout can hide an owner still able to quit. Exclude
-            # it before comparing generations, without excluding offline saves.
-            available = lock_available(profile, fcntl.LOCK_SH)
-            current = quit_generation(profile)
-            if opened is None or current is None:
-                raise RuntimeError("cannot verify quit generation")
-            if current != opened:
-                print("Core quit during launch. Leaving Core offline.", file=sys.stderr)
-                return True
-            if not available:
-                raise RuntimeError("profile busy without verified owner")
-        if not pid:
-            # Core acquires the lock itself, waiting through brief offline saves.
-            # Keep an inherited reference to the launch lock until admission.
-            supervisor = subprocess.Popen(
-                [Path(__file__).resolve(), "_session", profile, str(lock)],
-                cwd=profile, pass_fds=(lock,), start_new_session=True,
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
-            # The desktop can outlive its first supervisor. Reap it on failure.
-            if not managed:
-                Thread(target=supervisor.wait, daemon=True).start()
-            deadline = time.monotonic() + 7
-            while time.monotonic() < deadline:
-                exited = supervisor.poll() is not None
-                pid = core_pid(tree, profile)
-                if pid or exited:
-                    break
+        logs = profile / "logs"
+        logs.mkdir(mode=0o700, exist_ok=True)
+        fd = os.open(logs / f"{component}.log", os.O_CREAT | os.O_APPEND | os.O_RDWR, 0o600)
+        with os.fdopen(fd, "a+b") as log:
+            size = os.fstat(fd).st_size
+            prefix = b"\n" if size and os.pread(fd, 1, size - 1) != b"\n" else b""
+            log.write(prefix + json.dumps(row).encode() + b"\n")
+    except OSError:
+        print("Cannot record lifecycle event", file=sys.stderr)
+
+
+def unit_name(profile):
+    return "rig-core-" + hashlib.sha256(bytes(profile)).hexdigest() + ".service"
+
+
+def manager(action, profile, *args, timeout=5, lock=None):
+    return subprocess.run(["systemctl", "--user", action, *args, unit_name(profile)],
+                          pass_fds=() if lock is None else (lock,),
+                          timeout=timeout, text=True, capture_output=True)
+
+
+def unit(profile):
+    result = manager("show", profile, "--property=LoadState,ActiveState,MainPID,Transient,Description,Job")
+    fields = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+    if fields.get("LoadState") == "not-found":
+        return None
+    result.check_returncode()
+    if (fields.get("Transient") != "yes"
+            or fields.get("Description") != "Rig " + unit_name(profile)):
+        raise RuntimeError("Unrecognized Core service")
+    return fields
+
+
+def drain_core(profile, lock):
+    # The unit may have no PID between attempts. Cancel its start job too.
+    service = unit(profile)
+    if not service:
+        return
+    pid = int(service["MainPID"])
+    if pid and service["ActiveState"] == "active":
+        try:
+            exe = Path(os.readlink(f"/proc/{pid}/exe"))
+        except FileNotFoundError:
+            pass  # Already entering the retry delay.
+        else:
+            if (not exe.is_relative_to(RELEASES)
+                    or exe.relative_to(RELEASES).parts[1:] != Path(CORE).parts):
+                raise RuntimeError("Unexpected service executable")
+    if service["ActiveState"] == "failed":
+        manager("reset-failed", profile, lock=lock).check_returncode()
+    else:
+        manager("stop", profile, timeout=190, lock=lock).check_returncode()
+    deadline = time.monotonic() + 4
+    while unit(profile):
+        time.sleep(min(remaining(deadline), 0.05))
+
+
+@contextmanager
+def exclusive(profile):
+    fd = os.open(profile, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        deadline = time.monotonic() + 3
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("Profile still busy. Retry after drain.") from None
                 time.sleep(0.05)
-        if not pid:
-            raise RuntimeError("no verified owner")
-        if managed and Path(os.readlink(f"/proc/{pid}/exe")) != tree / CORE:
-            raise RuntimeError("running Core does not match confirmed desktop")
-        print(f"Core online PID {pid}", file=sys.stderr)
+        yield
+    finally:
+        os.close(fd)
+
+
+def start_unit(tree, profile, lock):
+    name = unit_name(profile)
+    generation = quit_generation(profile)
+    if generation is None:
+        raise RuntimeError("Cannot verify quit generation")
+    env = ["--setenv=" + key for key in (
+        "HOME", "PATH", "LANG", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
+        "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "DISPLAY", "WAYLAND_DISPLAY",
+    ) if key in os.environ]
+    subprocess.run([
+        "systemd-run", "--user", "--quiet", "--unit=" + name, "--description=Rig " + name,
+        "--service-type=exec", "--expand-environment=no",
+        "--property=Restart=on-failure", "--property=RestartSec=2s",
+        "--property=StartLimitIntervalSec=60s", "--property=StartLimitBurst=3",
+        "--property=KillMode=mixed", "--property=TimeoutStopSec=180s",
+        f'--property=ExecStopPost=/usr/bin/python3 -I "{tree / "launcher"}" stopped',
+        *env, f"--setenv=RIG_PROFILE_DIR={profile}", "--",
+        tree / CORE, "serve", "--profile", profile, "--session", generation,
+    ], check=True, timeout=8, capture_output=True, pass_fds=(lock,))
+
+
+def ensure_core(tree, profile, lock):
+    service = unit(profile)
+    if service and service["ActiveState"] in ("failed", "inactive", "deactivating"):
+        drain_core(profile, lock)
+        service = None
+    # A retry from before Quit can disappear after declining its stale
+    # generation. This open may request one fresh start, never a retry loop.
+    started = False
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        if not service:
+            if started:
+                break
+            if not lock_available(profile, fcntl.LOCK_SH):
+                raise RuntimeError("profile busy without verified service")
+            start_unit(tree, profile, lock)
+            started = True
+            service = unit(profile)
+            continue
+        if service["ActiveState"] == "failed":
+            break
+        pid = int(service["MainPID"])
+        # A client that submitted StopUnit can die before the queued job runs.
+        if pid and not int(service.get("Job") or 0) and core_pid(tree, profile) == pid:
+            if Path(os.readlink(f"/proc/{pid}/exe")) != tree / CORE:
+                raise RuntimeError("Core does not match selected release")
+            return
+        time.sleep(0.08)
+        service = unit(profile)
+    raise RuntimeError("No verified service owner")
+
+
+def confirm_core(tree, profile, run, lock):
+    try:
+        ensure_core(tree, profile, lock)
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
-        message = f"Core startup unconfirmed ({error}). Check rig core status and reopen Rig to retry."
-        if managed:
-            sys.exit("Desktop confirmed. " + message)
-        print(message, file=sys.stderr)
+        event(profile, tree, run, "failed", "service")
+        print(f"Core startup unconfirmed ({error}). Reopen Rig to retry.", file=sys.stderr)
         return False
+    event(profile, tree, run, "ready")
+    event(profile, tree, run, "stop")
     return True
 
 
-def supervise(profile, startup, inherited=None):
-    stopping = reload_requested = False
-
-    def request(signum, frame):
-        nonlocal stopping, reload_requested
-        if signum == signal.SIGHUP:
-            reload_requested = True
-        else:
-            stopping = True
-
-    for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
-        signal.signal(sig, request)
-    os.environ["RIG_PROFILE_DIR"] = str(profile)
-    startup.enter_context(startup_lock(inherited=inherited))
-    target = executor_release(profile, session=inherited is not None)
-    current = None
-    while not stopping:
-        try:
-            child, control = start_executor(target, profile, lambda: stopping)
-        except (OSError, RuntimeError) as error:
-            if stopping:
-                return
-            if current is None or current == target:
-                raise
-            print(f"Executor {target.name} failed ({error}), recovering {current.name}",
-                  file=sys.stderr, flush=True)
-            target = compatible(current.name)
-            continue
-        current = target
-        try:
-            startup.close()
-            print(f"Supervisor {os.getpid()} ready {current.name} PID {child.pid}", flush=True)
-            unexpected = False
-            while not stopping:
-                if reload_requested:
-                    reload_requested = False
-                    try:
-                        startup.enter_context(startup_lock())
-                        if child.poll() is not None:
-                            sys.exit("Core already exited")
-                        target = executor_release(profile)
-                        break
-                    except (SystemExit, OSError, RuntimeError, ValueError, sqlite3.Error) as error:
-                        startup.close()
-                        print(f"Reload refused: {error}", file=sys.stderr, flush=True)
-                try:
-                    child.wait(timeout=0.2)
-                except subprocess.TimeoutExpired:
-                    continue
-                unexpected = True
-                break
-        finally:
-            control.close()
-            child.wait()
-        if child.returncode == 20:  # Verified tray quit wins even during reload.
-            return
-        if unexpected:
-            sys.exit(f"Executor {current.name} exited unexpectedly ({child.returncode})")
-        if child.returncode:
-            sys.exit(f"Executor drain failed ({child.returncode}). Inspect unresolved waits.")
-
-
 def deploy(args):
-    if ((len(args) == 2 and args[0] == "supervise")
-            or (len(args) == 3 and args[0] == "_session")):
-        with ExitStack() as startup:
-            supervise(Path(args[1]), startup, int(args[2]) if len(args) == 3 else None)
-        return
     if args == ["status"]:
         names = sorted(
             p.name for p in RELEASES.iterdir()
@@ -1045,8 +1032,7 @@ def deploy(args):
         return
     restore_id = len(args) == 2 and args[0] == "restore"
     if args not in ([], ["stage"], ["rollback"], ["dev", "herdr"]) and not restore_id:
-        sys.exit("Usage: rig-deploy [dev herdr | stage | status | rollback | restore ID | "
-                 "supervise ABS_PROFILE]")
+        sys.exit("Usage: rig-deploy [dev herdr | stage | status | rollback | restore ID]")
     if RELEASES.resolve(strict=True) != RELEASES:
         sys.exit("Expected real releases directory")
     lock = os.open(RELEASES, os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -1087,7 +1073,7 @@ def publish(name):
         sys.exit(f"Selection replaced but durability uncertain ({error}). Check rig-deploy status.")
 
 
-def check_managed_open(profile, *, backup=False, fresh=False):
+def check_managed_open(profile, *, backup=False, fresh=False, locked=False):
     try:
         database(profile, False, backup=backup)
         return
@@ -1097,9 +1083,7 @@ def check_managed_open(profile, *, backup=False, fresh=False):
 
     # Already under startup_lock. Exclude Core and offline writers while
     # checking the interrupted file and letting SQLite roll it back.
-    fd = os.open(profile, os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with nullcontext() if locked else exclusive(profile):
         journal = profile / "pages.sqlite-journal"
         if (journal.is_symlink() or not journal.is_file() or journal.stat().st_nlink != 1
                 or not os.access(journal, os.R_OK | os.W_OK)):
@@ -1120,53 +1104,115 @@ def check_managed_open(profile, *, backup=False, fresh=False):
                     # No committed pages to back up. The bridge rolls back and initializes.
                     return
         database(profile, False, backup=backup, mode="rw")
-    finally:
-        os.close(fd)
+
+
+def spawn_editor(profile, tree, lock, args=(), *, candidate=False, request=None):
+    env = dict(os.environ, RIG_PROFILE_DIR=str(profile), RIG_STARTUP_FD=str(lock))
+    env.pop("RIG_ACTIVATION_TOKEN", None)
+    env.pop("RIG_OPEN_REQUEST", None)
+    if request:
+        env["RIG_OPEN_REQUEST"] = request
+    if candidate:
+        for key in ("XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"):
+            env.pop(key, None)
+    elif token := env.get("XDG_ACTIVATION_TOKEN"):
+        # Chromium consumes the original before the Electron main script.
+        env["RIG_ACTIVATION_TOKEN"] = token
+    return subprocess.Popen(
+        [tree / PROGRAMS["Rig"], tree / MAIN, *args], cwd=profile, env=env,
+        pass_fds=(lock,), start_new_session=True, stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+
+def open_recipient(profile, tree, deadline, request=None):
+    # Singleton admission can precede the control listener. Wait through
+    # that gap and through any close until exit or a save veto.
+    while True:
+        try:
+            reply = exchange(profile, tree, deadline)
+        except (BrokenPipeError, ConnectionResetError):
+            reply = None
+        if reply:
+            if (reply.get("status") not in (None, "closing")
+                    and (not request or reply.get("request") == request)):
+                return reply
+        elif not desktop_locked(profile / "SingletonLock"):
+            return None
+        time.sleep(min(.05, remaining(deadline)))
+
+
+def open_session(profile, tree, lock, args):
+    profile.mkdir(mode=0o700, parents=True, exist_ok=True)
+    run = uuid.uuid4().hex
+    event(profile, tree, run, "start")
+    try:
+        deadline = time.monotonic() + STARTUP
+        while True:
+            incumbent = open_recipient(profile, tree, deadline)
+            child = spawn_editor(profile, tree, lock, args, request=run)
+            while child.poll() is None:
+                reply = exchange(profile, tree, deadline)
+                if reply and reply["pid"] == child.pid and reply.get("status") == "healthy":
+                    break
+                time.sleep(min(0.05, remaining(deadline)))
+            code = child.poll()
+            if code in (None, 0):
+                break
+            if code != 21:
+                raise RuntimeError("Editor exited before readiness")
+            # A refused lock is not proof of handoff. Only the window that
+            # handled this click may confirm it, even with unavailable storage.
+            recipient = open_recipient(profile, tree, deadline, run)
+            if recipient and recipient.get("accepted"):
+                break
+            if not recipient and not incumbent:
+                raise RuntimeError("Editor exited before readiness")
+            # The old editor closed or vetoed its close while we were launching.
+            remaining(deadline)
+        database(profile, False)
+    except (Exception, SystemExit):
+        event(profile, tree, run, "failed", "startup")
+        raise
+    if not confirm_core(tree, profile, run, lock):
+        sys.exit(1)
 
 
 def open_desktop(args):
     profile = environment_profile()
     opened = quit_generation(profile)
     with startup_lock(wait=True) as lock:
+        if opened != quit_generation(profile):
+            return
         state = settled_selection()
         state.check_profile(profile)
         tree = release(state.active)
         if state.profile:
             check_managed_open(profile)
-        deadline = time.monotonic() + STARTUP
-        incumbent = exchange(profile, tree, deadline)
-        child = None
-        if not incumbent:
-            child = subprocess.Popen(
-                [tree / PROGRAMS["Rig"], tree / MAIN, *args],
-                env=dict(os.environ, RIG_PROFILE_DIR=str(profile)),
-            )
-            # Terminal interrupts reach Electron in this same process group.
-            signal.signal(signal.SIGINT, lambda *_: None)
-        confirmed = False
-        try:
-            pid = child.pid if child else incumbent["pid"]
-            try:
-                ready(profile, tree, pid, lambda: child and child.poll() is not None, deadline)
-            except (OSError, RuntimeError, ValueError):
-                # Closing the last window may win the race with the first
-                # probe. Only an ordinary launch can proceed on an initialized
-                # profile without a live renderer. Never infer a saved draft.
-                if not child or child.wait(timeout=max(0, deadline - time.monotonic())) != 0:
-                    raise
-                print("Desktop closed before health confirmation. Checking profile.", file=sys.stderr)
-            database(profile, False)
-            confirmed = ensure_core(tree, profile, lock, opened=opened)
-        except (OSError, RuntimeError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as error:
-            print(f"Desktop startup unconfirmed ({error}). Check the window and reopen Rig.",
-                  file=sys.stderr)
-    code = child.wait() if child else 0
-    sys.exit(code or int(not confirmed))
+        runpy.run_path(str(tree / "launcher"))["open_session"](profile, tree, lock, args)
+
+
+def control(args):
+    tree = Path(__file__).resolve().parent
+    if args == ["stopped"]:
+        if os.environ["SERVICE_RESULT"] != "success":
+            event(environment_profile(), tree, os.environ["INVOCATION_ID"],
+                  "failed", "process", "core")
+    elif len(args) == 3 and args[0] == "close":
+        profile = Path(args[1])
+        if core_pid(tree, profile) != int(args[2]):
+            sys.exit("Core changed before close")
+        close_desktop(profile, tree.name)
+    else:
+        sys.exit("Unknown launcher operation")
 
 
 def main():
     command = Path(sys.argv[0]).name
     args = sys.argv[1:]
+    if command == "launcher":
+        control(args)
+        return
     if command == "rig-deploy":
         deploy(args)
         return
@@ -1178,7 +1224,7 @@ def main():
         if args != ["--sidebar"]:
             sys.exit("Expected rig --sidebar")
         program = CORE
-    program = release(selected()) / program
+    program = release(selected(), desktop=False) / program
     os.execv(program, [program, *args])
 
 

@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 import unittest
 
@@ -146,28 +147,23 @@ class Status(unittest.TestCase):
                                              clientId=client, turn=str(uuid.uuid4()))))
             self.assertEqual(exchange(cli, code=0)["state"], "uncertain")
 
-    def test_compatibility_exec_preserves_admission_and_pid(self):
-        control, peer = socket.socketpair()
-        with control, peer, subprocess.Popen(
-            [BIN / "rig", "wake", "supervised", *self.args],
-            env=self.env, stdin=peer, stdout=subprocess.PIPE,
-        ) as core:
-            peer.close()
+    def test_foreground_exec_preserves_pid(self):
+        with subprocess.Popen([BIN / "rig", "wake", "serve", *self.args],
+                              env=self.env, stdout=subprocess.PIPE) as core:
             try:
-                control.settimeout(5)
-                self.assertEqual(control.recv(1), b"1")
+                deadline = time.monotonic() + 5
+                while True:
+                    self.assertIsNone(core.poll())
+                    self.assertLess(time.monotonic(), deadline)
+                    with self.probe() as child:
+                        output, _ = child.communicate(timeout=5)
+                        if child.returncode == 0:
+                            break
+                    time.sleep(.01)
                 self.assertEqual(Path(f"/proc/{core.pid}/exe").resolve(), BIN / "rig-core")
-                with self.probe() as child:
-                    output, _ = child.communicate(timeout=6)
-                    self.assertEqual(child.returncode, 1)
-                    self.assertIn("error", json.loads(output))
-                control.sendall(b"G")
-                with self.probe() as child:
-                    output, _ = child.communicate(timeout=5)
-                    self.assertEqual(child.returncode, 0)
-                    self.assertEqual(json.loads(output), dict(profile=self.profile, pid=core.pid))
+                self.assertEqual(json.loads(output), dict(profile=self.profile, pid=core.pid))
             finally:
-                control.close()
+                core.terminate()
                 try:
                     core.wait(timeout=5)
                 except subprocess.TimeoutExpired:

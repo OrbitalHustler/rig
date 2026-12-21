@@ -9,7 +9,7 @@ import {
 	statSync,
 } from "node:fs";
 import { open } from "node:fs/promises";
-import { createConnection, createServer } from "node:net";
+import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
@@ -29,19 +29,11 @@ function wait(t, check, options) {
 }
 
 async function start(t, f) {
-	const path = join(f.home, "supervisor");
-	const server = createServer().listen(path);
-	await once(server, "listening");
-	const connection = once(server, "connection");
-	const control = createConnection(path);
-	const [peer] = await connection;
-	server.close();
-	const child = spawn(core, ["supervised", "--profile", f.home], {
+	const child = spawn(core, ["serve", "--profile", f.home], {
 		...options(f),
 		timeout: 0,
-		stdio: [peer, "ignore", "inherit"],
+		stdio: ["ignore", "ignore", "inherit"],
 	});
-	peer.destroy();
 	const exited = once(child, "exit", { signal: AbortSignal.timeout(50000) });
 	t.after(async () => {
 		if (child.exitCode === null && child.signalCode === null) {
@@ -49,16 +41,11 @@ async function start(t, f) {
 			await exited;
 		}
 	});
-	const [ready] = await once(control, "data", {
-		signal: AbortSignal.timeout(5000),
-	});
-	assert.equal(String(ready), "1");
-	control.write("G");
 	await wait(t, () => cli(f, "core", "status").pid === child.pid);
 	return {
 		child,
 		async stop() {
-			control.end();
+			child.kill("SIGTERM");
 			assert.deepEqual(await exited, [0, null]);
 		},
 		async crash() {
@@ -193,7 +180,7 @@ export function coreScenarios(setup) {
 		assert.deepEqual(f.inputs(), [ids(f)]);
 	});
 
-	test("Core drains window-free publication across pause and supervised handoff", async (t) => {
+	test("Core drains window-free publication across pause and service handoff", async (t) => {
 		const f = await setup(t);
 		batch(f, "first");
 		f.set("enable");

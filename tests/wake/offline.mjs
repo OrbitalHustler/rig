@@ -7,7 +7,6 @@ import {
 	mkdirSync,
 	readFileSync,
 	renameSync,
-	unlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
@@ -464,11 +463,11 @@ for (let i = 0; i < 2; i++)
 assert.equal(adds.length, attemptsAfterCrash);
 console.log("PASS crash before queue acceptance stays uncertain");
 
-// Disposable user supervisor. Race two owners, reap the loser and restart on loss.
+// Disposable foreground fixture. Race two owners, reap the loser and restart on loss.
 const status = (profile = "/fixture") =>
 	invoke(["core", "status", "--profile", profile]);
 assert.equal((await status()).code, 1);
-async function supervise(profile = "/fixture") {
+async function raceOwners(profile = "/fixture") {
 	const candidates = [
 		invoke(["wake", "serve", "--profile", profile]),
 		invoke(["serve", "--profile", `${profile}/.`], "/rig-core"),
@@ -523,7 +522,7 @@ const submit = (...args) => waitRequest(submitArgs(...args));
 await cli(worker, "send", bg, "RIGbackground");
 await until(() => seen.includes("RIGbackground"), "held background task");
 const initialAdds = adds.length;
-const stop = await supervise();
+const stop = await raceOwners();
 await until(async () => (await probe()).error === "Unknown wait", "ready");
 failures = 1;
 const registration = await submit();
@@ -549,7 +548,7 @@ second
 	.prepare("UPDATE conversations SET session=? WHERE rig=?")
 	.run(key(), coordinator.id);
 second.close();
-const stopOther = await supervise(other);
+const stopOther = await raceOwners(other);
 await until(
 	async () => (await probe(other)).error === "Unknown wait",
 	"other ready",
@@ -623,11 +622,11 @@ assert.match((await draining).error, /Too many open files/);
 background.resolve();
 const completed = await finished(worker, bg);
 assert.equal(adds.length, initialAdds);
-const shutdown = await supervise();
+const shutdown = await raceOwners();
 const notice = await finished(coordinator, registration.clientId);
 await until(
 	async () => (await probe()).state === "queued",
-	"recovery after supervisor gap",
+	"recovery after owner gap",
 );
 assert.equal((await submit()).clientId, registration.clientId);
 await until(() => inspect(overdue).error === "timeout", "expired on recovery");
@@ -638,42 +637,36 @@ assert.deepEqual(notice.messages[0].texts, [
 	`RIGwake worker ${worker.id} request ${bg} completed turn ${completed.id}`,
 ]);
 await shutdown();
-const finalStop = await supervise();
+const finalStop = await raceOwners();
 await until(async () => (await probe()).state === "queued", "saved receipt");
 assert.equal(adds.length, initialAdds + 1);
 await finalStop();
 console.log(
-	"PASS supervised recovery, profile isolation, dropped reads and one notice",
+	"PASS owner recovery, profile isolation, dropped reads and one notice",
 );
 
-// A stable launcher, two retained builds and a candidate that never becomes ready.
+// Keep the same pending wait across two selected releases.
 const deploy = "/fixture/bin/rig-deploy";
 const root = "/fixture/opt/rig";
 run("python3", "/wake/releases.py");
-const selectRelease = (name) => run(deploy, "restore", name);
-selectRelease("A");
-const service = execFile(deploy, ["supervise", "/fixture"]);
-const exited = once(service, "exit");
-let log = "";
-for (const pipe of [service.stdout, service.stderr])
-	pipe.on("data", (data) => {
-		log += data;
-	});
+let service;
 async function ready(name) {
-	waitCli = `${root}/releases/${name}/rig`;
-	const pid = await until(
-		() => log.match(new RegExp(`ready ${name} PID ([0-9]+)`))?.[1],
-		`executor ${name}`,
-	);
+	waitCli = `${root}/releases/${name}/target/debug/rig`;
+	run(deploy, "restore", name);
+	service = execFile(`${root}/releases/${name}/target/debug/rig-core`, [
+		"serve",
+		"--profile",
+		"/fixture",
+	]);
+	const pid = await until(async () => (await status()).pid, `executor ${name}`);
+	assert.equal(service.pid, pid);
 	assert.equal(
 		run("readlink", `/proc/${pid}/exe`),
-		`${root}/releases/${name}/rig-core`,
+		`${root}/releases/${name}/target/debug/rig-core`,
 	);
 	assert.equal((await probe()).state, "queued");
-	assert.equal((await status()).pid, Number(pid));
-	return pid;
 }
-const firstPid = await ready("A");
+await ready("A");
 assert.equal(
 	(
 		await invoke(
@@ -683,15 +676,6 @@ assert.equal(
 	).error,
 	"Wrong peer executable",
 );
-assert.equal(
-	spawnSync(deploy, ["supervise", "/fixture"], { timeout: 8000 }).status,
-	1,
-);
-writeFileSync(`${root}/active`, "A");
-service.kill("SIGHUP");
-await until(() => log.includes("Reload refused"), "refuse truncated selection");
-assert.equal(await ready("A"), firstPid);
-
 const unresolved = key();
 await cli(worker, "send", unresolved, "RIGreceipt");
 await finished(worker, unresolved);
@@ -709,7 +693,7 @@ const separateWorker = await create();
 const watching = wake(independent, coordinator, 60, separateWorker);
 await until(() => inspect(independent), "independent registration");
 const ids = [receipt.clientId];
-for (const name of ["B", "A", "hung"]) {
+for (const name of ["B", "A"]) {
 	const assignment = key();
 	const marker = `RIGswitch${name.toLowerCase()}`;
 	const finish = Promise.withResolvers();
@@ -723,37 +707,26 @@ for (const name of ["B", "A", "hung"]) {
 		() => inspect(assignment)?.reason === "active",
 		"active assignment",
 	);
-	selectRelease(name);
-	writeFileSync(`/tmp/pause-${name}`, "");
 	if (name === "B") {
 		sweeping = Promise.withResolvers();
 		resumeSweep = Promise.withResolvers();
 		holdSweep = worker.threadId;
 		await sweeping.promise;
 	}
-	log = "";
-	service.kill("SIGHUP");
+	const exited = once(service, "exit");
+	service.kill("SIGTERM");
 	if (name === "B") {
 		await until(async () => (await probe()).code === 1, "draining");
 		assert.equal(spawnSync("flock", ["-n", "/fixture", "true"]).status, 1);
-		assert.ok(!existsSync("/tmp/entered"));
 		holdSweep = false;
 		resumeSweep.resolve();
 	}
-	await until(() => existsSync("/tmp/entered"), "candidate entered");
+	assert.deepEqual(await exited, [0, null]);
 	assert.equal((await probe()).code, 1);
 	finish.resolve();
 	const turn = await finished(worker, assignment);
 	assert.equal(inspect(assignment).state, "pending");
-	if (name === "hung") {
-		await until(() => log.includes("hung failed"), "startup failure");
-		assert.ok(
-			!existsSync(`/proc/${readFileSync("/tmp/entered", "utf8").trim()}`),
-		);
-	}
-	unlinkSync(`/tmp/pause-${name}`);
-	unlinkSync("/tmp/entered");
-	await ready(name === "hung" ? "A" : name);
+	await ready(name);
 	assert.equal(readFileSync(`${root}/active`, "utf8"), `${name}\n`);
 	const delivered = await finished(coordinator, wait.clientId);
 	assert.deepEqual(delivered.messages[0].texts, [
@@ -768,24 +741,54 @@ const direct = await watching;
 assert.equal(direct.delivery, "queued");
 await finished(coordinator, direct.clientId);
 ids.push(direct.clientId);
-// An independent owner wins the gap. Neither candidate nor fallback can evict it.
-selectRelease("B");
-writeFileSync("/tmp/pause-B", "");
-log = "";
-service.kill("SIGHUP");
-await until(() => existsSync("/tmp/entered"), "second upgrade");
-waitCli = "/rig";
-const stopIndependent = await supervise();
-unlinkSync("/tmp/pause-B");
-assert.deepEqual(await exited, [1, null]);
-assert.match(log, /B failed .*recovering A/);
-assert.equal((await probe()).state, "queued");
-await stopIndependent();
-const clean = execFile(deploy, ["supervise", "/fixture"]);
-const stoppedCleanly = once(clean, "exit");
-await once(clean.stdout, "data");
-clean.kill("SIGTERM");
+const stoppedCleanly = once(service, "exit");
+service.kill("SIGTERM");
 assert.deepEqual(await stoppedCleanly, [0, null]);
+{
+	// Stop after the admitted delivery, even if a full sweep could run past
+	// the service deadline. Both registered waits must survive the handoff.
+	const drainTasks = [key(), key()];
+	for (const task of drainTasks) {
+		await cli(worker, "send", task, "RIGdrain");
+		await finished(worker, task);
+	}
+	await ready("A");
+	// Block the first read until both waits are registered. Restart to
+	// guarantee both records are visible in the same directory enumeration.
+	sweeping = Promise.withResolvers();
+	resumeSweep = Promise.withResolvers();
+	holdSweep = worker.threadId;
+	for (const task of drainTasks) {
+		const record = await submit("/fixture", task);
+		assert.equal(record.state, "pending");
+		ids.push(record.clientId);
+	}
+	await sweeping.promise;
+	const beforeSweep = once(service, "exit");
+	service.kill("SIGKILL");
+	await beforeSweep;
+	resumeSweep.resolve();
+	sweeping = Promise.withResolvers();
+	resumeSweep = Promise.withResolvers();
+	await ready("A");
+	await sweeping.promise;
+	const duringDrain = once(service, "exit");
+	service.kill("SIGTERM");
+	await until(async () => (await probe()).code === 1, "stopped admitting");
+	holdSweep = false;
+	resumeSweep.resolve();
+	assert.deepEqual(await duringDrain, [0, null]);
+	assert.deepEqual(drainTasks.map((task) => inspect(task).state).sort(), [
+		"pending",
+		"queued",
+	]);
+	await ready("B");
+	for (const task of drainTasks)
+		await finished(coordinator, inspect(task).clientId);
+	const stoppedAfterDrain = once(service, "exit");
+	service.kill("SIGTERM");
+	assert.deepEqual(await stoppedAfterDrain, [0, null]);
+}
 const history = (await cli(coordinator, "read")).turns.flatMap(
 	(t) => t.messages,
 );
@@ -794,7 +797,7 @@ for (const id of ids) {
 	assert.equal(history.filter((m) => m.clientId === id).length, 1);
 }
 console.log(
-	"PASS supervised upgrade, rollback, failed startup recovery, uncertain receipt and foreground delivery",
+	"PASS upgrade, rollback, uncertain receipt and foreground delivery",
 );
 
 await new Promise((resolve) => http.close(resolve));

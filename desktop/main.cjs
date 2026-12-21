@@ -24,8 +24,7 @@ try {
 app.setName("Rig");
 app.setDesktopName("dev.rig.Rig.desktop");
 app.setPath("userData", directory);
-if (!app.requestSingleInstanceLock()) app.quit();
-else app.whenReady().then(openWindow);
+if (require("./admission.cjs")(app)) app.whenReady().then(openWindow);
 
 const database = join(directory, "pages.sqlite");
 const validPage = (page) => Number.isSafeInteger(page) && page > 0;
@@ -277,7 +276,7 @@ function openWindow() {
 	);
 
 	let closing = false;
-	state.attach(app, win, () => closing || stopping);
+	const handoff = state.attach(app, win, () => closing || stopping);
 	const journal = createJournal({
 		profile: directory,
 		closing: () => closing || stopping,
@@ -412,7 +411,7 @@ function openWindow() {
 	});
 	let registered;
 	let acknowledge;
-	async function stop(drained = false) {
+	async function stop(drained = false, failed = false) {
 		if (stopping) return;
 		stopping = true;
 		probe?.child.kill("SIGKILL");
@@ -428,7 +427,8 @@ function openWindow() {
 		]);
 		if (drained) acknowledge?.("drained");
 		if (!win.isDestroyed()) win.destroy();
-		app.quit();
+		if (failed) app.exit(1);
+		else app.quit();
 	}
 	ipcMain.on("close-handler", (event) => {
 		if (trusted(event)) registered = Symbol();
@@ -462,8 +462,8 @@ function openWindow() {
 		process.on("SIGINT", () => {
 			if (!win.isDestroyed()) win.close();
 		});
-	contents.on("render-process-gone", () => void stop());
-	win.loadFile(file).catch(() => void stop());
+	contents.on("render-process-gone", () => void stop(false, true));
+	win.loadFile(file).catch(() => void stop(false, true));
 
 	// A paused renderer may outlive a connection. Never queue more checks
 	// behind it or let its eventual answer authorize a later request.
@@ -475,7 +475,11 @@ function openWindow() {
 		!stopping &&
 		contents.mainFrame.url === pathToFileURL(file).href;
 	if (process.platform === "linux") {
-		listen(async (op, current, reply) => {
+		listen(async (op, current, respond) => {
+			const reply = (status) =>
+				op === "probe"
+					? respond(closing || stopping ? "closing" : status, handoff())
+					: respond(status);
 			if (!available()) return reply("unavailable");
 			const handler = registered;
 			const storage = core;
@@ -770,9 +774,11 @@ function exchange(socket, identity, dispatch) {
 				!(probe || close)
 			)
 				return socket.destroy();
-			await dispatch(op, current, (status) => {
+			await dispatch(op, current, (status, activation) => {
 				if (!socket.destroyed)
-					socket.end(JSON.stringify({ ...identity, op, nonce, status }));
+					socket.end(
+						JSON.stringify({ ...identity, op, nonce, status, ...activation }),
+					);
 			});
 			// Once dispatched, a drain belongs to the window even if
 			// the deployer disconnects or stops waiting for the result.

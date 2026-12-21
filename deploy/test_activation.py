@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 import runpy
+import select
 import shutil
 import signal
 import socket
@@ -40,7 +41,7 @@ if name in ("unconfirmed", "pending-sync", "rollback-sync"):
         return sync(fd)
     os.fsync = fail_sync
 if name == "interrupt":
-    g["subprocess"].Popen = lambda *a, **kw: os._exit(44)
+    g["spawn_editor"] = lambda *a, **kw: os._exit(44)
 g["deploy"](["rollback"] if name in ("interrupt", "rollback-sync") else [])
 """
 
@@ -51,6 +52,20 @@ from pathlib import Path
 p = Path(os.environ["RIG_PROFILE_DIR"])
 tree = Path(sys.argv[1]).parent.parent
 mode = (tree / "mode").read_text()
+if mode == "gated":
+    (p / "paused").write_text(str(os.getpid()))
+    while not (p / "resume").exists():
+        time.sleep(.01)
+    sys.exit(3)
+os.close(int(os.environ.pop("RIG_STARTUP_FD")))
+if (p / ".control/desktop.sock").exists():
+    with socket.socket(socket.AF_UNIX) as incumbent:
+        try:
+            incumbent.connect(str(p / ".control/desktop.sock"))
+        except ConnectionRefusedError:
+            pass
+        else:
+            sys.exit(0)
 with (p / "starts").open("a") as log:
     print(tree.name, file=log)
 if mode == "peer" and os.fork():
@@ -143,7 +158,20 @@ class Activation(unittest.TestCase):
         self.tool = f.bin / "rig-deploy"
         self.record = f.root / "active"
         self.dispatcher = runpy.run_path(str(self.tool))
+        manager = f.home / "manager"
+        manager.mkdir()
+        for tool in ("systemctl", "systemd-run"):
+            shutil.copy(Path(__file__).with_name("fixture-manager.py"), manager / tool)
+        f.env["PATH"] = f"{manager}:/usr/bin"
+        f.env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent"
+        isolated = patch.dict(os.environ, f.env, clear=True)
+        isolated.start()
+        self.addCleanup(isolated.stop)
         self.addCleanup(self.stop)
+
+    def drain(self):
+        with self.dispatcher["startup_lock"]() as lock:
+            self.dispatcher["drain_core"](self.profile, lock)
 
     def stop(self):
         (self.profile / "linger").unlink(missing_ok=True)
@@ -154,7 +182,7 @@ class Activation(unittest.TestCase):
             state = json.loads(self.record.read_bytes())
             name = state["pending"] or state["active"]
             self.dispatcher["close_desktop"](self.profile, name)
-            self.dispatcher["drain_core"](self.dispatcher["RELEASES"] / name, self.profile)
+            self.drain()
 
     def owner(self, tree):
         result = self.fixture.call(tree / "target/debug/rig", "core", "status", "--profile",
@@ -163,7 +191,7 @@ class Activation(unittest.TestCase):
         self.assertEqual(Path(os.readlink(f"/proc/{pid}/exe")), tree / "target/debug/rig-core")
         return pid
 
-    def install(self, name, mode="ok", code=0):
+    def prepare(self, name, mode):
         tree = self.fixture.build(name)
         for binary in ("rig", "rig-core"):
             shutil.copy(Path(self.fixture.env["TEST_CORE"]).with_name(binary),
@@ -174,12 +202,16 @@ class Activation(unittest.TestCase):
         (tree / "schema").write_text("6\n")
         (tree / "mode").write_text(mode)
         (tree / "node_modules/electron/dist/electron").write_text(PEER)
+        return tree
+
+    def install(self, name, mode="ok", code=0):
+        tree = self.prepare(name, mode)
         self.fixture.call("/usr/bin/python3", "-I", "-c", SWITCH, self.tool, name, code=code)
         return tree
 
     def adopt_sidebar(self):
         f = self.fixture
-        f.env["PATH"] = f"{f.bin}:/usr/bin"
+        f.env["PATH"] = f"{f.bin}:" + f.env["PATH"]
         checker = f.bin / "herdr-app"
         checker.write_text("""#!/bin/sh
 set -eu
@@ -549,7 +581,7 @@ os._exit(0)
 
     def test_open_with_offline_lock(self):
         a = self.install("A")
-        self.dispatcher["drain_core"](a, self.profile)
+        self.drain()
         launch = self.fixture.bin / "Rig"
         fd = os.open(self.profile, os.O_DIRECTORY)
         try:
@@ -585,16 +617,16 @@ exec "$0" "$@"
         self.owner(a)
         expired = self.profile / "expired"
         self.assertEqual(len(expired.read_text().split()), 1)
-        self.dispatcher["drain_core"](a, self.profile)
+        self.drain()
         silent = self.profile / "silent"
         silent.touch()
         # Bound both incumbent discovery and follow-up probes by one deadline.
+        launcher = a / "launcher"
+        launcher.write_text(launcher.read_text().replace("STARTUP = 15", "STARTUP = 0.5"))
         launch = self.dispatcher["open_desktop"]
-        launch.__globals__["STARTUP"] = 0.5
         with patch.dict(os.environ, self.fixture.env, clear=True):
-            with self.assertRaises(SystemExit) as failure:
+            with self.assertRaises(TimeoutError):
                 launch([])
-            self.assertEqual(failure.exception.code, 1)
         nonces = expired.read_text().split()
         self.assertGreater(len(nonces), 2)
         self.assertEqual(len(nonces), len(set(nonces)))
@@ -621,6 +653,12 @@ exec "$0" "$@"
         self.install("A")
         b = self.install("B", "broken-core", code=1)
         self.assertIn("Active: B", self.manage("status"))
+        self.assertEqual((self.fixture.home / "attempts").read_text().split(), ["started"] * 4)
+        rows = [json.loads(line) for line in (self.profile / "logs/core.log").read_text().splitlines()]
+        self.assertEqual([row["event"] for row in rows], ["start", "ready", "stop"] + ["failed"] * 3)
+        self.assertEqual(len({row["run"] for row in rows}), 4)
+        for path in (self.profile / "logs").iterdir():
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.fixture.call(self.fixture.bin / "rig", "core", "status", "--profile",
                           self.profile, code=1)
         shutil.copy(Path(self.fixture.env["TEST_CORE"]).with_name("rig-core"),
@@ -630,35 +668,119 @@ exec "$0" "$@"
         self.assertEqual((self.profile / "starts").read_text().split(), ["A", "B"])
         self.assertEqual((self.profile / "closes").read_text().split(), ["A"])
 
-    def test_reload_excludes_switch(self):
+    def test_interrupted_candidate_excludes_rollback(self):
+        a = self.install("A")
+        self.prepare("B", "gated")
+        paused = self.profile / "paused"
+        with subprocess.Popen(["/usr/bin/python3", "-I", "-c", SWITCH, self.tool, "B"],
+                              env=self.fixture.env) as launch:
+            try:
+                deadline = time.monotonic() + 6
+                while not paused.exists() or not paused.read_text():
+                    self.assertIsNone(launch.poll())
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.02)
+                child = os.pidfd_open(int(paused.read_text()))
+                self.addCleanup(os.close, child)
+                launch.kill()
+                launch.wait(timeout=3)
+                self.manage("rollback", code=1)
+                self.assertEqual(json.loads(self.record.read_text())["pending"], "B")
+                self.assertEqual((self.profile / "starts").read_text().split(), ["A"])
+            finally:
+                (self.profile / "resume").touch()
+            self.assertTrue(select.select([child], [], [], 3)[0])
+        self.manage("rollback")
+        self.owner(a)
+        self.assertEqual((self.profile / "starts").read_text().split(), ["A", "A"])
+
+    def test_late_manager_stop_excludes_next_activation(self):
+        self.install("A")
+        self.prepare("B", "ok")
+        home = self.fixture.home
+        tool = home / "manager/systemctl"
+        # Hold the real child call immediately before the fixture handles Stop.
+        tool.write_text(tool.read_text().replace("    stop.touch()", """
+    (home / "late").write_text(str(os.getpid()))
+    while not (home / "resume-stop").exists():
+        time.sleep(.01)
+    stop.touch()"""))
+        with subprocess.Popen(["/usr/bin/python3", "-I", "-c", SWITCH, self.tool, "B"],
+                              env=self.fixture.env) as deploy:
+            deadline = time.monotonic() + 5
+            try:
+                late = home / "late"
+                while not late.exists() or not late.read_text():
+                    self.assertIsNone(deploy.poll())
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.02)
+                child = os.pidfd_open(int(late.read_text()))
+                self.addCleanup(os.close, child)
+                deploy.kill()
+                deploy.wait(timeout=3)
+                with self.assertRaises(BlockingIOError):
+                    with self.dispatcher["startup_lock"]():
+                        self.fail("A late stop can target a new owner")
+            finally:
+                (home / "resume-stop").touch()
+            self.assertTrue(select.select([child], [], [], 5)[0])
+
+    def test_open_after_stop_was_queued(self):
+        a = self.install("A")
+        old = self.owner(a)
+        self.dispatcher["close_desktop"](self.profile, "A")
+        # StopUnit accepted, both callers gone, but systemd has yet to run the job.
+        home = self.fixture.home
+        tool = home / "manager/systemctl"
+        tool.write_text(tool.read_text().replace("    for key, value in fields.items():", """
+    if fields["MainPID"] == """ + str(old) + """:
+        (home / "saw-job").touch()
+        if "Job" in args[2]: fields["Job"] = "391"
+    for key, value in fields.items():"""))
+        with subprocess.Popen([self.fixture.bin / "Rig"], env=self.fixture.env) as opened:
+            try:
+                deadline = time.monotonic() + 5
+                while not (home / "saw-job").exists():
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.02)
+                self.assertEqual(self.owner(a), old)
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    opened.wait(timeout=.5)
+            finally:
+                (home / "stop-service").touch()
+            self.assertEqual(opened.wait(timeout=6), 0)
+        self.assertNotEqual(self.owner(a), old)
+
+    def test_fresh_open_during_retired_retry(self):
+        a = self.install("A")
+        self.dispatcher["close_desktop"](self.profile, "A")
+        # The old session died in its final drain, after Quit was committed.
+        (self.profile / ".core-quit").write_text("5519bedd-6c97-4d38-a02e-f1c2d0c19f33")
+        os.kill(self.owner(a), signal.SIGKILL)
+        service = self.fixture.home / "service.json"
+        deadline = time.monotonic() + 3
+        while json.loads(service.read_text())["ActiveState"] != "activating":
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.02)
+        self.fixture.call(self.fixture.bin / "Rig")
+        self.owner(a)
+
+    def test_switch_cancels_backoff(self):
         a = self.install("A")
         pid = self.owner(a)
-        supervisor = int(Path(f"/proc/{pid}/status").read_text().split("PPid:")[1].split()[0])
-        core = a / "target/debug/rig-core"
-        real = core.with_suffix(".real")
-        core.rename(real)
-        core.write_text("""#!/bin/sh
-touch "$HOME/entered"
-while ! test -e "$HOME/resume"; do sleep 0.02; done
-mv "$0.real" "$0"
-exec "$0" "$@"
-""")
-        core.chmod(0o700)
-        os.kill(supervisor, signal.SIGHUP)
-        deadline = time.monotonic() + 4
-        try:
-            while not (self.fixture.home / "entered").exists():
-                self.assertLess(time.monotonic(), deadline)
-                time.sleep(0.02)
-            self.install("blocked", code=1)
-            self.assertFalse((self.profile / "closes").exists())
-        finally:
-            (self.fixture.home / "resume").touch()
-        while not self.dispatcher["core_pid"](a, self.profile):
+        os.kill(pid, signal.SIGKILL)
+        service = self.fixture.home / "service.json"
+        deadline = time.monotonic() + 3
+        while json.loads(service.read_text())["ActiveState"] != "activating":
             self.assertLess(time.monotonic(), deadline)
-            time.sleep(0.02)
-        self.assertNotEqual(self.owner(a), pid)
-        self.owner(self.install("B"))
+            time.sleep(.02)
+        b = self.install("B")
+        self.owner(b)
+        self.assertEqual((self.fixture.home / "attempts").read_text().split(), ["started"] * 2)
+        rows = [json.loads(line) for line in (self.profile / "logs/core.log").read_text().splitlines()]
+        self.assertEqual([row["event"] for row in rows], ["start", "ready", "failed", "start", "ready"])
+        self.assertEqual(rows[0]["run"], rows[2]["run"])
+        self.assertNotEqual(rows[0]["run"], rows[3]["run"])
 
     def test_failed_rollback(self):
         a = self.install("A")

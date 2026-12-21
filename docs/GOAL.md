@@ -25,6 +25,9 @@ Ask Mathieu before **a third review round, a live data migration or any deploy**
 
 ## Ledger
 
+- 2026-12-21 18:09 UTC A #79/#83 77342c5 confirmed. R1 pending job and R2/R4 handoff reproduced, fixed and verified individually. Both reopen orders, veto, launcher death and pending stop passed. Disposable systemd unit removed. No third review. Next integrate incidents and hand off #75.
+- 2026-12-21 18:06 UTC C #85/#86 C1 and C5 reproduced after focused review. Corrected and verified both alone, 13 checks passed, terminal write warning delivered to a test sink. A #79 R1 + R2/R4 in targeted verification, no third review.
+- 2026-12-21 17:59 UTC A #79/#83 lifecycle79-code-HXeFYY and C #85/#86 incidents85-code-JPB6JB full implementation reviews complete. Reproduced late stop, old retry, bridge loss, failed startup, shutdown overrun and premature recovery. Corrections on d1df90d, real temporary service + isolated two-wait replay passed. Focused verification next. No live rollout.
 - 2026-12-21 17:45 UTC B #80 to #82 beta/session-80 8d795f8 cleared. 113 desktop tests, six window tests and mise run check passed. Transfer workspace.ts to #75 after the Core changes. A real temporary systemd session verified three starts per minute, retry cap, manual recovery and clean drain. No installed changes.
 - 2026-12-21 17:42 UTC A #79 and #83 request 6e650469-3005-45ab-93e7-f499a75446b4 complete. Reviewed handoff and exact queued wake, worker stopped. Coordinator owns runtime integration and real disposable service checks. B corrections verified in Electron and focused review cleared R1 to R4.
 - 2026-12-21 17:39 UTC B #80 to #82 session80-code-Odmj2f R1 found four supported faults. Reproduced all four with isolated Electron. Corrected status, reply access, startup capture and narrow focus. Verifying timing in new tests before focused review.

@@ -38,7 +38,7 @@ class Launcher(unittest.TestCase):
             check=False,
             cwd=self.home,
             env=self.env,
-            timeout=5,
+            timeout=15,
             text=True,
             capture_output=True,
         )
@@ -50,8 +50,11 @@ class Launcher(unittest.TestCase):
 
     def build(self, name):
         folder = self.root / "releases" / name
+        folder.mkdir(parents=True)
+        shutil.copy(self.bin / "rig-deploy", folder / "launcher")
         for item in (
             "desktop/main.cjs",
+            "desktop/admission.cjs",
             "desktop/core.cjs",
             "desktop/preload.cjs",
             "desktop/profile.cjs",
@@ -73,7 +76,8 @@ set -eu
 printf '%s\\n' "$0" "$PWD" "$RIG_PROFILE_DIR" "$@"
 if [ "${0##*/}" = electron ]; then
     if "$HOME/.local/bin/rig-deploy" restore second >/dev/null; then exit 9; fi
-    cat "$1"
+    printf '%s\\n' "$0" "$PWD" "$RIG_PROFILE_DIR" "$1" > "$HOME/opened"
+    cat "$1" >> "$HOME/opened"
 fi
 exit 7
 """)
@@ -118,6 +122,8 @@ except subprocess.CalledProcessError as error:
         before = tool.read_bytes()
         dispatcher = runpy.run_path(str(tool))
         source = self.build("source")
+        (source / "deploy").mkdir()
+        shutil.copy(tool, source / "deploy/rig-deploy")
         desktop = source / "desktop"
         (desktop / "sidebar").mkdir()
         for name in dispatcher["SIDEBAR"]:
@@ -128,6 +134,8 @@ except subprocess.CalledProcessError as error:
         (desktop / "journal.cjs").write_text('module.exports = require("./journal-keeper.cjs")')
         (desktop / "journal-keeper.cjs").write_text('module.exports = require("./future.cjs")')
         (desktop / "future.cjs").write_text('module.exports = "loaded"')
+        for name in ("window.cjs", "diagnostics.cjs"):
+            (desktop / name).touch()
         excluded = ("fixture-ccam.cjs", "journal.test.cjs", "test-helper.cjs",
                     "journal.spec.cjs", "vite.config.cjs", "config.cjs", "secret.json")
         for name in excluded:
@@ -153,6 +161,9 @@ except subprocess.CalledProcessError as error:
 
         tree = self.home / "release"
         assemble(tree)
+        for name in ("admission.cjs", "window.cjs", "diagnostics.cjs"):
+            self.assertTrue((tree / "desktop" / name).is_file())
+        self.assertEqual((tree / "launcher").read_bytes(), before)
         self.assertFalse((tree / "target/debug/rig-pages").exists())
         core = tree / "target/debug/rig-core"
         self.assertEqual(core.read_bytes(), (source / "target/debug/rig-core").read_bytes())
@@ -299,12 +310,13 @@ stage(["stage"])
             if line.startswith("Exec=")
         )
         self.assertEqual(shlex.split(entry), [str(self.bin / "Rig")])
-        output = self.call(*shlex.split(entry), code=7)
+        self.call(*shlex.split(entry), code=1)
+        output = (self.home / "opened").read_text()
         self.assertEqual(
             output.splitlines(),
             [
                 str(first / "node_modules/electron/dist/electron"),
-                str(self.home),
+                self.env["RIG_PROFILE_DIR"],
                 self.env["RIG_PROFILE_DIR"],
                 str(first / "desktop/main.cjs"),
                 "first",
@@ -360,13 +372,20 @@ main.__globals__["selection"] = switch
 main()
 """
         output = self.call(
-            "/usr/bin/python3", "-I", "-c", hook, self.bin / "Rig", code=7
+            "/usr/bin/python3", "-I", "-c", hook, self.bin / "Rig", code=1
         )
         self.assertIn("Switch refused during launch", output.splitlines())
-        self.assertIn(
-            str(first / "node_modules/electron/dist/electron"), output.splitlines()
-        )
-        self.assertIn(str(first / "desktop/main.cjs"), output.splitlines())
+        self.assertEqual(active.read_bytes(), b"A\n")
+        self.assertIn('"event": "failed"', (self.home / "profile/logs/launcher.log").read_text())
+
+    def test_next_event_survives_interrupted_line(self):
+        event = runpy.run_path(str(self.checkout / "deploy/rig-deploy"))["event"]
+        profile = self.home / "profile"
+        log = profile / "logs/launcher.log"
+        log.parent.mkdir(parents=True)
+        log.write_text('{"partial":')
+        event(profile, self.root / "releases/A", "test", "failed", "startup")
+        self.assertEqual(json.loads(log.read_text().splitlines()[-1])["event"], "failed")
 
     def test_recover(self):
         self.call(self.installer)

@@ -149,7 +149,7 @@ fn load(path: &Path) -> Result<Wait> {
 
 pub(crate) fn watch(args: &[&str]) -> Result<(i32, Value)> {
     match *args {
-        ["serve" | "supervised", "--profile", _] => {
+        ["serve", "--profile", _] => {
             use std::os::unix::process::CommandExt;
             let core = env::current_exe()?.with_file_name("rig-core");
             Err(std::process::Command::new(core).args(args).exec())

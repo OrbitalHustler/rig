@@ -87,30 +87,26 @@ class Listing(unittest.TestCase):
         return value
 
     @contextlib.contextmanager
-    def supervised(self, binary=BIN / "rig-core"):
-        control, peer = socket.socketpair()
-        with control, peer, subprocess.Popen(
-            [binary, "supervised", *self.args], env=self.env, stdin=peer,
-            stdout=subprocess.PIPE,
-        ) as core:
-            peer.close()
+    def core(self, binary=BIN / "rig-core"):
+        with subprocess.Popen([binary, "serve", *self.args], env=self.env,
+                              stdout=subprocess.PIPE) as core:
             try:
-                control.settimeout(5)
-                self.assertEqual(control.recv(1), b"1")
-                yield core.pid, control
+                deadline = time.monotonic() + 5
+                while True:
+                    self.assertIsNone(core.poll())
+                    self.assertLess(time.monotonic(), deadline)
+                    with socket.socket(socket.AF_UNIX) as probe:
+                        if probe.connect_ex(self.address) == 0:
+                            break
+                    time.sleep(.01)
+                yield core.pid
             finally:
-                control.close()
+                core.terminate()
                 try:
                     self.assertEqual(core.wait(timeout=6), 0)
                 except subprocess.TimeoutExpired:
                     core.kill()
                     raise
-
-    @contextlib.contextmanager
-    def core(self, binary=BIN / "rig-core"):
-        with self.supervised(binary) as (pid, control):
-            control.sendall(b"G")
-            yield pid
 
     def connect(self, request=None):
         peer = socket.socket(socket.AF_UNIX)
@@ -186,9 +182,8 @@ class Listing(unittest.TestCase):
         self.assertEqual(result.returncode, -signal.SIGXFSZ)
         journal = self.root / "pages.sqlite-journal"
         self.assertTrue(journal.exists())
-        with self.supervised() as (_, control):
+        with self.core():
             self.assertFalse(journal.exists())
-            control.sendall(b"G")
             self.assertEqual(self.listing(), expected)
 
     def test_offline_online_and_restart(self):
@@ -768,12 +763,6 @@ class Listing(unittest.TestCase):
             self.assertEqual(self.page("summaries")["value"]["pages"][0]["body"], body)
             self.assertEqual(self.page("create", token="nested", parent=1)["value"]["id"], 3)
         self.assertEqual(self.page("list")["value"]["tree"]["pages"][1]["parent"], 1)
-
-    def test_pages_wait_for_startup_admission(self):
-        with self.supervised() as (_, control):
-            self.assertTrue(self.page("create", token="early")["error"])
-            control.sendall(b"G")
-            self.assertEqual(self.page("create", token="ready")["value"]["id"], 3)
 
     def test_same_user_needs_read_proof(self):
         expected = self.populate()
