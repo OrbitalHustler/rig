@@ -46,6 +46,7 @@ pub struct Client {
 
 mod activity;
 mod daemon;
+pub(crate) use daemon::drain;
 
 pub(super) mod existing;
 pub(crate) use activity::activity;
@@ -53,7 +54,7 @@ mod messaging;
 pub(super) use messaging::execute;
 pub use messaging::{Operation, Outcome};
 
-pub(super) fn message<'a>(error: &anyhow::Error, fallback: &'a str) -> &'a str {
+pub(crate) fn message<'a>(error: &anyhow::Error, fallback: &'a str) -> &'a str {
     error
         .downcast_ref::<daemon::Failure>()
         .map_or(fallback, |e| e.0)

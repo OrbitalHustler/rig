@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Questions 1-7. Run one measurement at a time under a hard memory and time limit.
+# Run one measurement at a time under a hard memory and time limit.
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../.."
 testdir="$PWD/experiments/codex"
 case ${1:-} in
-  clients|approvals|delivery|goals|missed|shutdown|managed|reboot|readback|workspace) ;;
-  *) echo "Choose clients, approvals, delivery, goals, missed, shutdown, managed, reboot, readback or workspace." >&2; exit 1 ;;
+  clients|approvals|delivery|goals|missed|shutdown|managed|reboot|readback|workspace|lifetime) ;;
+  *) echo "Choose clients, approvals, delivery, goals, missed, shutdown, managed, reboot, readback, workspace or lifetime." >&2; exit 1 ;;
 esac
 export UV_CACHE_DIR="$PWD/artifacts/codex-uv"
 venv="$PWD/artifacts/codex-probe-env"
@@ -15,6 +15,22 @@ if [[ ! -x $venv/bin/python ]]; then
 fi
 nice -n 19 uv --no-config pip install -q --python "$venv/bin/python" websockets==16.0 pyte==0.8.2
 limit=(systemd-run --user --scope --quiet -p MemoryMax=2G -p MemoryHigh=1500M -p CPUQuota=150% -p RuntimeMaxSec=70 nice -n 19)
+if [[ $1 == lifetime ]]; then
+  # The service outlives the probe, even when the scope hits a hard limit.
+  fixture=$(mktemp -d "$PWD/artifacts/rig-cx-XXXXXXXX")
+  cleanup_lifetime() {
+    for record in "$fixture"/codex/rig-codex-*.service; do
+      [[ -f $record ]] || continue
+      if systemctl --user is-active --quiet "${record##*/}"; then
+        systemctl --user stop "${record##*/}"
+      fi
+    done
+    rm -rf -- "$fixture"
+  }
+  trap cleanup_lifetime EXIT
+  RIG_LIFETIME_FIXTURE="$fixture" "${limit[@]}" "$venv/bin/python" -Bu "$testdir/lifetime.py"
+  exit
+fi
 if [[ $1 == managed ]]; then
   package=$(dirname "$(dirname "$(realpath "$(command -v codex)")")")
   test -f "$package/codex-package.json"

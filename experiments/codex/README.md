@@ -1,8 +1,10 @@
-# Codex experiments for step 0.1
+# Codex experiments
 
 Run `./experiments/codex/run clients` from the repository root. Substitute any probe name below. Run one at a time. Each gets up to 70 seconds, 2 GiB of memory, 1.5 CPUs and nice 19. The runner needs Linux, Python 3.11+, uv, a systemd user manager, Git and standalone Codex. The managed stop also needs bubblewrap.
 
-The real Codex app server and terminal use a private socket, home and working directory. A loopback HTTP server supplies scripted replies and controls timing. An API client plays Core's part. No account, shared daemon, Rig installation or live model is involved. The runner caches dependencies in `artifacts/` and discards temporary conversations except for the reboot test.
+The real Codex app server and terminal use a private socket, home and working directory. A loopback HTTP server supplies scripted replies and controls timing. No account, shared daemon, Rig installation or live model is involved. The runner caches dependencies in `artifacts/` and discards temporary conversations except for the reboot test.
+
+For 0.2, run `cargo build --locked --bins` followed by `./experiments/codex/run lifetime`. The [lifetime probe](lifetime.py) opens two pickers through the Rust bridge, stops and kills the real test Core during held turns, then stops the fixture service while a tool is running. The private CLI records the unit it ran in, strips the login environment and runs the native daemon at nice 19 with a 2 GiB address space limit. Cleanup targets only those recorded units.
 
 ## What changed our assumptions
 
@@ -12,7 +14,7 @@ Measured on 2026-12-23 with Codex 0.179.0 and Git 2.56.1. Counts cover the final
 | --- | --- | --- |
 | 1. `clients`, `approvals` | A passive client heard both `/new` commands. Two mid-turn joins and steers succeeded. All 24 overlapping pairs shared one turn with IDs on both messages. The API arrived first 16 times. Four approvals resolved, two after a 1.5 second gap with no clients. | Follow active threads without overriding settings. Match IDs Rig issued. A turn can contain several deliveries. Rejoin pending approvals on the same server. |
 | 2. `delivery` | By the last sample, 6 of 40 messages appeared after immediate disconnect and 40 of 40 after a 2 ms delay. Reusing an acknowledged ID produced duplicates in all 40 trials. | Check both queue and history. An absent ID leaves the outcome unknown. Never resend automatically. |
-| 3. `goals` | Six terminal and six automatic pauses showed no actor in goal updates or reads. An automatic pause of an already paused goal succeeded, then automatic resume returned active. Goal turns had no user item. | Even a successful pause reply cannot prove Rig caused the pause. Keep an ambiguous pause until the user resumes. |
+| 3. `goals` | Six terminal and six automatic pauses showed no actor in goal updates or reads. Pausing again succeeded. Goal turns had no user item. | A successful pause reply alone cannot prove Rig caused the pause. See the timing test below. |
 | 4. `missed` | Eight terminal turns in two gaps retained IDs, inputs, replies and completion status before and after server restart. No past completion event arrived. Reading an unloaded thread left it unloaded. | Read missed turns for every known conversation, including unloaded ones, without resuming it. |
 | 5. `managed`, `shutdown`, `clients` | After restart, three daemon stops and three single TERM trials showed completed turns with an end time. Double TERM and KILL each left three interrupted turns without one. Two Escapes left interrupted turns with an end time. | A missing end time indicates a cut in these tests. It cannot identify a reboot. |
 | 6. `readback` | Twenty sweeps of 50 loaded conversations took a median 57.8 ms (48.6 to 131.1). Twenty after restart with all unloaded took 67.0 ms (56.3 to 113.1). | Start with sequential reads. This times one loaded-list call and a status, goal and full turn read per conversation on one connection. Each history had one turn. Long histories and cold disks remain unmeasured. |
@@ -23,6 +25,10 @@ Measured on 2026-12-23 with Codex 0.179.0 and Git 2.56.1. Counts cover the final
 For each of three disconnect modes, `delivery` runs five trials per operation. We ran it twice. Each output triple counts matching queue items, history items and history items in completed turns. The samples are immediately after disconnect, 100 ms later with the model reply held, and after release. Queue and history reads are separate.
 
 In the 2 ms unread-reply trials, all ten idle starts were in history by the second sample. All ten explicit queue additions were in the queue. All ten starts on a busy thread and ten steers were invisible in both until the turn advanced. They subsequently appeared without retry. These timings are observations, never a safe retry deadline.
+
+### Pausing a goal twice
+
+After reading an active goal and pausing it through the API, we typed `/goal pause` in the real terminal. All 12 repetitions sent a second `thread/goal/updated` notification. In six same-second trials, every field still matched the automatic pause receipt. In six trials three seconds later, only `updatedAt` changed. An observer can notice the extra event while connected. A fresh read alone cannot distinguish the same-second case after a gap.
 
 ### Committing in a linked worktree
 

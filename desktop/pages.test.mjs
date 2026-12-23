@@ -2155,32 +2155,30 @@ test("only a missing Codex listener authorizes picker startup", async (t) => {
 	symlinkSync(join(home, "gone"), socket);
 	publish(crypto.randomUUID());
 	await retry();
-	await expect(win.getByText(/Could not confirm Codex startup/)).toBeVisible();
+	await expect(win.getByText(/systemd user manager/)).toBeVisible();
 	await expect(win.getByText(/private-error/)).toHaveCount(0);
-	assert.equal(readFileSync(starts, "utf8"), "app-server daemon start\n");
-	writeFileSync(
-		join(bin, "codex"),
-		'#!/bin/sh\necho "$@" >> "$HOME/starts"\necho $$ > "$HOME/launcher"\nexec sleep 30 >&-\n',
-	);
+	await shot("missing-user-manager");
+	assert.equal(existsSync(starts), false);
+
+	// An incomplete PID record only allows waiting for the listener.
+	writeFileSync(record, "");
 	await retry();
-	await expect.poll(() => existsSync(join(home, "launcher"))).toBe(true);
-	await expect(win.getByText(/Could not confirm Codex startup/)).toBeVisible({
+	await expect(win.getByText(/may still be running/)).toBeVisible({
 		timeout: 7000,
 	});
-	const launcher = readFileSync(join(home, "launcher"), "utf8").trim();
-	assert.equal(existsSync(`/proc/${launcher}`), false);
 	rmSync(socket);
-	const daemon = await sharedDaemon(t, home);
-	daemon.fault = "home";
 	await retry();
+	await expect(win.getByText(/Loading conversations/)).toBeVisible();
+	const daemon = await sharedDaemon(t, home);
+	await expect(win.getByText(/No saved Codex/)).toBeVisible();
+	await win.keyboard.press("Escape");
+	daemon.fault = "home";
+	await click("Link existing Codex");
 	await expect(win.getByText(/Could not verify the shared/)).toBeVisible();
 	daemon.fault = "";
 	await retry();
 	await expect(win.getByText(/No saved Codex/)).toBeVisible();
-	assert.equal(
-		readFileSync(starts, "utf8"),
-		"app-server daemon start\n".repeat(2),
-	);
+	assert.equal(existsSync(starts), false);
 });
 
 test("interrupt veto keeps a rejected draft editable until retry and normal close", async (t) => {
@@ -3606,16 +3604,23 @@ test("provider commands never inherit the App profile", (t) => {
 	]) {
 		writeFileSync(
 			join(bin, name),
-			'#!/bin/sh\n/usr/bin/printenv RIG_PROFILE_DIR > "$HOME/probe"\nexit 1\n',
+			'#!/bin/bash\nif [[ -v RIG_PROFILE_DIR ]]; then echo present; fi > "$HOME/probe"\nexit 1\n',
 			{ mode: 0o700 },
 		);
-		run({
+		const reply = run({
 			op: "conversation",
 			page: 1,
 			request: { action: "preview", provider },
 		});
-		assert.equal(readFileSync(join(home, "probe"), "utf8"), "");
-		rmSync(join(home, "probe"));
+		const probe = join(home, "probe");
+		if (provider === "claude") {
+			assert.equal(readFileSync(probe, "utf8"), "");
+			rmSync(probe);
+		} else {
+			// No user bus here. The lifetime probe checks the service environment.
+			assert.match(JSON.parse(reply).value.message, /systemd user manager/);
+			assert.equal(existsSync(probe), false);
+		}
 	}
 });
 

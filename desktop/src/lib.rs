@@ -142,11 +142,15 @@ pub fn desktop() -> Result<()> {
             );
             Ok(())
         }
+        (Some("--drain-codex"), [id]) => {
+            conversations::codex::drain(id.to_str().context("Invalid service ID")?)
+        }
         (Some("--attach"), [_, _, _]) | (Some("--restore-codex"), [_, _, _, _]) => {
-            conversations::attach().map_err(|_| {
-                anyhow::anyhow!(
+            conversations::attach().map_err(|error| {
+                anyhow::anyhow!(conversations::codex::message(
+                    &error,
                     "Rig could not verify this attachment. Check the conversation in Rig."
-                )
+                ))
             })
         }
         (Some("--activity"), [db, page]) => {

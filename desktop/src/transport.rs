@@ -260,7 +260,7 @@ enum Connection {
 
 // SO_PEERPIDFD binds the incarnation to the socket even if the numeric PID
 // is recycled before the first procfs lookup.
-fn pin(socket: &UnixStream) -> Result<OwnedFd> {
+pub(crate) fn pin(socket: &UnixStream) -> Result<OwnedFd> {
     let mut fd: RawFd = -1;
     let mut len = size_of_val(&fd) as libc::socklen_t;
     // SAFETY: getsockopt writes one fresh descriptor into fd on success.
@@ -277,6 +277,13 @@ fn pin(socket: &UnixStream) -> Result<OwnedFd> {
         }
         Ok(OwnedFd::from_raw_fd(fd))
     }
+}
+
+pub(crate) async fn wait_exit(process: OwnedFd) -> Result<()> {
+    // SAFETY: AsyncFd owns this unique pidfd until drop.
+    let exit = unsafe { tokio::io::unix::AsyncFd::register(process) }?;
+    let _ready = exit.readable().await?;
+    Ok(())
 }
 
 fn live(process: &OwnedFd) -> Result<()> {
@@ -318,7 +325,6 @@ pub struct Request {
 
 async fn connect(request: &Request) -> Result<Connection> {
     let header = &request.header;
-    use tokio::io::unix::AsyncFd;
     let profile = header.profile();
     let mut retried = false;
     loop {
@@ -347,10 +353,7 @@ async fn connect(request: &Request) -> Result<Connection> {
                 _ => {
                     ensure!(!retried, "Replacement Core disconnected");
                     drop(socket);
-                    // SAFETY: AsyncFd owns this unique pidfd until drop.
-                    let exit = unsafe { AsyncFd::register(process) }?;
-                    let _ready =
-                        tokio::time::timeout(Duration::from_millis(250), exit.readable()).await??;
+                    tokio::time::timeout(Duration::from_millis(250), wait_exit(process)).await??;
                     retried = true;
                     continue;
                 }

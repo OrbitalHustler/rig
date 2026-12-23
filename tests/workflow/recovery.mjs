@@ -68,8 +68,15 @@ export async function recovery({ win, root, daemon, cli, button, setModel }) {
 	assert.equal(existsSync(socket), false);
 	const search = win.getByRole("textbox", { name: /Search name/ });
 	const options = win.locator(".matches button");
-	async function browse() {
+	async function browse(cold = false) {
 		await button("Link existing Codex").click();
+		if (cold) {
+			// This private namespace has no user bus. Supply an external daemon.
+			await expect(win.getByText(/systemd user manager/)).toBeVisible();
+			assert.deepEqual(servers(), []);
+			daemon("start");
+			await button("Try again").click();
+		}
 		// The picker mounts while the desktop is still inert. Wait for the
 		// cold daemon lookup to populate it before testing the search input.
 		await expect(options.first()).toBeVisible({ timeout: 13_000 });
@@ -77,7 +84,7 @@ export async function recovery({ win, root, daemon, cli, button, setModel }) {
 		await expect(options).toHaveCount(1);
 		await expect(options.first()).toContainText("Codex CLI");
 	}
-	await browse();
+	await browse(true);
 	const first = servers();
 	assert.equal(first.length, 1);
 	const version = daemon("version");
@@ -90,6 +97,7 @@ export async function recovery({ win, root, daemon, cli, button, setModel }) {
 	assert.deepEqual(servers(), first);
 	assert.equal(daemon("stop").status, "stopped");
 	assert.deepEqual(servers(), []);
+	daemon("start");
 	await search.press("Enter");
 	await expect(win.getByText(/Conversation linked/)).toBeVisible({
 		timeout: 8000,
@@ -123,10 +131,12 @@ export async function recovery({ win, root, daemon, cli, button, setModel }) {
 	await button("Check").click();
 	await expect(win.getByText(/Session unavailable/)).toBeVisible();
 	assert.deepEqual(servers(), []);
+	daemon("start");
 	await button("New Codex").click();
 	await expect(button("Start Codex")).toBeEnabled();
 	assert.equal(daemon("stop").status, "stopped");
 	assert.deepEqual(servers(), []);
+	daemon("start");
 	await button("Start Codex").click();
 	await expect(win.getByText(/Conversation added/)).toBeVisible({
 		timeout: 8000,

@@ -7,7 +7,7 @@ import tempfile
 import threading
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -172,6 +172,9 @@ model = "gpt-6.2-sol"
 model_reasoning_effort = "low"
 approval_policy = "on-request"
 check_for_update_on_startup = false
+# Keep the private fixture from starting Git helpers to sync plugins.
+features.plugins = false
+features.apps = false
 [model_providers.local]
 name = "local"
 base_url = "http://127.0.0.1:{self.model.server_port}/v1"
@@ -220,8 +223,9 @@ trust_level = "trusted"
 def private(root=None):
     artifacts = Path(__file__).resolve().parents[2] / "artifacts"
     artifacts.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="rig-cx-", dir=artifacts) as scratch:
-        lab = Lab(root or Path(scratch))
+    scratch = nullcontext(root) if root else tempfile.TemporaryDirectory(prefix="rig-cx-", dir=artifacts)
+    with scratch as path:
+        lab = Lab(Path(path))
         try:
             yield lab
         finally:

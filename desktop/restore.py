@@ -63,6 +63,8 @@ def restore(imported=False):
         until(lambda: sp.run([APP, "ls"], capture_output=True, timeout=2).returncode == 0)
 
     cwd = ROOT / ("external project" if imported else "nodes/1")
+    if phase in ("launch", "open", "missing"):
+        output("codex", "app-server", "daemon", "start")
     if phase == "launch":
         request(op="create", token="root")
         if imported:
@@ -104,12 +106,27 @@ def restore(imported=False):
                 pass
         return result
 
-    def park():
+    def park(pin):
+        spaces = [s["id"] for s in read(APP, "ls")["spaces"]]
+        snapshot.write_text(json.dumps([key, thread, pin, spaces]))
         command("window.close")
         until(lambda: sp.run([APP, "ls"], capture_output=True, timeout=2).returncode != 0)
         if phase != "app":
             assert read("hc", "server", "stop")["stopped"]
         # Otherwise destroy Core with the namespace to exercise sudden loss.
+
+    if phase == "manager":
+        thread, terminal = original, old["terminal"]
+        start_app()
+        until(lambda: "systemd user manager" in screen())
+        assert "Caused by" not in screen() and not clients() and not requests
+        assert record()[0] == original and len(other_rollouts()) == 2
+        output("codex", "app-server", "daemon", "start")
+        assert "Attachment ended" in conversation("open", key=key)["message"]
+        show()
+        park(json.loads(record()[1]))
+        print("Missing user manager explained, original thread recovered")
+        return
 
     if phase == "missing":
         thread = original
@@ -158,8 +175,7 @@ def restore(imported=False):
         until(lambda: screen().count("could not verify") == 2)
         assert winner["terminal"] != old["terminal"] and clients() == [winner["pid"]]
         show()
-        snapshot.write_text(json.dumps([key, thread, winner, [s["id"] for s in read(APP, "ls")["spaces"]]]))
-        park()
+        park(winner)
         print("Revoked late restore, one replacement client")
         return
 
@@ -258,6 +274,5 @@ def restore(imported=False):
     assert "switched" not in rollout.read_text()
     switched, = [p for p in other_rollouts() if p != rollout]
     assert "switched" in switched.read_text() and "prompt-" not in switched.read_text()
-    snapshot.write_text(json.dumps([key, thread, pin, spaces]))
-    park()
+    park(pin)
     print("Original thread and focus verified", phase)

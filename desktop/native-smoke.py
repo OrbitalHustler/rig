@@ -571,7 +571,9 @@ def codex():
     assert "unavailable" in checked["message"], checked
     original, = home.glob(f"sessions/**/*{ids[2]}.jsonl")
     held = original.rename(ROOT / "held.jsonl")
-    # Open must restore the shared listener before checking the missing file.
+    # This namespace has no systemd user manager. Provide a new listener explicitly.
+    assert "systemd user manager" in conversation("open", key=empty)["message"]
+    output("codex", "app-server", "daemon", "start")
     assert "unavailable" in conversation("open", key=empty)["message"]
     versions = read("codex", "app-server", "daemon", "version")
     assert versions["appServerVersion"] == versions["managedCodexVersion"], versions
@@ -725,7 +727,7 @@ until(lambda: sp.run(["xdpyinfo"], check=False, capture_output=True, timeout=2).
         if screenshots is not None:
             screenshots.mkdir(mode=0o700)
         try:
-            phases = ["launch", "open", "app", "late", "missing"] if scenario == "restore" else [""]
+            phases = ["launch", "open", "app", "late", "manager", "missing"] if scenario == "restore" else [""]
             if scenario not in ("restore", "restart"):
                 mounts.extend(["--ro-bind", "/etc", "/etc"])
             # Keep rail tooltips and terminal symbols without scanning the host collection on launch.
