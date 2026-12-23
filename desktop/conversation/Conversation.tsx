@@ -1,0 +1,216 @@
+import { memo, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { Badge } from "../dashboard/Badge";
+import { Tip } from "../dashboard/Tip";
+import type { Item, ReaderProps, Step, Turn } from "./contract";
+import { age, Message, Time } from "./Message";
+import { Work } from "./Work";
+import "../dashboard/dashboard.css";
+import "./reader.css";
+
+type Entry =
+	| Exclude<Item, Step>
+	| { kind: "work"; id: string; steps: (Item & Step)[] };
+type Run = {
+	voice: "user" | "agent" | "notice" | ReaderProps["conversation"];
+	entries: Entry[];
+};
+function runs(turn: Turn) {
+	const groups: Run[] = [];
+	for (const item of turn.items) {
+		const voice =
+			item.kind === "message"
+				? item.from
+				: item.kind === "notice"
+					? "notice"
+					: "agent";
+		const last = groups.at(-1);
+		const same =
+			typeof voice === "string"
+				? last?.voice === voice
+				: typeof last?.voice === "object" && last.voice.id === voice.id;
+		const run: Run = same && last ? last : { voice, entries: [] };
+		if (run !== last) groups.push(run);
+		const previous = run.entries.at(-1);
+		if (item.kind !== "step") run.entries.push(item);
+		else if (previous?.kind === "work") previous.steps.push(item);
+		else run.entries.push({ kind: "work", id: item.id, steps: [item] });
+	}
+	return groups;
+}
+type Content = { syncPosition: () => void } & Pick<
+	ReaderProps,
+	"conversation" | "now" | "links" | "open" | "detail"
+>;
+const Transcript = memo(function Transcript({
+	syncPosition,
+	turn,
+	conversation,
+	now,
+	links,
+	detail,
+	open,
+}: Content & { turn: Turn }) {
+	return runs(turn).map(({ voice, entries }) => {
+		const person =
+			typeof voice === "object"
+				? voice
+				: voice === "agent"
+					? conversation
+					: null;
+		let previous = "";
+		return (
+			<div
+				key={entries[0].id}
+				className="read-run"
+				data-speaker={typeof voice === "string" ? voice : "peer"}
+			>
+				{person && (
+					<div>
+						<Badge row={person} />
+					</div>
+				)}
+				<div className="read-entries">
+					{entries.map((entry, i) => {
+						const current = entry.kind === "work" ? "" : age(now, entry.atMs);
+						const label = current === previous ? "" : current;
+						if (current) previous = current;
+						return (
+							<div
+								className="read-entry"
+								key={entry.id}
+								data-entry={JSON.stringify([turn.id, entry.id])}
+							>
+								{entry.kind === "work" ? (
+									<Work
+										syncPosition={syncPosition}
+										turn={turn.id}
+										steps={entry.steps}
+										detail={detail}
+										open={open}
+									/>
+								) : entry.kind === "message" ? (
+									<Message
+										item={entry}
+										label={label}
+										first={!i}
+										links={links}
+										open={open}
+									/>
+								) : (
+									<div className="read-note" data-error={entry.error}>
+										<Time at={entry.atMs} label={label} />
+										{entry.text}
+									</div>
+								)}
+							</div>
+						);
+					})}
+				</div>
+			</div>
+		);
+	});
+});
+export function Conversation({
+	conversation,
+	now,
+	turns,
+	earlier,
+	open,
+	links,
+	detail,
+}: ReaderProps) {
+	const log = useRef<HTMLElement>(null);
+	const follow = useRef(true);
+	const [away, setAway] = useState(false);
+	const anchor = useRef<{ element: Element; top: number } | null>(null);
+	const loading = useRef(false);
+	const first = turns[0]?.id;
+	const latest = useCallback(() => {
+		const el = log.current;
+		if (el) el.scrollTop = el.scrollHeight;
+		follow.current = true;
+		setAway(false);
+	}, []);
+	const syncPosition = useCallback(() => {
+		const el = log.current;
+		if (!el) return;
+		follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 3;
+		setAway(!follow.current);
+	}, []);
+	function load() {
+		if (!earlier || loading.current) return;
+		const el = log.current?.querySelector(".read-entry");
+		if (el)
+			anchor.current = { element: el, top: el.getBoundingClientRect().top };
+		loading.current = true;
+		earlier();
+	}
+	useLayoutEffect(() => {
+		if (!first) return;
+		const point = anchor.current;
+		if (point?.element.isConnected && log.current)
+			log.current.scrollTop +=
+				point.element.getBoundingClientRect().top - point.top;
+		anchor.current = null;
+		loading.current = false;
+	}, [first]);
+	useLayoutEffect(() => {
+		if (turns.length && follow.current) latest();
+	}, [turns, latest]);
+	const { reason, name, since, watch } = conversation;
+	return (
+		<main className="reader">
+			<div className="read-header">
+				<Badge row={conversation} />
+				<div>
+					<h1>{name}</h1>
+					<div className="read-status">
+						{reason}{" "}
+						{since !== null && (
+							<Time at={since * 1000} label={age(now, since * 1000)} />
+						)}
+						{watch !== "current" && (
+							<span role="status">
+								{watch === "catching up" ? "Catching up" : "Not watching"}
+							</span>
+						)}
+					</div>
+				</div>
+			</div>
+			<section
+				className="read-log"
+				aria-label="Messages"
+				ref={log}
+				onScroll={(e) => {
+					syncPosition();
+					if (!follow.current && e.currentTarget.scrollTop < 100) load();
+				}}
+			>
+				{earlier && (
+					<button type="button" className="read-earlier" onClick={load}>
+						Load earlier messages
+					</button>
+				)}
+				{!turns.length && <p className="read-note">No messages yet</p>}
+				{turns.map((turn) => (
+					<Transcript
+						syncPosition={syncPosition}
+						key={turn.id}
+						turn={turn}
+						conversation={conversation}
+						now={now}
+						links={links}
+						open={open}
+						detail={detail}
+					/>
+				))}
+			</section>
+			{away && (
+				<button type="button" className="read-latest" onClick={latest}>
+					↓ Latest
+				</button>
+			)}
+			<Tip />
+		</main>
+	);
+}
