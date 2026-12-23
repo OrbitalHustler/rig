@@ -57,6 +57,9 @@ const database = join(directory, "pages.sqlite");
 const validPage = (page) => Number.isSafeInteger(page) && page > 0;
 
 function boundedJob(binary, args, timeout, input, signal) {
+	// A hidden install read can restore a chat panel, including imported
+	// bindings. Never run a native job from this disposable window.
+	if (process.env.RIG_INSTALL_TRIAL) throw new Error("Installation trial");
 	const [command, action] = args;
 	const activity = binary === "rig-core" && command === "--activity";
 	const mutation =

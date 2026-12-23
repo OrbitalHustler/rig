@@ -110,6 +110,33 @@ test("installed Rig keeps one Core across windows and recovers in the open journ
 	}
 	const launcher = join(tree, "launcher");
 	cpSync("deploy/rig-deploy", launcher);
+	// Only the expensive build and display differ from an installed switch.
+	const nextTree = join(tree, "../next");
+	cpSync(tree, nextTree, { recursive: true });
+	const install = (rollback = false) =>
+		promisify(execFile)(
+			"/usr/bin/python3",
+			[
+				"-I",
+				"-c",
+				`import runpy, sys
+g = runpy.run_path(sys.argv[1])["deploy"].__globals__
+g["stage"] = lambda: "next"
+g["deploy"](sys.argv[2:])`,
+				join(bin, "rig-deploy"),
+				...(rollback ? ["rollback"] : []),
+			],
+			{ env, timeout: 30000 },
+		);
+	for (const script of [join(bin, "rig-deploy"), launcher]) {
+		writeFileSync(
+			script,
+			readFileSync(script, "utf8").replace(
+				"tree / MAIN, *args",
+				'tree / MAIN, "--ozone-platform=headless", "--disable-gpu", *args',
+			),
+		);
+	}
 	// Exercise the production bridge identity and drain checks on the assembled release.
 	execFileSync(
 		"/usr/bin/python3",
@@ -119,8 +146,7 @@ test("installed Rig keeps one Core across windows and recovers in the open journ
 			`import runpy, sys
 from pathlib import Path
 preflight = runpy.run_path(sys.argv[1])["preflight"]
-for activate in (False, True):
-    preflight(Path.cwd(), Path(sys.argv[2]), activate)`,
+preflight(Path.cwd(), Path(sys.argv[2]))`,
 			launcher,
 			tree,
 		],
@@ -360,6 +386,8 @@ exchange = observe
 	await Promise.all([click(), click()]);
 	const resumed = owner();
 	assert.ok(resumed && resumed !== replacement);
+	await assert.rejects(install(), { code: 1, stderr: /veto/ });
+	assert.equal(owner(), resumed);
 	await expect(title).toHaveValue("Held draft");
 	db.exec("DROP TRIGGER fail");
 	await win.getByRole("button", { name: "Retry" }).click();
@@ -422,7 +450,42 @@ exchange = observe
 	await expect(win.getByRole("textbox", { name: "Page title" })).toHaveValue(
 		"Held draft",
 	);
-	await close();
+	// Delay the 300ms debounce. Only a successful close flush can put the
+	// visible text in both the final backup and the next release.
+	await win.evaluate(() => {
+		const schedule = window.setTimeout;
+		window.setTimeout = (fn, ms, ...args) =>
+			schedule(fn, ms === 300 ? 60000 : ms, ...args);
+	});
+	const draft = "Install Δ";
+	await win.getByRole("textbox", { name: "Page title" }).fill(draft);
+	assert.equal(page(["read", 1]).title, "Held draft");
+	const exited = once(app.process(), "exit", {
+		signal: AbortSignal.timeout(30000),
+	});
+	const { stdout } = await install();
+	assert.deepEqual(await exited, [0, null]);
+	app = undefined;
+	assert.match(stdout, /Confirmed: next/);
+	const backup = new DatabaseSync(stdout.match(/^Backup: (.+)$/m)[1], {
+		readOnly: true,
+	});
+	try {
+		assert.equal(
+			backup.prepare("SELECT title FROM pages WHERE id = 1").get().title,
+			draft,
+		);
+	} finally {
+		backup.close();
+	}
+	assert.equal(page(["read", 1]).title, draft);
+	const committed = page(["append", 1], " after switch");
+	assert.match((await install(true)).stdout, /Confirmed: current/);
+	assert.equal(page(["read", 1]).body, committed.body);
+	execFileSync(launcher, ["close", profile, String(owner())], {
+		env,
+		timeout: 10000,
+	});
 	// A failed primary is different from an intentional early close and from
 	// an incoming activation passed to an existing editor.
 	const main = join(tree, "desktop/main.cjs");

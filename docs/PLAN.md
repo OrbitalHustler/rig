@@ -104,7 +104,7 @@ Keep live Herdr App settings untouched. Keep the old chat off the desktop startu
 
 - [ ] After Herdr App updates, periodically review upstream `sheet-side` changes against [Rig’s sidebar](../desktop/sidebar/README.md). Record the version checked and port useful changes selectively. Recheck live reload, terminal focus, grouping and the native restart scenario.
 
-- [x] [Stage and activate committed local main](LAUNCHER.md) with independent recovery. Check storage and renderer readiness. Verify a populated upgrade, interruption and rollback. Keep compatible edits and require explicit consent before restoring an older backup. Verify with disposable releases and keep live installation separate.
+- [x] [Install committed local main](LAUNCHER.md) after a disposable Core and editor prove the final backup. [Kill the installer at each step](../deploy/test_activation.py), [drain a real draft](../deploy/session.test.mjs), keep compatible edits on rollback and require explicit consent before restoring an older backup.
 - [x] **#77 Desktop and Core lifecycle** shipped in `a4c8e0e`. A session-only user service restarts Core with bounded retries. Verified reconnect, tray Quit, close vetoes, restored tabs and reading position, and [incident history](LAUNCHER.md#start-and-check-core) across restarts.
 - [x] [Recover exact assignments](WAKE.md) with the desktop closed. Save wait intent, retain uncertain claims and verify one notice after downtime. On Linux the [installed launcher](LAUNCHER.md#start-and-check-core) starts Core on demand and managed desktop switches replace it.
 

@@ -43,7 +43,7 @@ On Linux, [opening the installed app](LAUNCHER.md#start-and-check-core) starts C
 
 The same Core checks [enabled journals](../README.md#keep-a-codex-journal-with-the-window-closed) even with no registered waits. This can use Codex. Pause in the desktop to stop new automatic reviews.
 
-The existing `"$rig" wake serve --profile "$profile"` replaces itself with the sibling `rig-core`, keeping the PID. Keep both executables together. After acquiring the owner lock, an installed foreground Core checks the release selection before opening storage. If a switch is pending, finish recovery with [the dispatcher](LAUNCHER.md#check-or-recover) first. A second start against the same directory fails. Foreground watches, list and reconcile remain available without a core.
+The existing `"$rig" wake serve --profile "$profile"` replaces itself with the sibling `rig-core`, keeping the PID. Keep both executables together. After acquiring the owner lock, an installed foreground Core checks the release selection before opening storage. If a restore is pending, finish recovery with [the dispatcher](LAUNCHER.md#check-or-recover) first. A second start against the same directory fails. Foreground watches, list and reconcile remain available without a core. After switching releases, repeat a pending foreground `rig wake` command with the selected CLI before the original deadline.
 
 From another shell, check the live owner.
 

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 import uuid
+from tempfile import TemporaryDirectory
 
 home = Path.home()
 state = home / "service.json"
@@ -57,6 +58,11 @@ def supervise():
 
 
 if Path(sys.argv[0]).name == "systemd-run":
+    if "--wait" in args:
+        with TemporaryDirectory(dir=home) as scratch:
+            result = subprocess.run(args[args.index("--") + 1:],
+                                    env=dict(os.environ, RUNTIME_DIRECTORY=scratch))
+            sys.exit(result.returncode)
     unit, = [a.split("=", 1)[1] for a in args if a.startswith("--unit=")]
     assert not state.exists()
     for prop in ("StartLimitIntervalSec=60s", "StartLimitBurst=3", "Restart=on-failure",

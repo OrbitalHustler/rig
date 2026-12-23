@@ -4,7 +4,9 @@ Reviewers go directly to [rig-review](.agents/skills/rig-review/SKILL.md) to pre
 
 ## Iterate quickly on the personal beta
 
-Before coding, explain the smallest useful action, who owns its state, what likely change the design should accommodate and how to verify it. Exercise success and the failure most likely to break trust. Refactor duplication as it appears. Get Mathieu's approval before touching live data.
+Before coding, explain the smallest useful action, who owns its state, what likely change the design should accommodate and how to verify it. Exercise success and the failure most likely to break trust. Refactor duplication as it appears.
+
+Work autonomously. Ask Mathieu only about design decisions he would see or feel. You may deploy and restart Rig locally and push to GitHub. Preserve unsaved text, verify a backup for every deployment, check the installed app afterwards and return to the old release if that check fails. Check outgoing commits for secrets and private text before each push. Stop and report a failed or suspect deployment or push. This authorization excludes deleting user data and stopping, moving or restarting shared Codex or Herdr.
 
 Record deliberate shortcuts within scope in [beta follow-ups](docs/PLAN.md#beta-follow-ups) with the limit, revisit trigger and acceptance check. Keep future work in the roadmap.
 

@@ -130,12 +130,14 @@ pub fn core_main() -> i32 {
             core::admission::verify([dev.parse()?, ino.parse()?], mode == "verify-write")?;
             Ok(Reply::Success(Value::Null))
         }
-        ["serve", "--profile", dir] => {
-            core::serve(Path::new(dir), None)?;
-            Ok(Reply::Success(json!({"status":"stopped"})))
-        }
-        ["serve", "--profile", dir, "--session", generation] => {
-            core::serve(Path::new(dir), Some(generation))?;
+        ["serve", "--profile", dir, ref tail @ ..] => {
+            let mode = match tail {
+                [] => core::Start::Foreground,
+                ["--session", generation] => core::Start::Session(generation),
+                ["--trial"] => core::Start::Trial,
+                _ => bail!("rig-core serve --profile DIR"),
+            };
+            core::serve(Path::new(dir), mode)?;
             Ok(Reply::Success(json!({"status":"stopped"})))
         }
         _ => bail!("rig-core serve --profile DIR"),

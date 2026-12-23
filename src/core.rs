@@ -89,8 +89,13 @@ async fn listen(listener: UnixListener, owner: &Owner, stop: &CancellationToken)
     }
 }
 
-pub(super) fn serve(dir: &Path, generation: Option<&str>) -> Result<()> {
-    let session = generation.map(|_| Session::new()).transpose()?;
+pub(super) enum Start<'a> {
+    Foreground,
+    Session(&'a str),
+    Trial,
+}
+
+pub(super) fn serve(dir: &Path, mode: Start<'_>) -> Result<()> {
     let profile = Profile::open(dir)?;
     let owner = fs::File::open(&profile.path)?;
     // Offline operations hold shared locks through SQLite. Wait only for
@@ -109,14 +114,21 @@ pub(super) fn serve(dir: &Path, generation: Option<&str>) -> Result<()> {
             Err(error) => return Err(error).context("Cannot acquire wait executor lock"),
         }
     }
-    if let (Some(service), Some(expected)) = (&session, generation) {
-        if !service.selected(&profile.path, expected)? {
-            return Ok(());
+    let session = match mode {
+        Start::Session(expected) => {
+            let service = Session::new()?;
+            if !service.selected(&profile.path, expected)? {
+                return Ok(());
+            }
+            service.event(dir, "start");
+            Some(service)
         }
-        service.event(dir, "start");
-    } else {
-        session::check_foreground(&profile.path)?;
-    }
+        Start::Foreground => {
+            session::check_foreground(&profile.path)?;
+            None
+        }
+        Start::Trial => None,
+    };
     let reader = Arc::new(RollbackReader::open_owner(&profile.path)?);
     // Keep the directory lock through every drain and runtime destruction.
     rig_pages::runtime()?.block_on(run_executor(
@@ -127,6 +139,7 @@ pub(super) fn serve(dir: &Path, generation: Option<&str>) -> Result<()> {
         },
         session.as_ref(),
         &reader,
+        matches!(mode, Start::Trial),
     ))?;
     if let Some(service) = session {
         service.event(dir, "stop")
@@ -138,6 +151,7 @@ async fn run_executor(
     owner: Owner,
     session: Option<&Session>,
     reader: &Arc<RollbackReader>,
+    trial: bool,
 ) -> Result<()> {
     let listener = UnixListener::bind(owner.profile.address())?;
     let reads = UnixListener::bind(transport::address(&owner.profile))?;
@@ -168,17 +182,23 @@ async fn run_executor(
     // Keep serving the editor under the same exclusive lock while jobs drain.
     // Then stop accepting storage and finish its last admitted exchange.
     let storage_stop = CancellationToken::new();
-    let background = async {
-        let result = tokio::join!(
-            shutdown,
-            run(&stop, listen(listener, &owner, &stop)),
+    // A disposable installation proof has storage but no automatic work.
+    // It exits before selection and can never be promoted to a session.
+    let jobs = async {
+        if trial {
+            return (Ok(()), Ok(()));
+        }
+        tokio::join!(
             run(&stop, background::poll(&owner.profile, reader, &stop)),
             run(&stop, checks.poll(&owner.profile, reader, &stop)),
-        );
+        )
+    };
+    let background = async {
+        let result = tokio::join!(shutdown, run(&stop, listen(listener, &owner, &stop)), jobs,);
         storage_stop.cancel();
         result
     };
-    let (((), accepted, swept, polled), listed) = tokio::join!(
+    let (((), accepted, (swept, polled)), listed) = tokio::join!(
         background,
         run(
             &stop,

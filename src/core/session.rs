@@ -26,6 +26,8 @@ pub(super) fn check_foreground(profile: &Path) -> Result<()> {
 fn selected_tree(tree: &Path, profile: &Path) -> Result<bool> {
     let root = tree.ancestors().nth(2).context("Missing release root")?;
     let active = fs::read_to_string(root.join("active"))?;
+    // The publishing launcher may have died between rename and directory sync.
+    fs::File::open(root)?.sync_all()?;
     let name = tree.file_name().unwrap().to_str().unwrap();
     if !active.ends_with('\n') {
         return Ok(false);

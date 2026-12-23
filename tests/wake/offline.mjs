@@ -734,6 +734,24 @@ for (const name of ["B", "A"]) {
 	finish.resolve();
 	const turn = await finished(worker, assignment);
 	assert.equal(inspect(assignment).state, "pending");
+	// Give the storage-only Core even a *ready* wait in this private fixture.
+	// A normal executor sweeps immediately and then every second.
+	const trial = execFile("/rig-core", [
+		"serve",
+		"--profile",
+		"/fixture",
+		"--trial",
+	]);
+	try {
+		await until(async () => (await status()).pid === trial.pid, "held Core");
+		await delay(1200);
+		assert.equal(inspect(assignment).state, "pending");
+		assert.equal(inspect(unresolved).state, "uncertain");
+	} finally {
+		const stopped = once(trial, "exit");
+		trial.kill("SIGTERM");
+		assert.deepEqual(await stopped, [0, null]);
+	}
 	await ready(name);
 	assert.equal(readFileSync(`${root}/active`, "utf8"), `${name}\n`);
 	const delivered = await finished(coordinator, wait.clientId);
