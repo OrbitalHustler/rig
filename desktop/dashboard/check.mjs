@@ -1,0 +1,192 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { chromium, expect } from "@playwright/test";
+import { build, preview } from "vite";
+
+const proof = resolve(process.argv[2] ?? "artifacts/dashboard");
+const outDir = await mkdtemp(join(tmpdir(), "rig-dashboard-"));
+const config = {
+	root: "desktop",
+	configFile: resolve("vite.config.ts"),
+	logLevel: "warn",
+	build: {
+		outDir,
+		emptyOutDir: true,
+		rolldownOptions: { input: resolve("desktop/dashboard/index.html") },
+	},
+};
+await mkdir(proof, { recursive: true });
+await build(config);
+const server = await preview({
+	...config,
+	preview: { host: "127.0.0.1", port: 0 },
+});
+const browser = await chromium.launch({
+	executablePath: process.env.RIG_CHROMIUM,
+});
+try {
+	const page = await browser.newPage({ timezoneId: "America/New_York" });
+	// The offline example must also work on a spring-forward day.
+	await page.clock.setFixedTime(new Date("2027-03-14T17:47:00Z"));
+	const errors = [];
+	page.on("pageerror", (e) => errors.push(e.message));
+	page.on("console", (m) => {
+		if (["error", "warning"].includes(m.type())) errors.push(m.text());
+	});
+	const root = server.resolvedUrls.local[0];
+	const list = page.locator(".db-list");
+	const row = (id) => page.locator(`#db-${id}`);
+	const picture = (name) =>
+		page.screenshot({ path: join(proof, `${name}.png`) });
+	async function scene(name = "", width = 1440) {
+		await page.setViewportSize({ width, height: 1000 });
+		await page.goto(`${root}dashboard/?scene=${name}`);
+		await page.locator(".db").waitFor();
+		await page.evaluate(() => document.fonts.ready);
+		const clipped = await page
+			.locator(".db,.db-list,.db-row,.db-index,.db-group")
+			.evaluateAll((nodes) =>
+				nodes
+					.filter((n) => n.scrollWidth > n.clientWidth + 1)
+					.map((n) => [n.id, n.className, n.scrollWidth, n.clientWidth]),
+			);
+		assert.deepEqual(clipped, []);
+	}
+	await scene();
+	await picture("mix");
+	await expect(page.locator(".db-index h2")).toHaveText("For you 12");
+	await expect(
+		page.locator(".db-list section").first().locator(".db-group h3"),
+	).toHaveCount(4);
+	const ids = await page
+		.locator(".db-list section")
+		.first()
+		.locator(".db-team>.db-row:first-child")
+		.evaluateAll((els) => els.map((e) => e.dataset.id));
+	assert.deepEqual(ids, [
+		"tokens",
+		"quick",
+		"advisor",
+		"docs",
+		"pilot",
+		"quotes",
+		"payments",
+		"away",
+		"appliances",
+		"tax",
+	]);
+	await expect(row("payments")).toHaveCount(1);
+	const before = await row("quick").boundingBox();
+	await page.evaluate(() => {
+		location.hash = "update";
+	});
+	await expect(row("tokens")).toContainText(
+		"Review usage across calendar days.",
+	);
+	assert.deepEqual(await row("quick").boundingBox(), before);
+	await row("quick").locator("time").hover();
+	await expect(page.getByRole("tooltip")).toBeVisible();
+	await expect(page.getByRole("tooltip")).toContainText("13:22");
+	await picture("tip");
+	await page.keyboard.press("Escape");
+	await page
+		.locator(".db-shortcuts button")
+		.filter({ hasText: "Migration tests" })
+		.focus();
+	await page.keyboard.press("Enter");
+	const deep = row("runner").locator("a").first();
+	await expect(deep).toBeFocused();
+	await expect(deep).toBeInViewport();
+	await page.keyboard.press("Enter");
+	await expect(page.getByRole("dialog")).toContainText("Migration tests");
+	await page.keyboard.press("Escape");
+	await expect(deep).toBeFocused();
+	await page.getByRole("button", { name: "3 more", exact: true }).click();
+	await expect(row("ch5")).toBeVisible();
+	await list.evaluate((el) => {
+		el.scrollTop = 1050;
+	});
+	await picture("scrolled");
+	const active = page.locator('section[aria-label="Your turn"]');
+	await expect(active.locator("h2")).toBeInViewport();
+	await active.locator("h2 button").click();
+	assert.equal(await list.evaluate((el) => el.scrollTop), 0);
+	await page.locator(".db-project a").first().click();
+	await expect(page.getByRole("dialog")).toContainText("Rig development");
+	await page.keyboard.press("Escape");
+	await row("quick")
+		.getByRole("button", { name: "Done Quick open resize fix" })
+		.click();
+	await expect(row("quick")).toHaveAttribute("data-section", "Done recently");
+	await expect(page.locator(".db-index h2")).toHaveText("For you 11");
+	await row("quick").locator(".db-action").focus();
+	await page.keyboard.press("Enter");
+	await expect(row("quick")).toHaveAttribute("data-section", "Your turn");
+	await expect(page.locator(".db-index h2")).toHaveText("For you 12");
+	for (let cycle = 0; cycle < 2; cycle++) {
+		await row("trip")
+			.getByRole("button", { name: "Undo Trip planning" })
+			.click();
+		await expect(row("trip").locator("time")).toHaveText("2 h 42");
+		await expect(active.locator(".db-row").first()).toHaveAttribute(
+			"data-id",
+			"trip",
+		);
+		await row("trip")
+			.getByRole("button", { name: "Done Trip planning" })
+			.click();
+	}
+	await scene("delegated");
+	await expect(page.locator(".db-index h2")).toHaveText("For you 0");
+	await expect(row("child").locator(".db-action")).toHaveCount(0);
+	await scene("one");
+	await picture("one");
+	await row("quick").locator(".db-action").click();
+	await expect(page.getByText("Undo", { exact: true })).toBeVisible();
+	await scene("empty");
+	await expect(page.getByText("No conversations yet")).toBeVisible();
+	await picture("empty");
+	await scene("offline");
+	await expect(page.getByRole("status")).toHaveText("Not watching since 02:10");
+	await expect(page.locator(".db-action")).toHaveCount(0);
+	await picture("offline");
+	await scene("many");
+	await expect(page.locator(".db-team")).toHaveCount(20);
+	await page
+		.getByRole("button", { name: "4 more", exact: true })
+		.first()
+		.click();
+	await expect(page.locator(".db-team").first().locator(".db-row")).toHaveCount(
+		10,
+	);
+	await page
+		.locator(".db-shortcuts button")
+		.filter({ hasText: "Conversation 196" })
+		.click();
+	await expect(row(195)).toBeInViewport();
+	await picture("many");
+	await scene("long");
+	await picture("long");
+	await scene("long", 380);
+	await picture("long-narrow");
+	await scene("", 760);
+	await picture("mix-narrow");
+	await page.locator(".db-toggle").click();
+	await page
+		.locator(".db-shortcuts button")
+		.filter({ hasText: "Delivery dates" })
+		.click();
+	await expect(row("dates")).toBeInViewport();
+	await expect(page.locator(".db-toggle")).toHaveAttribute(
+		"aria-expanded",
+		"false",
+	);
+	assert.deepEqual(errors, []);
+	console.log(`Dashboard checks passed. Screenshots in ${proof}`);
+} finally {
+	await browser.close();
+	await server.close();
+	await rm(outDir, { recursive: true, force: true });
+}

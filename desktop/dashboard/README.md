@@ -1,0 +1,25 @@
+# Dashboard preview
+
+Open `/dashboard/` with the desktop Vite root. Only this page imports examples. The shipping entry stays unchanged. No profile, IPC, provider, sidebar, spaces, tabs, questions or actions beyond Open, Done and Undo.
+
+## Screen
+
+Dashboard takes one snapshot and callbacks. One grouping pass feeds the sticky section and top-node headings, team cards and the For you shortcuts. Group each team once by its highest priority visible section (Your turn, Interrupted, Working), then by its root’s exact set of top nodes in tree order. Oldest attention first, otherwise newest first. Done recently is a flat list. A team member with a missing or Done parent starts its own visible branch. Counts measure conversations, including deep members.
+
+Each team shows its root and four indented members plus anyone needing attention and their ancestors. Reveal the rest in place. Keep name, age and linked nodes on the left, reason, goal and one context line on the right. Use a badge and a tip for state, an exact local timestamp on hover or focus, and the same row for workers. For you scrolls and focuses the named row. Name and node links open the target. The preview uses a dismissible detail view so every link works. Narrow windows stack the columns and fold the shortcuts. Keep scroll position and focus through live updates. Test both stationary neighbours and deliberate regrouping.
+
+## What Core sends
+
+One TypeScript contract. Core projects a flat list of visible rows in stable tree order. Each row carries a stable conversation ID, title, pilot ID if any, linked paths of node IDs and labels, turn ID and optional brief text. Use the existing `thread/read` reply’s `thread.preview` trimmed to one line, as in `desktop/src/conversations/codex/existing.rs`. This is context, never labelled as the latest reply. It needs no additional requests or turn items. Without useful text show the reason alone. Fetching last words would require loading items on the latest turn and can include long tool output.
+
+Core owns the remaining fields. Use `Team::view` and the live rows. Project user-facing placement from the current result holder, wait and view. A delegated return is a member with no action or shortcut. Keep native needs and interruptions visible at any depth. Omit non-visible conversations. Only attach member-only rows to a visible team. Send the precise reason from Work, Need or Stop, or Done. Include the goal word, whether a user action is available and which, and the known time in Unix seconds or null. Use the recorded transition time where available, never estimate missing times. Watch is current, catching up or the first loss time. Stale observations keep their warning. The renderer counts and groups only. Done and Undo echo conversation and observed turn. Only the fixture supplies replacement snapshots in this preview.
+
+For integration, generate the TypeScript wire type from the pilot’s serialized Rust projection and check the generated diff in CI. Until Core has that type there is no automatic parity guarantee. Typecheck all fixtures against the single contract and cover every See reason.
+
+## Proof
+
+Use headless Chromium with Playwright against the isolated page. Compare Mix at 1440 × 1000 and 760 × 1000. Check the reference scene, zero, one, long names, 200 conversations five levels deep and loss of watch at 02:10. Exercise group order, a deep shortcut, keyboard open and return, Done and Undo, sticky headings, clipping and a single changed row. Compare the untouched neighbours’ bounds.
+
+Run from the checkout with `node_modules/.bin/vite desktop --config vite.config.ts --host 127.0.0.1`. Append `dashboard/?scene=many` to the printed origin. Other scenes are `one`, `empty`, `delegated`, `long` and `offline`. Omit the query for the sample scene. This adapts the mock conversations to See, with two interruptions and no simulated question text. Open shows just the selected example in a dialog. Done and Undo replace fixtures in memory. The preview uses the mockup’s licensed Inter asset and local styles because the app defaults to 13px on a lighter surface.
+
+`RIG_CHROMIUM=/usr/sbin/chromium node desktop/dashboard/check.mjs` builds the isolated entry with the desktop Vite configuration, runs Playwright and writes screenshots to `artifacts/dashboard/`. The normal build has no import of this preview.
