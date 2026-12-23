@@ -48,10 +48,10 @@ impl Team {
             }
             Event::Observe(i, input) => {
                 let chat = self.chats.get_mut(&i).ok_or(Refusal::Missing)?;
-                let old = chat.see.latest.turn;
+                let old = chat.see.latest().turn;
                 let held = chat.held();
                 chat.see.decide(input, now);
-                if let Some(turn) = chat.see.latest.turn
+                if let Some(turn) = chat.see.latest().turn
                     && Some(turn) != old
                 {
                     if held

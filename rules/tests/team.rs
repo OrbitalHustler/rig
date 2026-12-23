@@ -32,7 +32,9 @@ fn id(n: u64) -> TurnId {
 fn setup(n: Id) -> Team {
     let mut t = Team::default();
     for i in 1..=n {
-        t.chats.entry(i).or_default().see.watch = Watch::Current;
+        let rows = &mut t.chats.entry(i).or_default().see;
+        rows.watch = Watch::Current;
+        rows.decide(Input::Read(Snapshot::default()), 0);
     }
     t
 }
@@ -153,7 +155,7 @@ fn check_dashboard(t: &Team, now: Time) {
                     t.chats
                         .get(&i)?
                         .see
-                        .latest
+                        .latest()
                         .turn
                         .map(|turn| Cause::Result(i, turn.id))
                 }) == Some(key)
@@ -174,7 +176,7 @@ fn check_dashboard(t: &Team, now: Time) {
             .push(status);
     }
     for (&i, c) in &t.chats {
-        let status = match c.see.latest.turn.map(|x| x.phase) {
+        let status = match c.see.latest().turn.map(|x| x.phase) {
             Some(Phase::Running(Some(Need::Permission))) => Status::Permission,
             Some(Phase::Running(Some(Need::Answer))) => Status::Answer,
             _ if c.see.done.is_some() && t.inbox(Some(i)).next().is_none() => continue,
@@ -206,7 +208,7 @@ fn check_dashboard(t: &Team, now: Time) {
         }
         if matches!(r.reason, Status::Stop(_)) && r.section == YourTurn {
             let i = r.id.parse().unwrap();
-            let result = &t.cards[&Cause::Result(i, t.chats[&i].see.latest.turn.unwrap().id)];
+            let result = &t.cards[&Cause::Result(i, t.chats[&i].see.latest().turn.unwrap().id)];
             assert_eq!(result.holder, None);
             assert!(result.closed.is_none());
         }
@@ -221,7 +223,7 @@ fn check(t: &Team, now: Time) {
     let mut replay = t.clone();
     let mut retired = Chat::default();
     retired.see.watch = Watch::Current;
-    retired.see.latest.turn = Some(Turn {
+    retired.see.latest.get_or_insert_default().turn = Some(Turn {
         id: id(1),
         phase: Phase::Completed(1),
     });
@@ -267,7 +269,7 @@ fn life(seed: u64) {
         match rng.u8(0..22) {
             17 => read(&mut t, i, n, Phase::Failed(n)),
             18 => {
-                if let Some(turn) = t.chats[&i].see.latest.turn {
+                if let Some(turn) = t.chats[&i].see.latest().turn {
                     t.send(n, Some(i), Some(j), "request".into(), n).unwrap();
                     let _ = t.wait(
                         i,
@@ -293,7 +295,7 @@ fn life(seed: u64) {
                 }
             }
             21 => {
-                if let Some(turn) = t.chats[&i].see.latest.turn {
+                if let Some(turn) = t.chats[&i].see.latest().turn {
                     let _ = t.wait(i, turn.id, until(&[j], None), n);
                 }
             }
@@ -321,7 +323,7 @@ fn life(seed: u64) {
                     t.outcome(key, Evidence::Read(id(key)), n);
                     if t.chats[&i]
                         .see
-                        .latest
+                        .latest()
                         .turn
                         .is_none_or(|turn| turn.id < id(key))
                     {
@@ -333,13 +335,15 @@ fn life(seed: u64) {
             7 => read(&mut t, i, n, Phase::Interrupted(n)),
             8 => read(&mut t, i, n, Phase::Abandoned),
             9 => {
-                if let Some(turn) = t.chats[&i].see.latest.turn {
+                if let Some(turn) = t.chats[&i].see.latest().turn {
                     let _ = t.decide(Event::Observe(i, Input::Done(turn.id)), n);
                 }
             }
             10 => {
                 t.delete(i, n).unwrap();
-                t.chats.entry(1000 + n).or_default().see.watch = Watch::Current;
+                let rows = &mut t.chats.entry(1000 + n).or_default().see;
+                rows.watch = Watch::Current;
+                rows.decide(Input::Read(Snapshot::default()), n);
             }
             0 => {
                 let _ = t.report_to(i, Some(j), true);
@@ -356,12 +360,12 @@ fn life(seed: u64) {
             ),
             2 => read(&mut t, i, n, Phase::Completed(n)),
             4 => {
-                if let Some(turn) = t.chats[&i].see.latest.turn {
+                if let Some(turn) = t.chats[&i].see.latest().turn {
                     let _ = t.wait(i, turn.id, until(&[j], Some(n + 10)), n);
                 }
             }
             5 => {
-                if let Some(turn) = t.chats[&i].see.latest.turn
+                if let Some(turn) = t.chats[&i].see.latest().turn
                     && matches!(turn.phase, Phase::Running(_))
                 {
                     read(
@@ -619,7 +623,13 @@ fn pause_and_recovery_recompute_once() {
 fn a_goal_only_restarts_on_its_own_wake_with_continuous_proof() {
     let mut t = setup(1);
     read(&mut t, 1, 1, Phase::Running(None));
-    t.chats.get_mut(&1).unwrap().see.latest.goal = Some(GoalSnapshot {
+    t.chats
+        .get_mut(&1)
+        .unwrap()
+        .see
+        .latest
+        .get_or_insert_default()
+        .goal = Some(GoalSnapshot {
         status: Goal::Active,
         updated: 1,
     });
@@ -631,8 +641,14 @@ fn a_goal_only_restarts_on_its_own_wake_with_continuous_proof() {
     };
     t.chats.get_mut(&1).unwrap().wait.as_mut().unwrap().1.paused = Some(goal);
     let chat = t.chats.get_mut(&1).unwrap();
-    chat.see.latest.goal = Some(goal);
-    chat.see.latest.turn.as_mut().unwrap().phase = Phase::Completed(3);
+    chat.see.latest.get_or_insert_default().goal = Some(goal);
+    chat.see
+        .latest
+        .get_or_insert_default()
+        .turn
+        .as_mut()
+        .unwrap()
+        .phase = Phase::Completed(3);
     t.settle(3);
     assert!(t.asleep(1));
     let mut gap = t.clone();
@@ -650,7 +666,13 @@ fn a_goal_only_restarts_on_its_own_wake_with_continuous_proof() {
     t.settle(5);
     assert_eq!(t.goal_action(1), Some(GoalAction::Start));
     assert!(t.claim(5, 1, 5).is_none());
-    t.chats.get_mut(&1).unwrap().see.latest.turn = Some(Turn {
+    t.chats
+        .get_mut(&1)
+        .unwrap()
+        .see
+        .latest
+        .get_or_insert_default()
+        .turn = Some(Turn {
         id: id(6),
         phase: Phase::Running(None),
     });
@@ -1012,4 +1034,119 @@ fn core_order_names_and_latest_text_survive_projection() {
     assert_eq!(rows[0].since, Some(2));
     assert_eq!(rows[1].name, "Conversation 1");
     assert!(rows[1].line.is_none());
+}
+
+#[test]
+fn ninety_old_chats_are_settled_even_after_restart() {
+    let mut t = Team::default();
+    for i in 1..=90 {
+        t.chats.entry(i).or_default();
+        let phase = match i % 5 {
+            0 => Phase::Interrupted(i),
+            1 => Phase::Completed(i),
+            2 => Phase::Failed(i),
+            3 => Phase::Abandoned,
+            _ => Phase::UsageLimited,
+        };
+        for input in [
+            observe(i, i, phase),
+            Event::Observe(i, Input::Observe(Watch::Current)),
+        ] {
+            assert!(t.decide(input, 100).unwrap().is_empty());
+        }
+        assert_eq!(t.view(i, 100).section, None);
+        assert_eq!(t.done(i), None);
+    }
+    let mut restarted = t.clone();
+    restarted.settle(101);
+    assert_eq!(t, restarted);
+    assert!(t.cards.is_empty());
+    dashboard(&t, 101, &[]);
+    assert_eq!(t.resume_all(101).count(), 0);
+    t.decide(observe(1, 100, Phase::Completed(102)), 102)
+        .unwrap();
+    dashboard(&t, 102, &[stop(1, Stop::Finished)]);
+    t.decide(Event::Observe(1, Input::Done(id(100))), 103)
+        .unwrap();
+    t.decide(observe(1, 1, Phase::Completed(1)), 104).unwrap();
+    dashboard(&t, 104, &[]);
+    assert_eq!(t.cards.len(), 1);
+}
+
+#[test]
+fn put_away_hides_only_quiet_rows() {
+    let mut t = setup(5);
+    t.report_to(2, Some(1), false).unwrap();
+    read(&mut t, 1, 1, Phase::Running(None));
+    read(&mut t, 2, 2, Phase::Completed(2));
+    read(&mut t, 3, 3, Phase::Completed(3));
+    t.decide(Event::Observe(3, Input::Done(id(3))), 4).unwrap();
+    read(&mut t, 4, 4, Phase::Running(Some(Need::Permission)));
+    read(&mut t, 5, 5, Phase::Running(None));
+    t.wait(5, id(5), until(&[1], None), 5).unwrap();
+    read(&mut t, 5, 5, Phase::Completed(6));
+    let away = |t: &Team| {
+        t.dashboard(7, |_| Details {
+            put_away: true,
+            ..Details::default()
+        })
+        .into_iter()
+        .map(|r| (r.id, r.reason))
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        away(&t),
+        [
+            ("1".into(), Status::Working),
+            ("4".into(), Status::Permission),
+            ("5".into(), Status::Asleep)
+        ]
+    );
+    let restored = t.dashboard(7, |_| Details::default());
+    assert_eq!(restored[1].section, Member);
+    assert_eq!(restored[2].action, Some(Action::Undo));
+    t.send(7, None, Some(2), "continue".into(), 7).unwrap();
+    assert_eq!(away(&t)[1], ("2".into(), Status::Pending));
+    t.send(8, Some(3), None, "question".into(), 7).unwrap();
+    assert_eq!(away(&t)[2], ("3".into(), Status::Answer));
+}
+
+#[test]
+fn mail_to_a_previously_stopped_import_needs_a_human() {
+    let mut t = Team::default();
+    t.chats.entry(1).or_default().see.watch = Watch::Current;
+    t.decide(observe(1, 1, Phase::Interrupted(1)), 2).unwrap();
+    dashboard(&t, 2, &[]);
+    t.send(1, None, Some(1), "new".into(), 3).unwrap();
+    t.settle(3);
+    dashboard(&t, 3, &[held(1, Stop::StoppedByYou)]);
+    assert!(t.due(1, 3).is_none());
+    t.decide(Event::Observe(1, Input::Done(id(1))), 4).unwrap();
+    dashboard(&t, 4, &[(1, Done, Status::Done, Some(Action::Undo))]);
+    t.decide(Event::Undo(1, id(1)), 5).unwrap();
+    dashboard(&t, 5, &[held(1, Stop::StoppedByYou)]);
+}
+
+#[test]
+fn a_new_goal_after_import_holds_mail_until_the_gap_ends() {
+    let mut t = Team::default();
+    t.chats.entry(1).or_default().see.watch = Watch::Current;
+    t.decide(observe(1, 1, Phase::Completed(100)), 100).unwrap();
+    let mut next = t.chats[&1].see.latest();
+    next.goal = Some(GoalSnapshot {
+        status: Goal::Active,
+        updated: 101,
+    });
+    t.decide(Event::Observe(1, Input::Read(next)), 101).unwrap();
+    let rows = t.dashboard(101, |_| Details {
+        put_away: true,
+        ..Details::default()
+    });
+    assert_eq!(rows.first().map(|r| r.reason), Some(Status::GoalGap));
+    let mut with_mail = t.clone();
+    with_mail.send(1, None, Some(1), "new".into(), 102).unwrap();
+    assert!(with_mail.due(1, 100 + GOAL_GAP).is_none());
+    assert!(with_mail.due(1, 101 + GOAL_GAP).is_some());
+    t.settle(101 + GOAL_GAP);
+    dashboard(&t, 101 + GOAL_GAP, &[stop(1, Stop::GoalStalled)]);
 }

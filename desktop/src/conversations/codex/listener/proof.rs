@@ -23,13 +23,19 @@ fn private_listener() {
         &threads,
         |pid, start| println!("PEER {pid} {start}"),
         |t, input, words| {
-            let (row, last) = rows.entry(t.to_owned()).or_default();
+            // Both observers compare the same already-enrolled conversations.
+            let (row, last) = rows.entry(t.to_owned()).or_insert_with(|| {
+                let mut row = Rows::default();
+                row.decide(Input::Read(rig_rules::Snapshot::default()), now());
+                (row, None)
+            });
             if matches!(input, Input::Read(_)) {
                 *last = words;
             }
             row.decide(input, now());
             let v = row.view(now());
             let state = match v.state {
+                State::Settled => "settled".to_owned(),
                 State::NoTurns => "empty".to_owned(),
                 State::Working(work) => format!("{work:?}"),
                 State::NeedsYou(need) => format!("{need:?}"),
@@ -38,7 +44,7 @@ fn private_listener() {
             };
             println!(
                 "SNAP {}",
-                json!({"line":last,"thread":t,"id":row.latest.turn.map(|t|t.id.to_string()),"state":state,"goal":v.goal.map(|g|format!("{g:?}")),"watch":format!("{:?}",v.watch),"resume":v.resume_all()})
+                json!({"line":last,"thread":t,"id":row.latest().turn.map(|t|t.id.to_string()),"state":state,"goal":v.goal.map(|g|format!("{g:?}")),"watch":format!("{:?}",v.watch),"resume":v.resume_all()})
             );
         },
         || false,

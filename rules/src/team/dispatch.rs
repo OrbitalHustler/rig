@@ -27,7 +27,10 @@ impl Team {
             .iter()
             .filter_map(|(&i, c)| {
                 (c.pilot == Some(who)
-                    && matches!(c.see.latest.turn.map(|t| t.phase), Some(Phase::Running(_))))
+                    && matches!(
+                        c.see.latest().turn.map(|t| t.phase),
+                        Some(Phase::Running(_))
+                    ))
                 .then_some(i)
             })
             .collect()
@@ -72,7 +75,7 @@ impl Team {
     pub fn goal_action(&self, who: Id) -> Option<GoalAction> {
         let chat = self.eligible(who)?;
         let (turn, wait) = chat.wait.as_ref()?;
-        let goal = chat.see.latest.goal?;
+        let goal = chat.see.latest().goal?;
         if self.cards.contains_key(&Cause::Wake(who, *turn)) {
             (wait.paused == Some(goal) && goal.status == Goal::Paused).then_some(GoalAction::Start)
         } else {

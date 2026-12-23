@@ -159,7 +159,7 @@ impl Team {
         if chat.held() {
             return chat.see.done;
         }
-        let t = chat.see.latest.turn?.id;
+        let t = chat.see.latest().turn?.id;
         self.cards
             .get(&Cause::Result(i, t))?
             .closed
@@ -169,9 +169,12 @@ impl Team {
 
     pub fn view(&self, i: Id, now: Time) -> View {
         let mut rows = self.chats[&i].see.clone();
-        rows.done = self
-            .done(i)
-            .filter(|_| self.inbox(Some(i)).next().is_none());
+        let mail = self.inbox(Some(i)).next().is_some();
+        rows.done = self.done(i).filter(|_| !mail);
+        // Fresh mail needs a human before dispatch to a stopped conversation.
+        if mail && self.chats[&i].held() {
+            rows.baseline = None;
+        }
         rows.view(now)
     }
 
@@ -246,7 +249,7 @@ impl Team {
                     State::Finished(a) => {
                         self.done(i).is_some() || exit(Cause::Result(i, a.turn_id))
                     }
-                    State::NoTurns => self.inbox(Some(i)).next().is_none(),
+                    State::NoTurns | State::Settled => self.inbox(Some(i)).next().is_none(),
                     _ => true, // running, user attention, or explicitly settled
                 };
                 let wait = c.wait.as_ref().is_some_and(|(_, w)| {
@@ -280,11 +283,14 @@ impl Team {
     }
 
     fn done_interruption(&mut self, who: Id, turn: TurnId, now: Time) -> Result<(), Refusal> {
-        let chat = self.chats.get_mut(&who).ok_or(Refusal::Missing)?;
-        if !chat.held() || chat.see.latest.turn.map(|t| t.id) != Some(turn) {
+        if !matches!(self.view(who, now).state, State::CutOff(a) if a.turn_id == turn) {
             return Err(Refusal::Stale);
         }
-        chat.see.decide(Input::Done(turn), now);
+        let rows = &mut self.chats.get_mut(&who).unwrap().see;
+        if rows.baseline == Some(turn) {
+            rows.baseline = None;
+        }
+        rows.decide(Input::Done(turn), now);
         let held: Vec<_> = self.inbox(Some(who)).map(|(k, _)| k).collect();
         for cause in held {
             self.close(Some(who), cause, "it is over".into(), now)?;
@@ -354,7 +360,7 @@ pub enum Reason {
 impl Team {
     pub fn wait(&mut self, who: Id, turn: TurnId, wait: Wait, now: Time) -> Result<(), Refusal> {
         let chat = self.chats.get_mut(&who).ok_or(Refusal::Missing)?;
-        if !matches!(chat.see.latest.turn,Some(Turn{id,phase:Phase::Running(_)}) if id==turn)
+        if !matches!(chat.see.latest().turn,Some(Turn{id,phase:Phase::Running(_)}) if id==turn)
             || chat.wait.is_some()
         {
             return Err(Refusal::Stale);
@@ -369,7 +375,7 @@ impl Team {
 
     pub fn asleep(&self, who: Id) -> bool {
         let chat = &self.chats[&who];
-        matches!((chat.wait.as_ref(),chat.see.latest.turn),(Some((turn,_)),Some(Turn{id,phase:Phase::Completed(_)})) if *turn==id && !self.cards.contains_key(&Cause::Wake(who,id)))
+        matches!((chat.wait.as_ref(),chat.see.latest().turn),(Some((turn,_)),Some(Turn{id,phase:Phase::Completed(_)})) if *turn==id && !self.cards.contains_key(&Cause::Wake(who,id)))
     }
 
     fn reason(&self, who: Id, now: Time, new: bool) -> Option<Reason> {
@@ -425,7 +431,9 @@ impl Team {
                     }
                     return Some(Reason::DeadEnd(i));
                 }
-                State::NoTurns | State::Done { .. } if self.unsent(i).next().is_none() => {
+                State::NoTurns | State::Settled | State::Done { .. }
+                    if self.unsent(i).next().is_none() =>
+                {
                     return Some(Reason::DeadEnd(i));
                 }
                 _ => (),
@@ -459,7 +467,7 @@ impl Team {
             .filter_map(|(&i, c)| c.wait.as_ref().map(|(turn, w)| (i, *turn, w.paused)))
             .collect();
         for (i, turn, proof) in waiting {
-            let latest = self.chats[&i].see.latest;
+            let latest = self.chats[&i].see.latest();
             let valid = matches!(latest.turn,Some(Turn{id,phase:Phase::Running(_)|Phase::Completed(_)}) if id==turn);
             let key = Cause::Wake(i, turn);
             if valid && !self.cards.contains_key(&key) {
@@ -483,13 +491,13 @@ impl Team {
 impl Chat {
     pub fn user_stopped(&self) -> bool {
         matches!(
-            self.see.latest.turn.map(|t| t.phase),
+            self.see.latest().turn.map(|t| t.phase),
             Some(Phase::Interrupted(_))
         )
     }
     pub fn held(&self) -> bool {
         matches!(
-            self.see.latest.turn.map(|t| t.phase),
+            self.see.latest().turn.map(|t| t.phase),
             Some(Phase::Interrupted(_) | Phase::Abandoned | Phase::UsageLimited)
         )
     }

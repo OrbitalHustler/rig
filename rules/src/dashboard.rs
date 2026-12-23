@@ -6,6 +6,7 @@ use ts_rs::TS;
 
 #[derive(Default)]
 pub struct Details {
+    pub put_away: bool,
     pub order: usize,
     pub name: String,
     pub nodes: Vec<Vec<NodeRef>>,
@@ -163,7 +164,7 @@ impl Team {
         let mut sections = BTreeMap::new();
         for (&i, chat) in &self.chats {
             let view = self.view(i, now);
-            let turn = chat.see.latest.turn;
+            let turn = chat.see.latest().turn;
             let result = turn.map(|t| Cause::Result(i, t.id));
             let receipt = result.and_then(|k| self.cards.get(&k));
             let user_receipt = chat.held() || receipt.is_some_and(|c| c.holder.is_none());
@@ -204,17 +205,20 @@ impl Team {
                     let (at, key) = open.remove(0);
                     (YourTurn, notice(key), Some(at), undo)
                 }
-                State::Done { at, .. } if undo.is_some() => (Done, Status::Done, Some(at), undo),
+                State::Done { at, .. } if undo.is_some() && !d.put_away => {
+                    (Done, Status::Done, Some(at), undo)
+                }
                 State::Working(Work::Running) => (Working, Status::Working, d.started, None),
                 _ if self.asleep(i) => (Asleep, Status::Asleep, ended, None),
                 State::Working(Work::WaitingForGoalTurn) => (Working, Status::GoalGap, ended, None),
                 State::Finished(a)
-                    if receipt.is_some_and(|c| c.holder.is_some() && c.closed.is_none()) =>
+                    if !d.put_away
+                        && receipt.is_some_and(|c| c.holder.is_some() && c.closed.is_none()) =>
                 {
                     (Member, Status::Stop(a.reason), ended, None)
                 }
                 _ if self.inbox(Some(i)).next().is_some() => (Working, Status::Pending, None, undo),
-                State::Finished(a) if view.watch != Watch::Current => {
+                State::Finished(a) if !d.put_away && view.watch != Watch::Current => {
                     (Working, Status::Stop(a.reason), ended, None)
                 }
                 _ => continue,

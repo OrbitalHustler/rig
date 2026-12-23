@@ -32,12 +32,14 @@ If a notification arrives during a read, repeat the read. A failed read leaves t
 A ten-second refresh repairs missed notifications. Test notification delivery separately with refresh disabled. Queued threads keep their place across reconnects. See projects only the latest turn, including for a sleeping conversation.
 The listener reports peer changes by PID and process start identity outside the rules.
 
-Only a turn end creates attention. Show the current goal beside the turn, even after Done.
+Only a new turn end creates a stop. Show the current goal beside the turn, even after Done.
 An active goal gives a completed turn one minute for continuation. A usage-limit turn error qualifies for Resume all.
 A goal status alone cannot prove a cut. Codex handles [usage errors during a turn](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/ext/goal/src/extension.rs#L429-L456) and can [apply a lower budget immediately](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/state/src/runtime/goals.rs#L1342-L1386).
 A same-second change and reversal while disconnected may be invisible.
 
-See keeps one latest snapshot, watch phase and Done receipt per conversation.
+Core saves the optional latest snapshot, the ID of any turn settled at enrollment, watch phase and Done receipt. A missing snapshot means first read. Even an empty read counts. The first read of an already ended turn settles it without a card, journal change or Done time, including after restart or revert. A live turn, native request or goal gap still counts. A running correction or new goal gap on the same turn cancels its historical settlement. A historical interruption still holds new mail for human action.
+
+For a new chat persist its initial empty read before work begins. For an existing or imported chat, start with no saved snapshot. Reconnect always uses the saved rows. The listener comparison starts both observers from the same empty enrollment.
 No native request IDs, question counts or answers are needed until Act.
 
 ## Invariants
@@ -139,7 +141,7 @@ Read one latest snapshot per conversation. Earlier stops remain in history. Look
 
 ## Dashboard
 
-After settling, call `Team::dashboard(now, details)`. Supply each live conversation’s tree order, title, ordered node paths, agent, current line and known start time from the same snapshot. Core supplies string node IDs. The rules stringify conversation and turn IDs and leave unknown times null. Native requests have no known start time.
+After settling, call `Team::dashboard(now, details)`. Core sets `Details.put_away` when there is at least one node link and all linked nodes are deleted. Derive it for each projection. Hide quiet delegated results and recent Done rows until a node returns. Show work, waits, pending mail and user attention regardless. Supply each live conversation’s tree order, title, ordered node paths, agent, current line and known start time from the same snapshot. Core supplies string node IDs. The rules stringify conversation and turn IDs and leave unknown times null. Native requests have no known start time.
 
 - The user’s open cards appear once per conversation, alongside any native request or interruption. The primary reason accounts for one need and `mail` lists the others.
 - A result follows its actual holder even after reassignment. A delegated result is context under a visible pilot, never an alert. A deleted sender’s open mail remains visible without a link.

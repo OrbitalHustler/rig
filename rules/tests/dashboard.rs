@@ -25,7 +25,7 @@ fn scene(now: Time) -> Vec<Conversation> {
         let id = i as u64 + 1;
         let c = t.chats.entry(id).or_default();
         c.see.watch = Watch::Current;
-        c.see.latest.turn = Some(Turn {
+        c.see.latest.get_or_insert_default().turn = Some(Turn {
             id: TurnId::from_u128(id.into()),
             phase,
         });
