@@ -30,5 +30,5 @@ which = "8"
 rusqlite = { version = "0.43", features = ["bundled"] }
 
 [workspace]
-members = ["desktop"]
+members = ["desktop", "rules"]
 default-members = [".", "desktop"]

@@ -1,46 +1,94 @@
 # What needs attention?
 
-After a night away, the dashboard and command should agree on who needs Mathieu, why, and what can continue by itself. Step 1 observes and accepts Done. Sending comes in step 2, teams and inboxes in step 3.
+Step 1, See, watches Rig conversations and accepts Done. It sends nothing.
+Core routes each input to one Rig conversation and serializes decisions.
+The dashboard and command both use the same view.
 
 ## One call
 
-`decide(live rows, fact | request, now) → changed rows, reply, actions` is pure. Core serializes decisions, supplies time and stable keys, commits the changes with their author, cause and previous values, then acts in order per conversation. A result comes back as a fact. Step 1 emits no actions. One pure read of the same rows and time returns state, reason and dashboard placement. Only Rig-created or imported conversations participate. Neither loading a chat nor a model summary establishes activity.
+1. Core loads that conversation’s live `Rows` and supplies Unix seconds.
+2. `rows.decide(input, now)` applies one fact or an authorized Done request.
+3. On `Changed`, Core commits the updated rows with author, cause and previous values. `Unchanged` and `Stale` need no write.
+4. `rows.view(now)` derives state, reason, section, request counts and watch status. Refresh on changes and time boundaries. A deadline needs no write.
 
-| Value | Contents |
+## What Core supplies
+
+Sources below use Codex 0.179.0 types from `codex app-server generate-ts --out DIR`.
+Core maps each thread to the same Rig conversation on both paths.
+
+| Input field | Source |
 | --- | --- |
-| Conversation | Rig ID, latest turn, contiguous history position, daemon incarnation, goal snapshot with observation version and gap start, optional wait and independent hold |
-| Turn | Empty, Running(id, position, start, last activity), or Ended(id, position, outcome) with Completed(time), Failed(time, reason), Interrupted(time) or Abandoned |
-| Hold | User stop, disruption or unknown interruption, keyed to the incident and observed work, surviving acknowledgement until released |
-| Attention | Stable cause (conversation and turn or incident, kind and occurrence), one recipient, open or closed with reason and time. Done acknowledges exactly one observed stop or interruption. Native requests use daemon incarnation and request number and retain any answer separately |
-| Observation | Core watch generation and phase (catching up, current or stale since a time), separate from work and the saved Pause all switch |
-| Fact | Turn start, progress or end, goal observed or cleared, native request opened or resolved, connection lost, catch-up begun or finished, time advanced or later delivery evidence and action results |
-| Request | An authorized actor, request ID, exact observed target and operation. Later operations include send, stop, resume, answer, change pilot, wait, edit or close a card, and Pause all |
+| Turn.id | `Turn.id` from turn notifications or history |
+| Turn.position | Core assigns increasing positions from one in ascending `thread/turns/list` order. Match live IDs to history and never reuse a position for a replacement ID after a revert |
+| Turn.phase | `status` inProgress gives Running. Any ended turn missing `completedAt` gives Abandoned. Otherwise interrupted gives Interrupted(time), completed gives Completed(time), failed gives Failed(time) or UsageLimited for `error.codexErrorInfo = usageLimitExceeded` |
+| Goal.current.status, updated | `thread/goal/get` returns null (clear) or `ThreadGoal.status` and `updatedAt` in seconds |
+| Goal.sequence | Core orders distinct snapshots from serialized current reads per conversation, retaining the last sequence across restarts and reusing it on repeats |
+| Native.position | Map approval or input params’ `turnId` to Turn.position. For `serverRequest/resolved` look up the opening by request ID |
+| Native.id.daemon, Observe.daemon | Core assigns an increasing incarnation when the daemon process changes, using the socket peer PID and process start identity |
+| Native.id.number | Core keys the server request’s `id` or resolution’s `requestId` within that incarnation, interning string IDs separately from numeric IDs |
+| Native.status | Command, file and permissions approval methods give Permission. `item/tool/requestUserInput` gives Question from `isBlocking` and `questions.length`. Resolution gives Resolved |
+| Observe.watch, version | Core orders connection loss (NotWatching since loss time), readback (CatchingUp) and completion (Current) by a persisted transition counter |
+| Done(position) | Return the position of the stop shown in this conversation’s view |
 
-Later, each conversation reports to the user or one conversation. A wait names one or more triggers (target and last seen stop, user card or deadline). Attention becomes a card with sender, recipient, subject, kind, words, hint and revision. Later is an open note, snooze a visibility deadline. A delivery groups exact card revisions and messages under one Rig ID with evidence of possible dispatch, queueing, entry into a turn or definite refusal. Read means entry, independent of closure. Actions send a batch, answer a native request, interrupt a specific turn or pause/start an observed goal.
+A goal belongs to the conversation. Goal notifications trigger a fresh read.
+Their nullable turn ID cannot identify a turn and the server supplies no version.
+Order changes at observation, before any delayed delivery. A failed read keeps the previous evidence and watch warning.
+Only a turn end creates attention. Show the current goal beside the turn, even after Done.
+An active goal gives a completed turn one minute for continuation. A usage-limit turn error qualifies for Resume all.
+A goal status alone cannot prove a cut. Codex handles [usage errors during a turn](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/ext/goal/src/extension.rs#L429-L456) and can [apply a lower budget immediately](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/state/src/runtime/goals.rs#L1342-L1386).
+A same-second change and reversal while disconnected may be invisible.
 
-## Decisions and checks
+Core owns the contiguous readback cursor, including unfinished turns.
+Buffer live news during catch-up and refresh pending requests before reporting Current.
+Read sleeping chats without opening them. On import start with the latest outcome.
+See retains the latest turn, one current goal, watch observation, native requests and one Done receipt.
+The one-conversation input excludes unrelated rows by construction.
 
-- Core supplies ordered history positions and stable turn IDs through the same listener for live and missed work, so replaying A after B can fill missing evidence for A but never replace B or reopen a closed cause.
-- Core resumes from the last contiguous position including any unfinished turn, buffers live news through readback and refreshes mutable facts before release, so a missed terminal stop surfaces once even on an unloaded chat and a stale goal notification cannot reverse a newer pause.
-- Rules derive Working from a running turn, including scripts and a declared wait, and Asleep only after a normal end with a valid wait, so a reboot preserves sleepers and exposes interrupted work as Cut off.
-- A blocking request yields Needs you even mid-turn and an ordinary stop yields Finished, while nonblocking questions leave Working or Asleep intact with a count, so a question never hides ongoing work.
-- Place each item once, with open interruptions in Interrupted, deferred items in Snoozed and other user items including Finished in Your turn, otherwise use Working, Asleep or Done (24 hours from closure).
-- Done closes only the exact owner’s observed outcome, so a stale click on A cannot hide B and fresh work supersedes Done without reopening A.
-- Later, follow reports and waits separately through affected ancestors, descendants, holders and watchers, refusing cycles and dead ends even with a timer, so concurrent reciprocal waits cannot both pass and a broken wait becomes wake news.
-- Core checks the automatic gate again before dispatch and recomputes non-text actions from current facts after restart, so a saved intention cannot override a later pause.
-- Only listening confirms a turn, so after a lost send reply preserve the text, reconcile the exact Rig ID in queue or history and if absent offer Send again without automatic repetition.
-- Catch-up and Pause all block automatic wakes, holds retain incoming work across restart, and Resume all selects only the observed disruptions, so a user stop sends its pilot nothing until “Tell pilot it is over” or a new result after Resume.
-- Compare each decision with and without unrelated rows, including replay after restart, requiring identical changes and actions and a running turn, valid wake path, visible or acknowledged interruption or accountable stop for every started conversation.
+## Invariants
 
-## Choices to confirm
+- Empty chats stay off the dashboard.
+- A running script counts as Working.
+- A lost connection preserves the last observed work.
+- Reading back a missed finish shows it once.
+- A late start never reopens an ended turn.
+- A future native request cannot change an earlier turn.
+- A timed interruption says Stopped by you.
+- A cut without an end time belongs in Resume all.
+- A local failure appears in Your turn.
+- An unchanged active goal continues across turns.
+- A goal without turns stays off the dashboard.
+- An active goal gets one minute from the later of its update and turn end.
+- Replay never extends the goal deadline.
+- A blocking native request says Needs you.
+- A nonblocking question keeps Working in Your turn.
+- A resolved native request stays resolved.
+- A new daemon can reuse a request number.
+- Done applies only to the observed turn.
+- A goal change cannot reopen Done.
+- Done leaves the dashboard after 24 hours.
+- Repeating a fact changes nothing.
+- Live news and shuffled readback converge on the same rows.
 
-| Where the accounts differ or leave a gap | Suggested result |
+Run `CARGO_BUILD_JOBS=4 nice -n 19 cargo test -p rig-rules`.
+The random test prints its seed on failure.
+
+## Later steps
+
+Act adds sends, stops, resumes and permission answers. Together adds teams, waits, inboxes and Asleep.
+A conversation then reports to the user or one conversation. A wait names a result, user card or deadline.
+An open card can carry a Later note. A closed card records what was done.
+Deliveries group exact messages and card revisions under a Rig ID. Read means entry into a turn.
+Core commits before acting and feeds results back as facts.
+
+## Accepted decisions for this and later steps
+
+| Where the accounts differ or leave a gap | Decision |
 | --- | --- |
 | No first turn, old imports, or missing history | Keep empty chats off the dashboard with “No turns yet”, show only the latest imported outcome initially, and flag stale or unavailable evidence separately without guessing a cut. |
-| Rig down versus Codex down, terminal Escape versus crash | Keep last known state with “Not watching” until readback. Treat a timed interrupt as Stopped by you, an abandoned turn or usage limit as disruption, and a local error as one stop for its owner. Leave ambiguous cuts unattributed and out of Resume all. |
+| Rig down versus Codex down, terminal Escape versus crash | Keep last known state with “Not watching” until readback. Treat a timed interrupt as Stopped by you, an abandoned turn or usage limit as disruption, and a local error as one stop for its owner. Every cut without an end time belongs in Resume all. |
 | Done during a hold, new work after Stop | Done hides the interruption but keeps the hold. New mail or another stop has a fresh cause. In See, show actual new terminal work. In Act, require app Resume for held sends, stop proven late Rig wakes and flag ambiguous activity without killing terminal work. |
-| Active goal between turns, missing goal history | Show Working with “Waiting for next goal turn” for one minute from the original gap start, a valid wake deadline that replay never extends, then record one stop if no continuation occurred. Blocked or externally paused goals stop immediately. If past continuation is unknowable, surface uncertainty once. Restart only a freshly active goal Rig paused that still matches its returned snapshot with no intervening pause event. A simultaneous offline pause can be indistinguishable. |
-| Questions during work or at a stop | Keep both causes visible, show the stop only to its owner and require a specific answer or withdrawal for questions and permissions. |
+| Active goal between turns, missing goal history | Show Working with “Waiting for next goal turn” for one minute from the original gap start, then show one stop if no continuation occurred. An inactive goal adds no delay. When a current read fails, keep the watch warning visible. Restart only a freshly active goal Rig paused that still matches its returned snapshot with no intervening pause event. A simultaneous offline pause can be indistinguishable. |
+| Questions during work or at a stop | Keep both causes visible for Rig questions, show the stop only to its owner and require a specific answer or withdrawal for questions and permissions. |
 | Permission still open after reconnect | Retain an answer only for a repeat of the same live request in the same daemon. Retire it on resolution, turn end or daemon replacement. |
 | Concurrent messages and compaction (S2, S12) | Preserve authors and times, give user instructions priority, batch waiting cards between turns with current context and restore the agreed plan and open items after compaction. |
 | Direct reply versus an extra card (S7, S11) | Show the writer the answer in chat, give the pilot one stop card and leave ownership alone. |
