@@ -29,12 +29,15 @@ impl Team {
     /// Serialize with other team requests. Core stores the event with returned facts.
     pub fn decide(&mut self, event: Event, now: Time) -> Result<Vec<Change>, Refusal> {
         let mut changes = vec![];
-        let before: BTreeMap<_, _> = self.chats.iter().map(|(&i, c)| (i, c.see.done)).collect();
+        let before: BTreeMap<_, _> = self.chats.keys().map(|&i| (i, self.done(i))).collect();
         let mut by = None;
+        let receipt = matches!(event, Event::Observe(_, Input::Done(_)) | Event::Close(..));
         match event {
             Event::Observe(i, Input::Done(turn)) => {
                 let chat = self.chats.get(&i).ok_or(Refusal::Missing)?;
-                if chat.see.done.is_some_and(|(t, _)| t == turn) {
+                if self.done(i).is_some_and(|(t, _)| t == turn)
+                    && !(chat.held() && self.inbox(Some(i)).next().is_some())
+                {
                     return Ok(changes);
                 }
                 if chat.held() {
@@ -75,14 +78,13 @@ impl Team {
                 self.close(holder, key, words, now)?;
             }
             Event::Undo(i, turn) => {
-                let chat = self.chats.get_mut(&i).ok_or(Refusal::Missing)?;
-                let Some((t, at)) = chat.see.done else {
+                let Some((t, at)) = self.done(i) else {
                     return Err(Refusal::Stale);
                 };
                 if t != turn || now.saturating_sub(at) >= RECENT {
                     return Err(Refusal::Stale);
                 }
-                if !chat.held() {
+                if !self.chats[&i].held() {
                     let result = self
                         .cards
                         .get_mut(&Cause::Result(i, t))
@@ -91,15 +93,17 @@ impl Team {
                         return Err(Refusal::NotHolder);
                     }
                     result.closed = None;
+                } else {
+                    self.chats.get_mut(&i).unwrap().see.done = None;
                 }
-                chat.see.done = None;
                 changes.push(Change::Undone(i, t));
                 return Ok(changes);
             }
         }
-        for (&who, c) in &self.chats {
-            if let Some((turn, _)) = c.see.done
-                && before[&who] != c.see.done
+        for (&who, old) in &before {
+            if receipt
+                && let Some((turn, _)) = self.done(who)
+                && *old != self.done(who)
             {
                 changes.push(Change::Done { who, turn, by });
             }

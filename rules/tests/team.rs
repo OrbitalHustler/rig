@@ -121,7 +121,7 @@ fn check(t: &Team, now: Time) {
 }
 #[test]
 fn random_lives() {
-    for seed in 0..80 {
+    for seed in (0..80).chain([102385, 203957, 205342, 205701, 207315, 209537, 210050]) {
         assert!(
             std::panic::catch_unwind(|| life(seed)).is_ok(),
             "seed {seed}"
@@ -151,7 +151,7 @@ fn life(seed: u64) {
                 }
             }
             19 => {
-                if let Some((turn, _)) = t.chats[&i].see.done {
+                if let Some((turn, _)) = t.done(i) {
                     let _ = t.decide(Event::Undo(i, turn), n);
                 }
             }
@@ -366,7 +366,8 @@ fn done_ends_a_wait_and_closes_held_mail() {
     t.send(9, None, Some(2), "new".into(), 9).unwrap();
     t.settle(9);
     assert!(t.wake(2, 9).is_empty());
-    assert!(t.chats[&2].see.done.is_none());
+    assert_eq!(t.done(2), Some((id(2), 8)));
+    assert!(matches!(t.view(2, 9).state, State::CutOff(_)));
     read(&mut t, 2, 10, Phase::Running(None));
     assert!(!t.chats[&2].held());
 }
@@ -666,7 +667,8 @@ fn a_revert_to_a_closed_result_stays_accounted_for() {
     t.decide(Event::Observe(1, Input::Done(id(1))), 2).unwrap();
     t.decide(observe(1, 3, Phase::Running(None)), 3).unwrap();
     t.decide(stop, 4).unwrap();
-    assert!(t.chats[&1].see.done.is_some() || t.inbox(None).count() == 1);
+    assert_eq!(t.done(1), Some((id(1), 2)));
+    assert!(t.chats[&1].see.done.is_none());
 }
 
 #[test]

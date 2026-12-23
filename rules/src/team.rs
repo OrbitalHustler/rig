@@ -128,11 +128,6 @@ impl Team {
                 continue;
             }
             c.closed = Some((reason.clone(), now));
-            if let Cause::Result(i, t) = k
-                && let Some(chat) = self.chats.get_mut(&i)
-            {
-                chat.see.decide(Input::Done(t), now);
-            }
             if let Cause::Delivery(id) = k {
                 let a = &self.attempts[&id];
                 closing.extend(a.mail.iter().map(|&m| (Some(a.who), m)));
@@ -157,12 +152,33 @@ impl Team {
         (open, self.running_workers(i))
     }
 
+    /// Interruptions have no result card. Every other receipt is the
+    /// closure of the latest result, including after a history revert.
+    pub fn done(&self, i: Id) -> Option<(TurnId, Time)> {
+        let chat = self.chats.get(&i)?;
+        if chat.held() {
+            return chat.see.done;
+        }
+        let t = chat.see.latest.turn?.id;
+        self.cards
+            .get(&Cause::Result(i, t))?
+            .closed
+            .as_ref()
+            .map(|(_, at)| (t, *at))
+    }
+
+    pub fn view(&self, i: Id, now: Time) -> View {
+        let mut rows = self.chats[&i].see.clone();
+        rows.done = self
+            .done(i)
+            .filter(|_| self.inbox(Some(i)).next().is_none());
+        rows.view(now)
+    }
+
     pub fn settle(&mut self, now: Time) {
         for i in self.chats.keys().copied().collect::<Vec<_>>() {
             let c = &self.chats[&i];
-            if c.held() && self.inbox(Some(i)).next().is_some() {
-                self.chats.get_mut(&i).unwrap().see.done = None;
-            } else if c.see.watch == Watch::Current
+            if c.see.watch == Watch::Current
                 && let State::Finished(a) = c.see.state(now)
             {
                 self.finish(i, a, now);
@@ -175,8 +191,7 @@ impl Team {
     fn finish(&mut self, i: Id, a: Attention, now: Time) {
         let t = a.turn_id;
         let result = Cause::Result(i, t);
-        if let Some(card) = self.cards.get(&result) {
-            self.chats.get_mut(&i).unwrap().see.done = card.closed.as_ref().map(|(_, at)| (t, *at));
+        if self.cards.contains_key(&result) {
             return;
         }
         let wake = Cause::Wake(i, t);
@@ -228,7 +243,9 @@ impl Team {
                     })
                 };
                 let covered = match c.see.state(now) {
-                    State::Finished(a) => exit(Cause::Result(i, a.turn_id)),
+                    State::Finished(a) => {
+                        self.done(i).is_some() || exit(Cause::Result(i, a.turn_id))
+                    }
                     State::NoTurns => self.inbox(Some(i)).next().is_none(),
                     _ => true, // running, user attention, or explicitly settled
                 };
@@ -258,7 +275,7 @@ impl Team {
 
     pub fn resume_all(&self, now: Time) -> impl Iterator<Item = Id> {
         self.chats.iter().filter_map(move |(&i, c)| {
-            (c.see.watch == Watch::Current && c.see.view(now).resume_all()).then_some(i)
+            (c.see.watch == Watch::Current && self.view(i, now).resume_all()).then_some(i)
         })
     }
 
@@ -390,11 +407,18 @@ impl Team {
             if new && c.user_stopped() {
                 return Some(Reason::Stopped(i));
             }
-            match c.see.state(now) {
-                State::Done { .. } if c.held() => return Some(Reason::Over(i)),
-                State::Done { turn_id, .. } if w.request.is_some() => {
-                    return Some(Reason::Result(i, turn_id));
+            if let Some((t, _)) = self.done(i) {
+                if c.held() {
+                    return Some(Reason::Over(i));
                 }
+                if w.request.is_some() {
+                    return Some(Reason::Result(i, t));
+                }
+                if self.unsent(i).next().is_none() {
+                    return Some(Reason::DeadEnd(i));
+                }
+            }
+            match c.see.state(now) {
                 State::Finished(a) if self.open(Cause::Result(i, a.turn_id)) => {
                     if seen != Some(a.turn_id) {
                         return Some(Reason::Result(i, a.turn_id));

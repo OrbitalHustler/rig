@@ -83,7 +83,7 @@ The first command includes seeded random lives. The second runs the ignored list
 
 | Row | Evidence |
 | --- | --- |
-| Conversation | Rig ID, reports to user or one pilot, See snapshot and Done receipt |
+| Conversation | Rig ID, reports to user or one pilot, See snapshot and interruption receipt |
 | Wait | Declaring turn, targets with last observed stops, named request or deadline, returned goal pause snapshot. First event wins |
 | Card | Cause, sender, subject, holder, time, words. Open or closed with reason |
 | Attempt | Rig ID, recipient, exact card causes, dispatch and outcome evidence including consuming turn |
@@ -105,7 +105,7 @@ One gate checks Pause all, catch-up and eligibility before any automatic action.
 
 ### Core handoff
 
-Use `Team::decide` for See inputs, closure and Undo. Save returned changes with the causing event. Other mutations and clock advances require `settle(now)` before commit. Supply stable unique Rig message and attempt IDs. Keep the latest turn’s causes, open cards, relevant attempts and outstanding waits together. A reverted turn with a closed result retains its original closure time. The user sees their inbox, native needs and interruptions. Core shows Pause all and recovery while dispatch is blocked.
+Use `Team::decide` for See inputs, closure and Undo. Save returned changes with the causing event. Other mutations and clock advances require `settle(now)` before commit. Supply stable unique Rig message and attempt IDs. Keep the latest turn’s causes, open cards, relevant attempts and outstanding waits together. Use `Team::done` for the receipt and `Team::view` for visibility. A normal stop has just its result closure, including after a revert. Only interruption receipts live on the chat. New mail makes the conversation visible without changing the receipt. The user sees their inbox, native needs and interruptions. Core shows Pause all and recovery while dispatch is blocked.
 
 `due` previews mail. Only dispatch a fresh `claim` once, immediately after committing it. Reconcile every pending attempt through `outcome` before leaving catch-up. Goal actions are derived separately through the same gate. Resolve a due goal action before claiming mail. Record the returned paused snapshot on the declaring wait only. Clear the proof on another pause or an observation gap. Check the full Codex goal before acting since See only carries status and second precision. Refresh after acting.
 
