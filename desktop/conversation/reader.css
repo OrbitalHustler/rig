@@ -249,11 +249,11 @@ body {
 	padding: 0 4px 0 0;
 	height: 24px;
 }
-.work-toggle > span:first-child {
-	font-size: 19px;
-	width: 10px;
-	line-height: 1;
-	text-align: center;
+.work-toggle > svg {
+	margin-inline: -3px;
+}
+.work-toggle[aria-expanded="true"] > svg {
+	transform: rotate(90deg);
 }
 .read-work strong {
 	font-weight: 500;
@@ -268,7 +268,12 @@ body {
 .work-panel {
 	display: flex;
 	flex-direction: column;
-	height: min(290px, 48dvh);
+	--step: 28px;
+	/* The optional toolbar occupies one whole step. */
+	height: calc(
+		2px +
+		round(down, min(10 * var(--step), 48dvh - 2px), var(--step))
+	);
 	border: 1px solid #30343c;
 	border-radius: 10px;
 	overflow: hidden;
@@ -279,7 +284,8 @@ body {
 	display: flex;
 	align-items: center;
 	gap: 4px;
-	padding: 4px 6px;
+	height: var(--step);
+	padding: 0 6px;
 	border-bottom: 1px solid var(--edge);
 	overflow-x: auto;
 	flex: none;
@@ -288,6 +294,10 @@ body {
 .read-work .work-tools span {
 	white-space: nowrap;
 	flex: none;
+}
+.read-work .work-tools button {
+	height: 24px;
+	padding-block: 2px;
 }
 .work-tools button:disabled {
 	opacity: 0.4;
@@ -304,7 +314,11 @@ body {
 	margin: 0;
 	color: #c5cbd4;
 }
-.work-step {
+.work-scroll:has(.work-step) {
+	padding-block: 0;
+}
+.read-work .work-step {
+	height: var(--step);
 	width: 100%;
 	display: grid;
 	grid-template-columns: 70px minmax(0, 1fr) auto;
@@ -329,7 +343,7 @@ body {
 	.read-header {
 		padding: 12px;
 	}
-	.work-step {
+	.read-work .work-step {
 		grid-template-columns: 54px minmax(0, 1fr) auto;
 	}
 }

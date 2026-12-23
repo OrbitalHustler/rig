@@ -4,6 +4,7 @@ const sections: Section[] = [
 	"Your turn",
 	"Interrupted",
 	"Working",
+	"Asleep",
 	"Done recently",
 ];
 export const attention = (row: Conversation) =>

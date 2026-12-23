@@ -136,3 +136,14 @@ Read one latest snapshot per conversation. Earlier stops remain in history. Look
 - **Message with no promised answer.** Require a named open request or deadline. Closing without replying wakes the waiter with that fact.
 - **Unreachable pilot.** Send failure immediately to the pilot’s owner. No elapsed-time escalation.
 - **Uncertain goal ownership.** After a gap that could hide another pause in the same second, ask you before restarting.
+
+## Dashboard
+
+After settling, call `Team::dashboard(now, details)`. Supply each live conversation’s tree order, title, ordered node paths, agent, current line and known start time from the same snapshot. Core supplies string node IDs. The rules stringify conversation and turn IDs and leave unknown times null. Native requests have no known start time.
+
+- The user’s open cards appear once per conversation, alongside any native request or interruption. The primary reason accounts for one need and `mail` lists the others.
+- A result follows its actual holder even after reassignment. A delegated result is context under a visible pilot, never an alert. A deleted sender’s open mail remains visible without a link.
+- Done targets the current user result or interruption. Undo follows a recent user receipt, even beside a question. Stale rows keep their reason without actions.
+- A sleeping conversation has its own section. A wake or reminder awaiting delivery shows as pending.
+
+`ts-rs` reads the same Serde attributes used for JSON. Its default features add four lockfile packages. The integration test compares declarations and a typed, serialized example against `desktop/dashboard/generated.ts`. Use the same derives and fixture check when the reader’s Rust type exists. See the [preview instructions](../desktop/dashboard/README.md).

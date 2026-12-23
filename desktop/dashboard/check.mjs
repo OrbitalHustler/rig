@@ -54,6 +54,27 @@ try {
 			);
 		assert.deepEqual(clipped, []);
 	}
+	await scene("rules");
+	await expect(page.locator(".db-index h2")).toHaveText("For you 4");
+	await expect(row(2)).toHaveAttribute("data-section", "Member");
+	await expect(row(2).locator(".db-action")).toHaveCount(0);
+	await expect(row(3)).toContainText("Asks permission");
+	await expect(row(3)).toContainText("Needs an answer");
+	await picture("rules");
+	await row(4).getByRole("button", { name: /Done/ }).click();
+	await row(4).getByRole("button", { name: /Undo/ }).click();
+	await expect(row(4)).toHaveAttribute("data-section", "Your turn");
+	for (const width of [1440, 760]) {
+		await scene("rules", width);
+		if (width === 760) await page.locator(".db-toggle").click();
+		await page
+			.locator(".db-shortcuts button")
+			.filter({ hasText: "Deleted conversation 7" })
+			.press("Enter");
+		await expect(row(7).locator(".db-name span")).toBeFocused();
+		await expect(row(7)).toBeInViewport();
+		await expect(row(7).getByRole("link")).toHaveCount(0);
+	}
 	await scene();
 	await picture("mix");
 	await expect(page.locator(".db-index h2")).toHaveText("For you 12");

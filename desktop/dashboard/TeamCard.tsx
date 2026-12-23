@@ -118,7 +118,7 @@ function ConversationLine({
 	open,
 }: { line: Line; tops: NodeRef[] } & Actions) {
 	const { row, depth } = line;
-	const { id, name, reason, watch, since, action } = row;
+	const { id, name, reason, watch, since, action, turn } = row;
 	const words = row.line && excerpt(row.line);
 	const exact = since === null ? null : full.format(since * 1000);
 	const stale =
@@ -141,13 +141,17 @@ function ConversationLine({
 				<Badge row={row} />
 				<div className="db-meta">
 					<div className="db-name">
-						<Open
-							target={{ kind: "conversation", id, name }}
-							open={open}
-							tip={[`Open ${name}`, reason, exact].filter(Boolean).join("\n")}
-						>
-							{name}
-						</Open>
+						{row.agent === "rig" ? (
+							<span tabIndex={-1}>{name}</span>
+						) : (
+							<Open
+								target={{ kind: "conversation", id, name }}
+								open={open}
+								tip={[`Open ${name}`, reason, exact].filter(Boolean).join("\n")}
+							>
+								{name}
+							</Open>
+						)}
 						{since !== null && (
 							<time
 								dateTime={new Date(since * 1000).toISOString()}
@@ -163,6 +167,9 @@ function ConversationLine({
 			<div className="db-what">
 				<div className="db-status">
 					{reason !== "Working" && <span className="db-reason">{reason}</span>}
+					{row.mail.length > 0 && (
+						<span className="db-reason">{row.mail.join(" · ")}</span>
+					)}
 					{row.goal &&
 						row.goal !== "Active" &&
 						row.goal !== "Complete" &&
@@ -177,12 +184,12 @@ function ConversationLine({
 					</div>
 				)}
 			</div>
-			{action && (
+			{action && turn && (
 				<button
 					type="button"
 					className="db-action"
 					aria-label={`${action} ${name}`}
-					onClick={() => act(id, row.turn, action)}
+					onClick={() => act(id, turn, action)}
 				>
 					{action}
 				</button>

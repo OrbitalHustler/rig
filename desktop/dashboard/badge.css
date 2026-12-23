@@ -46,3 +46,8 @@
 	color: #d5d8de;
 	background: none;
 }
+
+.db-badge span svg:not([fill-rule]) {
+	fill: none;
+	stroke: currentColor;
+}

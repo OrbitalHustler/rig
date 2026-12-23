@@ -1,4 +1,30 @@
+use rig_rules::dashboard::{
+    Action, Details,
+    Placement::{self, *},
+    Status,
+};
 use rig_rules::{team::*, *};
+use std::collections::{BTreeMap, BTreeSet};
+
+type Expected = (Id, Placement, Status, Option<Action>);
+fn dashboard(t: &Team, now: Time, expected: &[Expected]) {
+    let rows = t.dashboard(now, |_| Details::default());
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.id.parse::<Id>().unwrap(), r.section, r.reason, r.action))
+            .collect::<Vec<_>>(),
+        expected
+    );
+}
+fn stop(i: Id, reason: Stop) -> Expected {
+    (i, YourTurn, Status::Stop(reason), Some(Action::Done))
+}
+fn pending(i: Id) -> Expected {
+    (i, Working, Status::Pending, None)
+}
+fn held(i: Id, reason: Stop) -> Expected {
+    (i, Interrupted, Status::Stop(reason), Some(Action::Done))
+}
 
 fn id(n: u64) -> TurnId {
     TurnId::from_u128((u128::from(n) << 80) | (7 << 76) | (2 << 62))
@@ -30,6 +56,7 @@ fn s1_adoption_preserves_work_and_rejects_circles() {
     assert_eq!(t.report_to(3, Some(1), false), Err(Refusal::NeedsConsent));
     assert_eq!(t.report_to(1, Some(3), true), Err(Refusal::Cycle(1)));
     assert_eq!(t.chats[&3].see, before);
+    dashboard(&t, 1, &[(3, Working, Status::Working, None)]);
 }
 #[test]
 fn s2_s12_busy_worker_gets_one_batch_user_first() {
@@ -48,6 +75,7 @@ fn s2_s12_busy_worker_gets_one_batch_user_first() {
         ]
     );
     assert_eq!(t.cards[&Cause::Message(1)].at, 1);
+    dashboard(&t, 3, &[pending(2)]);
 }
 #[test]
 fn s4_question_goes_straight_to_the_user() {
@@ -59,6 +87,13 @@ fn s4_question_goes_straight_to_the_user() {
     assert_eq!(
         t.close(Some(1), Cause::Message(1), "ok".into(), 2),
         Err(Refusal::NotHolder)
+    );
+    dashboard(&t, 2, &[(2, YourTurn, Status::Answer, None)]);
+    read(&mut t, 2, 1, Phase::Running(Some(Need::Permission)));
+    dashboard(&t, 2, &[(2, YourTurn, Status::Permission, None)]);
+    assert_eq!(
+        t.dashboard(2, |_| Details::default())[0].mail,
+        [Status::Answer]
     );
 }
 #[test]
@@ -74,6 +109,11 @@ fn s7_s11_direct_messages_do_not_divert_the_result() {
     }
     assert_eq!(t.wake(2, 3), [Cause::Result(3, id(3))]);
     assert_eq!(t.inbox(None).count(), 0);
+    dashboard(
+        &t,
+        3,
+        &[pending(2), (3, Member, Status::Stop(Stop::Finished), None)],
+    );
 }
 #[test]
 fn s13_only_the_five_pilots_report_to_you() {
@@ -85,9 +125,99 @@ fn s13_only_the_five_pilots_report_to_you() {
         read(&mut t, i, i, Phase::Failed(i));
     }
     assert_eq!(t.inbox(None).count(), 5);
+    let expected: Vec<_> = (1..=5)
+        .map(|i| stop(i, Stop::Failed))
+        .chain((6..=20).map(|i| (i, Member, Status::Stop(Stop::Failed), None)))
+        .collect();
+    dashboard(&t, 20, &expected);
 }
 
+// Count each obligation independently, including several on the same row.
+fn check_dashboard(t: &Team, now: Time) {
+    let mut expected = BTreeMap::<String, Vec<Status>>::new();
+    for (key, c) in t.inbox(None) {
+        let who = match key {
+            Cause::Message(_) => c.from,
+            Cause::Delivery(n) => Some(t.attempts[&n].who),
+            Cause::Result(i, _)
+            | Cause::Reminder(i, _)
+            | Cause::Wake(i, _)
+            | Cause::GoalReview(i, _)
+            | Cause::Deleted(i)
+            | Cause::Lost(i) => Some(i),
+        };
+        let status = match c.content {
+            Content::Note(_) => Status::Answer,
+            Content::Stop(stop) => {
+                if who.and_then(|i| {
+                    t.chats
+                        .get(&i)?
+                        .see
+                        .latest
+                        .turn
+                        .map(|turn| Cause::Result(i, turn.id))
+                }) == Some(key)
+                {
+                    Status::Stop(stop)
+                } else {
+                    Status::Earlier
+                }
+            }
+            Content::GoalUnclear => Status::GoalReview,
+            Content::LostTrack => Status::Lost,
+            Content::Delivery(_) => Status::Delivery,
+            _ => Status::Handoff,
+        };
+        expected
+            .entry(who.map_or_else(|| "rig".into(), |i| i.to_string()))
+            .or_default()
+            .push(status);
+    }
+    for (&i, c) in &t.chats {
+        let status = match c.see.latest.turn.map(|x| x.phase) {
+            Some(Phase::Running(Some(Need::Permission))) => Status::Permission,
+            Some(Phase::Running(Some(Need::Answer))) => Status::Answer,
+            _ if c.see.done.is_some() && t.inbox(Some(i)).next().is_none() => continue,
+            Some(Phase::Abandoned) => Status::Stop(Stop::CutOff),
+            Some(Phase::Interrupted(_)) => Status::Stop(Stop::StoppedByYou),
+            Some(Phase::UsageLimited) => Status::Stop(Stop::UsageLimited),
+            _ => continue,
+        };
+        expected.entry(i.to_string()).or_default().push(status);
+    }
+    let mut seen = BTreeSet::new();
+    for r in t.dashboard(now, |_| Details::default()) {
+        assert!(seen.insert(r.id.clone()));
+        if matches!(r.section, YourTurn | Interrupted) {
+            let mut needs = expected.remove(&r.id).expect("unexpected attention");
+            for status in std::iter::once(r.reason).chain(r.mail) {
+                let Some(index) = needs.iter().position(|s| *s == status) else {
+                    panic!("step {now} row {} unexpected {status:?} in {needs:?}", r.id)
+                };
+                needs.swap_remove(index);
+            }
+            assert!(
+                needs.is_empty(),
+                "step {now} row {} missing {needs:?}",
+                r.id
+            );
+        } else {
+            assert!(r.mail.is_empty());
+        }
+        if matches!(r.reason, Status::Stop(_)) && r.section == YourTurn {
+            let i = r.id.parse().unwrap();
+            let result = &t.cards[&Cause::Result(i, t.chats[&i].see.latest.turn.unwrap().id)];
+            assert_eq!(result.holder, None);
+            assert!(result.closed.is_none());
+        }
+        if r.action.is_some() {
+            assert!(r.turn.is_some());
+        }
+    }
+    assert!(expected.is_empty(), "step {now} missing {expected:?}");
+}
 fn check(t: &Team, now: Time) {
+    check_dashboard(t, now);
     let mut replay = t.clone();
     let mut retired = Chat::default();
     retired.see.watch = Watch::Current;
@@ -214,7 +344,16 @@ fn life(seed: u64) {
             0 => {
                 let _ = t.report_to(i, Some(j), true);
             }
-            1 => read(&mut t, i, n, Phase::Running(None)),
+            1 => read(
+                &mut t,
+                i,
+                n,
+                Phase::Running(match n % 3 {
+                    0 => Some(Need::Permission),
+                    1 => Some(Need::Answer),
+                    _ => None,
+                }),
+            ),
             2 => read(&mut t, i, n, Phase::Completed(n)),
             4 => {
                 if let Some(turn) = t.chats[&i].see.latest.turn {
@@ -265,11 +404,21 @@ fn s8_helpers_wake_without_taking_the_result() {
         read(&mut t, i, i, Phase::Completed(5));
         assert!(t.asleep(i));
     }
+    dashboard(
+        &t,
+        5,
+        &[
+            (1, Asleep, Status::Asleep, None),
+            (2, Asleep, Status::Asleep, None),
+            (3, Working, Status::Working, None),
+        ],
+    );
     read(&mut t, 3, 3, Phase::Completed(6));
     for i in 1..=2 {
         assert_eq!(t.wake(i, 6), [Cause::Wake(i, id(i))]);
     }
     assert_eq!(t.inbox(None).count(), 1);
+    dashboard(&t, 6, &[pending(1), pending(2), stop(3, Stop::Finished)]);
 }
 #[test]
 fn s9_busy_at_deadline_keeps_the_wake() {
@@ -285,6 +434,16 @@ fn s9_busy_at_deadline_keeps_the_wake() {
     }
     read(&mut t, 1, 1, Phase::Completed(10));
     assert_eq!(t.wake(1, 10), [Cause::Wake(1, id(1))]);
+    dashboard(
+        &t,
+        10,
+        &[
+            pending(1),
+            stop(2, Stop::Finished),
+            stop(3, Stop::Finished),
+            stop(4, Stop::Finished),
+        ],
+    );
 }
 #[test]
 fn a_clock_does_not_excuse_a_circle() {
@@ -338,6 +497,19 @@ fn s5_s6_resume_all_only_includes_cuts() {
     assert!(t.inbox(None).next().is_none());
     read(&mut t, 7, 7, Phase::UsageLimited);
     assert_eq!(t.resume_all(8).collect::<Vec<_>>(), [1, 2, 3, 4, 7]);
+    dashboard(
+        &t,
+        8,
+        &[
+            held(1, Stop::CutOff),
+            held(2, Stop::CutOff),
+            held(3, Stop::CutOff),
+            held(4, Stop::CutOff),
+            held(5, Stop::StoppedByYou),
+            (6, Working, Status::Working, None),
+            held(7, Stop::UsageLimited),
+        ],
+    );
     read(&mut t, 4, 4, Phase::Running(None));
     assert!(!t.chats[&4].held());
 }
@@ -384,6 +556,11 @@ fn s10_deleting_a_stopped_pilot_moves_mail_and_workers() {
     t.settle(3);
     assert_eq!(t.chats[&3].pilot, Some(1));
     assert_eq!(t.wake(1, 3), [Cause::Result(3, id(2))]);
+    dashboard(
+        &t,
+        3,
+        &[pending(1), (3, Member, Status::Stop(Stop::Failed), None)],
+    );
 }
 
 #[test]
@@ -404,6 +581,14 @@ fn s3_a_stop_names_open_work_without_moving_it() {
     assert!(t.cards.contains_key(&Cause::Result(1, id(5))));
     assert_eq!(t.wake(1, 7), [Cause::Message(6)]);
     assert_eq!(t.claim(7, 1, 7).unwrap().mail, [Cause::Message(6)]);
+    dashboard(
+        &t,
+        7,
+        &[
+            stop(1, Stop::Finished),
+            (2, Member, Status::Stop(Stop::Finished), None),
+        ],
+    );
 }
 #[test]
 fn pause_and_recovery_recompute_once() {
@@ -703,6 +888,10 @@ fn closing_a_pilots_stop_accepts_its_open_work_until_new_mail() {
     t.decide(Event::Observe(1, Input::Done(id(5))), 6).unwrap();
     assert_eq!(t.inbox(None).count(), 0);
     assert_eq!(t.leftovers(1).0, [Cause::Result(2, id(1))]);
+    assert_eq!(
+        t.dashboard(6, |_| Details::default())[0].action,
+        Some(Action::Undo)
+    );
     t.send(7, None, Some(1), "continue".into(), 7).unwrap();
     assert_eq!(t.wake(1, 7), [Cause::Message(7)]);
 }
@@ -738,4 +927,89 @@ fn revert_to_a_turn_with_a_spent_wake_keeps_the_exit() {
     t.decide(observe(1, 1, Phase::Completed(2)), 6).unwrap();
     check(&t, 6);
     assert_eq!(t.wake(1, 6), [Cause::Reminder(1, id(1))]);
+}
+
+#[test]
+fn reassignment_does_not_readdress_a_result_or_grant_undo() {
+    let mut t = setup(2);
+    read(&mut t, 1, 1, Phase::Running(None));
+    t.report_to(2, Some(1), false).unwrap();
+    read(&mut t, 2, 2, Phase::Failed(2));
+    t.report_to(2, None, true).unwrap();
+    dashboard(&t, 2, &[(1, Working, Status::Working, None)]);
+    t.close(Some(1), Cause::Result(2, id(2)), "handled".into(), 3)
+        .unwrap();
+    dashboard(&t, 3, &[(1, Working, Status::Working, None)]);
+    read(&mut t, 2, 4, Phase::Completed(4));
+    t.report_to(2, Some(1), true).unwrap();
+    dashboard(
+        &t,
+        4,
+        &[(1, Working, Status::Working, None), stop(2, Stop::Finished)],
+    );
+    t.decide(Event::Observe(2, Input::Done(id(4))), 5).unwrap();
+    dashboard(
+        &t,
+        5,
+        &[
+            (1, Working, Status::Working, None),
+            (2, Done, Status::Done, Some(Action::Undo)),
+        ],
+    );
+    dashboard(&t, 5 + RECENT, &[(1, Working, Status::Working, None)]);
+}
+
+#[test]
+fn loss_of_watch_keeps_the_reason_but_disables_actions() {
+    let mut t = setup(1);
+    read(&mut t, 1, 1, Phase::Completed(1));
+    for watch in [Watch::NotWatching { since: 2 }, Watch::CatchingUp] {
+        t.decide(Event::Observe(1, Input::Observe(watch)), 3)
+            .unwrap();
+        dashboard(&t, 3, &[(1, YourTurn, Status::Stop(Stop::Finished), None)]);
+    }
+    t.decide(Event::Observe(1, Input::Observe(Watch::Current)), 4)
+        .unwrap();
+    dashboard(&t, 4, &[stop(1, Stop::Finished)]);
+}
+
+#[test]
+fn a_question_stays_visible_after_done_and_deletion() {
+    let mut t = setup(1);
+    t.send(1, Some(1), None, "Which route?".into(), 1).unwrap();
+    read(&mut t, 1, 2, Phase::Completed(2));
+    dashboard(&t, 2, &[stop(1, Stop::Finished)]);
+    assert_eq!(
+        t.dashboard(2, |_| Details::default())[0].mail,
+        [Status::Answer]
+    );
+    t.decide(Event::Observe(1, Input::Done(id(2))), 3).unwrap();
+    dashboard(&t, 3, &[(1, YourTurn, Status::Answer, Some(Action::Undo))]);
+    t.decide(Event::Undo(1, id(2)), 3).unwrap();
+    dashboard(&t, 3, &[stop(1, Stop::Finished)]);
+    assert_eq!(
+        t.dashboard(3, |_| Details::default())[0].mail,
+        [Status::Answer]
+    );
+    t.decide(Event::Observe(1, Input::Done(id(2))), 3).unwrap();
+    t.delete(1, 4).unwrap();
+    dashboard(&t, 4, &[(1, YourTurn, Status::Answer, None)]);
+}
+
+#[test]
+fn core_order_names_and_latest_text_survive_projection() {
+    let mut t = setup(1);
+    t.chats.insert(u64::MAX, t.chats[&1].clone());
+    read(&mut t, 1, 1, Phase::Running(None));
+    read(&mut t, u64::MAX, 2, Phase::Running(None));
+    let rows = t.dashboard(3, |i| Details {
+        order: usize::from(i == 1),
+        name: format!("Conversation {i}"),
+        started: Some(2),
+        ..Details::default()
+    });
+    assert_eq!(rows[0].id, u64::MAX.to_string());
+    assert_eq!(rows[0].since, Some(2));
+    assert_eq!(rows[1].name, "Conversation 1");
+    assert!(rows[1].line.is_none());
 }

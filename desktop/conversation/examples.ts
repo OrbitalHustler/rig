@@ -17,6 +17,7 @@ function person(
 		action: null,
 		nodes: [],
 		turn: "t",
+		mail: [],
 		watch: "current",
 	};
 }

@@ -29,13 +29,15 @@ pub enum Phase {
     UsageLimited,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
 pub enum Goal {
     Active,
     Complete,
     Blocked,
     Paused,
+    #[serde(rename = "Budget limited")]
     BudgetLimited,
+    #[serde(rename = "Usage limited")]
     UsageLimited,
 }
 
@@ -68,13 +70,17 @@ pub enum Input {
     Done(TurnId),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
 pub enum Stop {
     Finished,
     Failed,
+    #[serde(rename = "Stopped by you")]
     StoppedByYou,
+    #[serde(rename = "Cut off")]
     CutOff,
+    #[serde(rename = "Usage limited")]
     UsageLimited,
+    #[serde(rename = "Goal stalled")]
     GoalStalled,
 }
 
@@ -223,4 +229,5 @@ impl View {
         matches!(self.state,State::CutOff(a) if a.reason!=Stop::StoppedByYou)
     }
 }
+pub mod dashboard;
 pub mod team;

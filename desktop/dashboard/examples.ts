@@ -1,5 +1,7 @@
 import type { NodeRef, Conversation as Row } from "./contract";
 
+import { projected, projectedNow } from "./generated";
+
 // Fixed local winter date so the example always includes 02:10.
 const at = new Date(2026, 11, 23, 13, 47);
 export const now = at.getTime() / 1000;
@@ -71,6 +73,7 @@ function row(
 		id,
 		name,
 		turn: `turn-${id}`,
+		mail: [],
 		since: now - min * 60,
 		nodes,
 		...status,
@@ -406,6 +409,11 @@ const scene = [
 
 export function examples(mode: string | null): Row[] {
 	switch (mode) {
+		case "rules":
+			return projected.map((r) => ({
+				...r,
+				since: r.since === null ? null : now - (projectedNow - r.since),
+			}));
 		case "empty":
 			return [];
 		case "one":

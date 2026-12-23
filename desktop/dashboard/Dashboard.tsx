@@ -7,9 +7,10 @@ import { clock, Open, TeamCard } from "./TeamCard";
 import { Tip } from "./Tip";
 import "./dashboard.css";
 
+const nameTarget = ".db-name > :first-child";
 function jump(el: HTMLElement) {
 	el.scrollIntoView({ block: "center" });
-	el.querySelector<HTMLAnchorElement>("a")?.focus({ preventScroll: true });
+	el.querySelector<HTMLElement>(nameTarget)?.focus({ preventScroll: true });
 	el.animate(
 		[{ backgroundColor: "#97baff2e" }, { backgroundColor: "transparent" }],
 		650,
@@ -101,7 +102,7 @@ export function Dashboard({ rows, now, act, open }: DashboardProps) {
 		pending.current =
 			(
 				neighbours[index + 1] ?? neighbours[index - 1]
-			)?.querySelector<HTMLElement>("a") ?? list.current;
+			)?.querySelector<HTMLElement>(nameTarget) ?? list.current;
 		act(id, turn, action);
 	};
 	return (

@@ -65,6 +65,10 @@ async function metrics(scene) {
 	if (scene === "commands") {
 		await page.getByRole("button", { name: /Ran 500 commands/ }).click();
 		await expect(page.locator(".work-step")).toHaveCount(500);
+		await expect(page.locator(".work-tools button")).toHaveText([
+			"All 500",
+			"Failed 18",
+		]);
 	}
 	const stats = await page
 		.locator(scene === "commands" ? ".work-scroll" : ".read-log")
@@ -114,11 +118,22 @@ async function reading(width) {
 	const line = p.locator(".work-toggle").filter({ hasText: "36 commands" });
 	await line.evaluate((el) => el.scrollIntoView({ block: "center" }));
 	const pos = await y(line);
+	const arrow = line.locator("svg");
+	const closed = await arrow.boundingBox();
 	await line.click();
 	const box = p.locator(".work-panel");
 	await expect(box).toBeVisible();
 	assert((await box.boundingBox()).height <= 290);
 	assert(Math.abs((await y(line)) - pos) < 2);
+	assert.deepEqual(await arrow.boundingBox(), closed);
+	assert.equal(
+		await box
+			.locator(".work-scroll")
+			.evaluate(
+				(el) => el.clientHeight % el.querySelector(".work-step").offsetHeight,
+			),
+		0,
+	);
 	await shot(p, `list${suffix}`);
 	const list = box.locator(".work-scroll");
 	await list.evaluate((el) => {
@@ -250,6 +265,25 @@ async function paging() {
 }
 try {
 	for (const width of [1440, 760]) await reading(width);
+	const short = await visit("long", 760);
+	await short.setViewportSize({ width: 760, height: 360 });
+	await short.locator('[data-entry*="t1991"] .work-toggle').click();
+	const panel = short.locator(".work-panel");
+	await expect(panel.locator(".work-step")).toHaveCount(6);
+	await expect(panel.locator(".work-tools")).toHaveCount(0);
+	const height = (await panel.boundingBox()).height;
+	assert.equal(
+		await panel
+			.locator(".work-scroll")
+			.evaluate(
+				(el) => el.clientHeight % el.querySelector(".work-step").offsetHeight,
+			),
+		0,
+	);
+	await panel.locator(".work-step").last().click();
+	await expect(panel.getByText("All steps")).toBeVisible();
+	assert.equal((await panel.boundingBox()).height, height);
+	await short.close();
 	await paging();
 	await follow();
 	const p = await visit("extras", 380);

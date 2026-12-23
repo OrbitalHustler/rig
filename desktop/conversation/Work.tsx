@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Open } from "../dashboard/TeamCard";
+import { Icon } from "../icon";
 import type { Item, Part, ReaderProps, Step } from "./contract";
 import { Attachment } from "./Message";
 
@@ -121,8 +122,12 @@ export function Work({
 		["Changes", steps.filter((s) => s.action === "change")],
 		["Failed", failed],
 	]);
+	for (const [name, items] of filters) {
+		if (name !== "All" && (!items.length || items.length === steps.length))
+			filters.delete(name);
+	}
 	const matches = filters.get(filter);
-	const visible = matches?.length ? matches : steps;
+	const visible = matches ?? steps;
 	const index = visible.findIndex((s) => s.id === selected);
 	const active = visible[index];
 	useLayoutEffect(() => {
@@ -153,7 +158,7 @@ export function Work({
 				data-running={steps.some((s) => s.state === "running")}
 				onClick={() => setExpanded(!expanded)}
 			>
-				<span aria-hidden="true">{expanded ? "⌄" : "›"}</span>
+				<Icon name="chevron" />
 				<span className="work-label">{summary(steps)}</span>
 				{declined > 0 && <span>{declined} declined</span>}
 				{failed.length > 0 && <strong>{failed.length} failed</strong>}
@@ -208,24 +213,20 @@ export function Work({
 						<>
 							{steps.length > 8 && (
 								<div className="work-tools">
-									{Array.from(
-										filters,
-										([name, items]) =>
-											items.length > 0 && (
-												<button
-													type="button"
-													key={name}
-													aria-pressed={items === visible}
-													onClick={() => {
-														restore.current = 0;
-														if (list.current) list.current.scrollTop = 0;
-														setFilter(name);
-													}}
-												>
-													{name} {items.length}
-												</button>
-											),
-									)}
+									{Array.from(filters, ([name, items]) => (
+										<button
+											type="button"
+											key={name}
+											aria-pressed={items === visible}
+											onClick={() => {
+												restore.current = 0;
+												if (list.current) list.current.scrollTop = 0;
+												setFilter(name);
+											}}
+										>
+											{name} {items.length}
+										</button>
+									))}
 								</div>
 							)}
 							<div className="work-scroll" ref={list}>

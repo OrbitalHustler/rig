@@ -16,7 +16,7 @@ export function Badge({ row }: { row: Conversation }) {
 		<span
 			className="db-badge"
 			role="img"
-			aria-label={`${row.agent === "codex" ? "Codex" : "Claude"}, ${row.reason}`}
+			aria-label={`${row.agent === "rig" ? "Rig" : row.agent === "codex" ? "Codex" : "Claude"}, ${row.reason}`}
 			data-tip={row.reason}
 			data-section={row.section}
 		>
@@ -26,9 +26,13 @@ export function Badge({ row }: { row: Conversation }) {
 					color: `hsl(${hue} 60% 90%)`,
 				}}
 			>
-				<svg aria-hidden="true" viewBox="0 0 24 24" fillRule="evenodd">
-					<path d={logos[row.agent]} />
-				</svg>
+				{row.agent === "rig" ? (
+					<Icon name="rig" />
+				) : (
+					<svg aria-hidden="true" viewBox="0 0 24 24" fillRule="evenodd">
+						<path d={logos[row.agent]} />
+					</svg>
+				)}
 			</span>
 			{row.reason === "Finished" ? <Icon name="saved" /> : <i />}
 		</span>
