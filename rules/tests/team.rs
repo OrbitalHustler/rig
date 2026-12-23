@@ -109,7 +109,18 @@ fn life(seed: u64) {
     for n in 1..=250 {
         let i = rng.u64(1..=20);
         let j = rng.u64(1..=20);
-        match rng.u8(0..7) {
+        match rng.u8(0..11) {
+            7 => read(&mut t, i, n, Phase::Interrupted(n)),
+            8 => read(&mut t, i, n, Phase::Abandoned),
+            9 => {
+                if let Some(turn) = t.chats[&i].see.latest.turn {
+                    let _ = t.done_interruption(i, turn.id, n);
+                }
+            }
+            10 => {
+                t.delete(i, n).unwrap();
+                t.chats.entry(i).or_default().see.watch = Watch::Current;
+            }
             0 => {
                 let _ = t.report_to(i, Some(j), true);
             }
@@ -223,4 +234,62 @@ fn a_closed_request_wakes_its_author() {
         t.cards[&Cause::Wake(1, id(1))].content,
         Content::Woke(Reason::Closed(k))
     );
+}
+
+#[test]
+fn s5_s6_resume_all_only_includes_cuts() {
+    let mut t = setup(7);
+    for i in 1..=4 {
+        read(&mut t, i, i, Phase::Abandoned);
+    }
+    read(&mut t, 5, 5, Phase::Interrupted(5));
+    read(&mut t, 6, 6, Phase::Running(None));
+    assert!(t.inbox(None).next().is_none());
+    read(&mut t, 7, 7, Phase::UsageLimited);
+    assert_eq!(t.resume_all(8).collect::<Vec<_>>(), [1, 2, 3, 4, 7]);
+    read(&mut t, 4, 4, Phase::Running(None));
+    assert!(!t.chats[&4].held());
+}
+#[test]
+fn done_ends_a_wait_and_closes_held_mail() {
+    let mut t = setup(3);
+    t.report_to(2, Some(1), false).unwrap();
+    for i in 1..=3 {
+        read(&mut t, i, i, Phase::Running(None));
+    }
+    t.wait(1, id(1), until(&[2], None), 3).unwrap();
+    read(&mut t, 1, 1, Phase::Completed(4));
+    read(&mut t, 2, 2, Phase::Interrupted(5));
+    assert!(t.asleep(1));
+    assert_eq!(
+        t.wait(3, id(3), until(&[2], None), 6),
+        Err(Refusal::Wait(Reason::Stopped(2)))
+    );
+    t.send(7, None, Some(2), "mail".into(), 7).unwrap();
+    assert!(t.wake(2, 7).is_empty());
+    t.done_interruption(2, id(2), 8).unwrap();
+    t.settle(8);
+    assert!(!t.asleep(1));
+    assert!(t.wake(1, 8).contains(&Cause::Result(2, id(2))));
+    assert_eq!(t.inbox(Some(2)).count(), 0);
+    t.send(9, None, Some(2), "new".into(), 9).unwrap();
+    t.settle(9);
+    assert!(t.wake(2, 9).is_empty());
+    assert!(t.chats[&2].see.done.is_none());
+    read(&mut t, 2, 10, Phase::Running(None));
+    assert!(!t.chats[&2].held());
+}
+#[test]
+fn s10_deleting_a_stopped_pilot_moves_mail_and_workers() {
+    let mut t = setup(3);
+    t.report_to(3, Some(2), false).unwrap();
+    t.report_to(2, Some(1), false).unwrap();
+    read(&mut t, 2, 1, Phase::Interrupted(1));
+    read(&mut t, 3, 2, Phase::Failed(2));
+    assert!(t.wake(2, 2).is_empty());
+    assert!(t.wake(1, 2).is_empty());
+    t.delete(2, 3).unwrap();
+    t.settle(3);
+    assert_eq!(t.chats[&3].pilot, Some(1));
+    assert_eq!(t.wake(1, 3), [Cause::Result(3, id(2))]);
 }

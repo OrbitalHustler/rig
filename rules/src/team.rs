@@ -17,12 +17,15 @@ pub enum Cause {
     Message(u64),
     Result(Id, TurnId),
     Wake(Id, TurnId),
+    Deleted(Id),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Content {
     Note(String),
     Stop(Stop),
     Woke(Reason),
+    Over,
+    HandOff(Vec<Cause>),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
@@ -119,6 +122,14 @@ impl Team {
 
     /// Run after a fact or request and at time boundaries, including catch-up.
     pub fn settle(&mut self, now: Time) {
+        for card in self.cards.values().filter(|c| c.closed.is_none()) {
+            if let Some(holder) = card.holder
+                && let Some(c) = self.chats.get_mut(&holder)
+                && c.held()
+            {
+                c.see.done = None;
+            }
+        }
         self.refresh_waits(now);
         for (&who, chat) in &self.chats {
             if chat.see.watch != Watch::Current {
@@ -144,9 +155,80 @@ impl Team {
         }
     }
 
+    pub fn resume_all(&self, now: Time) -> impl Iterator<Item = Id> {
+        self.chats.iter().filter_map(move |(&i, c)| {
+            (c.see.watch == Watch::Current && c.see.view(now).resume_all()).then_some(i)
+        })
+    }
+
+    pub fn done_interruption(&mut self, who: Id, turn: TurnId, now: Time) -> Result<(), Refusal> {
+        let chat = self.chats.get_mut(&who).ok_or(Refusal::Missing)?;
+        if !chat.held() || chat.see.latest.turn.map(|t| t.id) != Some(turn) {
+            return Err(Refusal::Stale);
+        }
+        chat.see.decide(Input::Done(turn), now);
+        let pilot = chat.pilot;
+        let held: Vec<_> = self.inbox(Some(who)).map(|(k, _)| k).collect();
+        for cause in held {
+            self.close(Some(who), cause, "it is over".into(), now)?;
+        }
+        if pilot.is_some() {
+            self.cards.entry(Cause::Result(who, turn)).or_insert(Card {
+                from: Some(who),
+                holder: pilot,
+                at: now,
+                content: Content::Over,
+                closed: None,
+            });
+        }
+        Ok(())
+    }
+
+    pub fn delete(&mut self, who: Id, now: Time) -> Result<(), Refusal> {
+        let parent = self.chats.remove(&who).ok_or(Refusal::Missing)?.pilot;
+        for chat in self.chats.values_mut() {
+            if chat.pilot == Some(who) {
+                chat.pilot = parent;
+            }
+        }
+        let mut parked = vec![];
+        for (&key, card) in &mut self.cards {
+            if card.holder != Some(who) {
+                continue;
+            }
+            if card.closed.is_some() {
+                if matches!(key, Cause::Result(..)) {
+                    parked.push(key);
+                }
+            } else {
+                card.holder = if let Some(p) = parent
+                    && parent == card.from
+                {
+                    self.chats[&p].pilot
+                } else {
+                    parent
+                };
+            }
+        }
+        if !parked.is_empty() {
+            self.cards.insert(
+                Cause::Deleted(who),
+                Card {
+                    from: Some(who),
+                    holder: parent,
+                    at: now,
+                    content: Content::HandOff(parked),
+                    closed: None,
+                },
+            );
+        }
+        Ok(())
+    }
+
     pub fn wake(&self, who: Id, now: Time) -> Vec<Cause> {
         let chat = &self.chats[&who];
-        if chat.see.watch != Watch::Current
+        if chat.held()
+            || chat.see.watch != Watch::Current
             || matches!(
                 chat.see.state(now),
                 State::NeedsYou(_) | State::Working(_) | State::CutOff(_)
@@ -175,6 +257,7 @@ pub enum Reason {
     Result(Id, TurnId),
     Closed(Cause),
     Stopped(Id),
+    Over(Id),
     DeadEnd(Id),
     Cycle(Id),
 }
@@ -218,12 +301,20 @@ impl Team {
             if card.closed.is_some() {
                 return Some(Reason::Closed(k));
             }
-            if new && card.holder.is_some_and(|i|matches!(self.chats[&i].see.state(now),State::CutOff(a) if a.reason==Stop::StoppedByYou)){return Some(Reason::Stopped(card.holder.unwrap()))}
+            if let Some(i) = card.holder
+                && new
+                && self.chats[&i].user_stopped()
+            {
+                return Some(Reason::Stopped(i));
+            }
         }
         for (&target, &observed) in &w.targets {
             let Some(c) = self.chats.get(&target) else {
                 return Some(Reason::DeadEnd(target));
             };
+            if c.held() && c.see.done.is_some() {
+                return Some(Reason::Over(target));
+            }
             match c.see.state(now) {
                 State::CutOff(a) if new && a.reason == Stop::StoppedByYou => {
                     return Some(Reason::Stopped(target));
@@ -291,5 +382,20 @@ impl Team {
                 );
             }
         }
+    }
+}
+
+impl Chat {
+    pub fn user_stopped(&self) -> bool {
+        matches!(
+            self.see.latest.turn.map(|t| t.phase),
+            Some(Phase::Interrupted(_))
+        )
+    }
+    pub fn held(&self) -> bool {
+        matches!(
+            self.see.latest.turn.map(|t| t.phase),
+            Some(Phase::Interrupted(_) | Phase::Abandoned | Phase::UsageLimited)
+        )
     }
 }
