@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Questions 1-7. Run one measurement at a time under a hard memory and time limit.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/../.."
+testdir="$PWD/experiments/codex"
+case ${1:-} in
+  clients|approvals|delivery|goals|missed|shutdown|managed|reboot|readback|workspace) ;;
+  *) echo "Choose clients, approvals, delivery, goals, missed, shutdown, managed, reboot, readback or workspace." >&2; exit 1 ;;
+esac
+export UV_CACHE_DIR="$PWD/artifacts/codex-uv"
+venv="$PWD/artifacts/codex-probe-env"
+if [[ ! -x $venv/bin/python ]]; then
+  nice -n 19 uv --no-config venv --python /usr/bin/python3 "$venv"
+fi
+nice -n 19 uv --no-config pip install -q --python "$venv/bin/python" websockets==16.0 pyte==0.8.2
+limit=(systemd-run --user --scope --quiet -p MemoryMax=2G -p MemoryHigh=1500M -p CPUQuota=150% -p RuntimeMaxSec=70 nice -n 19)
+if [[ $1 == managed ]]; then
+  package=$(dirname "$(dirname "$(realpath "$(command -v codex)")")")
+  test -f "$package/codex-package.json"
+  exec "${limit[@]}" env -i LANG=C.UTF-8 PATH=/package/bin:/usr/bin HOME=/fixture RIG_PROBE=managed \
+    bwrap --unshare-all --die-with-parent --new-session --ro-bind /usr /usr --ro-bind /etc /etc \
+    --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib /lib64 --proc /proc --dev /dev \
+    --tmpfs /tmp --tmpfs /fixture --ro-bind "$package" /package --tmpfs /test \
+    --ro-bind "$testdir" /test/experiments/codex --ro-bind "$venv" /venv --chdir /test \
+    /venv/bin/python -Bu experiments/codex/managed.py
+fi
+if [[ $1 == reboot ]]; then
+  set -- shutdown reboot
+fi
+exec "${limit[@]}" "$venv/bin/python" -Bu "$testdir/$1.py" "${@:2}"
