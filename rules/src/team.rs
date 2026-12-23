@@ -9,17 +9,20 @@ pub type Party = Option<Id>; // None is the user.
 pub struct Chat {
     pub pilot: Party,
     pub see: Rows,
+    pub wait: Option<(TurnId, Wait)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Cause {
     Message(u64),
     Result(Id, TurnId),
+    Wake(Id, TurnId),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Content {
     Note(String),
     Stop(Stop),
+    Woke(Reason),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
@@ -41,6 +44,7 @@ pub enum Refusal {
     NeedsConsent,
     NotHolder,
     Stale,
+    Wait(Reason),
 }
 
 impl Team {
@@ -115,11 +119,18 @@ impl Team {
 
     /// Run after a fact or request and at time boundaries, including catch-up.
     pub fn settle(&mut self, now: Time) {
+        self.refresh_waits(now);
         for (&who, chat) in &self.chats {
             if chat.see.watch != Watch::Current {
                 continue;
             }
             if let State::Finished(a) = chat.see.state(now) {
+                if a.reason != Stop::Failed
+                    && (chat.wait.is_some()
+                        || self.cards.contains_key(&Cause::Wake(who, a.turn_id)))
+                {
+                    continue;
+                }
                 self.cards
                     .entry(Cause::Result(who, a.turn_id))
                     .or_insert(Card {
@@ -146,5 +157,139 @@ impl Team {
         let mut mail: Vec<_> = self.inbox(Some(who)).collect();
         mail.sort_by_key(|(_, c)| (c.from.is_some(), c.at));
         mail.into_iter().map(|(k, _)| k).collect()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Wait {
+    /// Latest result the caller has already seen for each target.
+    pub targets: BTreeMap<Id, Option<TurnId>>,
+    pub request: Option<Cause>,
+    pub until: Option<Time>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    Deadline,
+    Mail(Cause),
+    Result(Id, TurnId),
+    Closed(Cause),
+    Stopped(Id),
+    DeadEnd(Id),
+    Cycle(Id),
+}
+
+impl Team {
+    pub fn wait(&mut self, who: Id, turn: TurnId, wait: Wait, now: Time) -> Result<(), Refusal> {
+        let chat = self.chats.get_mut(&who).ok_or(Refusal::Missing)?;
+        if !matches!(chat.see.latest.turn,Some(Turn{id,phase:Phase::Running(_)}) if id==turn)
+            || chat.wait.is_some()
+        {
+            return Err(Refusal::Stale);
+        }
+        chat.wait = Some((turn, wait));
+        if let Some(reason) = self.reason(who, now, true) {
+            self.chats.get_mut(&who).unwrap().wait = None;
+            return Err(Refusal::Wait(reason));
+        }
+        Ok(())
+    }
+
+    pub fn asleep(&self, who: Id) -> bool {
+        let chat = &self.chats[&who];
+        matches!((chat.wait.as_ref(),chat.see.latest.turn),(Some((turn,_)),Some(Turn{id,phase:Phase::Completed(_)})) if *turn==id)
+    }
+
+    fn reason(&self, who: Id, now: Time, new: bool) -> Option<Reason> {
+        let (_, w) = self.chats[&who].wait.as_ref()?;
+        if w.until.is_some_and(|end| end <= now) {
+            return Some(Reason::Deadline);
+        }
+        if let Some((k, _)) = self.inbox(Some(who)).next() {
+            return Some(Reason::Mail(k));
+        }
+        if w == &Wait::default() {
+            return Some(Reason::DeadEnd(who));
+        }
+        if let Some(k) = w.request {
+            let Some(card) = self.cards.get(&k) else {
+                return Some(Reason::DeadEnd(who));
+            };
+            if card.closed.is_some() {
+                return Some(Reason::Closed(k));
+            }
+            if new && card.holder.is_some_and(|i|matches!(self.chats[&i].see.state(now),State::CutOff(a) if a.reason==Stop::StoppedByYou)){return Some(Reason::Stopped(card.holder.unwrap()))}
+        }
+        for (&target, &observed) in &w.targets {
+            let Some(c) = self.chats.get(&target) else {
+                return Some(Reason::DeadEnd(target));
+            };
+            match c.see.state(now) {
+                State::CutOff(a) if new && a.reason == Stop::StoppedByYou => {
+                    return Some(Reason::Stopped(target));
+                }
+                State::Finished(a)
+                    if c.wait.is_none()
+                        && !self.cards.contains_key(&Cause::Wake(target, a.turn_id)) =>
+                {
+                    if Some(a.turn_id) != observed {
+                        return Some(Reason::Result(target, a.turn_id));
+                    }
+                    return Some(Reason::DeadEnd(target));
+                }
+                State::NoTurns | State::Done { .. }
+                    if self.inbox(Some(target)).next().is_none() =>
+                {
+                    return Some(Reason::DeadEnd(target));
+                }
+                _ => (),
+            }
+        }
+        // Other waits settle independently. Follow their edges only for cycles.
+        let mut stack = vec![who];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(i) = stack.pop() {
+            if !seen.insert(i) {
+                continue;
+            }
+            let Some((_, wait)) = self.chats.get(&i).and_then(|c| c.wait.as_ref()) else {
+                continue;
+            };
+            let holder = wait.request.and_then(|k| self.cards.get(&k)?.holder);
+            for next in wait.targets.keys().copied().chain(holder) {
+                if next == who {
+                    return Some(Reason::Cycle(who));
+                }
+                stack.push(next);
+            }
+        }
+        None
+    }
+
+    fn refresh_waits(&mut self, now: Time) {
+        let waiting: Vec<_> = self
+            .chats
+            .iter()
+            .filter_map(|(&i, c)| c.wait.as_ref().map(|(turn, _)| (i, *turn)))
+            .collect();
+        for (i, turn) in waiting {
+            let chat = &self.chats[&i];
+            if !matches!(chat.see.latest.turn,Some(Turn{id,phase:Phase::Running(_)|Phase::Completed(_)}) if id==turn)
+            {
+                self.chats.get_mut(&i).unwrap().wait = None;
+            } else if let Some(reason) = self.reason(i, now, false) {
+                self.chats.get_mut(&i).unwrap().wait = None;
+                self.cards.insert(
+                    Cause::Wake(i, turn),
+                    Card {
+                        from: None,
+                        holder: Some(i),
+                        at: now,
+                        content: Content::Woke(reason),
+                        closed: None,
+                    },
+                );
+            }
+        }
     }
 }

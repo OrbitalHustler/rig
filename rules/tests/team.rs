@@ -86,7 +86,11 @@ fn check(t: &Team, now: Time) {
     assert_eq!(&replay, t);
     for (&i, c) in &t.chats {
         if let State::Finished(a) = c.see.view(now).state {
-            assert!(t.cards[&Cause::Result(i, a.turn_id)].closed.is_none());
+            assert!(
+                t.asleep(i)
+                    || t.cards.contains_key(&Cause::Wake(i, a.turn_id))
+                    || t.cards[&Cause::Result(i, a.turn_id)].closed.is_none()
+            );
         }
     }
 }
@@ -105,12 +109,29 @@ fn life(seed: u64) {
     for n in 1..=250 {
         let i = rng.u64(1..=20);
         let j = rng.u64(1..=20);
-        match rng.u8(0..5) {
+        match rng.u8(0..7) {
             0 => {
                 let _ = t.report_to(i, Some(j), true);
             }
             1 => read(&mut t, i, n, Phase::Running(None)),
             2 => read(&mut t, i, n, Phase::Completed(n)),
+            4 => {
+                if let Some(turn) = t.chats[&i].see.latest.turn {
+                    let _ = t.wait(i, turn.id, until(&[j], Some(n + 10)), n);
+                }
+            }
+            5 => {
+                if let Some(turn) = t.chats[&i].see.latest.turn
+                    && matches!(turn.phase, Phase::Running(_))
+                {
+                    read(
+                        &mut t,
+                        i,
+                        (turn.id.as_u128() >> 80) as u64,
+                        Phase::Completed(n),
+                    );
+                }
+            }
             3 => t.send(n, Some(j), Some(i), "hi".into(), n).unwrap(),
             _ => {
                 let key = t.inbox(Some(i)).next().map(|(k, _)| k);
@@ -122,4 +143,84 @@ fn life(seed: u64) {
         t.settle(n);
         check(&t, n);
     }
+}
+
+fn until(ids: &[Id], until: Option<Time>) -> Wait {
+    Wait {
+        targets: ids.iter().map(|&i| (i, None)).collect(),
+        request: None,
+        until,
+    }
+}
+#[test]
+fn s8_helpers_wake_without_taking_the_result() {
+    let mut t = setup(4);
+    for i in 1..=3 {
+        read(&mut t, i, i, Phase::Running(None));
+    }
+    for i in 1..=2 {
+        t.wait(i, id(i), until(&[3], None), 4).unwrap();
+        read(&mut t, i, i, Phase::Completed(5));
+        assert!(t.asleep(i));
+    }
+    read(&mut t, 3, 3, Phase::Completed(6));
+    for i in 1..=2 {
+        assert_eq!(t.wake(i, 6), [Cause::Wake(i, id(i))]);
+    }
+    assert_eq!(t.inbox(None).count(), 1);
+}
+#[test]
+fn s9_busy_at_deadline_keeps_the_wake() {
+    let mut t = setup(4);
+    for i in 1..=4 {
+        read(&mut t, i, i, Phase::Running(None));
+    }
+    t.wait(1, id(1), until(&[2, 3, 4], Some(8)), 5).unwrap();
+    t.settle(8);
+    assert!(t.wake(1, 8).is_empty());
+    for i in 2..=4 {
+        read(&mut t, i, i, Phase::Completed(9));
+    }
+    read(&mut t, 1, 1, Phase::Completed(10));
+    assert_eq!(t.wake(1, 10), [Cause::Wake(1, id(1))]);
+}
+#[test]
+fn a_clock_does_not_excuse_a_circle() {
+    let mut t = setup(3);
+    for i in 1..=2 {
+        read(&mut t, i, i, Phase::Running(None));
+    }
+    t.wait(1, id(1), until(&[2], None), 2).unwrap();
+    assert_eq!(
+        t.wait(2, id(2), until(&[1], Some(9)), 2),
+        Err(Refusal::Wait(Reason::Cycle(2)))
+    );
+    assert_eq!(
+        t.wait(2, id(2), until(&[3], None), 2),
+        Err(Refusal::Wait(Reason::DeadEnd(3)))
+    );
+}
+#[test]
+fn a_closed_request_wakes_its_author() {
+    let mut t = setup(1);
+    read(&mut t, 1, 1, Phase::Running(None));
+    t.send(1, Some(1), None, "please".into(), 1).unwrap();
+    let k = Cause::Message(1);
+    t.wait(
+        1,
+        id(1),
+        Wait {
+            request: Some(k),
+            ..Wait::default()
+        },
+        1,
+    )
+    .unwrap();
+    read(&mut t, 1, 1, Phase::Completed(2));
+    t.close(None, k, "no".into(), 3).unwrap();
+    t.settle(3);
+    assert_eq!(
+        t.cards[&Cause::Wake(1, id(1))].content,
+        Content::Woke(Reason::Closed(k))
+    );
 }
