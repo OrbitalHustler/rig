@@ -8,7 +8,8 @@ export type Conversation = {
 	turn: string;
 	pilot?: string;
 	nodes: NodeRef[][];
-	preview?: string;
+	agent: "codex" | "claude";
+	lastWords?: string;
 	section: Section | "Member";
 	reason:
 		| "Working"

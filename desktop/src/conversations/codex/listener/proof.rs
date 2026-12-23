@@ -17,13 +17,16 @@ fn private_listener() {
         .split(',')
         .map(str::to_owned)
         .collect();
-    let mut rows = BTreeMap::<String, Rows>::new();
+    let mut rows = BTreeMap::<String, (Rows, Option<String>)>::new();
     listen(
         &root,
         &threads,
         |pid, start| println!("PEER {pid} {start}"),
-        |t, input| {
-            let row = rows.entry(t.to_owned()).or_default();
+        |t, input, words| {
+            let (row, last) = rows.entry(t.to_owned()).or_default();
+            if matches!(input, Input::Read(_)) {
+                *last = words;
+            }
             row.decide(input, now());
             let v = row.view(now());
             let state = match v.state {
@@ -35,7 +38,7 @@ fn private_listener() {
             };
             println!(
                 "SNAP {}",
-                json!({"thread":t,"id":row.latest.turn.map(|t|t.id.to_string()),"state":state,"goal":v.goal.map(|g|format!("{g:?}")),"watch":format!("{:?}",v.watch),"resume":v.resume_all()})
+                json!({"words":last,"thread":t,"id":row.latest.turn.map(|t|t.id.to_string()),"state":state,"goal":v.goal.map(|g|format!("{g:?}")),"watch":format!("{:?}",v.watch),"resume":v.resume_all()})
             );
         },
         || false,
@@ -46,16 +49,37 @@ fn private_listener() {
 fn read_only_flags_apply_only_to_a_running_turn() {
     let metadata = json!({"thread":{"id":"t","status":{"type":"active","activeFlags":["waitingOnUserInput"]}}});
     let mut history = json!({"data":[{"id":"019abc00-0000-7000-8000-000000000001","status":"inProgress","completedAt":null}]});
-    let snapshot =
+    let (snapshot, _) =
         facts::snapshot("t", metadata.clone(), history.clone(), json!({"goal":null})).unwrap();
     assert_eq!(
         snapshot.turn.unwrap().phase,
         rig_rules::Phase::Running(Some(rig_rules::Need::Answer))
     );
     history["data"][0]["status"] = json!("interrupted");
-    let snapshot =
+    let (snapshot, _) =
         facts::snapshot("t", metadata.clone(), history.clone(), json!({"goal":null})).unwrap();
     assert_eq!(snapshot.turn.unwrap().phase, rig_rules::Phase::Abandoned);
     history["data"][0]["id"] = json!("019abc00-0000-4000-8000-000000000001");
     assert!(facts::snapshot("t", metadata, history, json!({"goal":null})).is_err());
+}
+
+#[test]
+fn words_come_only_from_the_latest_ended_turn() {
+    let read = |status: &str, items: Value| {
+        let metadata = json!({"thread":{"id":"t","status":{"type":"idle"}}});
+        let history = json!({"data":[{"id":"019abc00-0000-7000-8000-000000000001","status":status,"completedAt":12,"items":items}]});
+        facts::snapshot("t", metadata, history, json!({"goal":null}))
+            .unwrap()
+            .1
+    };
+    let items = json!([{"type":"agentMessage","text":"early"},{"type":"agentMessage","text":"final"},{"type":"userMessage","text":"prompt"}]);
+    assert_eq!(read("inProgress", items.clone()), None);
+    assert_eq!(read("completed", items).as_deref(), Some("final"));
+    assert_eq!(
+        read(
+            "interrupted",
+            json!([{"type":"userMessage","text":"prompt"}])
+        ),
+        None
+    );
 }

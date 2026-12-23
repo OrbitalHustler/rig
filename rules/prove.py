@@ -84,6 +84,8 @@ def trial(index):
         def agree(t, state, goal=None):
             last = c.turns(t)[-1]["id"]
             expected = live.see(t, state, last, goal)
+            if state in ("Running", "Permission", "Answer"):
+                assert expected["words"] is None
             if not cut.proc:
                 cut.start()
             assert cut.see(t, state, last, goal) == expected
@@ -183,7 +185,7 @@ def trial(index):
         lab.stop()
         until(lambda: live.rows[a]["watch"].startswith("NotWatching"))
         c = lab.start()
-        agree(a, "Finished")
+        assert agree(a, "Finished")["words"] == "cold-answer"
         assert a not in c.call("thread/loaded/list")["data"]
         print(index, "missed turns, sleeping readback")
 

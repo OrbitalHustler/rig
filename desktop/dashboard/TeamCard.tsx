@@ -4,6 +4,14 @@ import type { DashboardProps, NodeRef, Target } from "./contract";
 import { attention, type Line, type Team } from "./groups";
 import "./team.css";
 
+const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" });
+function excerpt(text: string) {
+	return Array.from(sentences.segment(text), (part) => part.segment)
+		.slice(0, 2)
+		.join("")
+		.trim();
+}
+
 const full = new Intl.DateTimeFormat("en-GB", {
 	weekday: "long",
 	day: "numeric",
@@ -107,6 +115,7 @@ function ConversationLine({
 }: { line: Line; tops: NodeRef[] } & Actions) {
 	const { row, depth } = line;
 	const { id, name, reason, watch, since, action } = row;
+	const words = row.lastWords && excerpt(row.lastWords);
 	const exact = since === null ? null : full.format(since * 1000);
 	const stale =
 		watch === "current"
@@ -144,22 +153,23 @@ function ConversationLine({
 							</time>
 						)}
 					</div>
-					<Paths paths={row.nodes} tops={tops} open={open} />
+					<Paths paths={line.paths} tops={tops} open={open} />
 				</div>
 			</div>
 			<div className="db-what">
 				<div className="db-status">
-					{(reason !== "Working" || !row.preview) && (
-						<span className="db-reason">{reason}</span>
-					)}
-					{row.goal && (
-						<span className="db-goal">Goal {row.goal.toLowerCase()}</span>
-					)}
+					{reason !== "Working" && <span className="db-reason">{reason}</span>}
+					{row.goal &&
+						row.goal !== "Active" &&
+						row.goal !== "Complete" &&
+						row.goal !== reason && (
+							<span className="db-goal">Goal {row.goal.toLowerCase()}</span>
+						)}
 					{stale && <span className="db-stale">{stale}</span>}
 				</div>
-				{row.preview && (
-					<div className="db-preview" data-tip={row.preview}>
-						{row.preview}
+				{words && (
+					<div className="db-words" data-tip={words}>
+						{words}
 					</div>
 				)}
 			</div>

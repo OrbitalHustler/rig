@@ -14,9 +14,10 @@
 	mask: radial-gradient(circle at 86% 86%, transparent 21%, black 23%);
 }
 .db-badge :where(span) svg {
-	width: 70%;
-	height: 70%;
-	stroke-width: 2;
+	width: 62%;
+	height: 62%;
+	stroke: none;
+	fill: currentColor;
 }
 .db-badge > i,
 .db-badge > svg {

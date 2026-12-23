@@ -18,7 +18,7 @@ Core maps each thread to the same Rig conversation on both paths.
 
 | Input field | Source |
 | --- | --- |
-| Read.turn.id | First ID in descending `thread/turns/list` with limit 1 and itemsView notLoaded. An empty list means no turns. Codex orders the history and UUIDv7 identifies its latest turn. A revert can return an older ID or empty history. A non-v7 ID makes this conversation unavailable. |
+| Read.turn.id | First ID in descending `thread/turns/list` with limit 1 and itemsView summary for idle or unloaded threads, notLoaded during activity. An empty list means no turns. Codex orders the history and UUIDv7 identifies its latest turn. A revert can return an older ID or empty history. A non-v7 ID makes this conversation unavailable. |
 | Read.turn.phase | `status` inProgress gives Running. Any ended turn missing `completedAt` gives Abandoned. Otherwise interrupted gives Interrupted(time), completed gives Completed(time), failed gives Failed(time) or UsageLimited for `error.codexErrorInfo = usageLimitExceeded` |
 | Running(need) | `thread/read` status.activeFlags, with waitingOnApproval first, then waitingOnUserInput, otherwise neither |
 | Read.goal.status, updated | `thread/goal/get` returns null (clear) or `ThreadGoal.status` and `updatedAt` in seconds |

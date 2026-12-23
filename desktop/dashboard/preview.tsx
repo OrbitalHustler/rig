@@ -13,8 +13,12 @@ function Preview() {
 			if (location.hash !== "#update") return;
 			setRows((rows) =>
 				rows.map((r) =>
-					r.id === "tokens"
-						? { ...r, preview: "Review usage across calendar days." }
+					r.id === "quick"
+						? {
+								...r,
+								lastWords:
+									"The resize fix is ready. All tests passed. Details follow.",
+							}
 						: r,
 				),
 			);
@@ -57,7 +61,7 @@ function Preview() {
 				{subject ? (
 					<>
 						<p>{subject.reason}</p>
-						<p>{subject.preview}</p>
+						<p>{subject.lastWords}</p>
 					</>
 				) : (
 					rows

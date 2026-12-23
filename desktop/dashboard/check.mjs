@@ -78,14 +78,26 @@ try {
 		"tax",
 	]);
 	await expect(row("payments")).toHaveCount(1);
-	const before = await row("quick").boundingBox();
+	await expect(row("pilot").locator(".db-goal, .db-words")).toHaveCount(0);
+	await expect(row("drift").locator(".db-goal")).toHaveText("Goal paused");
+	await expect(row("tokens").locator(".db-words")).toHaveCount(0);
+	await expect(row("ime").locator(".db-paths")).toContainText("Japanese input");
+	await expect(row("pilot").locator(".db-badge")).toHaveAccessibleName(/Codex/);
+	await expect(row("advisor").locator(".db-badge")).toHaveAccessibleName(
+		/Claude/,
+	);
+	await expect(row("quick").locator(".db-name")).toHaveCSS(
+		"align-items",
+		"baseline",
+	);
+	const before = await row("advisor").boundingBox();
 	await page.evaluate(() => {
 		location.hash = "update";
 	});
-	await expect(row("tokens")).toContainText(
-		"Review usage across calendar days.",
+	await expect(row("quick").locator(".db-words")).toHaveText(
+		"The resize fix is ready. All tests passed.",
 	);
-	assert.deepEqual(await row("quick").boundingBox(), before);
+	assert.deepEqual(await row("advisor").boundingBox(), before);
 	await row("quick").locator("time").hover();
 	await expect(page.getByRole("tooltip")).toBeVisible();
 	await expect(page.getByRole("tooltip")).toContainText("13:22");
@@ -166,6 +178,12 @@ try {
 		.filter({ hasText: "Conversation 196" })
 		.click();
 	await expect(row(195)).toBeInViewport();
+	await expect(row(180).locator(".db-paths")).toHaveText("Savings");
+	await expect(row(184).locator(".db-paths a")).toHaveCount(0);
+	const member = row(184).locator(".db-name a");
+	await expect(member).toHaveCSS("white-space", "nowrap");
+	await expect(member).toHaveCSS("text-overflow", "ellipsis");
+	await expect(member).toHaveAttribute("data-tip", /Conversation 185/);
 	await picture("many");
 	await scene("long");
 	await picture("long");

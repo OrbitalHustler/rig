@@ -14,3 +14,6 @@ A fresh read can correct that provisional cut. Discard a read invalidated before
 
 Only Codex orders its history. Reverting can make an earlier UUID current again, so accept a fresh latest read even when it moves backwards.
 Keep refresh order across connections and retain each thread’s first loss time until its next successful read.
+
+For idle or unloaded threads, ask for summary on the same latest-turn read. During activity skip items. Only an ended turn can supply last words, alongside the rules input. If status still said active at completion, the next refresh supplies the excerpt.
+On private Codex 0.179.0 a turn with 32 commands printing 4 KiB each returned just the user and agent messages in summary. Compact UTF-8 JSON results measured 648 bytes without items, 3,741 in summary and 147,708 in full. Message size can still vary.

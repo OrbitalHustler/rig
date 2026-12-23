@@ -8,7 +8,12 @@ const sections: Section[] = [
 ];
 export const attention = (row: Conversation) =>
 	row.section === "Your turn" || row.section === "Interrupted";
-export type Line = { row: Conversation; depth: number; ancestors: string[] };
+export type Line = {
+	paths: NodeRef[][];
+	row: Conversation;
+	depth: number;
+	ancestors: string[];
+};
 export type Team = {
 	root: Conversation;
 	lines: Line[];
@@ -36,11 +41,17 @@ export function groups(rows: Conversation[]) {
 		}
 	}
 	const bySection = new Map<Section, Team[]>();
-	function visit(row: Conversation, ancestors: string[]): Line[] {
+	function visit(
+		row: Conversation,
+		ancestors: string[],
+		parent?: Conversation,
+	): Line[] {
+		const inherited = new Set(parent?.nodes.map((path) => path.at(-1)?.id));
+		const paths = row.nodes.filter((path) => !inherited.has(path.at(-1)?.id));
 		return [
-			{ row, depth: ancestors.length, ancestors },
+			{ row, paths, depth: ancestors.length, ancestors },
 			...(children.get(row.id) ?? []).flatMap((child) =>
-				visit(child, [...ancestors, row.id]),
+				visit(child, [...ancestors, row.id], row),
 			),
 		];
 	}

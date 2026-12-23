@@ -29,13 +29,14 @@
 .db-what {
 	min-width: 0;
 }
+.db-name {
+	align-items: baseline;
+	flex-wrap: wrap;
+	gap: 1px 8px;
+}
 .db-name a {
 	font-weight: 500;
-	display: -webkit-box;
-	-webkit-line-clamp: 2;
-	-webkit-box-orient: vertical;
-	overflow: hidden;
-	overflow-wrap: anywhere;
+	max-width: 100%;
 }
 .db-row time,
 .db-paths {
@@ -47,14 +48,15 @@
 	font-variant-numeric: tabular-nums;
 	white-space: nowrap;
 }
+.db-name a,
 .db-paths a,
-.db-preview {
+.db-words {
 	display: block;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 	overflow: hidden;
 }
-.db-preview {
+.db-words {
 	color: var(--sub);
 }
 .db-status {
@@ -63,7 +65,7 @@
 	font-weight: 500;
 	line-height: 21px;
 }
-.db-status:not(:empty) + .db-preview {
+.db-status:not(:empty) + .db-words {
 	margin-top: 3px;
 }
 .db-goal,
@@ -131,7 +133,7 @@
 .db-row[data-child="true"] .db-status {
 	flex: none;
 }
-.db-row[data-child="true"] .db-preview {
+.db-row[data-child="true"] .db-words {
 	margin: 0;
 }
 .db-row[data-child="true"] .db-status:empty {
@@ -177,6 +179,9 @@
 	.db-row[data-child="true"] .db-status {
 		flex: 0 1 auto;
 	}
+	.db-row .db-what:has(> .db-status:only-child:empty) {
+		display: none;
+	}
 }
 @container (max-width: 460px) {
 	.db-team {
@@ -190,9 +195,5 @@
 	}
 	.db-row[data-child="true"] .db-what {
 		padding-left: calc(30px + var(--depth) * 8px);
-	}
-	.db-name {
-		flex-wrap: wrap;
-		gap: 1px 6px;
 	}
 }

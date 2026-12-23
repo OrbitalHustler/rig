@@ -67,12 +67,33 @@ pub(super) fn snapshot(
     metadata: Value,
     history: Value,
     current: Value,
-) -> Result<Snapshot> {
+) -> Result<(Snapshot, Option<String>)> {
     let thread = &metadata["thread"];
     ensure!(thread["id"] == t, "Thread unavailable");
     let need = waiting(&thread["status"])?;
     let turns = history["data"].as_array().context("Missing turn history")?;
     let turn = turns.first().map(|v| turn(v, need)).transpose()?;
     let goal = goal(&current)?;
-    Ok(Snapshot { turn, goal })
+    let words = turns.first().and_then(last_words);
+    Ok((Snapshot { turn, goal }, words))
+}
+
+fn last_words(turn: &Value) -> Option<String> {
+    if turn["status"] == "inProgress" {
+        return None;
+    }
+    let message = turn["items"]
+        .as_array()?
+        .iter()
+        .rfind(|item| item["type"] == "agentMessage")?;
+    let text = message["text"].as_str()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    // Bound the excerpt even for a long reply without sentence breaks.
+    let mut words: String = text.chars().take(480).collect();
+    if words.len() < text.len() {
+        words.push('…');
+    }
+    Some(words)
 }
