@@ -1,0 +1,226 @@
+//! One conversation, one serialized stream of current reads.
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    clippy::disallowed_macros,
+    clippy::unused_async
+)]
+
+pub use uuid::Uuid as TurnId;
+/// Unix seconds.
+pub type Time = u64;
+pub const GOAL_GAP: Time = 60;
+pub const RECENT: Time = 24 * 60 * 60;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Turn {
+    pub id: TurnId,
+    pub phase: Phase,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Running(Option<Need>),
+    Completed(Time),
+    Failed(Time),
+    Interrupted(Time),
+    Abandoned,
+    UsageLimited,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Goal {
+    Active,
+    Complete,
+    Blocked,
+    Paused,
+    BudgetLimited,
+    UsageLimited,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GoalSnapshot {
+    pub status: Goal,
+    pub updated: Time,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Watch {
+    #[default]
+    CatchingUp,
+    Current,
+    NotWatching {
+        since: Time,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    pub turn: Option<Turn>,
+    pub goal: Option<GoalSnapshot>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Input {
+    Read(Snapshot),
+    Observe(Watch),
+    Done(TurnId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    Finished,
+    Failed,
+    StoppedByYou,
+    CutOff,
+    UsageLimited,
+    GoalStalled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Attention {
+    pub turn_id: TurnId,
+    pub reason: Stop,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rows {
+    pub watch: Watch,
+    pub latest: Snapshot,
+    pub done: Option<(TurnId, Time)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reply {
+    Changed,
+    Unchanged,
+    Stale,
+}
+
+impl Rows {
+    pub fn decide(&mut self, input: Input, now: Time) -> Reply {
+        match input {
+            Input::Read(next) => {
+                if self.latest == next {
+                    return Reply::Unchanged;
+                }
+                // A serialized read can legitimately move backwards or become
+                // empty after a terminal revert. Notifications never reach here.
+                if self.latest.turn != next.turn {
+                    self.done = None;
+                }
+                self.latest = next;
+            }
+            Input::Observe(watch) => {
+                if self.watch == watch {
+                    return Reply::Unchanged;
+                }
+                self.watch = watch;
+            }
+            Input::Done(id) => {
+                if self.done.is_some_and(|(old, _)| old == id) {
+                    return Reply::Unchanged;
+                }
+                match self.state(now) {
+                    State::Finished(a) | State::CutOff(a) if a.turn_id == id => {
+                        self.done = Some((id, now))
+                    }
+                    _ => return Reply::Stale,
+                }
+            }
+        }
+        Reply::Changed
+    }
+
+    fn state(&self, now: Time) -> State {
+        if let Some((turn_id, at)) = self.done {
+            return State::Done { turn_id, at };
+        }
+        let Some(Turn { id, phase }) = self.latest.turn else {
+            return State::NoTurns;
+        };
+        let attention = |reason| Attention {
+            turn_id: id,
+            reason,
+        };
+        match phase {
+            Phase::Running(None) => State::Working(Work::Running),
+            Phase::Running(Some(need)) => State::NeedsYou(need),
+            Phase::Abandoned => State::CutOff(attention(Stop::CutOff)),
+            Phase::Interrupted(_) => State::CutOff(attention(Stop::StoppedByYou)),
+            Phase::Failed(_) => State::Finished(attention(Stop::Failed)),
+            Phase::UsageLimited => State::CutOff(attention(Stop::UsageLimited)),
+            Phase::Completed(end) => match self.latest.goal {
+                Some(GoalSnapshot {
+                    status: Goal::Active,
+                    updated,
+                }) if now.saturating_sub(end.max(updated)) < GOAL_GAP => {
+                    State::Working(Work::WaitingForGoalTurn)
+                }
+                Some(GoalSnapshot {
+                    status: Goal::Active,
+                    ..
+                }) => State::Finished(attention(Stop::GoalStalled)),
+                _ => State::Finished(attention(Stop::Finished)),
+            },
+        }
+    }
+
+    pub fn view(&self, now: Time) -> View {
+        let state = self.state(now);
+        let section = match state {
+            State::NoTurns => None,
+            State::Working(_) => Some(Section::Working),
+            State::NeedsYou(_) | State::Finished(_) => Some(Section::YourTurn),
+            State::CutOff(_) => Some(Section::Interrupted),
+            State::Done { at, .. } => (now.saturating_sub(at) < RECENT).then_some(Section::Done),
+        };
+        View {
+            state,
+            section,
+            goal: self.latest.goal.map(|g| g.status),
+            watch: self.watch,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Work {
+    Running,
+    WaitingForGoalTurn,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Need {
+    Permission,
+    Answer,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    NoTurns,
+    Working(Work),
+    NeedsYou(Need),
+    Finished(Attention),
+    CutOff(Attention),
+    Done { turn_id: TurnId, at: Time },
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    Working,
+    YourTurn,
+    Interrupted,
+    Done,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct View {
+    pub goal: Option<Goal>,
+    pub state: State,
+    pub section: Option<Section>,
+    pub watch: Watch,
+}
+impl View {
+    pub fn resume_all(&self) -> bool {
+        matches!(self.state,State::CutOff(a) if a.reason!=Stop::StoppedByYou)
+    }
+}
+pub mod team;

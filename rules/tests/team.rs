@@ -1,0 +1,741 @@
+use rig_rules::{team::*, *};
+
+fn id(n: u64) -> TurnId {
+    TurnId::from_u128((u128::from(n) << 80) | (7 << 76) | (2 << 62))
+}
+fn setup(n: Id) -> Team {
+    let mut t = Team::default();
+    for i in 1..=n {
+        t.chats.entry(i).or_default().see.watch = Watch::Current;
+    }
+    t
+}
+fn read(t: &mut Team, i: Id, n: u64, phase: Phase) {
+    t.chats.get_mut(&i).unwrap().see.decide(
+        Input::Read(Snapshot {
+            turn: Some(Turn { id: id(n), phase }),
+            goal: None,
+        }),
+        n,
+    );
+    t.settle(n);
+}
+#[test]
+fn s1_adoption_preserves_work_and_rejects_circles() {
+    let mut t = setup(3);
+    read(&mut t, 3, 1, Phase::Running(None));
+    let before = t.chats[&3].see.clone();
+    t.report_to(3, Some(2), false).unwrap();
+    t.report_to(2, Some(1), false).unwrap();
+    assert_eq!(t.report_to(3, Some(1), false), Err(Refusal::NeedsConsent));
+    assert_eq!(t.report_to(1, Some(3), true), Err(Refusal::Cycle(1)));
+    assert_eq!(t.chats[&3].see, before);
+}
+#[test]
+fn s2_s12_busy_worker_gets_one_batch_user_first() {
+    let mut t = setup(2);
+    read(&mut t, 2, 1, Phase::Running(None));
+    t.send(1, Some(1), Some(2), "pilot".into(), 1).unwrap();
+    t.send(2, None, Some(2), "user".into(), 2).unwrap();
+    assert!(t.wake(2, 2).is_empty());
+    read(&mut t, 2, 3, Phase::Completed(3));
+    assert_eq!(
+        t.wake(2, 3),
+        [
+            Cause::Message(2),
+            Cause::Reminder(2, id(3)),
+            Cause::Message(1)
+        ]
+    );
+    assert_eq!(t.cards[&Cause::Message(1)].at, 1);
+}
+#[test]
+fn s4_question_goes_straight_to_the_user() {
+    let mut t = setup(2);
+    t.report_to(2, Some(1), false).unwrap();
+    read(&mut t, 2, 1, Phase::Running(None));
+    t.send(1, Some(2), None, "why?".into(), 1).unwrap();
+    assert_eq!(t.inbox(None).count(), 1);
+    assert_eq!(
+        t.close(Some(1), Cause::Message(1), "ok".into(), 2),
+        Err(Refusal::NotHolder)
+    );
+}
+#[test]
+fn s7_s11_direct_messages_do_not_divert_the_result() {
+    let mut t = setup(3);
+    t.report_to(3, Some(2), false).unwrap();
+    t.report_to(2, Some(1), false).unwrap();
+    t.send(1, None, Some(3), "question".into(), 1).unwrap();
+    t.close(Some(3), Cause::Message(1), "answered".into(), 2)
+        .unwrap();
+    for _ in 0..2 {
+        read(&mut t, 3, 3, Phase::Completed(3));
+    }
+    assert_eq!(t.wake(2, 3), [Cause::Result(3, id(3))]);
+    assert_eq!(t.inbox(None).count(), 0);
+}
+#[test]
+fn s13_only_the_five_pilots_report_to_you() {
+    let mut t = setup(20);
+    for i in 1..=20 {
+        if i > 5 {
+            t.report_to(i, Some((i - 1) % 5 + 1), false).unwrap();
+        }
+        read(&mut t, i, i, Phase::Failed(i));
+    }
+    assert_eq!(t.inbox(None).count(), 5);
+}
+
+fn check(t: &Team, now: Time) {
+    let mut replay = t.clone();
+    let mut retired = Chat::default();
+    retired.see.watch = Watch::Current;
+    retired.see.latest.turn = Some(Turn {
+        id: id(1),
+        phase: Phase::Completed(1),
+    });
+    retired.see.done = Some((id(1), 1));
+    replay.chats.insert(99, retired);
+    replay.settle(now);
+    replay.chats.remove(&99);
+    for (i, c) in &t.chats {
+        assert_eq!(&replay.chats[i], c, "step {now} chat {i}");
+    }
+    for (k, c) in &replay.cards {
+        assert_eq!(t.cards.get(k), Some(c), "step {now} card {k:?}");
+    }
+    assert_eq!(&replay, t);
+    for c in t.cards.values().filter(|c| c.closed.is_none()) {
+        if let Some(h) = c.holder {
+            assert!(t.chats.contains_key(&h));
+        }
+    }
+    assert!(
+        !t.cards.keys().any(|k| matches!(k, Cause::Lost(_))),
+        "step {now} {:?}",
+        t.inbox(None)
+            .filter(|(k, _)| matches!(k, Cause::Lost(_)))
+            .collect::<Vec<_>>()
+    );
+}
+#[test]
+fn random_lives() {
+    for seed in (0..80).chain([102385, 203957, 205342, 205701, 207315, 209537, 210050]) {
+        assert!(
+            std::panic::catch_unwind(|| life(seed)).is_ok(),
+            "seed {seed}"
+        );
+    }
+}
+fn life(seed: u64) {
+    let mut rng = fastrand::Rng::with_seed(seed);
+    let mut t = setup(20);
+    for n in 1..=400 {
+        let i = *t.chats.keys().nth(rng.usize(..20)).unwrap();
+        let j = *t.chats.keys().nth(rng.usize(..20)).unwrap();
+        match rng.u8(0..22) {
+            17 => read(&mut t, i, n, Phase::Failed(n)),
+            18 => {
+                if let Some(turn) = t.chats[&i].see.latest.turn {
+                    t.send(n, Some(i), Some(j), "request".into(), n).unwrap();
+                    let _ = t.wait(
+                        i,
+                        turn.id,
+                        Wait {
+                            request: Some(Cause::Message(n)),
+                            ..Wait::default()
+                        },
+                        n,
+                    );
+                }
+            }
+            19 => {
+                if let Some((turn, _)) = t.done(i) {
+                    let _ = t.decide(Event::Undo(i, turn), n);
+                }
+            }
+            20 => {
+                let k = t.inbox(None).next().map(|(k, _)| k);
+                if let Some(key) = k {
+                    t.decide(Event::Close(None, key, "settled".into()), n)
+                        .unwrap();
+                }
+            }
+            21 => {
+                if let Some(turn) = t.chats[&i].see.latest.turn {
+                    let _ = t.wait(i, turn.id, until(&[j], None), n);
+                }
+            }
+            11 => t.paused = !t.paused,
+            12..=14 => {
+                if t.claim(n, i, n).is_some() {
+                    match rng.u8(0..5) {
+                        0 => {
+                            t = t.clone();
+                            t.outcome(n, Evidence::Unknown, n);
+                        }
+                        1 => t.outcome(n, Evidence::Refused, n),
+                        2 => t.outcome(n, Evidence::Queued, n),
+                        _ => {
+                            t.outcome(n, Evidence::Read(id(n)), n);
+                            read(&mut t, i, n, Phase::Running(None));
+                        }
+                    }
+                }
+            }
+            15 => {
+                if let Some((&key, _)) = t.attempts.iter().find(|(_, a)| {
+                    a.who == i && matches!(a.evidence, Evidence::Unknown | Evidence::Queued)
+                }) {
+                    t.outcome(key, Evidence::Read(id(key)), n);
+                    if t.chats[&i]
+                        .see
+                        .latest
+                        .turn
+                        .is_none_or(|turn| turn.id < id(key))
+                    {
+                        read(&mut t, i, key, Phase::Completed(n));
+                    }
+                    t.outcome(key, Evidence::Unknown, n);
+                }
+            }
+            7 => read(&mut t, i, n, Phase::Interrupted(n)),
+            8 => read(&mut t, i, n, Phase::Abandoned),
+            9 => {
+                if let Some(turn) = t.chats[&i].see.latest.turn {
+                    let _ = t.decide(Event::Observe(i, Input::Done(turn.id)), n);
+                }
+            }
+            10 => {
+                t.delete(i, n).unwrap();
+                t.chats.entry(1000 + n).or_default().see.watch = Watch::Current;
+            }
+            0 => {
+                let _ = t.report_to(i, Some(j), true);
+            }
+            1 => read(&mut t, i, n, Phase::Running(None)),
+            2 => read(&mut t, i, n, Phase::Completed(n)),
+            4 => {
+                if let Some(turn) = t.chats[&i].see.latest.turn {
+                    let _ = t.wait(i, turn.id, until(&[j], Some(n + 10)), n);
+                }
+            }
+            5 => {
+                if let Some(turn) = t.chats[&i].see.latest.turn
+                    && matches!(turn.phase, Phase::Running(_))
+                {
+                    read(
+                        &mut t,
+                        i,
+                        (turn.id.as_u128() >> 80) as u64,
+                        Phase::Completed(n),
+                    );
+                }
+            }
+            3 => t.send(n, Some(j), Some(i), "hi".into(), n).unwrap(),
+            _ => {
+                let key = t.inbox(Some(i)).next().map(|(k, _)| k);
+                if let Some(k) = key {
+                    t.close(Some(i), k, "handled".into(), n).unwrap();
+                }
+            }
+        }
+        t.settle(n);
+        check(&t, n);
+    }
+}
+
+fn until(ids: &[Id], until: Option<Time>) -> Wait {
+    Wait {
+        targets: ids.iter().map(|&i| (i, None)).collect(),
+        request: None,
+        until,
+        paused: None,
+    }
+}
+#[test]
+fn s8_helpers_wake_without_taking_the_result() {
+    let mut t = setup(4);
+    for i in 1..=3 {
+        read(&mut t, i, i, Phase::Running(None));
+    }
+    for i in 1..=2 {
+        t.wait(i, id(i), until(&[3], None), 4).unwrap();
+        read(&mut t, i, i, Phase::Completed(5));
+        assert!(t.asleep(i));
+    }
+    read(&mut t, 3, 3, Phase::Completed(6));
+    for i in 1..=2 {
+        assert_eq!(t.wake(i, 6), [Cause::Wake(i, id(i))]);
+    }
+    assert_eq!(t.inbox(None).count(), 1);
+}
+#[test]
+fn s9_busy_at_deadline_keeps_the_wake() {
+    let mut t = setup(4);
+    for i in 1..=4 {
+        read(&mut t, i, i, Phase::Running(None));
+    }
+    t.wait(1, id(1), until(&[2, 3, 4], Some(8)), 5).unwrap();
+    t.settle(8);
+    assert!(t.wake(1, 8).is_empty());
+    for i in 2..=4 {
+        read(&mut t, i, i, Phase::Completed(9));
+    }
+    read(&mut t, 1, 1, Phase::Completed(10));
+    assert_eq!(t.wake(1, 10), [Cause::Wake(1, id(1))]);
+}
+#[test]
+fn a_clock_does_not_excuse_a_circle() {
+    let mut t = setup(3);
+    for i in 1..=2 {
+        read(&mut t, i, i, Phase::Running(None));
+    }
+    t.wait(1, id(1), until(&[2], None), 2).unwrap();
+    assert_eq!(
+        t.wait(2, id(2), until(&[1], Some(9)), 2),
+        Err(Refusal::Wait(Reason::Cycle(2)))
+    );
+    assert_eq!(
+        t.wait(2, id(2), until(&[3], None), 2),
+        Err(Refusal::Wait(Reason::DeadEnd(3)))
+    );
+}
+#[test]
+fn a_closed_request_wakes_its_author() {
+    let mut t = setup(1);
+    read(&mut t, 1, 1, Phase::Running(None));
+    t.send(1, Some(1), None, "please".into(), 1).unwrap();
+    let k = Cause::Message(1);
+    t.wait(
+        1,
+        id(1),
+        Wait {
+            request: Some(k),
+            ..Wait::default()
+        },
+        1,
+    )
+    .unwrap();
+    read(&mut t, 1, 1, Phase::Completed(2));
+    t.close(None, k, "no".into(), 3).unwrap();
+    t.settle(3);
+    assert_eq!(
+        t.cards[&Cause::Wake(1, id(1))].content,
+        Content::Woke(Reason::Closed(k))
+    );
+}
+
+#[test]
+fn s5_s6_resume_all_only_includes_cuts() {
+    let mut t = setup(7);
+    for i in 1..=4 {
+        read(&mut t, i, i, Phase::Abandoned);
+    }
+    read(&mut t, 5, 5, Phase::Interrupted(5));
+    read(&mut t, 6, 6, Phase::Running(None));
+    assert!(t.inbox(None).next().is_none());
+    read(&mut t, 7, 7, Phase::UsageLimited);
+    assert_eq!(t.resume_all(8).collect::<Vec<_>>(), [1, 2, 3, 4, 7]);
+    read(&mut t, 4, 4, Phase::Running(None));
+    assert!(!t.chats[&4].held());
+}
+#[test]
+fn done_ends_a_wait_and_closes_held_mail() {
+    let mut t = setup(3);
+    t.report_to(2, Some(1), false).unwrap();
+    for i in 1..=3 {
+        read(&mut t, i, i, Phase::Running(None));
+    }
+    t.wait(1, id(1), until(&[2], None), 3).unwrap();
+    read(&mut t, 1, 1, Phase::Completed(4));
+    read(&mut t, 2, 2, Phase::Interrupted(5));
+    assert!(t.asleep(1));
+    assert_eq!(
+        t.wait(3, id(3), until(&[2], None), 6),
+        Err(Refusal::Wait(Reason::Stopped(2)))
+    );
+    t.send(7, None, Some(2), "mail".into(), 7).unwrap();
+    assert!(t.wake(2, 7).is_empty());
+    t.decide(Event::Observe(2, Input::Done(id(2))), 8).unwrap();
+    t.settle(8);
+    assert!(!t.asleep(1));
+    assert_eq!(t.wake(1, 8), [Cause::Wake(1, id(1))]);
+    assert_eq!(t.inbox(Some(2)).count(), 0);
+    t.send(9, None, Some(2), "new".into(), 9).unwrap();
+    t.settle(9);
+    assert!(t.wake(2, 9).is_empty());
+    assert_eq!(t.done(2), Some((id(2), 8)));
+    assert!(matches!(t.view(2, 9).state, State::CutOff(_)));
+    read(&mut t, 2, 10, Phase::Running(None));
+    assert!(!t.chats[&2].held());
+}
+#[test]
+fn s10_deleting_a_stopped_pilot_moves_mail_and_workers() {
+    let mut t = setup(3);
+    t.report_to(3, Some(2), false).unwrap();
+    t.report_to(2, Some(1), false).unwrap();
+    read(&mut t, 2, 1, Phase::Interrupted(1));
+    read(&mut t, 3, 2, Phase::Failed(2));
+    assert!(t.wake(2, 2).is_empty());
+    assert!(t.wake(1, 2).is_empty());
+    t.delete(2, 3).unwrap();
+    t.settle(3);
+    assert_eq!(t.chats[&3].pilot, Some(1));
+    assert_eq!(t.wake(1, 3), [Cause::Result(3, id(2))]);
+}
+
+#[test]
+fn s3_a_stop_names_open_work_without_moving_it() {
+    let mut t = setup(2);
+    t.report_to(2, Some(1), false).unwrap();
+    read(&mut t, 2, 1, Phase::Completed(1));
+    t.claim(2, 1, 2).unwrap();
+    t.outcome(2, Evidence::Read(id(3)), 3);
+    read(&mut t, 1, 3, Phase::Completed(4));
+    assert_eq!(t.claim(4, 1, 4).unwrap().mail, [Cause::Reminder(1, id(3))]);
+    t.outcome(4, Evidence::Read(id(5)), 5);
+    read(&mut t, 1, 5, Phase::Running(None));
+    t.send(6, None, Some(1), "late".into(), 6).unwrap();
+    read(&mut t, 1, 5, Phase::Completed(7));
+    assert_eq!(t.cards[&Cause::Result(2, id(1))].holder, Some(1));
+    assert!(t.leftovers(1).0.contains(&Cause::Result(2, id(1))));
+    assert!(t.cards.contains_key(&Cause::Result(1, id(5))));
+    assert_eq!(t.wake(1, 7), [Cause::Message(6)]);
+    assert_eq!(t.claim(7, 1, 7).unwrap().mail, [Cause::Message(6)]);
+}
+#[test]
+fn pause_and_recovery_recompute_once() {
+    let mut t = setup(2);
+    t.paused = true;
+    t.report_to(2, Some(1), false).unwrap();
+    read(&mut t, 2, 1, Phase::Failed(1));
+    assert!(t.claim(1, 1, 1).is_none());
+    t.paused = false;
+    t.chats.get_mut(&2).unwrap().see.watch = Watch::CatchingUp;
+    assert!(t.claim(1, 1, 1).is_none());
+    t.chats.get_mut(&2).unwrap().see.watch = Watch::Current;
+    t.claim(1, 1, 1).unwrap();
+    let mut restarted = t.clone();
+    assert!(restarted.claim(2, 1, 2).is_none());
+    restarted.outcome(1, Evidence::Unknown, 2);
+    assert_eq!(restarted.inbox(None).count(), 1);
+    assert!(restarted.claim(2, 1, 2).is_none());
+    restarted.send(3, None, Some(1), "new".into(), 3).unwrap();
+    assert_eq!(restarted.wake(1, 3), [Cause::Message(3)]);
+    restarted.outcome(1, Evidence::Read(id(2)), 4);
+    restarted.outcome(1, Evidence::Unknown, 5);
+    assert!(restarted.read(1, Cause::Result(2, id(1))));
+    assert_eq!(restarted.inbox(None).count(), 0);
+}
+
+#[test]
+fn a_goal_only_restarts_on_its_own_wake_with_continuous_proof() {
+    let mut t = setup(1);
+    read(&mut t, 1, 1, Phase::Running(None));
+    t.chats.get_mut(&1).unwrap().see.latest.goal = Some(GoalSnapshot {
+        status: Goal::Active,
+        updated: 1,
+    });
+    t.wait(1, id(1), until(&[], Some(5)), 1).unwrap();
+    assert_eq!(t.goal_action(1), Some(GoalAction::Pause));
+    let goal = GoalSnapshot {
+        status: Goal::Paused,
+        updated: 2,
+    };
+    t.chats.get_mut(&1).unwrap().wait.as_mut().unwrap().1.paused = Some(goal);
+    let chat = t.chats.get_mut(&1).unwrap();
+    chat.see.latest.goal = Some(goal);
+    chat.see.latest.turn.as_mut().unwrap().phase = Phase::Completed(3);
+    t.settle(3);
+    assert!(t.asleep(1));
+    let mut gap = t.clone();
+    gap.chats
+        .get_mut(&1)
+        .unwrap()
+        .wait
+        .as_mut()
+        .unwrap()
+        .1
+        .paused = None;
+    gap.settle(5);
+    assert_eq!(gap.goal_action(1), None);
+    assert!(gap.cards.contains_key(&Cause::GoalReview(1, id(1))));
+    t.settle(5);
+    assert_eq!(t.goal_action(1), Some(GoalAction::Start));
+    assert!(t.claim(5, 1, 5).is_none());
+    t.chats.get_mut(&1).unwrap().see.latest.turn = Some(Turn {
+        id: id(6),
+        phase: Phase::Running(None),
+    });
+    t.settle(6);
+    assert_eq!(t.goal_action(1), None);
+    assert!(t.cards.contains_key(&Cause::GoalReview(1, id(1))));
+}
+#[test]
+fn a_read_card_can_stay_open_during_sleep() {
+    let mut t = setup(1);
+    t.send(1, None, Some(1), "review".into(), 1).unwrap();
+    t.claim(2, 1, 2).unwrap();
+    t.outcome(2, Evidence::Read(id(3)), 3);
+    read(&mut t, 1, 3, Phase::Running(None));
+    t.wait(1, id(3), until(&[], Some(10)), 3).unwrap();
+    read(&mut t, 1, 3, Phase::Completed(4));
+    assert!(t.asleep(1));
+    assert!(t.due(1, 4).is_none());
+}
+#[test]
+fn a_refusal_reaches_the_pilots_owner_immediately() {
+    let mut t = setup(3);
+    t.report_to(3, Some(2), false).unwrap();
+    t.report_to(2, Some(1), false).unwrap();
+    read(&mut t, 3, 1, Phase::Failed(1));
+    t.claim(2, 2, 2).unwrap();
+    t.outcome(2, Evidence::Refused, 2);
+    assert_eq!(t.wake(1, 2), [Cause::Delivery(2)]);
+    assert!(t.wake(2, 2).is_empty());
+}
+
+#[test]
+fn a_refused_check_hands_the_list_to_the_owner() {
+    let mut t = setup(2);
+    t.report_to(2, Some(1), false).unwrap();
+    t.send(1, None, Some(2), "mail".into(), 1).unwrap();
+    read(&mut t, 2, 2, Phase::Completed(2));
+    t.claim(3, 2, 3).unwrap();
+    t.outcome(3, Evidence::Refused, 4);
+    t.settle(4);
+    assert_eq!(t.wake(1, 5), [Cause::Delivery(3)]);
+    assert!(t.due(2, 5).is_none());
+    assert!(t.attempts[&3].mail.contains(&Cause::Reminder(2, id(2))));
+}
+
+fn observe(i: Id, n: u64, phase: Phase) -> Event {
+    Event::Observe(
+        i,
+        Input::Read(Snapshot {
+            turn: Some(Turn { id: id(n), phase }),
+            goal: None,
+        }),
+    )
+}
+#[test]
+fn undo_restores_only_the_interruption_and_never_retracts_the_news() {
+    let mut t = setup(2);
+    t.decide(observe(2, 2, Phase::Running(None)), 2).unwrap();
+    t.decide(observe(1, 1, Phase::Running(None)), 2).unwrap();
+    t.wait(1, id(1), until(&[2], None), 2).unwrap();
+    t.decide(observe(1, 1, Phase::Completed(3)), 3).unwrap();
+    let cut = observe(2, 2, Phase::Abandoned);
+    assert_eq!(
+        t.decide(cut.clone(), 4).unwrap(),
+        [Change::Cut(
+            2,
+            Attention {
+                reason: Stop::CutOff,
+                turn_id: id(2)
+            }
+        )]
+    );
+    assert!(t.decide(cut, 4).unwrap().is_empty());
+    assert_eq!(
+        t.decide(Event::Observe(2, Input::Done(id(2))), 5).unwrap(),
+        [Change::Done {
+            who: 2,
+            turn: id(2),
+            by: None
+        }]
+    );
+    let mail = t.claim(6, 1, 6).unwrap().mail.clone();
+    assert_eq!(t.cards[&mail[0]].content, Content::Woke(Reason::Over(2)));
+    assert_eq!(
+        t.decide(Event::Undo(2, id(2)), 6).unwrap(),
+        [Change::Undone(2, id(2))]
+    );
+    assert!(t.chats[&2].see.view(6).resume_all());
+    assert!(t.due(1, 6).is_none());
+    assert_eq!(
+        t.decide(observe(2, 7, Phase::Running(None)), 7).unwrap(),
+        [Change::Resumed {
+            who: 2,
+            previous: id(2),
+            turn: id(7)
+        }]
+    );
+    assert_eq!(
+        t.decide(observe(2, 7, Phase::Interrupted(8)), 8).unwrap(),
+        [Change::Interrupted(2, id(7))]
+    );
+}
+#[test]
+fn undo_expires_at_twenty_four_hours() {
+    let mut t = setup(1);
+    t.decide(observe(1, 1, Phase::Completed(1)), 1).unwrap();
+    t.decide(Event::Observe(1, Input::Done(id(1))), 2).unwrap();
+    let mut expired = t.clone();
+    assert_eq!(
+        expired.decide(Event::Undo(1, id(1)), 2 + RECENT),
+        Err(Refusal::Stale)
+    );
+    t.decide(Event::Undo(1, id(1)), 1 + RECENT).unwrap();
+    assert_eq!(t.inbox(None).count(), 1);
+    assert!(t.wake(1, RECENT + 1).is_empty());
+}
+
+#[test]
+fn mail_read_with_a_reminder_is_not_stranded() {
+    let mut t = setup(1);
+    t.send(1, None, Some(1), "first".into(), 1).unwrap();
+    read(&mut t, 1, 2, Phase::Completed(2));
+    t.send(3, None, Some(1), "before dispatch".into(), 3)
+        .unwrap();
+    t.claim(4, 1, 4).unwrap();
+    t.outcome(4, Evidence::Read(id(5)), 5);
+    read(&mut t, 1, 5, Phase::Completed(6));
+    assert!(t.leftovers(1).0.contains(&Cause::Message(3)));
+    assert!(t.due(1, 6).is_none());
+}
+
+#[test]
+fn closing_a_failed_wake_does_not_leave_a_silent_waiter() {
+    let mut t = setup(2);
+    read(&mut t, 1, 1, Phase::Running(None));
+    read(&mut t, 2, 2, Phase::Running(None));
+    t.wait(1, id(1), until(&[], Some(3)), 1).unwrap();
+    t.wait(2, id(2), until(&[1], None), 2).unwrap();
+    read(&mut t, 1, 1, Phase::Completed(2));
+    read(&mut t, 2, 2, Phase::Completed(2));
+    t.settle(3);
+    t.claim(4, 1, 4).unwrap();
+    t.outcome(4, Evidence::Refused, 5);
+    t.decide(
+        Event::Close(None, Cause::Delivery(4), "cannot deliver".into()),
+        6,
+    )
+    .unwrap();
+    assert_eq!(t.wake(2, 6), [Cause::Wake(2, id(2))]);
+    check(&t, 6);
+}
+
+#[test]
+fn a_late_read_prevents_a_second_check() {
+    let mut t = setup(1);
+    t.send(1, None, Some(1), "first".into(), 1).unwrap();
+    read(&mut t, 1, 2, Phase::Completed(2));
+    t.claim(3, 1, 3).unwrap();
+    t.outcome(3, Evidence::Unknown, 3);
+    read(&mut t, 1, 4, Phase::Completed(4));
+    assert!(t.due(1, 4).is_none());
+    t.outcome(3, Evidence::Read(id(4)), 5);
+    t.settle(5);
+    assert!(t.due(1, 5).is_none());
+    assert!(t.cards.contains_key(&Cause::Result(1, id(4))));
+}
+
+#[test]
+fn failed_reader_wakes_the_author_of_an_unanswered_request() {
+    let mut t = setup(2);
+    read(&mut t, 1, 1, Phase::Running(None));
+    t.send(2, Some(1), Some(2), "please".into(), 2).unwrap();
+    t.wait(
+        1,
+        id(1),
+        Wait {
+            request: Some(Cause::Message(2)),
+            ..Wait::default()
+        },
+        2,
+    )
+    .unwrap();
+    read(&mut t, 1, 1, Phase::Completed(3));
+    t.claim(4, 2, 4).unwrap();
+    t.outcome(4, Evidence::Read(id(5)), 5);
+    read(&mut t, 2, 5, Phase::Failed(6));
+    t.decide(Event::Observe(2, Input::Done(id(5))), 7).unwrap();
+    assert_eq!(t.cards[&Cause::Message(2)].holder, Some(2));
+    assert_eq!(
+        t.cards[&Cause::Wake(1, id(1))].content,
+        Content::Woke(Reason::Result(2, id(5)))
+    );
+}
+#[test]
+fn a_revert_to_a_closed_result_stays_accounted_for() {
+    let mut t = setup(1);
+    let stop = observe(1, 1, Phase::Completed(1));
+    t.decide(stop.clone(), 1).unwrap();
+    t.decide(Event::Observe(1, Input::Done(id(1))), 2).unwrap();
+    t.decide(observe(1, 3, Phase::Running(None)), 3).unwrap();
+    t.decide(stop, 4).unwrap();
+    assert_eq!(t.done(1), Some((id(1), 2)));
+    assert!(t.chats[&1].see.done.is_none());
+}
+
+#[test]
+fn the_safety_net_shows_one_user_card_when_dispatch_loses_the_only_exit() {
+    let mut t = setup(1);
+    t.send(1, None, Some(1), "mail".into(), 1).unwrap();
+    t.claim(2, 1, 2).unwrap();
+    t.outcome(2, Evidence::Unknown, 3);
+    // Inject a rule bug by dropping the only actionable outcome.
+    t.cards.remove(&Cause::Delivery(2));
+    t.settle(4);
+    t.settle(5);
+    assert_eq!(
+        t.inbox(None).map(|(k, _)| k).collect::<Vec<_>>(),
+        [Cause::Lost(1)]
+    );
+    assert_eq!(t.cards[&Cause::Lost(1)].at, 4);
+}
+
+#[test]
+fn closing_a_pilots_stop_accepts_its_open_work_until_new_mail() {
+    let mut t = setup(2);
+    t.report_to(2, Some(1), false).unwrap();
+    read(&mut t, 2, 1, Phase::Completed(1));
+    t.claim(2, 1, 2).unwrap();
+    t.outcome(2, Evidence::Read(id(3)), 3);
+    read(&mut t, 1, 3, Phase::Completed(3));
+    t.claim(4, 1, 4).unwrap();
+    t.outcome(4, Evidence::Read(id(5)), 5);
+    read(&mut t, 1, 5, Phase::Completed(5));
+    assert_eq!(t.inbox(None).count(), 1);
+    t.decide(Event::Observe(1, Input::Done(id(5))), 6).unwrap();
+    assert_eq!(t.inbox(None).count(), 0);
+    assert_eq!(t.leftovers(1).0, [Cause::Result(2, id(1))]);
+    t.send(7, None, Some(1), "continue".into(), 7).unwrap();
+    assert_eq!(t.wake(1, 7), [Cause::Message(7)]);
+}
+
+#[test]
+fn late_proof_after_resolution_retires_only_the_redundant_reminder() {
+    let mut t = setup(1);
+    t.send(1, None, Some(1), "first".into(), 1).unwrap();
+    read(&mut t, 1, 2, Phase::Completed(2));
+    t.claim(3, 1, 3).unwrap();
+    t.outcome(3, Evidence::Unknown, 3);
+    t.decide(Event::Close(None, Cause::Delivery(3), "resolved".into()), 4)
+        .unwrap();
+    t.send(5, None, Some(1), "second".into(), 5).unwrap();
+    read(&mut t, 1, 6, Phase::Completed(6));
+    t.outcome(3, Evidence::Read(id(6)), 7);
+    t.settle(7);
+    assert_eq!(t.wake(1, 7), [Cause::Message(5)]);
+    assert!(t.cards.contains_key(&Cause::Result(1, id(6))));
+    check(&t, 7);
+}
+
+#[test]
+fn revert_to_a_turn_with_a_spent_wake_keeps_the_exit() {
+    let mut t = setup(1);
+    read(&mut t, 1, 1, Phase::Running(None));
+    t.wait(1, id(1), until(&[], Some(3)), 1).unwrap();
+    read(&mut t, 1, 1, Phase::Completed(2));
+    t.settle(3);
+    t.claim(4, 1, 4).unwrap();
+    t.outcome(4, Evidence::Read(id(5)), 5);
+    read(&mut t, 1, 5, Phase::Running(None));
+    t.decide(observe(1, 1, Phase::Completed(2)), 6).unwrap();
+    check(&t, 6);
+    assert_eq!(t.wake(1, 6), [Cause::Reminder(1, id(1))]);
+}

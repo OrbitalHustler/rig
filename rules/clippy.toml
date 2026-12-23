@@ -1,0 +1,13 @@
+disallowed-types = [
+    "std::time::SystemTime", "std::time::Instant", "std::fs::File",
+    "std::net::TcpStream", "std::net::UdpSocket", "std::thread::Thread",
+    "std::process::Command", "core::future::Future",
+    "std::hash::RandomState", "std::net::TcpListener", "std::os::unix::net::UnixStream",
+]
+disallowed-methods = [
+    "std::thread::spawn", "std::thread::sleep", "std::fs::read",
+    "std::fs::create_dir_all", "std::fs::remove_file",
+    "std::random::random", "std::io::stdout", "std::io::stderr", "std::io::stdin",
+    "std::fs::write", "std::fs::read_to_string", "std::env::var",
+]
+disallowed-macros = ["std::println", "std::eprintln", "std::dbg", "std::print", "std::eprint", "std::thread_local"]

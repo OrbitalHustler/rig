@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+rig-rules = { path = "../rules" }
 anyhow = "1"
 base64 = "0.22"
 sha2 = "0.11"
