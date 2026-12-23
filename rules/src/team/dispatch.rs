@@ -33,6 +33,15 @@ impl Team {
             .collect()
     }
 
+    pub(super) fn unsent(&self, who: Id) -> impl Iterator<Item = (Cause, &Card)> {
+        self.inbox(Some(who)).filter(move |(k, _)| {
+            !self
+                .attempts
+                .values()
+                .any(|a| a.who == who && a.mail.contains(k))
+        })
+    }
+
     fn eligible(&self, who: Id) -> Option<&Chat> {
         let c = self.chats.get(&who)?;
         (!self.paused && !c.held() && self.chats.values().all(|x| x.see.watch == Watch::Current))
@@ -42,7 +51,8 @@ impl Team {
     /// Preview only. Core commits claim() before it sends anything.
     pub fn due(&self, who: Id, now: Time) -> Option<Attempt> {
         let chat = self.eligible(who)?;
-        if matches!(chat.see.state(now), State::Working(_) | State::NeedsYou(_))
+        if self.goal_action(who).is_some()
+            || matches!(chat.see.state(now), State::Working(_) | State::NeedsYou(_))
             || self
                 .attempts
                 .values()
@@ -50,15 +60,7 @@ impl Team {
         {
             return None;
         }
-        let mut mail: Vec<_> = self
-            .inbox(Some(who))
-            .filter(|(k, _)| {
-                !self
-                    .attempts
-                    .values()
-                    .any(|a| a.who == who && a.mail.contains(k))
-            })
-            .collect();
+        let mut mail: Vec<_> = self.unsent(who).collect();
         mail.sort_by_key(|(_, c)| (c.from.is_some(), c.at));
         (!mail.is_empty()).then(|| Attempt {
             who,
@@ -101,8 +103,15 @@ impl Team {
         let who = a.who;
         a.evidence = evidence;
         if matches!(evidence, Evidence::Read(_)) {
+            for k in &a.mail {
+                if matches!(k, Cause::Reminder(..))
+                    && let Some(c) = self.cards.get_mut(k)
+                {
+                    c.closed.get_or_insert(("shown".into(), now));
+                }
+            }
             if let Some(card) = self.cards.get_mut(&key) {
-                card.closed.get_or_insert("confirmed".into());
+                card.closed.get_or_insert(("confirmed".into(), now));
             }
         } else {
             let holder = if evidence == Evidence::Refused {
@@ -110,13 +119,7 @@ impl Team {
             } else {
                 None
             };
-            self.cards.entry(key).or_insert(Card {
-                from: Some(who),
-                holder,
-                at: now,
-                content: Content::Delivery(evidence),
-                closed: None,
-            });
+            self.put(key, Some(who), holder, Content::Delivery(evidence), now);
         }
     }
 }

@@ -97,7 +97,6 @@ impl Team {
                 return Ok(changes);
             }
         }
-        self.settle(now);
         for (&who, c) in &self.chats {
             if let Some((turn, _)) = c.see.done
                 && before[&who] != c.see.done
@@ -105,6 +104,7 @@ impl Team {
                 changes.push(Change::Done { who, turn, by });
             }
         }
+        self.settle(now);
         Ok(changes)
     }
 }

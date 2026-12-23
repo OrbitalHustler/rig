@@ -1,6 +1,6 @@
 //! Core supplies all live rows and serializes mutations. Settle before commit.
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub type Id = u64;
 pub type Party = Option<Id>; // None is the user.
@@ -20,6 +20,7 @@ pub enum Cause {
     Reminder(Id, TurnId),
     GoalReview(Id, TurnId),
     Deleted(Id),
+    Lost(Id),
     Delivery(u64),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,7 +28,8 @@ pub enum Content {
     Note(String),
     Stop(Stop),
     Woke(Reason),
-    Reminder { cards: Vec<Cause>, workers: Vec<Id> },
+    Reminder,
+    LostTrack,
     GoalUnclear,
     HandOff(Vec<Cause>),
     Delivery(Evidence),
@@ -38,7 +40,7 @@ pub struct Card {
     pub holder: Party,
     pub at: Time,
     pub content: Content,
-    pub closed: Option<String>,
+    pub closed: Option<(String, Time)>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Team {
@@ -87,14 +89,18 @@ impl Team {
                 return Err(Refusal::Missing);
             }
         }
-        self.cards.entry(Cause::Message(id)).or_insert(Card {
+        self.put(Cause::Message(id), from, holder, Content::Note(words), now);
+        Ok(())
+    }
+
+    fn put(&mut self, key: Cause, from: Party, holder: Party, content: Content, at: Time) {
+        self.cards.entry(key).or_insert(Card {
             from,
             holder,
-            at: now,
-            content: Content::Note(words),
+            at,
+            content,
             closed: None,
         });
-        Ok(())
     }
 
     pub fn close(
@@ -121,18 +127,15 @@ impl Team {
             if c.holder != owner || c.closed.is_some() {
                 continue;
             }
-            c.closed = Some(reason.clone());
-            match k {
-                Cause::Result(i, turn) => {
-                    if let Some(chat) = self.chats.get_mut(&i) {
-                        chat.see.decide(Input::Done(turn), now);
-                    }
-                }
-                Cause::Delivery(id) => {
-                    let a = &self.attempts[&id];
-                    closing.extend(a.mail.iter().map(|&m| (Some(a.who), m)));
-                }
-                _ => (),
+            c.closed = Some((reason.clone(), now));
+            if let Cause::Result(i, t) = k
+                && let Some(chat) = self.chats.get_mut(&i)
+            {
+                chat.see.decide(Input::Done(t), now);
+            }
+            if let Cause::Delivery(id) = k {
+                let a = &self.attempts[&id];
+                closing.extend(a.mail.iter().map(|&m| (Some(a.who), m)));
             }
         }
         Ok(())
@@ -145,107 +148,111 @@ impl Team {
             .map(|(&k, c)| (k, c))
     }
 
-    /// Run after a fact or request and at time boundaries, including catch-up.
+    /// Both reminders and results name live work, never a copied inbox.
+    pub fn leftovers(&self, i: Id) -> (Vec<Cause>, Vec<Id>) {
+        let open = self
+            .inbox(Some(i))
+            .filter_map(|(k, _)| (!matches!(k, Cause::Reminder(..))).then_some(k))
+            .collect();
+        (open, self.running_workers(i))
+    }
+
     pub fn settle(&mut self, now: Time) {
-        let ids: Vec<_> = self.chats.keys().copied().collect();
-        for who in ids {
-            let chat = &self.chats[&who];
-            if chat.see.watch != Watch::Current {
-                continue;
-            }
-            let State::Finished(a) = chat.see.state(now) else {
-                continue;
-            };
-            let key = Cause::Result(who, a.turn_id);
-            if self.cards.contains_key(&key)
-                || self.cards.contains_key(&Cause::Wake(who, a.turn_id))
-                || self.asleep(who)
+        for i in self.chats.keys().copied().collect::<Vec<_>>() {
+            let c = &self.chats[&i];
+            if c.held() && self.inbox(Some(i)).next().is_some() {
+                self.chats.get_mut(&i).unwrap().see.done = None;
+            } else if c.see.watch == Watch::Current
+                && let State::Finished(a) = c.see.state(now)
             {
-                continue;
-            }
-            let pilot = chat.pilot;
-            let reminder = Cause::Reminder(who, a.turn_id);
-            if self
-                .cards
-                .get(&reminder)
-                .is_some_and(|c| c.closed.is_none())
-            {
-                continue;
-            }
-            let mut listed: Vec<_> = self
-                .attempts
-                .values()
-                .filter(|x| x.who == who && x.evidence == Evidence::Read(a.turn_id))
-                .flat_map(|x| x.mail.iter().copied())
-                .filter(|k| matches!(k,Cause::Reminder(i,_) if *i==who))
-                .collect();
-            if self.cards.contains_key(&reminder) {
-                listed.push(reminder)
-            }
-            if listed.is_empty() && a.reason != Stop::Failed {
-                let cards: Vec<_> = self.inbox(Some(who)).map(|(k, _)| k).collect();
-                let workers = self.running_workers(who);
-                if !cards.is_empty() || !workers.is_empty() {
-                    self.cards.insert(
-                        reminder,
-                        Card {
-                            from: None,
-                            holder: Some(who),
-                            at: now,
-                            content: Content::Reminder { cards, workers },
-                            closed: None,
-                        },
-                    );
-                    continue;
-                }
-            }
-            for k in listed {
-                if let Some(Card {
-                    content: Content::Reminder { cards, .. },
-                    closed,
-                    ..
-                }) = self.cards.get_mut(&k)
-                {
-                    closed.get_or_insert("shown".into());
-                    for item in cards.clone() {
-                        self.transfer(item, who, pilot)
-                    }
-                }
-            }
-            self.cards.insert(
-                key,
-                Card {
-                    from: Some(who),
-                    holder: pilot,
-                    at: now,
-                    content: Content::Stop(a.reason),
-                    closed: None,
-                },
-            );
-        }
-        for card in self.cards.values().filter(|c| c.closed.is_none()) {
-            if let Some(holder) = card.holder
-                && let Some(c) = self.chats.get_mut(&holder)
-                && c.held()
-            {
-                c.see.done = None;
+                self.finish(i, a, now);
             }
         }
         self.refresh_waits(now);
+        self.check_exits(now);
     }
 
-    fn transfer(&mut self, k: Cause, who: Id, parent: Party) {
-        if let Some(card) = self.cards.get_mut(&k)
-            && card.holder == Some(who)
-            && card.closed.is_none()
-        {
-            card.holder = if let Some(p) = parent
-                && parent == card.from
-            {
-                self.chats[&p].pilot
-            } else {
-                parent
-            };
+    fn finish(&mut self, i: Id, a: Attention, now: Time) {
+        let t = a.turn_id;
+        let result = Cause::Result(i, t);
+        if let Some(card) = self.cards.get(&result) {
+            self.chats.get_mut(&i).unwrap().see.done = card.closed.as_ref().map(|(_, at)| (t, *at));
+            return;
+        }
+        let wake = Cause::Wake(i, t);
+        if self.asleep(i) || (self.open(wake) && !self.read(i, wake)) {
+            return;
+        }
+        let mine = |k: &Cause| matches!(k,Cause::Reminder(owner,_) if *owner==i);
+        let checked = self
+            .attempts
+            .values()
+            .any(|x| x.who == i && x.evidence == Evidence::Read(t) && x.mail.iter().any(mine));
+        if !checked && a.reason != Stop::Failed {
+            // An outstanding reminder may have caused this very turn.
+            if self.inbox(Some(i)).any(|(k, _)| mine(&k)) {
+                return;
+            }
+            let reminder = Cause::Reminder(i, t);
+            let (cards, workers) = self.leftovers(i);
+            if !self.cards.contains_key(&reminder) && (!cards.is_empty() || !workers.is_empty()) {
+                self.put(reminder, None, Some(i), Content::Reminder, now);
+                return;
+            }
+        }
+        // The receipt can arrive after the candidate reminder. The stop
+        // supersedes only that reminder, never the rest of the inbox.
+        if let Some(card) = self.cards.get_mut(&Cause::Reminder(i, t)) {
+            card.closed.get_or_insert(("already checked".into(), now));
+        }
+        let owner = self.chats[&i].pilot;
+        self.put(result, Some(i), owner, Content::Stop(a.reason), now);
+    }
+
+    fn open(&self, k: Cause) -> bool {
+        self.cards.get(&k).is_some_and(|c| c.closed.is_none())
+    }
+
+    /// Start only at real exits. A cycle cannot make itself reachable.
+    fn check_exits(&mut self, now: Time) {
+        let mut live = BTreeSet::new();
+        loop {
+            let before = live.len();
+            for (&i, c) in &self.chats {
+                if live.contains(&i) {
+                    continue;
+                }
+                let exit = |k| {
+                    self.cards.get(&k).is_some_and(|x| {
+                        x.closed.is_none() && x.holder.is_none_or(|h| live.contains(&h))
+                    })
+                };
+                let covered = match c.see.state(now) {
+                    State::Finished(a) => exit(Cause::Result(i, a.turn_id)),
+                    State::NoTurns => self.inbox(Some(i)).next().is_none(),
+                    _ => true, // running, user attention, or explicitly settled
+                };
+                let wait = c.wait.as_ref().is_some_and(|(_, w)| {
+                    w.until.is_some_and(|t| t > now)
+                        || w.request.is_some_and(exit)
+                        || w.targets.keys().any(|j| live.contains(j))
+                });
+                let sending = self.attempts.iter().any(|(&k, x)| {
+                    x.who == i && (x.evidence == Evidence::Pending || exit(Cause::Delivery(k)))
+                });
+                if covered || wait || sending || self.unsent(i).next().is_some() {
+                    live.insert(i);
+                }
+            }
+            if live.len() == before {
+                break;
+            }
+        }
+        for i in self.chats.keys().copied().collect::<Vec<_>>() {
+            if !live.contains(&i) && self.chats[&i].see.watch == Watch::Current {
+                self.put(Cause::Lost(i), Some(i), None, Content::LostTrack, now);
+                self.cards.get_mut(&Cause::Lost(i)).unwrap().closed = None;
+            }
         }
     }
 
@@ -295,16 +302,8 @@ impl Team {
             }
         }
         if !parked.is_empty() {
-            self.cards.insert(
-                Cause::Deleted(who),
-                Card {
-                    from: Some(who),
-                    holder: parent,
-                    at: now,
-                    content: Content::HandOff(parked),
-                    closed: None,
-                },
-            );
+            let handoff = Content::HandOff(parked);
+            self.put(Cause::Deleted(who), Some(who), parent, handoff, now);
         }
         Ok(())
     }
@@ -367,6 +366,7 @@ impl Team {
         if w == &Wait::default() {
             return Some(Reason::DeadEnd(who));
         }
+        let mut targets = w.targets.clone();
         if let Some(k) = w.request {
             let Some(card) = self.cards.get(&k) else {
                 return Some(Reason::DeadEnd(who));
@@ -374,43 +374,42 @@ impl Team {
             if card.closed.is_some() {
                 return Some(Reason::Closed(k));
             }
-            if let Some(i) = card.holder
-                && new
-                && self.chats[&i].user_stopped()
-            {
-                return Some(Reason::Stopped(i));
+            if let Some(i) = card.holder {
+                if new && self.chats[&i].user_stopped() {
+                    return Some(Reason::Stopped(i));
+                }
+                if self.read(i, k) {
+                    targets.insert(i, None);
+                }
             }
         }
-        for (&target, &observed) in &w.targets {
-            let Some(c) = self.chats.get(&target) else {
-                return Some(Reason::DeadEnd(target));
+        for (i, seen) in targets {
+            let Some(c) = self.chats.get(&i) else {
+                return Some(Reason::DeadEnd(i));
             };
-            if c.held() && c.see.done.is_some() {
-                return Some(Reason::Over(target));
+            if new && c.user_stopped() {
+                return Some(Reason::Stopped(i));
             }
             match c.see.state(now) {
-                State::CutOff(a) if new && a.reason == Stop::StoppedByYou => {
-                    return Some(Reason::Stopped(target));
+                State::Done { .. } if c.held() => return Some(Reason::Over(i)),
+                State::Done { turn_id, .. } if w.request.is_some() => {
+                    return Some(Reason::Result(i, turn_id));
                 }
-                State::Finished(a)
-                    if self.cards.contains_key(&Cause::Result(target, a.turn_id)) =>
-                {
-                    if Some(a.turn_id) != observed {
-                        return Some(Reason::Result(target, a.turn_id));
+                State::Finished(a) if self.open(Cause::Result(i, a.turn_id)) => {
+                    if seen != Some(a.turn_id) {
+                        return Some(Reason::Result(i, a.turn_id));
                     }
-                    return Some(Reason::DeadEnd(target));
+                    return Some(Reason::DeadEnd(i));
                 }
-                State::NoTurns | State::Done { .. }
-                    if self.inbox(Some(target)).next().is_none() =>
-                {
-                    return Some(Reason::DeadEnd(target));
+                State::NoTurns | State::Done { .. } if self.unsent(i).next().is_none() => {
+                    return Some(Reason::DeadEnd(i));
                 }
                 _ => (),
             }
         }
         // Other waits settle independently. Follow their edges only for cycles.
         let mut stack = vec![who];
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = BTreeSet::new();
         while let Some(i) = stack.pop() {
             if !seen.insert(i) {
                 continue;
@@ -433,46 +432,24 @@ impl Team {
         let waiting: Vec<_> = self
             .chats
             .iter()
-            .filter_map(|(&i, c)| c.wait.as_ref().map(|(turn, _)| (i, *turn)))
+            .filter_map(|(&i, c)| c.wait.as_ref().map(|(turn, w)| (i, *turn, w.paused)))
             .collect();
-        for (i, turn) in waiting {
-            let chat = &self.chats[&i];
-            if !matches!(chat.see.latest.turn,Some(Turn{id,phase:Phase::Running(_)|Phase::Completed(_)}) if id==turn)
-            {
-                self.chats.get_mut(&i).unwrap().wait = None;
-                continue;
-            }
+        for (i, turn, proof) in waiting {
+            let latest = self.chats[&i].see.latest;
+            let valid = matches!(latest.turn,Some(Turn{id,phase:Phase::Running(_)|Phase::Completed(_)}) if id==turn);
             let key = Cause::Wake(i, turn);
-            if !self.cards.contains_key(&key) {
+            if valid && !self.cards.contains_key(&key) {
                 let Some(reason) = self.reason(i, now, false) else {
                     continue;
                 };
-                self.cards.insert(
-                    Cause::Wake(i, turn),
-                    Card {
-                        from: None,
-                        holder: Some(i),
-                        at: now,
-                        content: Content::Woke(reason),
-                        closed: None,
-                    },
-                );
+                self.put(key, None, Some(i), Content::Woke(reason), now);
             }
-            let goal = chat.see.latest.goal;
-            let proof = chat.wait.as_ref().unwrap().1.paused;
-            if goal.is_some_and(|g| g.status == Goal::Paused) {
-                if goal == proof {
+            if latest.goal.is_some_and(|g| g.status == Goal::Paused) {
+                if valid && self.open(key) && latest.goal == proof {
                     continue;
                 }
-                self.cards
-                    .entry(Cause::GoalReview(i, turn))
-                    .or_insert(Card {
-                        from: Some(i),
-                        holder: None,
-                        at: now,
-                        content: Content::GoalUnclear,
-                        closed: None,
-                    });
+                let review = Cause::GoalReview(i, turn);
+                self.put(review, Some(i), None, Content::GoalUnclear, now);
             }
             self.chats.get_mut(&i).unwrap().wait = None;
         }
