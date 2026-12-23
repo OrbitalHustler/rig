@@ -1,60 +1,32 @@
-import { useState } from "react";
-
-export type Setting = {
-	version: string;
-	enabled: boolean;
-	off?: boolean;
-	held: boolean;
-	running: boolean;
-	online: boolean;
-	observed: number;
-	attempt?: string;
-	failed: boolean;
-};
-
-const consent =
-	"Enable automatic journaling for this conversation? Rig Core runs even with the desktop closed. It checks for 5 new completed turns or 5 minutes idle with new work. It sends Codex read-only text from completed turns since the last published entry, including earlier and quiet turns. It catches up when you enable or resume it, or when Core restarts. Checks may combine turns or miss unavailable history. Incomplete history or large excerpts (128 KiB limit) can block review. Each review can count toward your Codex usage even when no entry appears. Pause stops future reviews. Admitted work may finish.";
+import {
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
+import type { Change, JournalSettings, Setting } from "./journal-settings";
 
 export function Automatic({
 	id,
 	state,
+	settings,
 	refresh,
 }: {
 	id: string;
 	state?: Setting;
+	settings: JournalSettings;
 	refresh: () => void;
 }) {
-	const [saving, save] = useState(false);
-	const [failed, fail] = useState(false);
+	if (settings.changing(id))
+		return <div className="journal-auto">Confirming journal setting…</div>;
 	if (!state)
 		return (
 			<div className="journal-auto">Refresh to check automatic status.</div>
 		);
 	const uncertain = state.held && !state.running;
-	async function set(mode: "enable" | "pause" | "resolve") {
-		if (!state || saving) return;
-		if (mode === "enable" && !window.confirm(consent)) return;
-		if (
-			mode === "resolve" &&
-			!window.confirm(
-				"Clear the uncertain review and leave automation paused? Codex may already have charged for it. A retry can count toward your usage again.",
-			)
-		)
-			return;
-		save(true);
-		try {
-			await window.pages.journalAuto(id, {
-				mode,
-				version: state.version,
-				attempt: state.attempt,
-			});
-			fail(false);
-		} catch {
-			fail(true);
-		} finally {
-			save(false);
-			refresh();
-		}
+	function set(mode: Change["mode"]) {
+		if (state && settings.save(id, mode, state)) refresh();
 	}
 	return (
 		<div className="journal-auto">
@@ -68,7 +40,7 @@ export function Automatic({
 				{state.running ? " · Reviewing…" : ""}
 			</span>
 			{state.enabled && (
-				<button type="button" disabled={saving} onClick={() => set("pause")}>
+				<button type="button" onClick={() => set("pause")}>
 					Pause
 				</button>
 			)}
@@ -78,18 +50,14 @@ export function Automatic({
 						Review unconfirmed. Automatic retries blocked. Codex usage may
 						apply.
 					</span>
-					<button
-						type="button"
-						disabled={saving}
-						onClick={() => set("resolve")}
-					>
+					<button type="button" onClick={() => set("resolve")}>
 						Resolve…
 					</button>
 				</>
 			) : (
 				!state.enabled &&
 				!state.running && (
-					<button type="button" disabled={saving} onClick={() => set("enable")}>
+					<button type="button" onClick={() => set("enable")}>
 						{state.off ? "Enable…" : "Resume…"}
 					</button>
 				)
@@ -102,9 +70,6 @@ export function Automatic({
 					Started reviews may finish.
 				</span>
 			)}
-			{failed && (
-				<span role="alert">Change unconfirmed. Check the saved setting.</span>
-			)}
 			{state.failed && state.enabled && !state.held && (
 				<span>
 					Check failed. History may be unavailable, incomplete or over the
@@ -112,5 +77,122 @@ export function Automatic({
 				</span>
 			)}
 		</div>
+	);
+}
+
+const actions = { pause: "Pause", enable: "Enable", resolve: "Resolve" };
+
+function describe(saved: Setting | null | undefined) {
+	if (saved === undefined) return { message: "Checking the saved setting…" };
+	if (!saved)
+		return {
+			message:
+				"Couldn’t read the setting. Automatic reviews may still run and use Codex after you close Rig.",
+			accept: "Leave unconfirmed",
+		};
+	if (saved.off)
+		return { message: "Automatic journaling is off.", accept: "Keep off" };
+	return saved.enabled
+		? {
+				message:
+					"Automatic journaling is on. Reviews can use Codex even after you close the window.",
+				accept: "Keep enabled",
+			}
+		: {
+				message:
+					"Automatic journaling is paused. A review already in progress can finish.",
+				accept: "Keep paused",
+			};
+}
+
+function recovery(change: Change, saved: Setting) {
+	switch (change.mode) {
+		case "pause":
+			return saved.enabled ? "retry" : "confirmed";
+		case "enable":
+			if (saved.enabled) return "confirmed";
+			return saved.version === change.version && !saved.held
+				? "retry"
+				: "changed";
+		case "resolve":
+			if (!saved.held && !saved.enabled) return "confirmed";
+			return saved.held &&
+				!saved.running &&
+				saved.attempt === change.attempt &&
+				saved.version === change.version
+				? "retry"
+				: "changed";
+	}
+}
+
+export function JournalRecovery({
+	id,
+	number,
+	change,
+	settings,
+}: {
+	id: string;
+	number?: number;
+	change: Change;
+	settings: JournalSettings;
+}) {
+	const ref = useRef<HTMLDialogElement>(null);
+	const [saved, setSaved] = useState<Setting | null>();
+	useLayoutEffect(() => {
+		const dialog = ref.current;
+		dialog?.showModal();
+		return () => dialog?.close();
+	}, []);
+	// Main only accepts fresh reads after the close veto. Each dialog is
+	// keyed to its conversation and never infers success from a lost reply.
+	const check = useCallback(async () => {
+		setSaved(undefined);
+		setSaved(await window.pages.journalAuto(id).catch(() => null));
+	}, [id]);
+	useEffect(() => {
+		void check();
+	}, [check]);
+	const outcome = saved && recovery(change, saved);
+	const { message, accept } = describe(saved);
+	return (
+		<dialog
+			ref={ref}
+			className="confirm-delete journal-recovery"
+			aria-labelledby="journal-problem"
+			aria-describedby="journal-result"
+			onCancel={(event) => event.preventDefault()}
+		>
+			<h1 id="journal-problem">
+				{outcome === "confirmed"
+					? "Journal setting confirmed"
+					: `${actions[change.mode]} unconfirmed`}
+			</h1>
+			<strong>Codex #{number ?? id} · Automatic journal</strong>
+			<p id="journal-result" aria-live="polite">
+				{message}
+				{saved?.held &&
+					!saved.running &&
+					" A previous review is still unconfirmed."}
+			</p>
+			<div className="choices">
+				<button type="button" disabled={saved === undefined} onClick={check}>
+					Check again
+				</button>
+				{accept && (
+					<button type="button" onClick={() => settings.acknowledge(id)}>
+						{outcome === "confirmed" ? "Done" : accept}
+					</button>
+				)}
+				{saved && outcome === "retry" && (
+					<button
+						className="keep"
+						type="button"
+						onClick={() => settings.save(id, change.mode, saved)}
+					>
+						Retry {change.mode}
+					</button>
+				)}
+			</div>
+		</dialog>
 	);
 }

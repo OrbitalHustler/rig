@@ -13,6 +13,7 @@ import { createRoot } from "react-dom/client";
 import { Conversations } from "./conversations";
 import { Icon } from "./icon";
 import { Incidents } from "./incidents";
+import { JournalRecovery } from "./journal-auto";
 import { PageTree, revealPage } from "./page-tree";
 import { TabBar } from "./tab-bar";
 import { nameOf } from "./tree";
@@ -411,6 +412,7 @@ function App() {
 	});
 
 	const { active, loaded, failure, busy } = workspace;
+	const journalFailure = workspace.journals.failure;
 	const { failed, conflicts } = workspace.drafts;
 	const { notice } = workspace;
 	const reason = active && failed.get(active.id);
@@ -496,6 +498,14 @@ function App() {
 					)}
 				</section>
 				{conflicts.size > 0 && <Conflicts />}
+				{journalFailure && !busy && (
+					<JournalRecovery
+						key={journalFailure.id}
+						{...journalFailure}
+						number={workspace.conversationNumbers.get(journalFailure.id)}
+						settings={workspace.journals}
+					/>
+				)}
 				<footer>
 					{failure && failure !== "conflict" ? (
 						<div
@@ -562,6 +572,8 @@ function App() {
 								Dismiss
 							</button>
 						</div>
+					) : journalFailure ? (
+						<output>Check journal setting</output>
 					) : workspace.working ? (
 						<output>Checking conversation…</output>
 					) : workspace.operation ? (
@@ -571,7 +583,9 @@ function App() {
 							<output>
 								{conflicts.has(active.id) ? (
 									"Autosave paused"
-								) : workspace.drafts.waiting || replies.dirty ? (
+								) : workspace.drafts.waiting ||
+									replies.dirty ||
+									workspace.journals.saving ? (
 									"Saving…"
 								) : (
 									<>

@@ -90,7 +90,10 @@ function fixture() {
 			if (window.loseReceipt) throw Error();
 			return true;
 		},
-		onClose() {},
+		onClose(drain) {
+			this.close = drain;
+		},
+		remember: async () => {},
 		journalAuto: async (id, change) => {
 			if (id !== "a") return { off: true };
 			if (change)
@@ -138,6 +141,135 @@ function fixture() {
 		},
 	};
 }
+
+test("two interrupted Pauses and a hidden draft each veto close independently", async (t) => {
+	const { page, errors } = await openRenderer(
+		t,
+		{ width: 1260, height: 840 },
+		fixture,
+	);
+	await page.evaluate(() => {
+		window.blocked = {};
+		window.writes = [];
+		window.settings = {
+			a: { enabled: true, version: "a1" },
+			b: { enabled: true, version: "b1" },
+		};
+		window.pages.saveChat = async () => false;
+		window.pages.journalAuto = async (id, change) => {
+			if (!change) {
+				if (id === "b" && window.unreadable) throw Error();
+				return window.settings[id];
+			}
+			window.writes.push([id, change.mode, change.version]);
+			if (window.retry) {
+				window.settings[id] = { enabled: false, version: "paused" };
+				return window.settings[id];
+			}
+			return new Promise((_, reject) => {
+				window.blocked[id] = reject;
+			});
+		};
+	});
+	const click = (name) =>
+		page.getByRole("button", { name, exact: true }).click();
+	const dialog = page.getByRole("dialog");
+	const close = () => page.evaluate(() => window.pages.close());
+	for (const n of [1, 2]) {
+		await page
+			.getByRole("group", { name: `Codex #${n}` })
+			.getByRole("button", { name: /Two-tab/ })
+			.click();
+		await click("Journal");
+		await click("Pause");
+	}
+	await click("Transcript");
+	await page.getByLabel("Reply to Codex").fill("Preserve this reply");
+	await click("Close conversation");
+	await page.evaluate(() => {
+		window.unreadable = true;
+		window.blocked.b(Error());
+		window.blocked.a(Error());
+	});
+	await expect(dialog).toContainText("Codex #2");
+	await expect(dialog).toContainText(/may still run and use Codex/);
+	assert.equal(await close(), false);
+	await expect(dialog).toContainText("Codex #2");
+	await page.evaluate(() => {
+		window.unreadable = false;
+		window.settings.b.version = "b2";
+		window.retry = true;
+	});
+	await click("Check again");
+	await click("Retry pause");
+	await expect(dialog).toContainText("Codex #1");
+	assert.equal(await close(), false);
+	await click("Keep enabled");
+	await expect(dialog).toHaveCount(0);
+	assert.deepEqual(await page.evaluate(() => window.writes), [
+		["a", "pause", "a1"],
+		["b", "pause", "b1"],
+		["b", "pause", "b2"],
+	]);
+	assert.equal(await close(), false);
+	await click("Review replies");
+	await expect(dialog.locator("textarea")).toHaveValue("Preserve this reply");
+	await click("Close");
+	await page.evaluate(() => {
+		window.pages.saveChat = async () => true;
+	});
+	await click("Retry");
+	await expect(page.locator("footer output")).toHaveText("Saved");
+	assert.equal(await close(), true);
+	assert.deepEqual(errors, []);
+});
+
+test("journal recovery preserves consent and does not resolve a replacement review", async (t) => {
+	const { page, errors } = await openRenderer(
+		t,
+		{ width: 1120, height: 760 },
+		fixture,
+	);
+	await page.evaluate(() => {
+		window.approved = true;
+		window.confirm = () => window.approved;
+		window.pages.journalAuto = async (id, change) => {
+			if (!change) return { ...window.auto };
+			window.calls.push([id, change.mode, change.attempt]);
+			window.approved = false;
+			if (change.mode === "resolve") window.auto.attempt = "different";
+			throw Error();
+		};
+	});
+	const click = (name) =>
+		page.getByRole("button", { name, exact: true }).click();
+	const dialog = page.getByRole("dialog");
+	await page.locator(".session-open").first().click();
+	await click("Journal");
+	await click("Enable…");
+	await click("Retry enable");
+	await expect(dialog).toContainText("Automatic journaling is off");
+	await page.evaluate(() => {
+		window.auto = {
+			version: "v1",
+			enabled: false,
+			held: true,
+			running: false,
+			attempt: "original",
+		};
+		window.approved = true;
+	});
+	await click("Keep off");
+	await click("Resolve…");
+	await expect(dialog).toContainText("previous review is still unconfirmed");
+	await expect(dialog.getByRole("button", { name: /Retry/ })).toHaveCount(0);
+	await click("Keep paused");
+	assert.deepEqual(await page.evaluate(() => window.calls), [
+		["a", "enable", undefined],
+		["a", "resolve", "original"],
+	]);
+	assert.deepEqual(errors, []);
+});
 
 test("journal in the desktop renderer", async (t) => {
 	const { page, errors } = await openRenderer(

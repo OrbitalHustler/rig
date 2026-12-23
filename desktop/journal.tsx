@@ -8,7 +8,8 @@ import {
 	useState,
 } from "react";
 import { Icon } from "./icon";
-import { Automatic, type Setting } from "./journal-auto";
+import { Automatic } from "./journal-auto";
+import type { JournalSettings, Setting } from "./journal-settings";
 import { revealOnResize } from "./reveal";
 import { type Turn, Turns } from "./turns";
 import "./journal.css";
@@ -127,8 +128,15 @@ const trackFocus = revealOnResize(":focus");
 export const LinkAction = createContext<
 	((key: { rig: string; to: number }) => React.ReactNode) | null
 >(null);
-export function Journal({ id }: { id: string }) {
+export function Journal({
+	id,
+	settings,
+}: {
+	id: string;
+	settings: JournalSettings;
+}) {
 	const link = useContext(LinkAction);
+	const changing = settings.changing(id);
 	const [state, setState] = useState<Setting>();
 	const [snapshot, setSnapshot] = useState<Snapshot>();
 	const [revision, setRevision] = useState(1);
@@ -147,6 +155,11 @@ export function Journal({ id }: { id: string }) {
 	// Poll only the open panel. The saved observation includes quiet reviews.
 	// A foreground refresh supersedes any in-flight sample.
 	useEffect(() => {
+		if (changing) {
+			setState(undefined);
+			setRevision(1);
+			return;
+		}
 		let active = true;
 		let timer: number;
 		// A pending manual receipt delays the entry read, never saved controls.
@@ -188,7 +201,7 @@ export function Journal({ id }: { id: string }) {
 			active = false;
 			window.clearTimeout(timer);
 		};
-	}, [id, revision, snapshot?.observed]);
+	}, [id, revision, snapshot?.observed, changing]);
 
 	function refresh() {
 		setFailed(false);
@@ -246,7 +259,12 @@ export function Journal({ id }: { id: string }) {
 						{loading && runs.has(id) ? "Generating…" : "Generate entry…"}
 					</button>
 				</div>
-				<Automatic id={id} state={state} refresh={refresh} />
+				<Automatic
+					id={id}
+					state={state}
+					settings={settings}
+					refresh={refresh}
+				/>
 				{/* Keep focused entries mounted across background publication. */}
 				<div ref={trackFocus} className="timeline">
 					{entries?.length === 0 && (

@@ -426,6 +426,7 @@ export function Conversations({
 			{chat && (
 				<LinkAction value={links.action}>
 					<Chat
+						settings={workspace.journals}
 						journal={!!panel?.journal}
 						showJournal={(value) => workspace.panel(page, chat.key, value)}
 						key={chat.key}

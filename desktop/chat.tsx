@@ -12,6 +12,7 @@ import type { Assignment, Conversation } from "./workspace";
 import "./chat.css";
 
 import { Journal } from "./journal";
+import type { JournalSettings } from "./journal-settings";
 import {
 	discard,
 	drafts,
@@ -108,6 +109,7 @@ function Composer({ id, turns }: { id: string; turns?: Turn[] }) {
 }
 
 export function Chat({
+	settings,
 	journal,
 	showJournal,
 	rows,
@@ -116,6 +118,7 @@ export function Chat({
 	activity,
 	close,
 }: {
+	settings: JournalSettings;
 	journal: boolean;
 	showJournal: (value: boolean) => void;
 	rows: Conversation[];
@@ -197,7 +200,7 @@ export function Chat({
 					</button>
 				)}
 			</div>
-			{journal && <Journal id={id} />}
+			{journal && <Journal id={id} settings={settings} />}
 			<div className="transcript" hidden={journal}>
 				{links.length > 0 && (
 					<div className="delegations">

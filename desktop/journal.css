@@ -100,3 +100,10 @@
 .journal-auto button {
 	padding: 4px;
 }
+dialog.journal-recovery {
+	width: min(410px, 92vw);
+	overflow-wrap: anywhere;
+}
+.journal-recovery .choices {
+	flex-wrap: wrap;
+}

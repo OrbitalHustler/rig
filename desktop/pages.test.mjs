@@ -5966,7 +5966,7 @@ test("journal links survive restart and hide deleted sources until undo", async 
 	await d.close();
 });
 
-test("journal controls save offline, detect Core and reopen paused", async (t) => {
+async function automaticJournal(t) {
 	const d = desktop(t);
 	const db = seedTree(t, d.profile, d.database, [
 		[1, "one", "Notes", "", null],
@@ -5986,6 +5986,15 @@ test("journal controls save offline, detect Core and reopen paused", async (t) =
 	});
 	await win.getByRole("button", { name: "Enable…" }).press("Enter");
 	await expect(win.getByText("Automatic on · Core unavailable")).toBeVisible();
+	const saved = () =>
+		db.prepare("SELECT enabled, version FROM journal_auto").get();
+	const pause = () =>
+		win.getByRole("button", { name: "Pause", exact: true }).press("Enter");
+	return { d, win, journal, saved, pause, db };
+}
+
+test("journal controls save offline, detect Core and reopen paused", async (t) => {
+	const { d, win, journal, pause } = await automaticJournal(t);
 	const service = spawn(
 		resolve("target/debug/rig-core"),
 		["serve", "--profile", d.profile],
@@ -5998,13 +6007,76 @@ test("journal controls save offline, detect Core and reopen paused", async (t) =
 	await expect(win.getByText("Automatic on · Core online")).toBeVisible();
 	await expect(win.getByText(/Check failed/)).toBeVisible();
 	await d.shot("core-online");
-	await win.getByRole("button", { name: "Pause", exact: true }).press("Enter");
+	await pause();
 	await d.close();
 	service.kill("SIGTERM");
 	assert.deepEqual(await exited, [0, null]);
 	await expect(
 		(await journal()).getByText("Automatic paused · Core unavailable"),
 	).toBeVisible();
+	await d.close();
+});
+
+test("a refused Pause vetoes exit after leaving the journal, until explicit retry", async (t) => {
+	const { d, win, journal, saved, pause, db } = await automaticJournal(t);
+	const initial = saved();
+	assert.equal(initial.enabled, 1);
+	const { instance } = d.probe();
+	// Only the settings writer needs the lock. Reads still see the old value.
+	db.exec("BEGIN IMMEDIATE");
+	try {
+		await pause();
+		await expect(win.getByText("Confirming journal setting…")).toBeVisible();
+		await win.getByRole("button", { name: "Close conversation" }).click();
+		assert.equal(d.probe(instance).status, "veto");
+	} finally {
+		db.exec("ROLLBACK");
+	}
+	const dialog = win.getByRole("dialog", { name: "Pause unconfirmed" });
+	await expect(dialog).toContainText("Codex #1");
+	await expect(dialog).toContainText("Automatic journaling is on");
+	await expect(win.locator("footer output")).toHaveText(
+		"Check journal setting",
+	);
+	await d.shot("pause-veto");
+	await d.resize(560, 360);
+	await win.keyboard.press("Escape");
+	await expect(dialog).toBeVisible();
+	assert.equal(d.probe(instance).status, "veto");
+	const retry = dialog.getByRole("button", { name: "Retry pause" });
+	await expect(retry).toBeInViewport({ ratio: 1 });
+	await d.shot("pause-narrow");
+	assert.deepEqual(saved(), initial);
+	await retry.click();
+	await expect.poll(() => saved().enabled).toBe(0);
+	await d.close();
+	await expect(
+		(await journal()).getByText("Automatic paused · Core unavailable"),
+	).toBeVisible();
+	await d.close();
+});
+
+test("a lost Pause receipt confirms the committed setting without replay", async (t) => {
+	const { d, win, saved, pause } = await automaticJournal(t);
+	const { startCore, holdReceipt, stopCore } = coreFixture(t, d);
+	await startCore();
+	await holdReceipt("set", pause);
+	const committed = saved();
+	assert.equal(committed.enabled, 0);
+	await d.requestClose();
+	await stopCore();
+	const dialog = win.getByRole("dialog", { name: "Journal setting confirmed" });
+	await expect(dialog).toContainText("Automatic journaling is paused");
+	await expect(dialog.getByRole("button", { name: /Retry/ })).toHaveCount(0);
+	await d.shot("pause-confirmed");
+	await dialog.getByRole("button", { name: "Done" }).click();
+	await expect(
+		win.getByText("Automatic paused · Core unavailable"),
+	).toBeVisible();
+	await d.close();
+	await d.launch();
+	await expect(d.title()).toHaveValue("Notes");
+	assert.deepEqual(saved(), committed);
 	await d.close();
 });
 
@@ -6102,6 +6174,7 @@ function coreFixture(t, d) {
 		stopCore,
 		blocked,
 		cut,
+		holdReceipt,
 		buffered,
 		noReplay,
 		signal: (signal) => service.kill(signal),

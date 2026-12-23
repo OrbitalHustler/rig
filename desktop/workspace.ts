@@ -1,4 +1,9 @@
 import { Drafts, type Receipt } from "./drafts";
+import {
+	type Change as JournalChange,
+	JournalSettings,
+	type Setting,
+} from "./journal-settings";
 import { type Direction, type Layout, Navigation } from "./navigation";
 import { replies, subscribe } from "./replies";
 import { type Change, indexTree, type Tree } from "./tree";
@@ -82,14 +87,7 @@ declare global {
 				page: number,
 				change: import("./journal-links").Membership,
 			): Promise<boolean>;
-			journalAuto(
-				id: string,
-				change?: {
-					mode: "enable" | "pause" | "resolve";
-					version: string;
-					attempt?: string;
-				},
-			): Promise<import("./journal-auto").Setting>;
+			journalAuto(id: string, change?: JournalChange): Promise<Setting>;
 			journal(id: string): Promise<import("./journal").Snapshot>;
 			journalSource(
 				id: string,
@@ -150,6 +148,10 @@ declare global {
 export class Workspace {
 	pages: Page[] = [];
 	readonly navigation = new Navigation(() => this.pages);
+	readonly journals = new JournalSettings(
+		() => this.render(),
+		() => this.closing,
+	);
 	readonly drafts = new Drafts(
 		() => {
 			this.generation++;
@@ -205,9 +207,14 @@ export class Workspace {
 			this.closing = true;
 			this.render();
 			await inFlight;
-			const pagesSaved = await this.drafts.flush();
+			const [pagesSaved, repliesSaved, settingsSaved] = await Promise.all([
+				this.drafts.flush(),
+				savedReplies,
+				this.journals.drain(),
+			]);
 			if (
-				(await savedReplies) &&
+				settingsSaved &&
+				repliesSaved &&
 				!(inFlight && (this.failure || this.notice)) &&
 				pagesSaved
 			) {
