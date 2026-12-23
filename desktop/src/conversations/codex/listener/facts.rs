@@ -1,3 +1,4 @@
+use super::TurnLine;
 use anyhow::{Context, Result, bail, ensure};
 use rig_rules::{Goal, GoalSnapshot, Need, Phase, Snapshot, Turn, TurnId};
 use serde_json::Value;
@@ -67,32 +68,49 @@ pub(super) fn snapshot(
     metadata: Value,
     history: Value,
     current: Value,
-) -> Result<(Snapshot, Option<String>)> {
+) -> Result<(Snapshot, Option<TurnLine>)> {
     let thread = &metadata["thread"];
     ensure!(thread["id"] == t, "Thread unavailable");
     let need = waiting(&thread["status"])?;
     let turns = history["data"].as_array().context("Missing turn history")?;
     let turn = turns.first().map(|v| turn(v, need)).transpose()?;
     let goal = goal(&current)?;
-    let words = turns.first().and_then(last_words);
+    let words = turns
+        .first()
+        .and_then(|turn| turn_line(turn, &current["goal"]));
     Ok((Snapshot { turn, goal }, words))
 }
 
-fn last_words(turn: &Value) -> Option<String> {
-    if turn["status"] == "inProgress" {
-        return None;
+fn turn_line(turn: &Value, goal: &Value) -> Option<TurnLine> {
+    let items = turn["items"].as_array()?;
+    if turn["status"] != "inProgress" {
+        let reply = items.iter().rfind(|item| item["type"] == "agentMessage")?;
+        return excerpt(reply["text"].as_str()?, 480).map(TurnLine::Reply);
     }
-    let message = turn["items"]
-        .as_array()?
-        .iter()
-        .rfind(|item| item["type"] == "agentMessage")?;
-    let text = message["text"].as_str()?.trim();
+
+    // Steering can add more messages. Only the first started this turn.
+    let task = |text: &str| excerpt(text.trim().lines().next()?, 160);
+    if let Some(start) = items.iter().find(|item| item["type"] == "userMessage") {
+        let part = start["content"]
+            .as_array()?
+            .iter()
+            .find(|part| part["type"] == "text")?;
+        task(part["text"].as_str()?).map(TurnLine::Task)
+    } else if goal["status"] == "active" {
+        task(goal["objective"].as_str()?).map(TurnLine::Goal)
+    } else {
+        None
+    }
+}
+
+fn excerpt(text: &str, limit: usize) -> Option<String> {
+    let text = text.trim();
     if text.is_empty() {
         return None;
     }
-    // Bound the excerpt even for a long reply without sentence breaks.
-    let mut words: String = text.chars().take(480).collect();
+    let mut words: String = text.chars().take(limit).collect();
     if words.len() < text.len() {
+        words.pop();
         words.push('…');
     }
     Some(words)

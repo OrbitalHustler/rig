@@ -16,8 +16,10 @@ function Preview() {
 					r.id === "quick"
 						? {
 								...r,
-								lastWords:
-									"The resize fix is ready. All tests passed. Details follow.",
+								line: {
+									kind: "reply",
+									text: "The resize fix is ready. All tests passed. Details follow.",
+								},
 							}
 						: r,
 				),
@@ -61,7 +63,7 @@ function Preview() {
 				{subject ? (
 					<>
 						<p>{subject.reason}</p>
-						<p>{subject.lastWords}</p>
+						<p>{subject.line?.text}</p>
 					</>
 				) : (
 					rows

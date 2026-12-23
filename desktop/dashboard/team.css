@@ -59,6 +59,10 @@
 .db-words {
 	color: var(--sub);
 }
+.db-words:not([data-kind="reply"]) {
+	color: var(--quiet);
+	font-size: 13px;
+}
 .db-status {
 	flex-wrap: wrap;
 	gap: 4px 10px;
@@ -125,18 +129,20 @@
 .db-row[data-section="Done recently"] .db-badge {
 	margin: 0;
 }
-.db-row[data-child="true"] .db-what {
+.db-row[data-child="true"] .db-what,
+.db-row:has(.db-words:not([data-kind="reply"])) .db-what {
 	display: flex;
 	align-items: center;
 	gap: 8px;
 }
-.db-row[data-child="true"] .db-status {
+.db-row .db-status {
 	flex: none;
 }
+.db-row .db-words:not([data-kind="reply"]),
 .db-row[data-child="true"] .db-words {
 	margin: 0;
 }
-.db-row[data-child="true"] .db-status:empty {
+.db-status:empty {
 	display: none;
 }
 .db-row:first-child + .db-row {
@@ -164,6 +170,7 @@
 		grid-column: 1 / -1;
 		grid-row: 2;
 		padding-left: 40px;
+		flex-wrap: wrap;
 	}
 	.db-row:not(:has(.db-action)) .db-who {
 		grid-column: 1 / -1;
@@ -174,9 +181,8 @@
 	}
 	.db-row[data-child="true"] .db-what {
 		padding-left: calc(50px + var(--depth) * 18px);
-		flex-wrap: wrap;
 	}
-	.db-row[data-child="true"] .db-status {
+	.db-row .db-status {
 		flex: 0 1 auto;
 	}
 	.db-row .db-what:has(> .db-status:only-child:empty) {

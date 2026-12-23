@@ -9,7 +9,9 @@ export type Conversation = {
 	pilot?: string;
 	nodes: NodeRef[][];
 	agent: "codex" | "claude";
-	lastWords?: string;
+	line?:
+		| { kind: "reply" | "goal"; text: string }
+		| { kind: "task"; text: string; askedBy?: string };
 	section: Section | "Member";
 	reason:
 		| "Working"

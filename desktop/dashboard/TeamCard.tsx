@@ -1,11 +1,15 @@
 import { useState } from "react";
 import { Badge } from "./Badge";
-import type { DashboardProps, NodeRef, Target } from "./contract";
+import type { Conversation, DashboardProps, NodeRef, Target } from "./contract";
 import { attention, type Line, type Team } from "./groups";
 import "./team.css";
 
 const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" });
-function excerpt(text: string) {
+function excerpt(line: NonNullable<Conversation["line"]>) {
+	const { text } = line;
+	if (line.kind === "goal") return `Goal: ${text}`;
+	if (line.kind === "task")
+		return `${line.askedBy ? `${line.askedBy} asked` : "Asked"}: ${text}`;
 	return Array.from(sentences.segment(text), (part) => part.segment)
 		.slice(0, 2)
 		.join("")
@@ -115,7 +119,7 @@ function ConversationLine({
 }: { line: Line; tops: NodeRef[] } & Actions) {
 	const { row, depth } = line;
 	const { id, name, reason, watch, since, action } = row;
-	const words = row.lastWords && excerpt(row.lastWords);
+	const words = row.line && excerpt(row.line);
 	const exact = since === null ? null : full.format(since * 1000);
 	const stale =
 		watch === "current"
@@ -168,7 +172,7 @@ function ConversationLine({
 					{stale && <span className="db-stale">{stale}</span>}
 				</div>
 				{words && (
-					<div className="db-words" data-tip={words}>
+					<div className="db-words" data-kind={row.line?.kind} data-tip={words}>
 						{words}
 					</div>
 				)}

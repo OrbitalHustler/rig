@@ -78,9 +78,25 @@ try {
 		"tax",
 	]);
 	await expect(row("payments")).toHaveCount(1);
-	await expect(row("pilot").locator(".db-goal, .db-words")).toHaveCount(0);
+	await expect(row("pilot").locator(".db-goal")).toHaveCount(0);
 	await expect(row("drift").locator(".db-goal")).toHaveText("Goal paused");
-	await expect(row("tokens").locator(".db-words")).toHaveCount(0);
+	await expect(row("tokens").locator(".db-words")).toHaveText(
+		"Local time or UTC?",
+	);
+	await expect(row("tokens")).toHaveAttribute("data-reason", "Finished");
+	await expect(row("pilot").locator(".db-words")).toHaveText(
+		"Goal: Finish the live page corrections.",
+	);
+	await expect(row("runner").locator(".db-words")).toHaveText(
+		"Live page sequence asked: Run the migration tests.",
+	);
+	await expect(row("docs").locator(".db-words")).toHaveText(
+		"You asked: Prepare the chapters of the user guide.",
+	);
+	await expect(
+		page.locator('.db-row[data-reason="Needs an answer"]'),
+	).toHaveCount(1);
+	await expect(row("monitor").locator(".db-words")).toHaveCount(0);
 	await expect(row("ime").locator(".db-paths")).toContainText("Japanese input");
 	await expect(row("pilot").locator(".db-badge")).toHaveAccessibleName(/Codex/);
 	await expect(row("advisor").locator(".db-badge")).toHaveAccessibleName(
