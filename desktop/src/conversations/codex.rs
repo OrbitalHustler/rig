@@ -46,6 +46,7 @@ pub struct Client {
 
 mod activity;
 mod daemon;
+pub(crate) mod listener;
 pub(crate) use daemon::drain;
 
 pub(super) mod existing;

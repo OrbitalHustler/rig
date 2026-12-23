@@ -9,7 +9,7 @@ The dashboard and command both use the same view.
 1. Core loads that conversation’s live `Rows` and supplies Unix seconds.
 2. `rows.decide(input, now)` applies one fact or an authorized Done request.
 3. On `Changed`, Core commits the updated rows with author, cause and previous values. `Unchanged` and `Stale` need no write.
-4. `rows.view(now)` derives state, reason, section, request counts and watch status. Refresh on changes and time boundaries. A deadline needs no write.
+4. `rows.view(now)` derives state, reason, section, goal and watch status. Refresh on changes and time boundaries. A deadline needs no write.
 
 ## What Core supplies
 
@@ -18,31 +18,27 @@ Core maps each thread to the same Rig conversation on both paths.
 
 | Input field | Source |
 | --- | --- |
-| Turn.id | `Turn.id` from turn notifications or history |
-| Turn.position | Core assigns increasing positions from one in ascending `thread/turns/list` order. Match live IDs to history and never reuse a position for a replacement ID after a revert |
-| Turn.phase | `status` inProgress gives Running. Any ended turn missing `completedAt` gives Abandoned. Otherwise interrupted gives Interrupted(time), completed gives Completed(time), failed gives Failed(time) or UsageLimited for `error.codexErrorInfo = usageLimitExceeded` |
-| Goal.current.status, updated | `thread/goal/get` returns null (clear) or `ThreadGoal.status` and `updatedAt` in seconds |
-| Goal.sequence | Core orders distinct snapshots from serialized current reads per conversation, retaining the last sequence across restarts and reusing it on repeats |
-| Native.position | Map approval or input params’ `turnId` to Turn.position. For `serverRequest/resolved` look up the opening by request ID |
-| Native.id.daemon, Observe.daemon | Core assigns an increasing incarnation when the daemon process changes, using the socket peer PID and process start identity |
-| Native.id.number | Core keys the server request’s `id` or resolution’s `requestId` within that incarnation, interning string IDs separately from numeric IDs |
-| Native.status | Command, file and permissions approval methods give Permission. `item/tool/requestUserInput` gives Question from `isBlocking` and `questions.length`. Resolution gives Resolved |
-| Observe.watch, version | Core orders connection loss (NotWatching since loss time), readback (CatchingUp) and completion (Current) by a persisted transition counter |
-| Done(position) | Return the position of the stop shown in this conversation’s view |
+| Read.turn.id | First ID in descending `thread/turns/list` with limit 1 and itemsView notLoaded. An empty list means no turns. Codex orders the history and UUIDv7 identifies its latest turn. A revert can return an older ID or empty history. A non-v7 ID makes this conversation unavailable. |
+| Read.turn.phase | `status` inProgress gives Running. Any ended turn missing `completedAt` gives Abandoned. Otherwise interrupted gives Interrupted(time), completed gives Completed(time), failed gives Failed(time) or UsageLimited for `error.codexErrorInfo = usageLimitExceeded` |
+| Running(need) | `thread/read` status.activeFlags, with waitingOnApproval first, then waitingOnUserInput, otherwise neither |
+| Read.goal.status, updated | `thread/goal/get` returns null (clear) or `ThreadGoal.status` and `updatedAt` in seconds |
+| Observe(watch) | The listener reports CatchingUp on first connect, NotWatching since the first failed read or disconnect, and Current after that thread’s next successful read |
+| Done(turn_id) | Echo the UUID of the stop shown in this conversation’s view |
 
-A goal belongs to the conversation. Goal notifications trigger a fresh read.
-Their nullable turn ID cannot identify a turn and the server supplies no version.
-Order changes at observation, before any delayed delivery. A failed read keeps the previous evidence and watch warning.
+The [passive listener](listener-design.md) uses the same read on startup, reconnect and change.
+One loop reads one snapshot at a time. It delivers goal and watch observations synchronously in order.
+Notifications invalidate the affected thread. Their payloads never replace current observations.
+If a notification arrives during a read, repeat the read. A failed read leaves the previous snapshot visible with a warning.
+A ten-second refresh covers missed notifications. Queued threads keep their place across reconnects. See projects only the latest turn, including for a sleeping conversation.
+The listener reports peer changes by PID and process start identity outside the rules.
+
 Only a turn end creates attention. Show the current goal beside the turn, even after Done.
 An active goal gives a completed turn one minute for continuation. A usage-limit turn error qualifies for Resume all.
 A goal status alone cannot prove a cut. Codex handles [usage errors during a turn](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/ext/goal/src/extension.rs#L429-L456) and can [apply a lower budget immediately](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/state/src/runtime/goals.rs#L1342-L1386).
 A same-second change and reversal while disconnected may be invisible.
 
-Core owns the contiguous readback cursor, including unfinished turns.
-Buffer live news during catch-up and refresh pending requests before reporting Current.
-Read sleeping chats without opening them. On import start with the latest outcome.
-See retains the latest turn, one current goal, watch observation, native requests and one Done receipt.
-The one-conversation input excludes unrelated rows by construction.
+See keeps one latest snapshot, watch phase and Done receipt per conversation.
+No native request IDs, question counts or answers are needed until Act.
 
 ## Invariants
 
@@ -50,8 +46,9 @@ The one-conversation input excludes unrelated rows by construction.
 - A running script counts as Working.
 - A lost connection preserves the last observed work.
 - Reading back a missed finish shows it once.
-- A late start never reopens an ended turn.
-- A future native request cannot change an earlier turn.
+- A delayed notification only triggers a fresh read.
+- A revert forgets Done for the removed turn.
+- A fresh running observation corrects a provisional cut on the same ID.
 - A timed interruption says Stopped by you.
 - A cut without an end time belongs in Resume all.
 - A local failure appears in Your turn.
@@ -59,18 +56,24 @@ The one-conversation input excludes unrelated rows by construction.
 - A goal without turns stays off the dashboard.
 - An active goal gets one minute from the later of its update and turn end.
 - Replay never extends the goal deadline.
-- A blocking native request says Needs you.
-- A nonblocking question keeps Working in Your turn.
-- A resolved native request stays resolved.
-- A new daemon can reuse a request number.
+- A permission or input flag on a running turn says Needs you.
+- The terminal answering clears the flag.
 - Done applies only to the observed turn.
 - A goal change cannot reopen Done.
 - Done leaves the dashboard after 24 hours.
 - Repeating a fact changes nothing.
 - Live news and shuffled readback converge on the same rows.
 
-Run `CARGO_BUILD_JOBS=4 nice -n 19 cargo test -p rig-rules`.
-The random test prints its seed on failure.
+## Proof
+
+Run from the checkout with Codex 0.179.0 and uv on PATH.
+
+```sh
+flock /tmp/rig-heavy.lock systemd-run --user --scope -q -p MemoryMax=6G -p MemorySwapMax=0 nice -n 19 timeout 600 env CARGO_BUILD_JOBS=4 cargo test --locked -p rig-rules -p rig-pages
+flock /tmp/rig-heavy.lock systemd-run --user --scope -q -p MemoryMax=6G -p MemorySwapMax=0 nice -n 19 timeout 600 rules/prove
+```
+
+The first command includes seeded random lives. The second runs the ignored listener driver in private homes with the scripted lab and real terminal. It first drops replies for one thread on a fake socket, then compares continuous and interrupted observers across three real Codex trials including native revert.
 
 ## Later steps
 

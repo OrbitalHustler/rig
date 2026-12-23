@@ -1213,6 +1213,7 @@ dependencies = [
  "base64",
  "futures-util",
  "libc",
+ "rig-rules",
  "rusqlite",
  "rustix",
  "serde",
@@ -1230,6 +1231,7 @@ name = "rig-rules"
 version = "0.1.0"
 dependencies = [
  "fastrand",
+ "uuid",
 ]
 
 [[package]]

@@ -1,4 +1,4 @@
-//! Step 1 observes one Rig conversation at a time. Core owns routing and persistence.
+//! One conversation, one serialized stream of current reads.
 #![forbid(unsafe_code)]
 #![deny(
     clippy::disallowed_types,
@@ -7,26 +7,21 @@
     clippy::unused_async
 )]
 
-use std::collections::BTreeMap;
-
-/// Unix seconds. Never used to order turns or daemon incarnations.
+pub use uuid::Uuid as TurnId;
+/// Unix seconds.
 pub type Time = u64;
 pub const GOAL_GAP: Time = 60;
 pub const RECENT: Time = 24 * 60 * 60;
 
-/// Stable chronological position in this chat, starting at one.
-pub type Position = u64;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Turn {
-    pub position: Position,
-    pub id: String,
+    pub id: TurnId,
     pub phase: Phase,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
-    Running,
+    Running(Option<Need>),
     Completed(Time),
     Failed(Time),
     Interrupted(Time),
@@ -50,51 +45,27 @@ pub struct GoalSnapshot {
     pub updated: Time,
 }
 
-/// Sequence of changes observed by Core, including a clear (None).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GoalChange {
-    pub sequence: u64,
-    pub current: Option<GoalSnapshot>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct RequestId {
-    pub daemon: u64,
-    pub number: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Native {
-    Permission,
-    Question { blocking: bool, count: usize },
-    Resolved,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Watch {
+    #[default]
     CatchingUp,
     Current,
-    NotWatching { since: Time },
+    NotWatching {
+        since: Time,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    pub turn: Option<Turn>,
+    pub goal: Option<GoalSnapshot>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Observation {
-    pub version: u64,
-    pub daemon: u64,
-    pub watch: Watch,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Input {
-    Turn(Turn),
-    Goal(GoalChange),
-    Native {
-        position: Position,
-        id: RequestId,
-        status: Native,
-    },
-    Observe(Observation),
-    Done(Position),
+    Read(Snapshot),
+    Observe(Watch),
+    Done(TurnId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,21 +78,17 @@ pub enum Stop {
     GoalStalled,
 }
 
-/// Current explanation for a turn end. Only its position is acknowledged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Attention {
-    pub position: Position,
+    pub turn_id: TurnId,
     pub reason: Stop,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rows {
-    pub observation: Option<Observation>,
-    pub turn: Option<Turn>,
-    pub goal: Option<GoalChange>,
-    /// Resolutions survive until the turn or daemon changes.
-    pub requests: BTreeMap<(Position, RequestId), Native>,
-    pub done: Option<(Position, Time)>,
+    pub watch: Watch,
+    pub latest: Snapshot,
+    pub done: Option<(TurnId, Time)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,171 +99,88 @@ pub enum Reply {
 }
 
 impl Rows {
-    fn position(&self) -> Position {
-        self.turn.as_ref().map_or(0, |t| t.position)
-    }
-
-    fn accepts(&self, position: Position, id: RequestId) -> bool {
-        self.observation.is_none_or(|o| id.daemon >= o.daemon)
-            && (position > self.position()
-                || (position == self.position()
-                    && matches!(self.turn.as_ref().map(|t| t.phase), Some(Phase::Running))))
-    }
-
-    fn merge_turn(&mut self, next: Turn) -> bool {
-        if let Some(old) = &self.turn
-            && (next.position < old.position
-                || (next.position == old.position
-                    && (old.phase != Phase::Running || next.phase == Phase::Running)))
-        {
-            return false;
-        }
-        self.done = None;
-        self.turn = Some(next);
-        true
-    }
-
-    /// Mutates only the supplied conversation. Core commits it only on Changed.
     pub fn decide(&mut self, input: Input, now: Time) -> Reply {
         match input {
-            Input::Turn(turn) => {
-                if !self.merge_turn(turn) {
+            Input::Read(next) => {
+                if self.latest == next {
                     return Reply::Unchanged;
                 }
+                // A serialized read can legitimately move backwards or become
+                // empty after a terminal revert. Notifications never reach here.
+                if self.latest.turn != next.turn {
+                    self.done = None;
+                }
+                self.latest = next;
             }
-            Input::Goal(next) => {
-                if self.goal.is_some_and(|g| g.sequence >= next.sequence) {
+            Input::Observe(watch) => {
+                if self.watch == watch {
                     return Reply::Unchanged;
                 }
-                self.goal = Some(next);
+                self.watch = watch;
             }
-            Input::Native {
-                position,
-                id,
-                status,
-            } => {
-                if !self.accepts(position, id) {
+            Input::Done(id) => {
+                if self.done.is_some_and(|(old, _)| old == id) {
                     return Reply::Unchanged;
                 }
-                let key = (position, id);
-                if let Some(old) = self.requests.get(&key)
-                    && (*old == Native::Resolved || *old == status)
-                {
-                    return Reply::Unchanged;
+                match self.state(now) {
+                    State::Finished(a) | State::CutOff(a) if a.turn_id == id => {
+                        self.done = Some((id, now))
+                    }
+                    _ => return Reply::Stale,
                 }
-                self.requests.insert(key, status);
-                return Reply::Changed;
-            }
-            Input::Observe(next) => {
-                if self
-                    .observation
-                    .is_some_and(|old| old.version >= next.version)
-                {
-                    return Reply::Unchanged;
-                }
-                self.observation = Some(next);
-            }
-            Input::Done(target) => {
-                if self.done.is_some_and(|(a, _)| a == target) {
-                    return Reply::Unchanged;
-                }
-                if self.stop(now).map(|a| a.position) != Some(target) {
-                    return Reply::Stale;
-                }
-                self.done = Some((target, now));
-                return Reply::Changed;
             }
         }
-        let mut requests = core::mem::take(&mut self.requests);
-        requests.retain(|&(position, id), _| self.accepts(position, id));
-        self.requests = requests;
         Reply::Changed
     }
 
-    fn stop(&self, now: Time) -> Option<Attention> {
-        let turn = self.turn.as_ref()?;
-        let reason = match turn.phase {
-            Phase::Running => return None,
-            Phase::Abandoned => Stop::CutOff,
-            Phase::Interrupted(_) => Stop::StoppedByYou,
-            Phase::Failed(_) => Stop::Failed,
-            Phase::UsageLimited => Stop::UsageLimited,
-            Phase::Completed(end) => match self.goal.and_then(|g| g.current) {
+    fn state(&self, now: Time) -> State {
+        if let Some((turn_id, at)) = self.done {
+            return State::Done { turn_id, at };
+        }
+        let Some(Turn { id, phase }) = self.latest.turn else {
+            return State::NoTurns;
+        };
+        let attention = |reason| Attention {
+            turn_id: id,
+            reason,
+        };
+        match phase {
+            Phase::Running(None) => State::Working(Work::Running),
+            Phase::Running(Some(need)) => State::NeedsYou(need),
+            Phase::Abandoned => State::CutOff(attention(Stop::CutOff)),
+            Phase::Interrupted(_) => State::CutOff(attention(Stop::StoppedByYou)),
+            Phase::Failed(_) => State::Finished(attention(Stop::Failed)),
+            Phase::UsageLimited => State::CutOff(attention(Stop::UsageLimited)),
+            Phase::Completed(end) => match self.latest.goal {
                 Some(GoalSnapshot {
                     status: Goal::Active,
                     updated,
-                }) => {
-                    if now.saturating_sub(end.max(updated)) < GOAL_GAP {
-                        return None;
-                    }
-                    Stop::GoalStalled
+                }) if now.saturating_sub(end.max(updated)) < GOAL_GAP => {
+                    State::Working(Work::WaitingForGoalTurn)
                 }
-                _ => Stop::Finished,
+                Some(GoalSnapshot {
+                    status: Goal::Active,
+                    ..
+                }) => State::Finished(attention(Stop::GoalStalled)),
+                _ => State::Finished(attention(Stop::Finished)),
             },
-        };
-        Some(Attention {
-            position: turn.position,
-            reason,
-        })
-    }
-
-    pub fn open_requests(&self) -> impl Iterator<Item = (RequestId, Native)> + '_ {
-        self.requests
-            .iter()
-            .filter_map(|(&(position, id), &status)| {
-                (position == self.position()
-                    && self.observation.is_some_and(|o| o.daemon == id.daemon)
-                    && status != Native::Resolved)
-                    .then_some((id, status))
-            })
+        }
     }
 
     pub fn view(&self, now: Time) -> View {
-        let mut questions = 0;
-        let mut permissions = 0;
-        let mut blocked = false;
-        for (_, request) in self.open_requests() {
-            match request {
-                Native::Permission => permissions += 1,
-                Native::Question { blocking, count } => {
-                    questions += count;
-                    blocked |= blocking;
-                }
-                Native::Resolved => unreachable!(),
-            }
-        }
-        let state = if permissions > 0 {
-            State::NeedsYou(Need::Permission)
-        } else if blocked {
-            State::NeedsYou(Need::Answer)
-        } else if let Some((position, at)) = self.done {
-            State::Done { position, at }
-        } else if let Some(stop) = self.stop(now) {
-            match stop.reason {
-                Stop::CutOff | Stop::StoppedByYou | Stop::UsageLimited => State::CutOff(stop),
-                _ => State::Finished(stop),
-            }
-        } else {
-            match &self.turn {
-                None => State::NoTurns,
-                Some(t) if t.phase == Phase::Running => State::Working(Work::Running),
-                Some(_) => State::Working(Work::WaitingForGoalTurn),
-            }
-        };
+        let state = self.state(now);
         let section = match state {
             State::NoTurns => None,
-            State::Working(_) if questions == 0 => Some(Section::Working),
-            State::Working(_) | State::NeedsYou(_) | State::Finished(_) => Some(Section::YourTurn),
+            State::Working(_) => Some(Section::Working),
+            State::NeedsYou(_) | State::Finished(_) => Some(Section::YourTurn),
             State::CutOff(_) => Some(Section::Interrupted),
             State::Done { at, .. } => (now.saturating_sub(at) < RECENT).then_some(Section::Done),
         };
         View {
-            goal: self.goal.and_then(|g| g.current).map(|g| g.status),
             state,
             section,
-            questions,
-            permissions,
-            watch: self.observation.map_or(Watch::CatchingUp, |o| o.watch),
+            goal: self.latest.goal.map(|g| g.status),
+            watch: self.watch,
         }
     }
 }
@@ -318,9 +202,8 @@ pub enum State {
     NeedsYou(Need),
     Finished(Attention),
     CutOff(Attention),
-    Done { position: Position, at: Time },
+    Done { turn_id: TurnId, at: Time },
 }
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     Working,
@@ -328,19 +211,15 @@ pub enum Section {
     Interrupted,
     Done,
 }
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct View {
     pub goal: Option<Goal>,
     pub state: State,
     pub section: Option<Section>,
-    pub questions: usize,
-    pub permissions: usize,
     pub watch: Watch,
 }
-
 impl View {
     pub fn resume_all(&self) -> bool {
-        matches!(self.state, State::CutOff(a) if a.reason != Stop::StoppedByYou)
+        matches!(self.state,State::CutOff(a) if a.reason!=Stop::StoppedByYou)
     }
 }
