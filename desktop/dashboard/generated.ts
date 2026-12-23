@@ -8,7 +8,9 @@ export type Status = "Working" | "Waiting for next goal turn" | "Asks permission
 export type Action = "Done" | "Undo";
 export type Watching = "current" | "catching up" | number;
 export type Goal = "Active" | "Complete" | "Blocked" | "Paused" | "Budget limited" | "Usage limited";
-export type Conversation = { id: string, name: string, turn: string | null, pilot?: string, nodes: Array<Array<NodeRef>>, agent: Agent, line?: Line, section: Placement, reason: Status, mail: Array<Status>, goal?: Goal, since: number | null, watch: Watching, action: Action | null, };
+export type Conversation = { id: string, name: string, turn: string | null, pilot?: string, nodes: Array<Array<NodeRef>>, agent: Agent, line?: Line, section: Placement, reason: Status, mail: Array<Status>, goal?: Goal, since: number | null, watch: Watching, action: Action | null, history?: string, };
+export type Named = { id: string, name: string, };
+export type Dashboard = { rows: Array<Conversation>, checked: number, total: number, failed: Array<Named>, terminal: Array<Named>, };
 export const projectedNow = 1798000000;
 export const projected: Conversation[] = [
   {
@@ -110,7 +112,8 @@ export const projected: Conversation[] = [
     "mail": [],
     "since": 1797999460,
     "watch": "current",
-    "action": "Done"
+    "action": "Done",
+    "history": "4"
   },
   {
     "id": "5",
@@ -130,7 +133,8 @@ export const projected: Conversation[] = [
     "mail": [],
     "since": 1797999820,
     "watch": "current",
-    "action": "Done"
+    "action": "Done",
+    "history": "5"
   },
   {
     "id": "6",
@@ -145,12 +149,13 @@ export const projected: Conversation[] = [
       ]
     ],
     "agent": "codex",
-    "section": "Done recently",
-    "reason": "Done",
+    "section": "Your turn",
+    "reason": "Needs an answer",
     "mail": [],
     "since": 1798000000,
     "watch": "current",
-    "action": "Undo"
+    "action": "Undo",
+    "history": "6"
   },
   {
     "id": "7",

@@ -55,12 +55,19 @@ try {
 		assert.deepEqual(clipped, []);
 	}
 	await scene("rules");
-	await expect(page.locator(".db-index h2")).toHaveText("For you 4");
+	await expect(page.locator(".db-index h2")).toHaveText("For you 5");
 	await expect(row(2)).toHaveAttribute("data-section", "Member");
 	await expect(row(2).locator(".db-action")).toHaveCount(0);
 	await expect(row(3)).toContainText("Asks permission");
 	await expect(row(3)).toContainText("Needs an answer");
 	await picture("rules");
+	await expect(row(6)).toContainText("Needs an answer");
+	await row(6).getByRole("button", { name: "Undo Index" }).click();
+	await expect(row(6)).toContainText("Finished");
+	await expect(row(6)).toContainText("Needs an answer");
+	await row(6).getByRole("button", { name: "Done Index" }).click();
+	await expect(row(6)).not.toContainText("Finished");
+	await expect(row(6)).toContainText("Needs an answer");
 	await row(4).getByRole("button", { name: /Done/ }).click();
 	await row(4).getByRole("button", { name: /Undo/ }).click();
 	await expect(row(4)).toHaveAttribute("data-section", "Your turn");
@@ -121,7 +128,7 @@ try {
 	await expect(row("ime").locator(".db-paths")).toContainText("Japanese input");
 	await expect(row("pilot").locator(".db-badge")).toHaveAccessibleName(/Codex/);
 	await expect(row("advisor").locator(".db-badge")).toHaveAccessibleName(
-		/Claude/,
+		/Codex/,
 	);
 	await expect(row("quick").locator(".db-name")).toHaveCSS(
 		"align-items",
@@ -173,6 +180,9 @@ try {
 	await row("quick").locator(".db-action").focus();
 	await page.keyboard.press("Enter");
 	await expect(row("quick")).toHaveAttribute("data-section", "Your turn");
+	await expect(row("quick").locator(".db-words")).toHaveText(
+		"The resize fix is ready. All tests passed.",
+	);
 	await expect(page.locator(".db-index h2")).toHaveText("For you 12");
 	for (let cycle = 0; cycle < 2; cycle++) {
 		await row("trip")
@@ -238,6 +248,90 @@ try {
 		"aria-expanded",
 		"false",
 	);
+	for (const pointer of [true, false]) {
+		await scene("one");
+		const button = row("quick").locator(".db-action");
+		if (pointer) {
+			await button.hover();
+			await page.mouse.down();
+		} else {
+			await button.focus();
+			await page.keyboard.down("Space");
+		}
+		await page.evaluate(() => {
+			location.hash = "update";
+		});
+		await expect(row("quick")).toContainText("The resize fix is ready.");
+		if (pointer) await page.mouse.up();
+		else await page.keyboard.up("Space");
+		await expect(button).toHaveText("Done");
+		await button.click();
+		await expect(button).toHaveText("Undo");
+	}
+	await scene("opening");
+	await expect(page.getByText("Checking conversations…")).toBeVisible();
+	for (const width of [1440, 760, 380]) {
+		await scene("checking", width);
+		await expect(page.getByRole("status")).toContainText("Checking 34 of 92");
+		await expect(
+			page.getByRole("region", { name: "Not checked" }),
+		).toContainText("Tile samples");
+		await expect(row(12)).toContainText("Catching up");
+		await expect(row(12).locator("button")).toHaveCount(0);
+		await picture(`checking-${width}`);
+		await scene("see", width);
+		await picture(`see-${width}`);
+		const terminal = page.getByRole("region", { name: "In a terminal" });
+		await expect(terminal.locator(".db-action,i")).toHaveCount(0);
+		const link = terminal.getByRole("link", { name: "Open Walking routes" });
+		await link.scrollIntoViewIfNeeded();
+		await picture(`terminal-${width}`);
+		await link.hover();
+		await expect(page.getByRole("tooltip")).toHaveText(
+			"Terminal only · status unknown",
+		);
+		await link.click();
+		await expect(page.getByRole("dialog")).toContainText("Open in a terminal");
+		await page.keyboard.press("Escape");
+		await expect(link).toBeFocused();
+	}
+	await scene("failed");
+	await expect(page.getByRole("status")).toContainText("1 not checked");
+	await expect(page.getByText("Nothing needs you")).toHaveCount(0);
+	await scene("terminal");
+	await expect(page.getByText("Nothing needs you")).toHaveCount(0);
+	await scene("settled");
+	await expect(page.getByText("Nothing needs you")).toBeVisible();
+	await scene("disconnected");
+	await expect(page.getByRole("status")).toContainText("Reconnecting");
+	await expect(page.locator(".db-action")).toHaveCount(0);
+	await scene("write-error");
+	await row("quick").locator(".db-action").click();
+	await expect(page.getByRole("alert")).toContainText("Could not save Done");
+	await expect(row("quick").locator(".db-action")).toHaveText("Done");
+	await scene("lost-reply");
+	await row("quick").locator(".db-action").click();
+	await expect(page.getByRole("alert")).toContainText("Could not confirm Done");
+	await expect(row("quick").locator(".db-action")).toHaveText("Undo");
+	await scene("stale");
+	await expect(row(17)).toContainText("Cut off");
+	await row(17).locator(".db-action").click();
+	await expect(page.getByRole("alert")).toContainText("Done was not applied");
+	await expect(row(17)).toContainText("The shelves fit.");
+	await picture("stale");
+	await row(17).locator(".db-action").click();
+	await expect(page.getByRole("alert")).toHaveCount(0);
+	await expect(row(17)).toHaveAttribute("data-section", "Done recently");
+	await scene("many");
+	const destination = row(195).locator(".db-name a");
+	await destination.focus();
+	const scroll = () => list.evaluate((el) => el.scrollTop);
+	const top = await scroll();
+	assert(top > 0);
+	await destination.press("Enter");
+	await page.keyboard.press("Escape");
+	await expect(destination).toBeFocused();
+	assert.equal(await scroll(), top);
 	assert.deepEqual(errors, []);
 	console.log(`Dashboard checks passed. Screenshots in ${proof}`);
 } finally {

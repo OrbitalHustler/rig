@@ -42,7 +42,10 @@ fn scene(now: Time) -> Vec<Conversation> {
     t.settle(now);
     t.decide(Event::Observe(6, Input::Done(TurnId::from_u128(6))), now)
         .unwrap();
+    t.send(3, Some(6), None, "Another question".into(), now)
+        .unwrap();
     t.dashboard(now, |i| Details {
+        history: i,
         name: names[i as usize - 1].into(),
         nodes: vec![vec![NodeRef {
             id: u64::MAX.to_string(),
@@ -85,6 +88,8 @@ fn generated_dashboard() {
         Watching::decl(),
         Goal::decl(),
         Conversation::decl(),
+        Named::decl(),
+        Dashboard::decl(),
     ] {
         file += &format!("export {declaration}\n");
     }
@@ -110,4 +115,189 @@ fn generated_dashboard() {
         file,
         "Regenerate with RIG_UPDATE_DASHBOARD=1 cargo test -p rig-rules --test dashboard"
     );
+}
+
+fn read(rows: &mut Rows, phase: Phase) -> Vec<Change> {
+    rows.observe(
+        1,
+        Input::Read(Snapshot {
+            turn: Some(Turn {
+                id: TurnId::from_u128(1),
+                phase,
+            }),
+            goal: None,
+        }),
+        10,
+    )
+    .1
+}
+
+fn click(history: u64, action: Action) -> Click {
+    Click {
+        history,
+        turn: TurnId::from_u128(1),
+        action,
+    }
+}
+
+fn enrolled() -> Rows {
+    Rows {
+        latest: Some(Snapshot::default()),
+        watch: Watch::Current,
+        ..Rows::default()
+    }
+}
+
+#[test]
+fn a_delayed_cut_click_cannot_hide_the_reply_on_the_same_turn() {
+    let mut r = enrolled();
+    assert!(matches!(
+        read(&mut r, Phase::Abandoned).as_slice(),
+        [Change::Cut(..)]
+    ));
+    read(&mut r, Phase::Running(None));
+    read(&mut r, Phase::Completed(10));
+    let before = r.clone();
+    assert_eq!(r.act(1, 3, click(1, Action::Done), 11), Err(Refusal::Stale));
+    assert_eq!(before, r);
+    let row = r
+        .dashboard(
+            1,
+            11,
+            Details {
+                history: 3,
+                ..Details::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(row.history.as_deref(), Some("3"));
+    assert_eq!(row.reason, Status::Stop(Stop::Finished));
+    assert_eq!(
+        r.act(1, 3, click(3, Action::Done), 11),
+        Ok(Change::Done {
+            who: 1,
+            turn: TurnId::from_u128(1),
+            by: None
+        })
+    );
+}
+
+#[test]
+fn undo_is_for_one_receipt_even_within_a_second_and_only_for_a_day() {
+    for phase in [
+        Phase::Completed(10),
+        Phase::Interrupted(10),
+        Phase::Abandoned,
+    ] {
+        let mut r = enrolled();
+        read(&mut r, phase);
+        r.act(1, 1, click(1, Action::Done), 11).unwrap();
+        assert_eq!(
+            r.act(1, 2, click(2, Action::Undo), 11),
+            Ok(Change::Undone(1, TurnId::from_u128(1)))
+        );
+        r.act(1, 3, click(3, Action::Done), 11).unwrap();
+        assert_eq!(r.act(1, 4, click(2, Action::Undo), 11), Err(Refusal::Stale));
+        assert!(
+            r.dashboard(
+                1,
+                12,
+                Details {
+                    put_away: true,
+                    ..Details::default()
+                }
+            )
+            .is_none()
+        );
+        assert_eq!(
+            r.dashboard(1, 12, Details::default()).unwrap().action,
+            Some(Action::Undo)
+        );
+        assert_eq!(
+            r.act(1, 4, click(4, Action::Undo), 11 + RECENT),
+            Err(Refusal::Stale)
+        );
+        assert!(r.done.is_some());
+        r.act(1, 4, click(4, Action::Undo), 10 + RECENT).unwrap();
+        assert_eq!(
+            r.dashboard(1, 10 + RECENT, Details::default())
+                .unwrap()
+                .action,
+            Some(Action::Done)
+        );
+    }
+}
+
+#[test]
+fn coverage_includes_quiet_chats_and_names_failures_without_a_visible_row() {
+    let mut dashboard = Dashboard::default();
+    for i in 1..=92 {
+        let mut r = Rows::default();
+        if i <= 34 {
+            r.watch = Watch::Current;
+        }
+        if i == 90 {
+            r.watch = Watch::NotWatching { since: 9 };
+        }
+        if i == 91 {
+            r.latest = Some(Snapshot::default());
+            read(&mut r, Phase::Failed(10));
+            assert_eq!(r.act(i, 1, click(1, Action::Done), 10), Err(Refusal::Stale));
+        }
+        dashboard.push(
+            i,
+            &r,
+            10,
+            Details {
+                name: format!("Chat {i}"),
+                put_away: true,
+                ..Details::default()
+            },
+        );
+    }
+    assert_eq!((dashboard.checked, dashboard.total), (34, 92));
+    assert_eq!(dashboard.failed.len(), 1);
+    assert_eq!(dashboard.failed[0].name, "Chat 90");
+    assert_eq!(dashboard.rows.len(), 1);
+    assert_eq!(dashboard.rows[0].action, None);
+}
+
+#[test]
+fn see_and_an_independent_team_member_show_the_same_row() {
+    for phase in [
+        Phase::Running(None),
+        Phase::Running(Some(Need::Answer)),
+        Phase::Failed(9),
+        Phase::Completed(10),
+        Phase::UsageLimited,
+        Phase::Abandoned,
+    ] {
+        let mut r = enrolled();
+        read(&mut r, phase);
+        let mut t = Team::default();
+        t.chats.entry(1).or_default().see = r.clone();
+        t.settle(10);
+        for action in [None, Some(Action::Done), Some(Action::Undo)] {
+            if let Some(action) = action {
+                if r.act(1, 1, click(1, action), 11).is_err() {
+                    break;
+                }
+                let turn = click(1, action).turn;
+                t.decide(
+                    match action {
+                        Action::Done => Event::Observe(1, Input::Done(turn)),
+                        Action::Undo => Event::Undo(1, turn),
+                    },
+                    11,
+                )
+                .unwrap();
+            }
+            let see = r.dashboard(1, 11, Details::default());
+            let team = t.dashboard(11, |_| Details::default());
+            assert_eq!(
+                serde_json::to_value(see).unwrap(),
+                serde_json::to_value(team.first()).unwrap()
+            );
+        }
+    }
 }

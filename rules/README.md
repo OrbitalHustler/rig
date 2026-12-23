@@ -7,7 +7,7 @@ The dashboard and command both use the same view.
 ## One call
 
 1. Core loads that conversation’s live `Rows` and supplies Unix seconds.
-2. `rows.decide(input, now)` applies one fact or an authorized Done request.
+2. Use `rows.observe(id, input, now)` for listener facts and `rows.act(id, history, click, now)` for Window actions. Both use the same row decisions. Save returned journal changes with the causing event.
 3. On `Changed`, Core commits the updated rows with author, cause and previous values. `Unchanged` and `Stale` need no write.
 4. `rows.view(now)` derives state, reason, section, goal and watch status. Refresh on changes and time boundaries. A deadline needs no write.
 
@@ -37,7 +37,7 @@ An active goal gives a completed turn one minute for continuation. A usage-limit
 A goal status alone cannot prove a cut. Codex handles [usage errors during a turn](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/ext/goal/src/extension.rs#L429-L456) and can [apply a lower budget immediately](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/state/src/runtime/goals.rs#L1342-L1386).
 A same-second change and reversal while disconnected may be invisible.
 
-Core saves the optional latest snapshot, the ID of any turn settled at enrollment, watch phase and Done receipt. A missing snapshot means first read. Even an empty read counts. The first read of an already ended turn settles it without a card, journal change or Done time, including after restart or revert. A live turn, native request or goal gap still counts. A running correction or new goal gap on the same turn cancels its historical settlement. A historical interruption still holds new mail for human action.
+Core saves the optional latest snapshot, the ID of any turn settled at enrollment and the Done receipt. Watch lives in memory and restarts catching up. A missing snapshot means first read. Even an empty read counts. The first read of an already ended turn settles it without a card, journal change or Done time, including after restart or revert. A live turn, native request or goal gap still counts. A running correction or new goal gap on the same turn cancels its historical settlement. A historical interruption still holds new mail for human action.
 
 For a new chat persist its initial empty read before work begins. For an existing or imported chat, start with no saved snapshot. Reconnect always uses the saved rows. The listener comparison starts both observers from the same empty enrollment.
 No native request IDs, question counts or answers are needed until Act.
@@ -141,7 +141,11 @@ Read one latest snapshot per conversation. Earlier stops remain in history. Look
 
 ## Dashboard
 
-After settling, call `Team::dashboard(now, details)`. Core sets `Details.put_away` when there is at least one node link and all linked nodes are deleted. Derive it for each projection. Hide quiet delegated results and recent Done rows until a node returns. Show work, waits, pending mail and user attention regardless. Supply each live conversation’s tree order, title, ordered node paths, agent, current line and known start time from the same snapshot. Core supplies string node IDs. The rules stringify conversation and turn IDs and leave unknown times null. Native requests have no known start time.
+For See, use `Dashboard::default()` and `push(id, rows, now, details)` once per bound Codex conversation in tree order, including quiet and put-away chats. Append visible bound Claude names and IDs to `terminal`. For All, use `Rows::dashboard` with put-away filtering off to get the action even on a hidden Done row. Preserve the listing when no dashboard row exists.
+
+Core supplies `Details.history` from the last committed history entry for this conversation. Advance it on every changed read (including excerpt corrections) and receipt, never on an identical read. Echo that ID, the Rig number and turn UUID as strings. Resolve the number and pass the parsed click and current history ID to `act` inside one write transaction. A delayed Done after a cut was corrected and a delayed Undo after a second Done must both fail even if the turn UUID and second match. Undo expires exactly 24 hours after Done.
+
+For teams, settle then call `Team::dashboard(now, details)`. Core sets `Details.put_away` when there is at least one node link and all linked nodes are deleted. Derive it for each projection. Hide quiet delegated results and recent Done rows until a node returns. Show work, waits, pending mail and user attention regardless. Supply each live conversation’s tree order, title, ordered node paths, agent, current line and known start time from the same snapshot. Core supplies string node IDs. The rules stringify conversation and turn IDs and leave unknown times null. Native requests have no known start time.
 
 - The user’s open cards appear once per conversation, alongside any native request or interruption. The primary reason accounts for one need and `mail` lists the others.
 - A result follows its actual holder even after reassignment. A delegated result is context under a visible pilot, never an alert. A deleted sender’s open mail remains visible without a link.

@@ -1,19 +1,22 @@
-import type { Conversation } from "./generated";
+import type { Action, Dashboard } from "./generated";
 
-export type { Conversation, NodeRef } from "./generated";
-export type Section = Exclude<Conversation["section"], "Member">;
+export type { Conversation, Dashboard as Snapshot, NodeRef } from "./generated";
+export type Section = Exclude<Dashboard["rows"][number]["section"], "Member">;
 export type Target = {
 	kind: "conversation" | "node";
 	id: string;
 	name: string;
 };
+export type Click = {
+	id: string;
+	turn: string;
+	history: string;
+	action: Action;
+};
 export type DashboardProps = {
-	rows: Conversation[];
+	snapshot: Dashboard | null;
+	connected: boolean;
 	now: number;
 	open: (target: Target) => void;
-	act: (
-		id: string,
-		turn: string,
-		action: NonNullable<Conversation["action"]>,
-	) => void;
+	act: (click: Click) => Promise<"applied" | "stale" | "failed" | "unknown">;
 };

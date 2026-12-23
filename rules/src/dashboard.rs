@@ -1,4 +1,4 @@
-//! One row per conversation after Team::settle. Core supplies presentation data.
+//! One projection for See and settled teams. Core supplies presentation data.
 use crate::{team::*, *};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -6,6 +6,8 @@ use ts_rs::TS;
 
 #[derive(Default)]
 pub struct Details {
+    /// Last committed per-conversation history ID, supplied by Core.
+    pub history: u64,
     pub put_away: bool,
     pub order: usize,
     pub name: String,
@@ -126,6 +128,9 @@ pub struct Conversation {
     pub since: Option<Time>,
     pub watch: Watching,
     pub action: Option<Action>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub history: Option<String>,
 }
 
 fn subject(key: Cause, card: &Card) -> Party {
@@ -144,6 +149,178 @@ fn notice(key: Cause) -> Status {
         Cause::Lost(_) => Status::Lost,
         _ => Status::Handoff,
     }
+}
+
+#[derive(Serialize, TS)]
+pub struct Named {
+    pub id: String,
+    pub name: String,
+}
+
+/// Core supplies bound Codex chats in tree order, including quiet ones.
+#[derive(Default, Serialize, TS)]
+pub struct Dashboard {
+    pub rows: Vec<Conversation>,
+    pub checked: usize,
+    pub total: usize,
+    pub failed: Vec<Named>,
+    pub terminal: Vec<Named>,
+}
+
+impl Dashboard {
+    pub fn push(&mut self, i: Id, rows: &Rows, now: Time, d: Details) {
+        self.total += 1;
+        match rows.watch {
+            Watch::Current => self.checked += 1,
+            Watch::CatchingUp => (),
+            Watch::NotWatching { .. } => self.failed.push(Named {
+                id: i.to_string(),
+                name: d.name.clone(),
+            }),
+        }
+        if let Some(row) = rows.dashboard(i, now, d) {
+            self.rows.push(row);
+        }
+    }
+}
+
+/// Core resolves the Rig number and loads the latest history ID in the write transaction.
+pub struct Click {
+    pub turn: TurnId,
+    pub history: u64,
+    pub action: Action,
+}
+
+impl Rows {
+    pub fn act(
+        &mut self,
+        who: Id,
+        history: u64,
+        click: Click,
+        now: Time,
+    ) -> Result<Change, Refusal> {
+        if self.watch != Watch::Current || history != click.history {
+            return Err(Refusal::Stale);
+        }
+        let turn = click.turn;
+        match click.action {
+            Action::Done if self.decide(Input::Done(turn), now) == Reply::Changed => {
+                Ok(Change::Done {
+                    who,
+                    turn,
+                    by: None,
+                })
+            }
+            Action::Undo
+                if self
+                    .done
+                    .is_some_and(|(id, at)| id == turn && now.saturating_sub(at) < RECENT) =>
+            {
+                self.done = None;
+                Ok(Change::Undone(who, turn))
+            }
+            _ => Err(Refusal::Stale),
+        }
+    }
+
+    pub fn dashboard(&self, i: Id, now: Time, d: Details) -> Option<Conversation> {
+        let view = self.view(now);
+        let context = Context {
+            user_result: true,
+            undo: (view.section == Some(Section::Done)).then_some(Action::Undo),
+            ..Context::default()
+        };
+        project(i, self.latest().turn, view, d, context)
+    }
+}
+
+#[derive(Default)]
+struct Context {
+    pilot: Party,
+    user_result: bool,
+    delegated: bool,
+    asleep: bool,
+    pending: bool,
+    open: Vec<(Time, Cause)>,
+    undo: Option<Action>,
+}
+
+fn project(
+    i: Id,
+    turn: Option<Turn>,
+    view: View,
+    d: Details,
+    context: Context,
+) -> Option<Conversation> {
+    use Placement::*;
+    let mut open = context.open;
+    let undo = context.undo;
+    let ended = match turn.map(|t| t.phase) {
+        Some(Phase::Completed(at) | Phase::Failed(at) | Phase::Interrupted(at)) => Some(at),
+        _ => None,
+    };
+    let (section, reason, since, action) = match view.state {
+        State::NeedsYou(need) => (
+            YourTurn,
+            match need {
+                Need::Permission => Status::Permission,
+                Need::Answer => Status::Answer,
+            },
+            None,
+            None,
+        ),
+        State::CutOff(a) => (
+            Interrupted,
+            Status::Stop(a.reason),
+            ended,
+            Some(Action::Done),
+        ),
+        State::Finished(a) if context.user_result => {
+            open.retain(|(_, key)| Some(*key) != turn.map(|t| Cause::Result(i, t.id)));
+            (YourTurn, Status::Stop(a.reason), ended, Some(Action::Done))
+        }
+        _ if !open.is_empty() => {
+            let (at, key) = open.remove(0);
+            (YourTurn, notice(key), Some(at), undo)
+        }
+        State::Done { at, .. } if undo.is_some() && !d.put_away => {
+            (Done, Status::Done, Some(at), undo)
+        }
+        State::Working(Work::Running) => (Working, Status::Working, d.started, None),
+        _ if context.asleep => (Asleep, Status::Asleep, ended, None),
+        State::Working(Work::WaitingForGoalTurn) => (Working, Status::GoalGap, ended, None),
+        State::Finished(a) if !d.put_away && context.delegated => {
+            (Member, Status::Stop(a.reason), ended, None)
+        }
+        _ if context.pending => (Working, Status::Pending, None, undo),
+        State::Finished(a) if !d.put_away && view.watch != Watch::Current => {
+            (Working, Status::Stop(a.reason), ended, None)
+        }
+        _ => return None,
+    };
+
+    let action = action.filter(|_| view.watch == Watch::Current);
+    Some(Conversation {
+        id: i.to_string(),
+        name: d.name,
+        turn: turn.map(|t| t.id.to_string()),
+        pilot: context.pilot.map(|p| p.to_string()),
+        nodes: d.nodes,
+        agent: d.agent,
+        line: d.line,
+        section,
+        reason,
+        mail: open.into_iter().map(|(_, key)| notice(key)).collect(),
+        goal: view.goal,
+        since,
+        watch: match view.watch {
+            Watch::Current => Watching::Current,
+            Watch::CatchingUp => Watching::CatchingUp,
+            Watch::NotWatching { since } => Watching::Lost(since),
+        },
+        history: action.map(|_| d.history.to_string()),
+        action,
+    })
 }
 
 impl Team {
@@ -175,76 +352,21 @@ impl Team {
             let mut open = inbox.remove(&Some(i)).unwrap_or_default();
             open.sort_unstable();
             let d = details(i);
-            let ended = match turn.map(|t| t.phase) {
-                Some(Phase::Completed(at) | Phase::Failed(at) | Phase::Interrupted(at)) => Some(at),
-                _ => None,
+            let order = d.order;
+            let context = Context {
+                pilot: chat.pilot,
+                user_result: receipt.is_some_and(|c| c.holder.is_none() && c.closed.is_none()),
+                delegated: receipt.is_some_and(|c| c.holder.is_some() && c.closed.is_none()),
+                asleep: self.asleep(i),
+                pending: self.inbox(Some(i)).next().is_some(),
+                open,
+                undo,
             };
-            let (section, reason, since, action) = match view.state {
-                State::NeedsYou(need) => (
-                    YourTurn,
-                    match need {
-                        Need::Permission => Status::Permission,
-                        Need::Answer => Status::Answer,
-                    },
-                    None,
-                    None,
-                ),
-                State::CutOff(a) => (
-                    Interrupted,
-                    Status::Stop(a.reason),
-                    ended,
-                    Some(Action::Done),
-                ),
-                State::Finished(a)
-                    if receipt.is_some_and(|c| c.holder.is_none() && c.closed.is_none()) =>
-                {
-                    open.retain(|(_, key)| Some(*key) != result);
-                    (YourTurn, Status::Stop(a.reason), ended, Some(Action::Done))
-                }
-                _ if !open.is_empty() => {
-                    let (at, key) = open.remove(0);
-                    (YourTurn, notice(key), Some(at), undo)
-                }
-                State::Done { at, .. } if undo.is_some() && !d.put_away => {
-                    (Done, Status::Done, Some(at), undo)
-                }
-                State::Working(Work::Running) => (Working, Status::Working, d.started, None),
-                _ if self.asleep(i) => (Asleep, Status::Asleep, ended, None),
-                State::Working(Work::WaitingForGoalTurn) => (Working, Status::GoalGap, ended, None),
-                State::Finished(a)
-                    if !d.put_away
-                        && receipt.is_some_and(|c| c.holder.is_some() && c.closed.is_none()) =>
-                {
-                    (Member, Status::Stop(a.reason), ended, None)
-                }
-                _ if self.inbox(Some(i)).next().is_some() => (Working, Status::Pending, None, undo),
-                State::Finished(a) if !d.put_away && view.watch != Watch::Current => {
-                    (Working, Status::Stop(a.reason), ended, None)
-                }
-                _ => continue,
+            let Some(row) = project(i, turn, view, d, context) else {
+                continue;
             };
-            sections.insert(i, section);
-            let row = Conversation {
-                id: i.to_string(),
-                name: d.name,
-                turn: turn.map(|t| t.id.to_string()),
-                pilot: chat.pilot.map(|p| p.to_string()),
-                nodes: d.nodes,
-                agent: d.agent,
-                line: d.line,
-                section,
-                reason,
-                mail: open.into_iter().map(|(_, key)| notice(key)).collect(),
-                goal: view.goal,
-                since,
-                watch: match view.watch {
-                    Watch::Current => Watching::Current,
-                    Watch::CatchingUp => Watching::CatchingUp,
-                    Watch::NotWatching { since } => Watching::Lost(since),
-                },
-                action: action.filter(|_| view.watch == Watch::Current),
-            };
-            rows.push((d.order, i, row));
+            sections.insert(i, row.section);
+            rows.push((order, i, row));
         }
         // A delegated stop is context only. Omit branches with no visible pilot.
         rows.retain(|&(_, mut i, ref row)| {
@@ -280,6 +402,7 @@ impl Team {
                 since: Some(at),
                 watch: Watching::Current,
                 action: None,
+                history: None,
             });
         }
         out

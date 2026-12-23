@@ -1,6 +1,12 @@
 import { useState } from "react";
 import { Badge } from "./Badge";
-import type { Conversation, DashboardProps, NodeRef, Target } from "./contract";
+import type {
+	Click,
+	Conversation,
+	DashboardProps,
+	NodeRef,
+	Target,
+} from "./contract";
 import { attention, type Line, type Team } from "./groups";
 import "./team.css";
 
@@ -109,7 +115,9 @@ function Paths({
 	);
 }
 
-type Actions = Omit<DashboardProps, "rows">;
+type Actions = Pick<DashboardProps, "now" | "open"> & {
+	act?: (click: Click) => void;
+};
 function ConversationLine({
 	line,
 	tops,
@@ -118,7 +126,7 @@ function ConversationLine({
 	open,
 }: { line: Line; tops: NodeRef[] } & Actions) {
 	const { row, depth } = line;
-	const { id, name, reason, watch, since, action, turn } = row;
+	const { id, name, reason, watch, since, action, turn, history } = row;
 	const words = row.line && excerpt(row.line);
 	const exact = since === null ? null : full.format(since * 1000);
 	const stale =
@@ -184,12 +192,14 @@ function ConversationLine({
 					</div>
 				)}
 			</div>
-			{action && turn && (
+			{act && action && turn && history && (
 				<button
 					type="button"
+					// A press on the old result must not activate its replacement.
+					key={JSON.stringify([turn, history, action])}
 					className="db-action"
 					aria-label={`${action} ${name}`}
-					onClick={() => act(id, turn, action)}
+					onClick={() => act({ id, turn, action, history })}
 				>
 					{action}
 				</button>

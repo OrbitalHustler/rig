@@ -1,4 +1,4 @@
-import type { NodeRef, Conversation as Row } from "./contract";
+import type { NodeRef, Conversation as Row, Snapshot } from "./contract";
 
 import { projected, projectedNow } from "./generated";
 
@@ -18,22 +18,6 @@ const rig = path(work),
 	savings = path(personal, "Savings");
 
 type Status = Pick<Row, "section" | "reason" | "action" | "line">;
-const CLAUDE = new Set([
-	"advisor",
-	"mockups",
-	"docs",
-	"ch1",
-	"ch1a",
-	"ch1b",
-	"quotes",
-	"tax",
-	"payments",
-	"warranty",
-	"digest",
-	"journal",
-	"simplify",
-	"away",
-]);
 const working: Status = { section: "Working", reason: "Working", action: null };
 const finished: Status = {
 	section: "Your turn",
@@ -77,7 +61,8 @@ function row(
 		since: now - min * 60,
 		nodes,
 		...status,
-		agent: CLAUDE.has(id) ? "claude" : "codex",
+		agent: "codex",
+		history: "1",
 		pilot,
 		goal,
 		watch: "current",
@@ -407,7 +392,7 @@ const scene = [
 	),
 ];
 
-export function examples(mode: string | null): Row[] {
+function examples(mode: string | null): Row[] {
 	switch (mode) {
 		case "rules":
 			return projected.map((r) => ({
@@ -472,9 +457,94 @@ export function examples(mode: string | null): Row[] {
 			return scene;
 	}
 }
+
+const terminal = [
+	{ id: "93", name: "Kitchen layout" },
+	{ id: "94", name: "Walking routes" },
+];
+
+export function example(mode: string | null): Snapshot {
+	const rows = examples(mode);
+	const total = rows.filter((r) => r.agent === "codex").length;
+	const base = { rows, total, checked: total, failed: [], terminal: [] };
+	switch (mode) {
+		case "settled":
+			return { ...base, rows: [], total: 92, checked: 92 };
+		case "checking":
+		case "see": {
+			const checking = mode === "checking";
+			return {
+				total: 92,
+				checked: checking ? 34 : 92,
+				terminal,
+				failed: checking ? [{ id: "75", name: "Tile samples" }] : [],
+				rows: [
+					row(
+						"4",
+						"Tide tables",
+						9,
+						[path("Coastal walks")],
+						result("I found two morning crossings. Which one works best?"),
+					),
+					{
+						...row(
+							"12",
+							"Route notes",
+							8,
+							[path("Coastal walks")],
+							task("Check the trail markers."),
+						),
+						watch: checking ? "catching up" : "current",
+					},
+					row("15", "Lighting plan", 6, [path(kitchen)], permission),
+					row("17", "Shelf measurements", 13, [path(kitchen)], cut),
+					row(
+						"42",
+						"Print layout",
+						25,
+						[path("Coastal walks")],
+						result("The proofs are ready.", done),
+					),
+				],
+			};
+		}
+		case "failed":
+			return {
+				...base,
+				rows: [],
+				total: 92,
+				checked: 91,
+				failed: [{ id: "75", name: "Tile samples" }],
+			};
+		case "terminal":
+			return { ...base, rows: [], total: 0, checked: 0, terminal };
+		case "stale":
+			return {
+				...base,
+				rows: [row("17", "Shelf measurements", 13, [path(kitchen)], cut)],
+				total: 1,
+				checked: 1,
+			};
+		case "offline":
+			return {
+				...base,
+				checked: 0,
+				failed: rows.map(({ id, name }) => ({ id, name })),
+			};
+		default:
+			return base;
+	}
+}
+
 export function completed(r: Row): Row {
+	if (r.mail.length)
+		return { ...r, reason: r.mail[0], mail: r.mail.slice(1), action: "Undo" };
 	return { ...r, ...done, since: now };
 }
 export function restored(r: Row): Row {
-	return { ...r, ...finished };
+	return {
+		...r,
+		...finished,
+		mail: r.reason === "Done" ? r.mail : [r.reason, ...r.mail],
+	};
 }

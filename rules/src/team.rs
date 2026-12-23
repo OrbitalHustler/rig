@@ -490,14 +490,23 @@ impl Team {
 
 impl Chat {
     pub fn user_stopped(&self) -> bool {
+        self.see.user_stopped()
+    }
+    pub fn held(&self) -> bool {
+        self.see.held()
+    }
+}
+
+impl Rows {
+    fn user_stopped(&self) -> bool {
         matches!(
-            self.see.latest().turn.map(|t| t.phase),
+            self.latest().turn.map(|t| t.phase),
             Some(Phase::Interrupted(_))
         )
     }
     pub fn held(&self) -> bool {
         matches!(
-            self.see.latest().turn.map(|t| t.phase),
+            self.latest().turn.map(|t| t.phase),
             Some(Phase::Interrupted(_) | Phase::Abandoned | Phase::UsageLimited)
         )
     }
