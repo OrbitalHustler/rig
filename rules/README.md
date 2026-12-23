@@ -83,10 +83,10 @@ The first command includes seeded random lives. The second runs the ignored list
 
 | Row | Evidence |
 | --- | --- |
-| Conversation | Rig ID, reports to user or one pilot, See snapshot, Rig goal pause evidence |
-| Wait | Declaring turn, targets with last observed stops, named request or deadline. First event wins |
-| Card | Cause, sender, subject, holder, time, words. Open with optional Later note or closed with reason |
-| Attempt | Rig ID, recipient, purpose, exact causes, dispatch and outcome evidence including consuming turn |
+| Conversation | Rig ID, reports to user or one pilot, See snapshot and Done receipt |
+| Wait | Declaring turn, targets with last observed stops, named request or deadline, returned goal pause snapshot. First event wins |
+| Card | Cause, sender, subject, holder, time, words. Open or closed with reason |
+| Attempt | Rig ID, recipient, exact card causes, dispatch and outcome evidence including consuming turn |
 | Pause all | One switch |
 
 ### One decision
@@ -97,11 +97,17 @@ Core serializes facts, authorized requests and deadlines with supplied time. Sup
 2. Only the holder closes a card with words. Read means entry into a turn. Neither Read nor Later closes anything. Permissions require your answer or resolution.
 3. Trace waits through targets and holders to running work, deadlines or actionable user cards. Explain and refuse cycles even with clocks, dead ends, user-stopped targets and waits with unseen mail or unresolved cards needed for progress. Return unseen results immediately.
 4. Sleep requires a successful declaring turn and a valid wait. Pause active goals first. Restart on wake only if Rig paused a freshly active goal, the returned snapshot matches and no later pause intervened. Recheck paths after every change. Replace satisfied, expired or broken waits with the reason on incoming mail or one wake card, even when busy.
-5. User stops and cuts hold mail for user Resume. A user stop leaves existing waits intact. Done on an interruption means “Tell pilot it is over”. Close held mail and inform all waiters. Local failures report immediately. Otherwise a continuing goal gets its minute.
-6. Before a normal stop with open cards or running workers, give one extra turn listing them. Its attempt links back to the candidate stop. Report once per worker and stopping turn to its immediate owner. Transfer only still-open causes listed in that check under the report. New mail stays with its recipient.
+5. User stops and cuts hold mail for user Resume. A user stop leaves existing waits intact. Done closes held mail and tells waiters it is over. Local failures report immediately. Otherwise a continuing goal gets its minute.
+6. Before a normal stop with open cards or running workers, give one extra turn listing them. An ordinary reminder card names the candidate turn and list. Report once per worker and stopping turn to its immediate owner. Transfer only still-open causes listed in that check under the report. New mail stays with its recipient.
 7. Derive wakes from open mail without an attempt for this holder, including mail to sleepers. Batch between turns with current open count. Follow every obligation to an exit as above. Expose uncovered paths to the user and fail the test.
 
-One gate checks Pause all, catch-up and eligibility before any automatic action. Closed gates keep taking news and show blocked work under the user’s pause or recovery card. Recompute on release. Core commits each attempt with its causes before dispatch. Never automatically repeat an action that might have arrived. Unknown, refused or idle queued deliveries offer user review. Late evidence settles only its attempt. Only the latest stopped or cut turn holds a conversation. Done and restart preserve this fact. A new turn, including terminal work, ends the hold.
+One gate checks Pause all, catch-up and eligibility before any automatic action. Closed gates keep taking news and show blocked work under the user’s pause or recovery card. Recompute on release. Core commits each attempt with its causes before dispatch. Never automatically resend text. Unknown or queued delivery goes to the user. A refusal goes to the recipient’s owner. Explicitly resolving the delivery closes its outstanding batch with those words. Late evidence settles only its attempt. Only the latest stopped or cut turn holds a conversation. Done and restart preserve this fact. A new turn, including terminal work, ends the hold.
+
+### Core handoff
+
+Use `Team::decide` for See inputs, closure and Undo. Save returned changes with the causing event. Other mutations and clock advances require `settle(now)` before commit. Supply stable unique Rig message and attempt IDs. Keep the latest turn’s causes, open cards, relevant attempts and outstanding waits together. The user sees their inbox, native needs and interruptions. Core shows Pause all and recovery while dispatch is blocked.
+
+`due` previews mail. Only dispatch a fresh `claim` once, immediately after committing it. Reconcile every pending attempt through `outcome` before leaving catch-up. Goal actions are derived separately through the same gate. Record the returned paused snapshot on the declaring wait only. Clear the proof on another pause or an observation gap. Check the full Codex goal before acting since See only carries status and second precision. Refresh after acting.
 
 ### After an absence
 
@@ -126,7 +132,7 @@ Read one latest snapshot per conversation. Earlier stops remain in history. Look
 ### Decisions
 
 - **Waiting with cards.** Allow unrelated Read cards. Keep each holder responsible until explicit closure or handoff.
-- **Done while held.** Provisionally treat Done as “it is over”. Fresh mail shows the interruption again.
+- **Done while held.** Undo within 24 hours restores the prior list without recalling news or waking anyone. Fresh mail shows the interruption again.
 - **Message with no promised answer.** Require a named open request or deadline. Closing without replying wakes the waiter with that fact.
 - **Unreachable pilot.** Send failure immediately to the pilot’s owner. No elapsed-time escalation.
 - **Uncertain goal ownership.** After a gap that could hide another pause in the same second, ask you before restarting.

@@ -27,7 +27,6 @@ pub enum Content {
     Note(String),
     Stop(Stop),
     Woke(Reason),
-    Over,
     Reminder { cards: Vec<Cause>, workers: Vec<Id> },
     GoalUnclear,
     HandOff(Vec<Cause>),
@@ -256,25 +255,15 @@ impl Team {
         })
     }
 
-    pub fn done_interruption(&mut self, who: Id, turn: TurnId, now: Time) -> Result<(), Refusal> {
+    fn done_interruption(&mut self, who: Id, turn: TurnId, now: Time) -> Result<(), Refusal> {
         let chat = self.chats.get_mut(&who).ok_or(Refusal::Missing)?;
         if !chat.held() || chat.see.latest.turn.map(|t| t.id) != Some(turn) {
             return Err(Refusal::Stale);
         }
         chat.see.decide(Input::Done(turn), now);
-        let pilot = chat.pilot;
         let held: Vec<_> = self.inbox(Some(who)).map(|(k, _)| k).collect();
         for cause in held {
             self.close(Some(who), cause, "it is over".into(), now)?;
-        }
-        if pilot.is_some() {
-            self.cards.entry(Cause::Result(who, turn)).or_insert(Card {
-                from: Some(who),
-                holder: pilot,
-                at: now,
-                content: Content::Over,
-                closed: None,
-            });
         }
         Ok(())
     }
@@ -507,3 +496,6 @@ impl Chat {
 
 mod dispatch;
 pub use dispatch::*;
+
+mod changes;
+pub use changes::*;

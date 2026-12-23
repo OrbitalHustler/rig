@@ -189,7 +189,7 @@ fn life(seed: u64) {
             8 => read(&mut t, i, n, Phase::Abandoned),
             9 => {
                 if let Some(turn) = t.chats[&i].see.latest.turn {
-                    let _ = t.done_interruption(i, turn.id, n);
+                    let _ = t.decide(Event::Observe(i, Input::Done(turn.id)), n);
                 }
             }
             10 => {
@@ -343,10 +343,10 @@ fn done_ends_a_wait_and_closes_held_mail() {
     );
     t.send(7, None, Some(2), "mail".into(), 7).unwrap();
     assert!(t.wake(2, 7).is_empty());
-    t.done_interruption(2, id(2), 8).unwrap();
+    t.decide(Event::Observe(2, Input::Done(id(2))), 8).unwrap();
     t.settle(8);
     assert!(!t.asleep(1));
-    assert!(t.wake(1, 8).contains(&Cause::Result(2, id(2))));
+    assert_eq!(t.wake(1, 8), [Cause::Wake(1, id(1))]);
     assert_eq!(t.inbox(Some(2)).count(), 0);
     t.send(9, None, Some(2), "new".into(), 9).unwrap();
     t.settle(9);
@@ -484,4 +484,76 @@ fn a_refused_check_hands_the_list_to_the_owner() {
     assert_eq!(t.wake(1, 5), [Cause::Delivery(3)]);
     assert!(t.due(2, 5).is_none());
     assert!(t.attempts[&3].mail.contains(&Cause::Reminder(2, id(2))));
+}
+
+fn observe(i: Id, n: u64, phase: Phase) -> Event {
+    Event::Observe(
+        i,
+        Input::Read(Snapshot {
+            turn: Some(Turn { id: id(n), phase }),
+            goal: None,
+        }),
+    )
+}
+#[test]
+fn undo_restores_only_the_interruption_and_never_retracts_the_news() {
+    let mut t = setup(2);
+    t.decide(observe(2, 2, Phase::Running(None)), 2).unwrap();
+    t.decide(observe(1, 1, Phase::Running(None)), 2).unwrap();
+    t.wait(1, id(1), until(&[2], None), 2).unwrap();
+    t.decide(observe(1, 1, Phase::Completed(3)), 3).unwrap();
+    let cut = observe(2, 2, Phase::Abandoned);
+    assert_eq!(
+        t.decide(cut.clone(), 4).unwrap(),
+        [Change::Cut(
+            2,
+            Attention {
+                reason: Stop::CutOff,
+                turn_id: id(2)
+            }
+        )]
+    );
+    assert!(t.decide(cut, 4).unwrap().is_empty());
+    assert_eq!(
+        t.decide(Event::Observe(2, Input::Done(id(2))), 5).unwrap(),
+        [Change::Done {
+            who: 2,
+            turn: id(2),
+            by: None
+        }]
+    );
+    let mail = t.claim(6, 1, 6).unwrap().mail.clone();
+    assert_eq!(t.cards[&mail[0]].content, Content::Woke(Reason::Over(2)));
+    assert_eq!(
+        t.decide(Event::Undo(2, id(2)), 6).unwrap(),
+        [Change::Undone(2, id(2))]
+    );
+    assert!(t.chats[&2].see.view(6).resume_all());
+    assert!(t.due(1, 6).is_none());
+    assert_eq!(
+        t.decide(observe(2, 7, Phase::Running(None)), 7).unwrap(),
+        [Change::Resumed {
+            who: 2,
+            previous: id(2),
+            turn: id(7)
+        }]
+    );
+    assert_eq!(
+        t.decide(observe(2, 7, Phase::Interrupted(8)), 8).unwrap(),
+        [Change::Interrupted(2, id(7))]
+    );
+}
+#[test]
+fn undo_expires_at_twenty_four_hours() {
+    let mut t = setup(1);
+    t.decide(observe(1, 1, Phase::Completed(1)), 1).unwrap();
+    t.decide(Event::Observe(1, Input::Done(id(1))), 2).unwrap();
+    let mut expired = t.clone();
+    assert_eq!(
+        expired.decide(Event::Undo(1, id(1)), 2 + RECENT),
+        Err(Refusal::Stale)
+    );
+    t.decide(Event::Undo(1, id(1)), 1 + RECENT).unwrap();
+    assert_eq!(t.inbox(None).count(), 1);
+    assert!(t.wake(1, RECENT + 1).is_empty());
 }
