@@ -18,9 +18,9 @@ The initial page workflow includes tabs, title search, moves, undoable deletion 
 - [ ] Mock a quick reply, a background conversation with no terminal and a one-click jump to an attached terminal. Right-click a message to investigate it. Try adding a journal keeper to an existing conversation and inspecting its last run.
 - [ ] Try a [coordinator with two helpers](CONVERSATIONS.md#see-what-a-conversation-is-producing). Open a preview from the page while its author keeps working. Change the activity text and check that the result stays easy to find after the helper stops.
 
-## Before choosing the integration
+## Remaining integration experiments
 
-Run small, isolated experiments. Record the tested version, setup, evidence and limitations in the [architecture map](ARCHITECTURE.md). Keep live provider use opt-in. A missing provider capability need not hold up the independent outliner.
+The beta uses the [shared Codex daemon](ARCHITECTURE.md#local-codex-conversations) and [native Claude Code background sessions](ARCHITECTURE.md#local-claude-conversations). Use isolated experiments to compare alternatives. Record the version, setup, evidence and limits in the architecture map. Keep live provider use opt-in.
 
 - [ ] Compare Codex's shared daemon, a dedicated app server and a native terminal session. Test identity, event delivery, approvals, queuing while busy, reading replies, reconnecting, resuming and attaching a terminal. Check what survives closing the window, client or server separately.
 - [ ] Test Claude Code against the same user actions. Identify which features can be offered per provider. Check whether background conversations appear elsewhere.
@@ -37,7 +37,7 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 - [x] Provide one development command that builds and opens a dedicated Linux window. Use the project's Electron dependency and lockfiles. Document how to select an isolated data directory and reopen it.
 - [x] Show a compact page list, create and select pages, rename inline and edit plain Markdown in CodeMirror. Store title and body in SQLite under a stable page ID. Autosave as the user types.
-- [x] Verify two pages retain their own edits across switching and restart. Force a failed save, keep the draft visible and retry successfully. Confirm normal close leaves no Rust process behind. Inspect the running UI and provide a screenshot and launch instructions.
+- [x] Verify two pages retain their own edits across switching and restart. Force a failed save, keep the draft visible and retry successfully. Confirm normal close stops the editor’s Rust bridge. Installed Core keeps running for background work. Inspect the running UI and provide a screenshot and launch instructions.
 
 ### Finish the tree and persistence checks
 
@@ -48,7 +48,6 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 ### Beta follow-ups
 
 - [ ] The journal reads all stored entries in one reply. Revisit near the 8 MiB storage response cap. Verify older entries and source jumps remain reachable with paginated reads.
-- [ ] A settings write that fails or times out during exit can leave the old setting active. Revisit before unattended use. Simulate a failed Pause on close and verify the user can see and resolve it before exit.
 
 - [ ] Usage reads only the last 8 MiB of the verified rollout. Revisit if large tool results hide measurements. Verify bounded retrieval behind a large result while still rejecting an incomplete tail.
 - [ ] A page reads all linked entries and outgoing link IDs in one bounded reply. Revisit if large collections approach 8 MiB. Page the incoming entries separately and verify the oldest entry remains reachable and removable without losing outbound selections.
@@ -64,7 +63,7 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 - [ ] Desktop send recovery can show uncertainty after a crash before dispatch or a failed cleanup after acceptance. Revisit if Codex offers authoritative submission lookup. Verify both cases resolve without another queue add.
 
-- [ ] The Herdr preview groups consecutive Spaces on a page to preserve manual moves and leaves checkout families intact. If users need one header across intervening spaces, verify drag destinations and keyboard selection against native order before combining runs.
+- [ ] The Rig sidebar groups consecutive Spaces on a page to preserve manual moves and leaves checkout families intact. If users need one header across intervening spaces, verify drag destinations and keyboard selection against native order before combining runs.
 
 - [ ] A [wake](WAKE.md) can remain uncertain after a crash between exclusive claim and queue submission. Revisit when Codex offers authoritative idempotent submission. Verify recovery after both pre-add death and lost acceptance produces exactly one notice.
 
@@ -87,7 +86,7 @@ Record shortcuts taken in working slices here. Use one checkbox per concrete lim
 - [ ] Local conversation actions temporarily pause editing and navigation through the shared Workspace drain. Revisit if waits disrupt writing. Verify an unrelated page can save and switch during stalled discovery without replaying a launch.
 - [ ] A lost Herdr creation reply with no helper evidence leaves Check as the only automatic recovery. Revisit if a user gets stuck. Require proof of non-execution or safe supersession before permitting another terminal and exercise a delayed first request.
 - [ ] Markdown history stays in memory for every visited page until exit, including closed tabs and deleted pages. Revisit if long sessions use too much memory. Measure retained state across many large notes and verify that reopening still restores each page's selection, scroll and undo history.
-- [ ] The tree loads every body at startup. Revisit when opening a large collection slows down. Verify that opening and switching pages fetch only the selected body while retaining pending edits.
+- [ ] The desktop loads every page body at startup. The CLI already returns a compact outline. Revisit when opening a large collection slows down. Verify that opening and switching pages fetch only the selected body while retaining pending edits.
 - [ ] Under `mise run desktop`, use window close after a save veto and retry. A second Ctrl+C can terminate the task. [Direct launch](LAUNCHER.md#running-from-the-checkout) supports repeated interrupts. Revisit if mise changes signal handling. Verify both the fresh edit and layout survive a second terminal interrupt under the task runner.
 - [ ] Deep branches stop indenting at 32% of the sidebar to keep titles and controls visible. Revisit when adjacent levels become hard to tell apart. Verify that six nested levels remain distinguishable and editable in a narrow window.
 - [ ] Undo retains deleted pages in SQLite indefinitely. Revisit when storage growth or permanent removal matters. Verify that clearing deleted history only removes intended subtrees and keeps the surviving order intact.
@@ -95,8 +94,8 @@ Record shortcuts taken in working slices here. Use one checkbox per concrete lim
 ### Complete the daily workflow
 
 - [x] Reorder and reparent with drag and drop and keyboard commands. Prevent cycles. Support contextual actions, subtree deletion with undo and predictable focus after deletion.
-- [x] Add tabs, middle-click to open, back and forward, and quick search. Restore tabs, selection and expanded branches after restart. A rename or move keeps the same page open. Verify deletion and undo with descendants open in tabs.
-- [x] **#73 Live pages and [page commands](CLI.md#page-commands)** shipped in `a4c8e0e`. Core publishes committed changes and the desktop resyncs by sequence on reconnect. Verified external edits during a failed save, revision conflicts, moves, deletion and restore while typing. The CLI lists compact rows and reads note text by ID.
+- [x] Add tabs, middle-click to open, back and forward, and Quick open by title or page ID. Restore tabs, selection and expanded branches after restart. A rename or move keeps the same page open. Verify deletion and undo with descendants open in tabs.
+- [x] **#73 Live pages and [page commands](CLI.md#page-commands)** shipped in `a4c8e0e`. Core publishes committed changes and the desktop resyncs by sequence on reconnect. Verified external edits during a failed save, revision conflicts, moves, deletion and restore while typing. The CLI lists compact rows and reads note text by ID. The follow-up in `0b0a8c9` added depth-first listing, root and depth filters and consistent [command outcomes](CLI.md#output-contract).
 - [ ] Try a real morning of work. Record [friction](FRICTION.md) and verify that capturing a thought takes only a few keystrokes.
 
 Keep live Herdr App settings untouched. Keep the old chat off the desktop startup path. Retire it separately when the desktop replacement is usable.
@@ -115,13 +114,14 @@ Local Claude and Codex are available for personal testing. The [native checks](A
 
 - [ ] Start a native local Claude Code background conversation from any page. Show the resolved directory and CCAM profile before launch. Verify that Review and its parent Authentication use separate stable directories under the active profile. Preserve files through tree edits and keep earlier sessions in their original locations. On each new Start ensure Claude trusts the managed nodes root for that CCAM profile.
 - [ ] Preserve multiple conversations per page across renames, moves and restarts. List them on the page. Open or focus the correct native terminal in Herdr App. Show missing attachments and uncertain launches. Verify closing Rig leaves Claude running and reopening reconnects to the same session.
+- [x] Identify the [restore target](CLI.md#page-commands) for a conversation on a deleted page. Verified targeted commands stop before dispatch and the list shows live conversations only (`c8909cf`).
 - [x] [Link an existing Codex conversation](CLI.md#link-a-running-coordinator) and verify a running external coordinator in the [offline workflow](WORKFLOW.md#link-an-external-coordinator).
 - [x] [Identify running Codex agents](CLI.md#identify-a-running-agent) and supply thread-specific guidance. Verified a coordinator and two workers [offline](WORKFLOW.md). When a sandbox hides Core, `ff7c343` explains how to request one approved retry of the same identity check.
 - [x] [Name Codex workers at creation](CLI.md) and show verified activity on the open page. Exercise simultaneous workers, stalled reads, saved edits and cold restart offline.
 - [x] [Create multiple Codex conversations from the CLI](CLI.md) on an existing page, see them in the running desktop and message each by Rig UUID. Verify lost replies, concurrent starts and unsaved drafts offline.
 - [x] Add local Codex as a second provider. Verify [shared daemon attachment and reconnect](ARCHITECTURE.md#local-codex-conversations) with empty and populated threads in a private offline profile.
 - [ ] Explore navigating back from Herdr App.
-- [x] Read Codex text history, send replies and keep drafts across page switches in the current window. Verify with two same-named conversations and an uncertain receipt.
+- [x] Read Codex text history and send replies. Keep unsent text per conversation across page switches and restarts. Verified separate drafts for two same-named conversations and a successful retry after a hidden draft failed to save.
 - [x] Recover an interrupted desktop reply across restart with the original client ID and text. Verify two identical sends stay distinct with missing history and no automatic replay.
 - [ ] Extend quick replies to selected Markdown and background execution based on the experiments. Distinguish queued, delivered and answered. Require explicit confirmation before replacing lost context with a new conversation.
 
@@ -176,4 +176,5 @@ Keep the [lessons from missed failures](REVIEW.md#detect-what-reviews-miss) here
 - **Provider actions.** Preserve a confirmed launch or send when the next local write fails. [Replay a creation request](CLI.md) by its original ID. After an uncertain send, inspect queue and history by client ID before acting. Verify the active thread before focusing a terminal, including after a native switch.
 - **Background work.** A saved claim can outlive the process that created it. Exercise [one notice after restart](../tests/wake/offline.mjs) and [journal attempts](../tests/journal.rs) that finish after pause or explicit resolution. Late results must respect the current owner.
 - **Shutdown.** Test Ctrl+C in a separate process group with a pending edit, a veto and retry. [Tray checks](../tests/wake/tray.py) cover orderly Core shutdown with a live editor. A visible window alone cannot establish storage readiness.
+- **Journal settings.** The original shutdown check lost a receipt after commit. Killing the writer before commit or letting it time out left automatic reviews enabled after exit. [Electron checks](../desktop/pages.test.mjs) now require a close veto, a visible decision even after switching panels, and no second write when the pause already committed.
 - **Real use.** [The friction log](FRICTION.md) still calls for a morning with named terminals, external page refresh and interrupted watches. Disposable tests cannot establish whether those interactions feel right.

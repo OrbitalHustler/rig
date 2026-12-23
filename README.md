@@ -2,7 +2,7 @@
 
 Rig is a desktop workspace for notes and coding agents. Start with a page, launch a conversation, then bring in an investigator, reviewer or journal keeper when the work calls for one.
 
-**Current stage**. The Linux desktop app saves local Markdown pages and can launch native local Claude Code and Codex conversations. Linked agents are still a proposal. `mise run dev` runs the earlier [ACP chat prototype](docs/archive/RUN.md).
+The Linux app stores Markdown pages locally and opens Claude Code and Codex conversations. In Rig you can [delegate between Codex conversations](docs/CLI.md#delegate-on-the-same-page), [request a completion notice](docs/WAKE.md) and keep a [journal](#keep-a-codex-journal-with-the-window-closed). `mise run dev` runs the earlier [ACP chat prototype](docs/archive/RUN.md).
 
 ## Try the desktop
 
@@ -26,11 +26,11 @@ Drag a page to the top or bottom edge of a row to place it before or after that 
 
 Delete on a focused row removes the subtree. If the open page was removed, Rig selects the next visible page, falling back to the previous one or **New page**. Use **Undo deletion** or Ctrl+Z in the sidebar to restore deletions in reverse order, even after restart. In Markdown, Ctrl+Z and Ctrl+Shift+Z undo and redo edits on the current page. Closing the tab keeps that page’s editing history, selection and scroll position until you exit Rig.
 
-Click a page to open or select its tab. Middle-click a row to open in the background. The **+** after the tabs creates a sibling. Use the wheel to scroll tabs, Ctrl+W or the × to close one. Back and Forward follow page visits across tabs for this session. Alt+Left/Right navigate outside tree rows, where those keys still move pages. **Quick open** (Ctrl+K or Ctrl+P) finds titles even inside collapsed branches. Use the arrow keys and Enter to choose a result.
+Click a page to open or select its tab. Middle-click a row to open in the background. The **+** after the tabs creates a sibling. Use the wheel to scroll tabs, Ctrl+W or the × to close one. Back and Forward follow page visits across tabs for this session. Alt+Left/Right navigate outside tree rows, where those keys still move pages. **Quick open** (Ctrl+K or Ctrl+P) searches titles, including collapsed branches. Type a page number such as `17` or `#17` to put the exact match first. Use the arrow keys and Enter to choose a result.
 
-Closing the window or pressing Ctrl+C in the launch terminal saves the tab order, selected page and collapsed branches. Deleting a branch hides its tabs until you undo. On first launch after upgrading, Rig opens the first root with every branch expanded.
+Closing the window saves your tabs, selection, collapsed branches, open panels and reading position. Rig starts at the first root if there’s no saved layout. Deleting a branch hides its tabs until you undo.
 
-Switching or closing tabs keeps pending edits in memory. You can edit another page after a save fails. Use the page buttons in the error message to return to failed drafts. Restore storage access and choose **Retry** to save them. Tree changes and window close wait for drafts. If Rig cannot confirm a move, deletion or restore, the editor pauses until you retry or reopen the profile.
+Switching or closing tabs keeps pending edits in memory. You can edit another page after a save fails. Use the page buttons in the error message to return to failed drafts. Restore storage access and choose **Retry** to save them. Tree changes and window close wait for drafts. Changes made with the [page CLI](docs/CLI.md#page-commands) appear automatically. If another edit conflicts with yours, choose **Review drafts** to keep your version as a new page or discard it. If Rig cannot confirm a move, deletion or restore, the editor pauses until you retry or reopen the profile.
 
 With `script` from util-linux installed, run `mise run desktop-e2e` for real Electron checks with temporary profiles and screenshots under `artifacts/desktop-*/`.
 
@@ -56,7 +56,7 @@ To inspect native labels after the same build, run `python3 desktop/native-smoke
 
 Use **New Codex** to start a conversation or **Link existing Codex** to browse saved conversations under `~/.codex`. Rig expects the standalone `codex`, `herdr-app` and `hc` under `~/.local/bin`. This integration uses the daemon's current configuration and account. A separate Rig profile still shares that daemon. Review the home and working directory, then select **Start Codex**. Rig saves an empty named thread without sending a prompt or changing project trust. The page body stays in Rig.
 
-Click a Codex row to read and reply in Rig. **Send** queues the reply with the conversation’s existing permissions and can start real work. **Refresh** reads newer text. Unsent drafts last for this window only.
+Click a Codex row to read and reply in Rig. **Send** queues the reply with the conversation’s existing permissions and can start real work. **Refresh** reads newer text. Rig saves unsent replies in the profile by conversation. Reopen the same conversation to continue writing. If a draft save fails, choose **Review replies** to copy the text or **Retry** to save it before closing.
 
 If a send is interrupted, reopen the same profile and conversation. **Receipt unknown** keeps a private, locked copy of the reply and its IDs even when history is unavailable. Rig never resends it automatically. [Check the queue and history](docs/CLI.md#interpret-the-json) before sending again. **Discard draft** removes the local copy without canceling work. If cleanup fails after **Queued**, the message was accepted and the copy may reappear on restart.
 
@@ -80,15 +80,19 @@ For offline verification, run `python3 desktop/native-smoke.py --codex` after bu
 
 Open a bound Codex conversation and choose **Journal**. **Generate entry…** works on demand, including while paused. **Enable…** saves consent for that conversation. Rig Core checks for 5 new completed turns or 5 minutes idle with new work. The isolated keeper sends Codex an excerpt since the last published entry. Reviews can consume usage even when the keeper stays quiet. Settings from the earlier desktop-only prototype require fresh consent.
 
-After `mise run desktop-build`, use the same existing physical profile directory as the desktop and the same Linux user, HOME and network namespace. Keep the build in place. In a separate terminal run
+The [installed app](docs/LAUNCHER.md#start-and-check-core) starts Core for the session. Closing the window leaves Core running for automatic journals and [waits](docs/WAKE.md). Use **Quit Rig Core** in the tray to close both.
+
+When running from a checkout, start Core separately after `mise run desktop-build`. Keep the build in place and use the same profile, Linux user, HOME and network namespace as the desktop. In another terminal run
 
 ```sh
 ./target/debug/rig-core serve --profile "$profile"
 ```
 
-One Core handles both journals and [waits](docs/WAKE.md). No service is installed. The desktop can close. Check the owner with `./target/debug/rig core status --profile "$profile"`. The Journal panel shows the saved setting separately from Core availability. An unavailable Core can catch up when restarted. History requires the existing Codex daemon.
+Check the checkout’s Core with `./target/debug/rig core status --profile "$profile"`. The Journal panel shows the saved setting separately from Core availability. An unavailable Core can catch up when restarted. History requires the existing Codex daemon.
 
-**Pause** blocks new automatic reviews. Work already admitted can finish. Ctrl+C in Core's terminal requests a drain. Wait for exit before replacing the build. After a crash a surviving worker can still publish. If a review remains unconfirmed after the worker exits, inspect the journal before using **Resolve…**. This clears that attempt and leaves automation paused. Resuming or generating again may repeat a charge.
+**Pause** blocks new automatic reviews. Work already admitted can finish. If a setting change goes unconfirmed, the window stays open and checks the saved value. Choose **Retry pause** to stop future reviews if they’re still enabled. **Keep enabled** accepts the current setting. If the check fails, choose **Check again** or **Leave unconfirmed**. Automatic reviews may continue until a pause is confirmed.
+
+Ctrl+C in Core's terminal requests a drain. Wait for exit before replacing the build. After a crash a surviving worker can still publish. If a review remains unconfirmed after the worker exits, inspect the journal before using **Resolve…**. This clears that attempt and leaves automation paused. Resuming or generating again may repeat a charge.
 
 See the [isolated tests](tests/keeper/review.md#offline-verification) for scenarios without a live model.
 
