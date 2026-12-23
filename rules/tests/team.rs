@@ -39,7 +39,14 @@ fn s2_s12_busy_worker_gets_one_batch_user_first() {
     t.send(2, None, Some(2), "user".into(), 2).unwrap();
     assert!(t.wake(2, 2).is_empty());
     read(&mut t, 2, 3, Phase::Completed(3));
-    assert_eq!(t.wake(2, 3), [Cause::Message(2), Cause::Message(1)]);
+    assert_eq!(
+        t.wake(2, 3),
+        [
+            Cause::Message(2),
+            Cause::Reminder(2, id(3)),
+            Cause::Message(1)
+        ]
+    );
     assert_eq!(t.cards[&Cause::Message(1)].at, 1);
 }
 #[test]
@@ -229,6 +236,7 @@ fn until(ids: &[Id], until: Option<Time>) -> Wait {
         targets: ids.iter().map(|&i| (i, None)).collect(),
         request: None,
         until,
+        paused: None,
     }
 }
 #[test]
@@ -370,10 +378,7 @@ fn s3_a_last_check_transfers_only_what_it_listed() {
     t.claim(2, 1, 2).unwrap();
     t.outcome(2, Evidence::Read(id(3)), 3);
     read(&mut t, 1, 3, Phase::Completed(4));
-    assert_eq!(
-        t.claim(4, 1, 4).unwrap().purpose,
-        Purpose::LastCheck(id(3), vec![])
-    );
+    assert_eq!(t.claim(4, 1, 4).unwrap().mail, [Cause::Reminder(1, id(3))]);
     t.outcome(4, Evidence::Read(id(5)), 5);
     read(&mut t, 1, 5, Phase::Running(None));
     t.send(6, None, Some(1), "late".into(), 6).unwrap();
@@ -381,7 +386,7 @@ fn s3_a_last_check_transfers_only_what_it_listed() {
     assert_eq!(t.cards[&Cause::Result(2, id(1))].holder, None);
     assert!(t.cards.contains_key(&Cause::Result(1, id(5))));
     assert_eq!(t.wake(1, 7), [Cause::Message(6)]);
-    assert_eq!(t.claim(7, 1, 7).unwrap().purpose, Purpose::Deliver);
+    assert_eq!(t.claim(7, 1, 7).unwrap().mail, [Cause::Message(6)]);
 }
 #[test]
 fn pause_and_recovery_recompute_once() {
@@ -417,32 +422,31 @@ fn a_goal_only_restarts_on_its_own_wake_with_continuous_proof() {
         updated: 1,
     });
     t.wait(1, id(1), until(&[], Some(5)), 1).unwrap();
-    assert_eq!(t.claim(2, 1, 2).unwrap().purpose, Purpose::PauseGoal(id(1)));
+    assert_eq!(t.goal_action(1), Some(GoalAction::Pause));
     let goal = GoalSnapshot {
         status: Goal::Paused,
         updated: 2,
     };
-    t.outcome(2, Evidence::Paused(goal), 2);
+    t.chats.get_mut(&1).unwrap().wait.as_mut().unwrap().1.paused = Some(goal);
     let chat = t.chats.get_mut(&1).unwrap();
     chat.see.latest.goal = Some(goal);
     chat.see.latest.turn.as_mut().unwrap().phase = Phase::Completed(3);
     t.settle(3);
     assert!(t.asleep(1));
-    t.settle(5);
-    t.claim(5, 1, 5).unwrap();
-    t.outcome(5, Evidence::Read(id(6)), 6);
-    t.chats.get_mut(&1).unwrap().see.latest.turn = Some(Turn {
-        id: id(6),
-        phase: Phase::Running(None),
-    });
     let mut gap = t.clone();
-    gap.lost_pause(1, 6);
-    assert!(gap.claim(7, 1, 7).is_none());
-    assert!(gap.cards.contains_key(&Cause::Delivery(2)));
-    assert_eq!(
-        t.claim(7, 1, 7).unwrap().purpose,
-        Purpose::ResumeGoal(id(1))
-    );
+    gap.chats
+        .get_mut(&1)
+        .unwrap()
+        .wait
+        .as_mut()
+        .unwrap()
+        .1
+        .paused = None;
+    gap.settle(5);
+    assert_eq!(gap.goal_action(1), None);
+    assert!(gap.cards.contains_key(&Cause::GoalReview(1, id(1))));
+    t.settle(5);
+    assert_eq!(t.goal_action(1), Some(GoalAction::Start));
 }
 #[test]
 fn a_read_card_can_stay_open_during_sleep() {
@@ -477,9 +481,7 @@ fn a_refused_check_hands_the_list_to_the_owner() {
     t.claim(3, 2, 3).unwrap();
     t.outcome(3, Evidence::Refused, 4);
     t.settle(4);
-    assert_eq!(t.cards[&Cause::Message(1)].holder, Some(1));
-    t.close(Some(1), Cause::Result(2, id(2)), "handled".into(), 5)
-        .unwrap();
+    assert_eq!(t.wake(1, 5), [Cause::Delivery(3)]);
     assert!(t.due(2, 5).is_none());
-    assert_eq!(t.wake(1, 5), [Cause::Message(1)]);
+    assert!(t.attempts[&3].mail.contains(&Cause::Reminder(2, id(2))));
 }

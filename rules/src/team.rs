@@ -17,6 +17,8 @@ pub enum Cause {
     Message(u64),
     Result(Id, TurnId),
     Wake(Id, TurnId),
+    Reminder(Id, TurnId),
+    GoalReview(Id, TurnId),
     Deleted(Id),
     Delivery(u64),
 }
@@ -26,6 +28,8 @@ pub enum Content {
     Stop(Stop),
     Woke(Reason),
     Over,
+    Reminder { cards: Vec<Cause>, workers: Vec<Id> },
+    GoalUnclear,
     HandOff(Vec<Cause>),
     Delivery(Evidence),
 }
@@ -108,11 +112,29 @@ impl Team {
         if card.closed.is_some() || reason.trim().is_empty() {
             return Err(Refusal::Stale);
         }
-        card.closed = Some(reason);
-        if let Cause::Result(who, turn) = cause
-            && let Some(chat) = self.chats.get_mut(&who)
-        {
-            chat.see.decide(Input::Done(turn), now);
+        // Resolving a delivery explicitly disposes of its still-undelivered
+        // cards with the same words. Never touch a card handed to another owner.
+        let mut closing = vec![(holder, cause)];
+        while let Some((owner, k)) = closing.pop() {
+            let Some(c) = self.cards.get_mut(&k) else {
+                continue;
+            };
+            if c.holder != owner || c.closed.is_some() {
+                continue;
+            }
+            c.closed = Some(reason.clone());
+            match k {
+                Cause::Result(i, turn) => {
+                    if let Some(chat) = self.chats.get_mut(&i) {
+                        chat.see.decide(Input::Done(turn), now);
+                    }
+                }
+                Cause::Delivery(id) => {
+                    let a = &self.attempts[&id];
+                    closing.extend(a.mail.iter().map(|&m| (Some(a.who), m)));
+                }
+                _ => (),
+            }
         }
         Ok(())
     }
@@ -136,14 +158,59 @@ impl Team {
                 continue;
             };
             let key = Cause::Result(who, a.turn_id);
-            if self.cards.contains_key(&key) || self.pending_stop(who, a) {
+            if self.cards.contains_key(&key)
+                || self.cards.contains_key(&Cause::Wake(who, a.turn_id))
+                || self.asleep(who)
+            {
                 continue;
             }
             let pilot = chat.pilot;
-            if let Some(attempt) = self.checked(who, a.turn_id) {
-                let leftovers = attempt.mail.clone();
-                for k in leftovers {
-                    self.transfer(k, who, pilot);
+            let reminder = Cause::Reminder(who, a.turn_id);
+            if self
+                .cards
+                .get(&reminder)
+                .is_some_and(|c| c.closed.is_none())
+            {
+                continue;
+            }
+            let mut listed: Vec<_> = self
+                .attempts
+                .values()
+                .filter(|x| x.who == who && x.evidence == Evidence::Read(a.turn_id))
+                .flat_map(|x| x.mail.iter().copied())
+                .filter(|k| matches!(k,Cause::Reminder(i,_) if *i==who))
+                .collect();
+            if self.cards.contains_key(&reminder) {
+                listed.push(reminder)
+            }
+            if listed.is_empty() && a.reason != Stop::Failed {
+                let cards: Vec<_> = self.inbox(Some(who)).map(|(k, _)| k).collect();
+                let workers = self.running_workers(who);
+                if !cards.is_empty() || !workers.is_empty() {
+                    self.cards.insert(
+                        reminder,
+                        Card {
+                            from: None,
+                            holder: Some(who),
+                            at: now,
+                            content: Content::Reminder { cards, workers },
+                            closed: None,
+                        },
+                    );
+                    continue;
+                }
+            }
+            for k in listed {
+                if let Some(Card {
+                    content: Content::Reminder { cards, .. },
+                    closed,
+                    ..
+                }) = self.cards.get_mut(&k)
+                {
+                    closed.get_or_insert("shown".into());
+                    for item in cards.clone() {
+                        self.transfer(item, who, pilot)
+                    }
                 }
             }
             self.cards.insert(
@@ -264,6 +331,7 @@ pub struct Wait {
     pub targets: BTreeMap<Id, Option<TurnId>>,
     pub request: Option<Cause>,
     pub until: Option<Time>,
+    pub paused: Option<GoalSnapshot>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -296,7 +364,7 @@ impl Team {
 
     pub fn asleep(&self, who: Id) -> bool {
         let chat = &self.chats[&who];
-        matches!((chat.wait.as_ref(),chat.see.latest.turn),(Some((turn,_)),Some(Turn{id,phase:Phase::Completed(_)})) if *turn==id)
+        matches!((chat.wait.as_ref(),chat.see.latest.turn),(Some((turn,_)),Some(Turn{id,phase:Phase::Completed(_)})) if *turn==id && !self.cards.contains_key(&Cause::Wake(who,id)))
     }
 
     fn reason(&self, who: Id, now: Time, new: bool) -> Option<Reason> {
@@ -383,8 +451,13 @@ impl Team {
             if !matches!(chat.see.latest.turn,Some(Turn{id,phase:Phase::Running(_)|Phase::Completed(_)}) if id==turn)
             {
                 self.chats.get_mut(&i).unwrap().wait = None;
-            } else if let Some(reason) = self.reason(i, now, false) {
-                self.chats.get_mut(&i).unwrap().wait = None;
+                continue;
+            }
+            let key = Cause::Wake(i, turn);
+            if !self.cards.contains_key(&key) {
+                let Some(reason) = self.reason(i, now, false) else {
+                    continue;
+                };
                 self.cards.insert(
                     Cause::Wake(i, turn),
                     Card {
@@ -396,6 +469,23 @@ impl Team {
                     },
                 );
             }
+            let goal = chat.see.latest.goal;
+            let proof = chat.wait.as_ref().unwrap().1.paused;
+            if goal.is_some_and(|g| g.status == Goal::Paused) {
+                if goal == proof {
+                    continue;
+                }
+                self.cards
+                    .entry(Cause::GoalReview(i, turn))
+                    .or_insert(Card {
+                        from: Some(i),
+                        holder: None,
+                        at: now,
+                        content: Content::GoalUnclear,
+                        closed: None,
+                    });
+            }
+            self.chats.get_mut(&i).unwrap().wait = None;
         }
     }
 }
