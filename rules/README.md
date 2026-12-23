@@ -75,7 +75,7 @@ flock /tmp/rig-heavy.lock systemd-run --user --scope -q -p MemoryMax=6G -p Memor
 
 The first command includes seeded random lives. The second runs the ignored listener driver in private homes with the scripted lab and real terminal. It first drops replies for one thread on a fake socket, then compares continuous and interrupted observers across three real Codex trials including native revert.
 
-## Teams proposal
+## Teams
 
 **Every conversation is running, or will be woken by something that will certainly happen, or somebody who can act has an open card about it.** This covers all outstanding work. Empty and settled chats rejoin on new work.
 
@@ -83,7 +83,7 @@ The first command includes seeded random lives. The second runs the ignored list
 
 | Row | Evidence |
 | --- | --- |
-| Conversation | Rig ID, reports to user or one pilot, See snapshot, reconciled turn ID, any interruption and Rig goal pause evidence |
+| Conversation | Rig ID, reports to user or one pilot, See snapshot, Rig goal pause evidence |
 | Wait | Declaring turn, targets with last observed stops, named request or deadline. First event wins |
 | Card | Cause, sender, subject, holder, time, words. Open with optional Later note or closed with reason |
 | Attempt | Rig ID, recipient, purpose, exact causes, dispatch and outcome evidence including consuming turn |
@@ -91,21 +91,21 @@ The first command includes seeded random lives. The second runs the ignored list
 
 ### One decision
 
-Core serializes facts, authorized requests and deadlines with supplied time. From old and new endpoints follow live reports, waits, cards and attempts both ways to exhaustion. Include the switch. Global changes visit all components. Compare each component’s changes and actions by cause against a full run.
+Core serializes facts, authorized requests and deadlines with supplied time. Supply all live rows and the switch every time. Finished conversations with nothing outstanding can be omitted. Include referenced targets and the subject of each request.
 
 1. Reject reporting cycles. Taking over another pilot’s worker requires your yes. Deletion moves reporters, cards and unreported parked work up, skipping each subject. Preserve uncertain attempts.
 2. Only the holder closes a card with words. Read means entry into a turn. Neither Read nor Later closes anything. Permissions require your answer or resolution.
 3. Trace waits through targets and holders to running work, deadlines or actionable user cards. Explain and refuse cycles even with clocks, dead ends, user-stopped targets and waits with unseen mail or unresolved cards needed for progress. Return unseen results immediately.
 4. Sleep requires a successful declaring turn and a valid wait. Pause active goals first. Restart on wake only if Rig paused a freshly active goal, the returned snapshot matches and no later pause intervened. Recheck paths after every change. Replace satisfied, expired or broken waits with the reason on incoming mail or one wake card, even when busy.
-5. User stops and cuts hold mail for user Resume. A user stop leaves existing waits intact. Only “Tell pilot it is over” reports that stop. Local failures report immediately. Otherwise a continuing goal gets its minute.
+5. User stops and cuts hold mail for user Resume. A user stop leaves existing waits intact. Done on an interruption means “Tell pilot it is over”. Close held mail and inform all waiters. Local failures report immediately. Otherwise a continuing goal gets its minute.
 6. Before a normal stop with open cards or running workers, give one extra turn listing them. Its attempt links back to the candidate stop. Report once per worker and stopping turn to its immediate owner. Transfer only still-open causes listed in that check under the report. New mail stays with its recipient.
 7. Derive wakes from open mail without an attempt for this holder, including mail to sleepers. Batch between turns with current open count. Follow every obligation to an exit as above. Expose uncovered paths to the user and fail the test.
 
-One gate checks Pause all, catch-up and eligibility before any automatic action. Closed gates keep taking news and show blocked work under the user’s pause or recovery card. Recompute on release. Core commits each attempt with its causes before dispatch. Never automatically repeat an action that might have arrived. Unknown, refused or idle queued deliveries offer user review. Late evidence settles only its attempt. A hold survives Done and restart. If history proves a late Rig wake started the turn, interrupt it through the gate and show Interrupted again without waking the pilot. Flag ambiguous activity and leave terminal work alone.
+One gate checks Pause all, catch-up and eligibility before any automatic action. Closed gates keep taking news and show blocked work under the user’s pause or recovery card. Recompute on release. Core commits each attempt with its causes before dispatch. Never automatically repeat an action that might have arrived. Unknown, refused or idle queued deliveries offer user review. Late evidence settles only its attempt. Only the latest stopped or cut turn holds a conversation. Done and restart preserve this fact. A new turn, including terminal work, ends the hold.
 
 ### After an absence
 
-Across the affected component, read ordered turn headers from the saved boundary including unfinished turns. Match Rig IDs to queue `clientUserMessageId` and history `clientId` ([delivery trial](../experiments/codex/delivery.py)). Only history identifies which of three missed turns consumed a message. Show its answer in the writer’s chat, using the next finish after a cut. Even a writer who owns the stop gets only one stop card. Commit missed results, evidence and boundary together before waking anyone. Replay preserves closures. The current goal cannot establish past continuations.
+Read one latest snapshot per conversation. Earlier stops remain in history. Look back only to locate Rig messages by queue `clientUserMessageId` and history `clientId` ([delivery trial](../experiments/codex/delivery.py)). Show answers in the writer’s chat. A writer who owns the stop still gets one stop card. Commit evidence before waking anyone. Replay preserves closures.
 
 ### Scenarios
 
@@ -123,11 +123,10 @@ Across the affected component, read ordered turn headers from the saved boundary
 - S12 Two notes arrive during work, then one batch restores times, context and open cards after compaction.
 - S13 Twenty conversations form five groups, then groups needing you come first.
 
-### Choices for Mathieu
+### Decisions
 
 - **Waiting with cards.** Allow unrelated Read cards. Keep each holder responsible until explicit closure or handoff.
-- **Done while held.** Keep the interruption open while mail or waiters depend on it. Otherwise Done can hide it. Fresh mail shows it again.
+- **Done while held.** Provisionally treat Done as “it is over”. Fresh mail shows the interruption again.
 - **Message with no promised answer.** Require a named open request or deadline. Closing without replying wakes the waiter with that fact.
-- **Missed goal history or reverted boundary.** Show one review card with the affected range when stops cannot be distinguished. Preserve known deliveries and never replay them.
-- **Unreachable pilot.** Surface delivery failure immediately. No elapsed-time escalation.
+- **Unreachable pilot.** Send failure immediately to the pilot’s owner. No elapsed-time escalation.
 - **Uncertain goal ownership.** After a gap that could hide another pause in the same second, ask you before restarting.
