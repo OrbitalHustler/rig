@@ -82,21 +82,56 @@ fn s13_only_the_five_pilots_report_to_you() {
 
 fn check(t: &Team, now: Time) {
     let mut replay = t.clone();
+    let mut retired = Chat::default();
+    retired.see.watch = Watch::Current;
+    retired.see.latest.turn = Some(Turn {
+        id: id(1),
+        phase: Phase::Completed(1),
+    });
+    retired.see.done = Some((id(1), 1));
+    replay.chats.insert(99, retired);
     replay.settle(now);
+    replay.chats.remove(&99);
+    for (i, c) in &t.chats {
+        assert_eq!(&replay.chats[i], c, "step {now} chat {i}");
+    }
+    for (k, c) in &replay.cards {
+        assert_eq!(t.cards.get(k), Some(c), "step {now} card {k:?}");
+    }
     assert_eq!(&replay, t);
+    for c in t.cards.values().filter(|c| c.closed.is_none()) {
+        if let Some(h) = c.holder {
+            assert!(t.chats.contains_key(&h));
+        }
+    }
     for (&i, c) in &t.chats {
         if let State::Finished(a) = c.see.view(now).state {
             assert!(
                 t.asleep(i)
                     || t.cards.contains_key(&Cause::Wake(i, a.turn_id))
-                    || t.cards[&Cause::Result(i, a.turn_id)].closed.is_none()
+                    || t.cards
+                        .get(&Cause::Result(i, a.turn_id))
+                        .is_some_and(|c| c.closed.is_none())
+                    || t.paused
+                    || t.due(i, now).is_some()
+                    || t.attempts.iter().any(|(k, x)| x.who == i
+                        && (x.evidence == Evidence::Pending
+                            || t.cards
+                                .get(&Cause::Delivery(*k))
+                                .is_some_and(|c| c.closed.is_none()))),
+                "step {now} chat {i} {c:?} {:?} {:?}",
+                t.inbox(Some(i)).collect::<Vec<_>>(),
+                t.attempts
+                    .iter()
+                    .filter(|(_, x)| x.who == i)
+                    .collect::<Vec<_>>()
             );
         }
     }
 }
 #[test]
 fn random_lives() {
-    for seed in 0..10 {
+    for seed in 0..80 {
         assert!(
             std::panic::catch_unwind(|| life(seed)).is_ok(),
             "seed {seed}"
@@ -106,10 +141,43 @@ fn random_lives() {
 fn life(seed: u64) {
     let mut rng = fastrand::Rng::with_seed(seed);
     let mut t = setup(20);
-    for n in 1..=250 {
+    for n in 1..=400 {
         let i = rng.u64(1..=20);
         let j = rng.u64(1..=20);
-        match rng.u8(0..11) {
+        match rng.u8(0..17) {
+            11 => t.paused = !t.paused,
+            12..=14 => {
+                if t.claim(n, i, n).is_some() {
+                    match rng.u8(0..5) {
+                        0 => {
+                            t = t.clone();
+                            t.outcome(n, Evidence::Unknown, n);
+                        }
+                        1 => t.outcome(n, Evidence::Refused, n),
+                        2 => t.outcome(n, Evidence::Queued, n),
+                        _ => {
+                            t.outcome(n, Evidence::Read(id(n)), n);
+                            read(&mut t, i, n, Phase::Running(None));
+                        }
+                    }
+                }
+            }
+            15 => {
+                if let Some((&key, _)) = t.attempts.iter().find(|(_, a)| {
+                    a.who == i && matches!(a.evidence, Evidence::Unknown | Evidence::Queued)
+                }) {
+                    t.outcome(key, Evidence::Read(id(key)), n);
+                    if t.chats[&i]
+                        .see
+                        .latest
+                        .turn
+                        .is_none_or(|turn| turn.id < id(key))
+                    {
+                        read(&mut t, i, key, Phase::Completed(n));
+                    }
+                    t.outcome(key, Evidence::Unknown, n);
+                }
+            }
             7 => read(&mut t, i, n, Phase::Interrupted(n)),
             8 => read(&mut t, i, n, Phase::Abandoned),
             9 => {
@@ -292,4 +360,126 @@ fn s10_deleting_a_stopped_pilot_moves_mail_and_workers() {
     t.settle(3);
     assert_eq!(t.chats[&3].pilot, Some(1));
     assert_eq!(t.wake(1, 3), [Cause::Result(3, id(2))]);
+}
+
+#[test]
+fn s3_a_last_check_transfers_only_what_it_listed() {
+    let mut t = setup(2);
+    t.report_to(2, Some(1), false).unwrap();
+    read(&mut t, 2, 1, Phase::Completed(1));
+    t.claim(2, 1, 2).unwrap();
+    t.outcome(2, Evidence::Read(id(3)), 3);
+    read(&mut t, 1, 3, Phase::Completed(4));
+    assert_eq!(
+        t.claim(4, 1, 4).unwrap().purpose,
+        Purpose::LastCheck(id(3), vec![])
+    );
+    t.outcome(4, Evidence::Read(id(5)), 5);
+    read(&mut t, 1, 5, Phase::Running(None));
+    t.send(6, None, Some(1), "late".into(), 6).unwrap();
+    read(&mut t, 1, 5, Phase::Completed(7));
+    assert_eq!(t.cards[&Cause::Result(2, id(1))].holder, None);
+    assert!(t.cards.contains_key(&Cause::Result(1, id(5))));
+    assert_eq!(t.wake(1, 7), [Cause::Message(6)]);
+    assert_eq!(t.claim(7, 1, 7).unwrap().purpose, Purpose::Deliver);
+}
+#[test]
+fn pause_and_recovery_recompute_once() {
+    let mut t = setup(2);
+    t.paused = true;
+    t.report_to(2, Some(1), false).unwrap();
+    read(&mut t, 2, 1, Phase::Failed(1));
+    assert!(t.claim(1, 1, 1).is_none());
+    t.paused = false;
+    t.chats.get_mut(&2).unwrap().see.watch = Watch::CatchingUp;
+    assert!(t.claim(1, 1, 1).is_none());
+    t.chats.get_mut(&2).unwrap().see.watch = Watch::Current;
+    t.claim(1, 1, 1).unwrap();
+    let mut restarted = t.clone();
+    assert!(restarted.claim(2, 1, 2).is_none());
+    restarted.outcome(1, Evidence::Unknown, 2);
+    assert_eq!(restarted.inbox(None).count(), 1);
+    assert!(restarted.claim(2, 1, 2).is_none());
+    restarted.send(3, None, Some(1), "new".into(), 3).unwrap();
+    assert_eq!(restarted.wake(1, 3), [Cause::Message(3)]);
+    restarted.outcome(1, Evidence::Read(id(2)), 4);
+    restarted.outcome(1, Evidence::Unknown, 5);
+    assert!(restarted.read(1, Cause::Result(2, id(1))));
+    assert_eq!(restarted.inbox(None).count(), 0);
+}
+
+#[test]
+fn a_goal_only_restarts_on_its_own_wake_with_continuous_proof() {
+    let mut t = setup(1);
+    read(&mut t, 1, 1, Phase::Running(None));
+    t.chats.get_mut(&1).unwrap().see.latest.goal = Some(GoalSnapshot {
+        status: Goal::Active,
+        updated: 1,
+    });
+    t.wait(1, id(1), until(&[], Some(5)), 1).unwrap();
+    assert_eq!(t.claim(2, 1, 2).unwrap().purpose, Purpose::PauseGoal(id(1)));
+    let goal = GoalSnapshot {
+        status: Goal::Paused,
+        updated: 2,
+    };
+    t.outcome(2, Evidence::Paused(goal), 2);
+    let chat = t.chats.get_mut(&1).unwrap();
+    chat.see.latest.goal = Some(goal);
+    chat.see.latest.turn.as_mut().unwrap().phase = Phase::Completed(3);
+    t.settle(3);
+    assert!(t.asleep(1));
+    t.settle(5);
+    t.claim(5, 1, 5).unwrap();
+    t.outcome(5, Evidence::Read(id(6)), 6);
+    t.chats.get_mut(&1).unwrap().see.latest.turn = Some(Turn {
+        id: id(6),
+        phase: Phase::Running(None),
+    });
+    let mut gap = t.clone();
+    gap.lost_pause(1, 6);
+    assert!(gap.claim(7, 1, 7).is_none());
+    assert!(gap.cards.contains_key(&Cause::Delivery(2)));
+    assert_eq!(
+        t.claim(7, 1, 7).unwrap().purpose,
+        Purpose::ResumeGoal(id(1))
+    );
+}
+#[test]
+fn a_read_card_can_stay_open_during_sleep() {
+    let mut t = setup(1);
+    t.send(1, None, Some(1), "review".into(), 1).unwrap();
+    t.claim(2, 1, 2).unwrap();
+    t.outcome(2, Evidence::Read(id(3)), 3);
+    read(&mut t, 1, 3, Phase::Running(None));
+    t.wait(1, id(3), until(&[], Some(10)), 3).unwrap();
+    read(&mut t, 1, 3, Phase::Completed(4));
+    assert!(t.asleep(1));
+    assert!(t.due(1, 4).is_none());
+}
+#[test]
+fn a_refusal_reaches_the_pilots_owner_immediately() {
+    let mut t = setup(3);
+    t.report_to(3, Some(2), false).unwrap();
+    t.report_to(2, Some(1), false).unwrap();
+    read(&mut t, 3, 1, Phase::Failed(1));
+    t.claim(2, 2, 2).unwrap();
+    t.outcome(2, Evidence::Refused, 2);
+    assert_eq!(t.wake(1, 2), [Cause::Delivery(2)]);
+    assert!(t.wake(2, 2).is_empty());
+}
+
+#[test]
+fn a_refused_check_hands_the_list_to_the_owner() {
+    let mut t = setup(2);
+    t.report_to(2, Some(1), false).unwrap();
+    t.send(1, None, Some(2), "mail".into(), 1).unwrap();
+    read(&mut t, 2, 2, Phase::Completed(2));
+    t.claim(3, 2, 3).unwrap();
+    t.outcome(3, Evidence::Refused, 4);
+    t.settle(4);
+    assert_eq!(t.cards[&Cause::Message(1)].holder, Some(1));
+    t.close(Some(1), Cause::Result(2, id(2)), "handled".into(), 5)
+        .unwrap();
+    assert!(t.due(2, 5).is_none());
+    assert_eq!(t.wake(1, 5), [Cause::Message(1)]);
 }

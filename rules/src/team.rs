@@ -18,6 +18,7 @@ pub enum Cause {
     Result(Id, TurnId),
     Wake(Id, TurnId),
     Deleted(Id),
+    Delivery(u64),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Content {
@@ -26,6 +27,7 @@ pub enum Content {
     Woke(Reason),
     Over,
     HandOff(Vec<Cause>),
+    Delivery(Evidence),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
@@ -39,6 +41,8 @@ pub struct Card {
 pub struct Team {
     pub chats: BTreeMap<Id, Chat>,
     pub cards: BTreeMap<Cause, Card>,
+    pub paused: bool,
+    pub attempts: BTreeMap<u64, Attempt>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -122,6 +126,37 @@ impl Team {
 
     /// Run after a fact or request and at time boundaries, including catch-up.
     pub fn settle(&mut self, now: Time) {
+        let ids: Vec<_> = self.chats.keys().copied().collect();
+        for who in ids {
+            let chat = &self.chats[&who];
+            if chat.see.watch != Watch::Current {
+                continue;
+            }
+            let State::Finished(a) = chat.see.state(now) else {
+                continue;
+            };
+            let key = Cause::Result(who, a.turn_id);
+            if self.cards.contains_key(&key) || self.pending_stop(who, a) {
+                continue;
+            }
+            let pilot = chat.pilot;
+            if let Some(attempt) = self.checked(who, a.turn_id) {
+                let leftovers = attempt.mail.clone();
+                for k in leftovers {
+                    self.transfer(k, who, pilot);
+                }
+            }
+            self.cards.insert(
+                key,
+                Card {
+                    from: Some(who),
+                    holder: pilot,
+                    at: now,
+                    content: Content::Stop(a.reason),
+                    closed: None,
+                },
+            );
+        }
         for card in self.cards.values().filter(|c| c.closed.is_none()) {
             if let Some(holder) = card.holder
                 && let Some(c) = self.chats.get_mut(&holder)
@@ -131,27 +166,20 @@ impl Team {
             }
         }
         self.refresh_waits(now);
-        for (&who, chat) in &self.chats {
-            if chat.see.watch != Watch::Current {
-                continue;
-            }
-            if let State::Finished(a) = chat.see.state(now) {
-                if a.reason != Stop::Failed
-                    && (chat.wait.is_some()
-                        || self.cards.contains_key(&Cause::Wake(who, a.turn_id)))
-                {
-                    continue;
-                }
-                self.cards
-                    .entry(Cause::Result(who, a.turn_id))
-                    .or_insert(Card {
-                        from: Some(who),
-                        holder: chat.pilot,
-                        at: now,
-                        content: Content::Stop(a.reason),
-                        closed: None,
-                    });
-            }
+    }
+
+    fn transfer(&mut self, k: Cause, who: Id, parent: Party) {
+        if let Some(card) = self.cards.get_mut(&k)
+            && card.holder == Some(who)
+            && card.closed.is_none()
+        {
+            card.holder = if let Some(p) = parent
+                && parent == card.from
+            {
+                self.chats[&p].pilot
+            } else {
+                parent
+            };
         }
     }
 
@@ -226,19 +254,7 @@ impl Team {
     }
 
     pub fn wake(&self, who: Id, now: Time) -> Vec<Cause> {
-        let chat = &self.chats[&who];
-        if chat.held()
-            || chat.see.watch != Watch::Current
-            || matches!(
-                chat.see.state(now),
-                State::NeedsYou(_) | State::Working(_) | State::CutOff(_)
-            )
-        {
-            return vec![];
-        }
-        let mut mail: Vec<_> = self.inbox(Some(who)).collect();
-        mail.sort_by_key(|(_, c)| (c.from.is_some(), c.at));
-        mail.into_iter().map(|(k, _)| k).collect()
+        self.due(who, now).map_or_else(Vec::new, |a| a.mail)
     }
 }
 
@@ -288,7 +304,7 @@ impl Team {
         if w.until.is_some_and(|end| end <= now) {
             return Some(Reason::Deadline);
         }
-        if let Some((k, _)) = self.inbox(Some(who)).next() {
+        if let Some((k, _)) = self.inbox(Some(who)).find(|(k, _)| !self.read(who, *k)) {
             return Some(Reason::Mail(k));
         }
         if w == &Wait::default() {
@@ -320,8 +336,7 @@ impl Team {
                     return Some(Reason::Stopped(target));
                 }
                 State::Finished(a)
-                    if c.wait.is_none()
-                        && !self.cards.contains_key(&Cause::Wake(target, a.turn_id)) =>
+                    if self.cards.contains_key(&Cause::Result(target, a.turn_id)) =>
                 {
                     if Some(a.turn_id) != observed {
                         return Some(Reason::Result(target, a.turn_id));
@@ -399,3 +414,6 @@ impl Chat {
         )
     }
 }
+
+mod dispatch;
+pub use dispatch::*;
