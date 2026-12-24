@@ -56,7 +56,11 @@ export function Chat({
 			...(incoming ? [{ peer, direction: "from", client: incoming }] : []),
 		];
 	});
-	const log = useLog(id, !journal && see.available, writer.history);
+	const log = useLog(
+		writer.editor.reader,
+		!journal && see.available,
+		writer.history,
+	);
 	const turns = useMemo(
 		() => project(log.page, log.partial),
 		[log.page, log.partial],

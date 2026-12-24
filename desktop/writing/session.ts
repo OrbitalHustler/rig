@@ -1,3 +1,4 @@
+import { historyReader } from "../conversation/talk";
 import type { Action } from "./contract";
 import type {
 	ActReply,
@@ -115,7 +116,10 @@ export class Writer {
 	private pending?: { client: string; text: string };
 	private timer?: number;
 	private lane = Promise.resolve();
-	constructor(readonly id: string) {}
+	readonly reader: ReturnType<typeof historyReader>;
+	constructor(readonly id: string) {
+		this.reader = historyReader(id);
+	}
 	get dirty() {
 		return this.failed || this.draft !== this.saved || !!this.pending;
 	}

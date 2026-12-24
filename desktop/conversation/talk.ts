@@ -60,30 +60,7 @@ function merge(older: Page, newer: Page): Page {
 // Both documents read through the primary's bridge. Keep one cursor chain
 // and one live join until the last visible reader leaves.
 type Log = { page?: Page; error: boolean; partial?: PartialMessage };
-function logs() {
-	const readers = new Map<string, ReturnType<typeof historyReader>>();
-	return (id: string) => {
-		let reader = readers.get(id);
-		if (!reader) {
-			reader = historyReader(id, () => readers.delete(id));
-			readers.set(id, reader);
-		}
-		return reader;
-	};
-}
-declare global {
-	interface Window {
-		rigLogs?: ReturnType<typeof logs>;
-	}
-}
-const readerFor: ReturnType<typeof logs> =
-	(typeof window !== "undefined" &&
-		window.location?.protocol === "file:" &&
-		window.opener?.rigLogs) ||
-	logs();
-if (typeof window !== "undefined") window.rigLogs = readerFor;
-
-function historyReader(id: string, dispose: () => void) {
+export function historyReader(id: string) {
 	let value: Log = { error: false };
 	let joined: string | null = null;
 	let refresh: (() => void) | undefined, earlier: (() => void) | undefined;
@@ -222,13 +199,21 @@ function historyReader(id: string, dispose: () => void) {
 
 			return () => {
 				listeners.delete(fn);
-				if (!listeners.size) dispose();
+				if (!listeners.size) {
+					// The same chat can move between panes in one React commit.
+					// Drop its transcript, keeping the reader identity with the draft.
+					value = { error: false };
+					joined = null;
+				}
 			};
 		},
 		view() {
 			if (++viewers === 1) stop = start();
 			return () => {
-				if (!--viewers) stop?.();
+				if (!--viewers) {
+					stop?.();
+					stop = undefined;
+				}
 			};
 		},
 		refresh: () => refresh?.(),
@@ -236,8 +221,11 @@ function historyReader(id: string, dispose: () => void) {
 	};
 }
 
-export function useLog(id: string, visible: boolean, version: string) {
-	const reader = readerFor(id);
+export function useLog(
+	reader: ReturnType<typeof historyReader>,
+	visible: boolean,
+	version: string,
+) {
 	const log = useSyncExternalStore(reader.subscribe, reader.snapshot);
 	useEffect(() => (visible ? reader.view() : undefined), [reader, visible]);
 	const last = useRef(version);
