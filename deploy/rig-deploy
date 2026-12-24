@@ -708,7 +708,7 @@ def switch_desktop(state, profile, name, operation, lock, rollback, check_backup
                 fresh = not state.active or (not state.profile and not any(profile.iterdir()))
                 version, backup = backup_profile(tree, profile, owner, fresh)
                 if check_backup:
-                    check_backup(backup)
+                    check_backup(backup, editor)
                 prior = state.migration
                 restore = None
                 if version > supported:

@@ -144,12 +144,13 @@ def rehearse(source, previous, candidate, opening=True):
         return baseline
 
 
-def health(profile, tree, baseline):
+def health(profile, tree, baseline, *, retry=False):
     require(deploy.settled_selection().active == tree.name, "Wrong active release")
     pid = deploy.core_pid(tree, profile)
     require(pid and Path(f"/proc/{pid}/exe").resolve() == tree / deploy.CORE, "Wrong Core")
     session = deploy.exchange(profile, tree, time.monotonic() + 5)
-    require(session and session.get("status") == "healthy", "Desktop unavailable")
+    if session or not retry or deploy.desktop_locked(profile / "SingletonLock"):
+        require(session and session.get("status") == "healthy", "Desktop unavailable")
     compare(baseline, inspect(deploy.database(profile), deploy.schema(tree)), live=True)
 
 
@@ -214,7 +215,7 @@ def release():
             print(f"Checked main {old[:10]} to {new[:10]}", flush=True)
             if state.active.startswith(new + "-"):
                 step = "installed checks"
-                health(profile, previous, {})
+                health(profile, previous, {}, retry=True)
                 if old == new:
                     publication = "already verified"
                     return 0
@@ -230,8 +231,11 @@ def release():
                 rehearse(deploy.database(profile), previous, candidate)
                 baseline = {}
 
-                def final_copy(path):
-                    nonlocal step, backup
+                was_open = True
+
+                def final_copy(path, editor):
+                    nonlocal step, backup, was_open
+                    was_open = bool(editor)
                     step, backup = "final backup", path
                     baseline.update(rehearse(path, previous, candidate, opening=False))
                     require(not any(profile.glob(".draft-*.json")), "Recover loose drafts first")
@@ -259,6 +263,9 @@ def release():
                             step = failed
                             print("Previous release restored and checked", flush=True)
                         raise
+                    finally:
+                        if not was_open:
+                            deploy.close_desktop(profile, deploy.selection().active)
             step, publication = "push", "unconfirmed"
             push(old, new)
             publication = "verified"

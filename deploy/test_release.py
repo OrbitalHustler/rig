@@ -73,6 +73,24 @@ class Release(unittest.TestCase):
             self.assertEqual(db.execute("SELECT text FROM draft").fetchone(), ("keep me",))
         self.assertTrue(list(self.d.ROOT.glob("backup-*.sqlite")))
 
+    def test_closed_window(self):
+        self.d.close_desktop(self.profile, self.previous.name)
+        self.run_ship(0)
+        self.assertFalse(self.d.desktop_locked(self.profile / "SingletonLock"))
+        self.assertFalse(self.d.close_desktop(self.profile, self.d.selected()))
+        self.run_ship(0)
+
+    def test_closed_window_after_rollback(self):
+        self.d.close_desktop(self.profile, self.previous.name)
+        check = self.api["health"]
+        def reject(profile, tree, before):
+            if tree != self.previous:
+                raise ValueError()
+            check(profile, tree, before)
+        with patch.dict(self.api, health=reject):
+            self.assertIn("Previous release restored", self.run_ship())
+        self.assertFalse(self.d.close_desktop(self.profile, self.previous.name))
+
     def test_stops_before_activation(self):
         def fail(*args):
             raise RuntimeError(self.private)
