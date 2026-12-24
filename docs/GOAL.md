@@ -1,6 +1,6 @@
 # Conversation foundations
 
-**Step 3. Together, release A.** A pilot can name workers or a timer, end its turn and receive one notice. Core collects every available result when claiming the notice. Verify on private Codex, then check the installed build in new test conversations only. Stop after this release.
+**Step 3. Together, release B.** Ship imported pilots after Spaces. Check the installed build with one new test import only. Then build teams through verification and show the three-level dashboard before releasing teams.
 
 Work autonomously under [the operating rules](../AGENTS.md#iterate-quickly-on-the-personal-beta). Ask Mathieu only about user-visible design decisions. Local Rig deployments, restarts and GitHub pushes are authorized with the backup, verification, rollback and privacy checks there. Stop and report any failed or suspect deployment or push. Never delete user data or stop, move or restart shared Codex or Herdr.
 
@@ -15,9 +15,13 @@ Work autonomously under [the operating rules](../AGENTS.md#iterate-quickly-on-th
 | 1 See | A slow conversation leaves the others and page saves responsive. First load is quiet. Done and Undo apply only to the displayed result. |
 | 2 Act | Core owns sends, approvals and ambiguous outcomes in schema 11. |
 | 3A Together | [Wait and read](WAKE.md) survive interruption. One notice carries the stopped workers, each with its state and last words. |
+| 3B Imported pilots | Two imports sharing a folder can [wait independently](WAKE.md). |
+| 3B Teams | A stopped conversation reports to its pilot. Show the team in the dashboard. |
 | 4 Chat | Read saved and live conversation turns through the shared paged reader. |
 
 ## Ledger
+
+- 2026-12-24. Imported pilots on Spaces `82af225` and the frame update `102a063`. Use Core directly with an explicit profile. A fork sharing a managed folder cannot collect its parent’s reply. Schema stays at 13.
 
 - 2026-12-24. Together A uses migration 13 on the released frame `ac03701`. A wait and its saved news survive restart. Permission to continue a goal lasts only through uninterrupted observation. After a gap the dashboard offers Continue goal. An unexpired old wait that could still send stops the upgrade. No old waits are imported.
 - 2026-12-24. Frame 6a ships the new navigation and workspace layout in migration 12.

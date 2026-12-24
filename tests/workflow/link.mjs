@@ -381,7 +381,9 @@ export async function testLink({
 	}
 	release.resolve();
 	await finished(linked, 2);
+	assert.match(identity.hint, /rig conversation wait .*--profile/);
 	assert.deepEqual(identity, {
+		hint: identity.hint,
 		id: linked.id,
 		nodes: [2],
 		page: 2,
@@ -406,6 +408,7 @@ export async function testLink({
 	const sent = JSON.parse((await send).stdout);
 	assert.equal(sent.threadId, id);
 	assert.equal(sent.delivery, "queued");
+	assert.match(sent.hint, /rig conversation wait/);
 	await finished(linked, 3);
 	// A revision change during the bounded page read invalidates that page.
 	assert.ok(existsSync(coordinator.original));

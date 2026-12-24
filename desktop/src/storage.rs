@@ -29,7 +29,8 @@ pub enum PageOperation {
     List,
     Dashboard,
     Team {
-        request: conversations::together::Request,
+        request: conversations::together::door::Submission,
+        from: conversations::together::door::Origin,
     },
     Deliver(Box<conversations::codex::act::command::Delivery>),
     Act {
@@ -187,7 +188,7 @@ impl PageOperation {
             }
         })?;
         let value = match self {
-            Self::Team { request } => return request.execute(store, &mut pages.0),
+            Self::Team { request, from } => return request.execute(store, &mut pages.0, from),
             Self::Deliver(delivery) => delivery.execute(store, &mut pages.0)?,
             Self::Act { rig, request } => return request.execute(&store.see, &mut pages.0, &rig),
             Self::Dashboard => return store.see.dashboard(&mut pages.0),

@@ -23,6 +23,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+pub(crate) const IMPORT_HINT: &str = "Imported pilots must add --profile DIR.";
+
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ResultAt {
@@ -148,14 +150,10 @@ fn news(db: &Connection, caller: Id, subject: Id, rows: &Rows) -> Result<Option<
         .optional()?)
 }
 
-// Binding, request time and UUID survive a delayed file delivery. The
-// timestamp is not part of intent when a CLI replays an explicit UUID.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Request {
+// Only Core supplies the Rig ID. The timestamp is not part of replay intent.
+struct Request {
     id: String,
     rig: String,
-    root: String,
-    thread: String,
     created: u64,
     command: Command,
 }

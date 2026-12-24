@@ -39,14 +39,18 @@ def core(profile, env):
             process.wait(5)
 
 
-def run(lab):
+def setup(lab):
     profile = lab.root / "rig"
     profile.mkdir()
     (lab.root / ".codex").symlink_to(lab.home)
     control = lab.home / "app-server-control"
     control.mkdir(exist_ok=True)
     (control / "app-server-control.sock").symlink_to(lab.socket)
-    c = lab.start()
+    return profile, lab.start()
+
+
+def run(lab):
+    profile, c = setup(lab)
 
     def rows(sql):
         db = sqlite3.connect(profile / "pages.sqlite")

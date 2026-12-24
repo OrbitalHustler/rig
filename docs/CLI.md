@@ -71,7 +71,7 @@ Rig lists saved, unarchived conversations returned by the default shared daemon,
 
 Rig excludes existing links anywhere in this profile, even on deleted pages. Codex can omit empty or private threads. A folder or history file that cannot be verified also excludes a result. Times use the reported last update. The folder is the working directory Codex reports, which cannot prove an earlier location. Generic client tags can be ambiguous, so the picker may show Unknown source. Search covers the displayed metadata and preview excerpt, not full history.
 
-Linking leaves the native client running. Rig saves an association and a short display label from the name or preview. Later native renames do not update that label. Choose **Herdr ↗** beside the linked row to resume the saved thread in its original folder in Herdr App. Rig opens its own shared-daemon client and can restore it after restart. **Check** verifies the thread and any Rig attachment. Rig cannot identify an external client’s terminal or infer whether another app will process a queue. Use the same CLI commands below for verified threads. An imported thread can receive messages and be watched. Declaring a [wait](WAKE.md) requires the dedicated folder of a Rig-created conversation.
+Linking leaves the native client running. Rig saves an association and a short display label from the name or preview. Later native renames do not update that label. Choose **Herdr ↗** beside the linked row to resume the saved thread in its original folder in Herdr App. Rig opens its own shared-daemon client and can restore it after restart. **Check** verifies the thread and any Rig attachment. Rig cannot identify an external client’s terminal or infer whether another app will process a queue. Use the same CLI commands below for verified threads. Imported conversations can receive messages, be watched and [wait](WAKE.md) from their original folders. Pass `--profile DIR` for imported pilots.
 
 No instructions are injected on link. Give the coordinator this command with both absolute paths filled in. Run it inside an active Codex turn from the original working directory.
 
@@ -83,7 +83,7 @@ No instructions are injected on link. Give the coordinator this command with bot
 
 Start a new Codex conversation from desktop or the CLI. Ask it “Which Rig conversation are you in and which pages link to it?” Its [thread instructions](../desktop/src/conversations/codex/guidance.md) include an absolute command for `rig whoami` and examples for coordinating workers. Keep the built binaries together. Rig checks for the CLI before starting a thread.
 
-In an active Codex turn, run the advertised command with `exec_command` from the original working directory. The JSON fields are `id` (Rig UUID), `nodes` (live page IDs), `page` (only when exactly one page is live), `profile` (absolute directory) and `executable` (absolute CLI path). Use these values for the examples below. No PATH setup or agent-specific files are required.
+In an active Codex turn, run the advertised command with `exec_command` from the original working directory. The JSON fields are `id` (Rig UUID), `nodes` (live page IDs), `page` (only when exactly one page is live), `profile` (absolute directory) and `executable` (absolute CLI path). Successful `whoami` and `conversation send` also include a `hint` for waiting. Use these values for the examples below. No PATH setup or agent-specific files are required.
 
 Stop unless verification succeeds. A sandbox can hide the local Core process (`Rig Core process is not visible`) or deny access to the daemon (`Permission denied connecting to the Codex daemon socket`). Only these exact errors warrant requesting one-time approval for the identical read-only command in the original directory. Explain which access the check needs. Never request persistent permission. If approval is denied or unavailable, or the retry fails, report the error and stop.
 
@@ -183,6 +183,8 @@ Send the assignment once, then use [conversation wait](WAKE.md) from the pilot�
 "$rig" conversation read 2
 ```
 
+For an imported pilot, add `--profile "$profile"` to `wait` and the untargeted `read`. With both a target and a profile, `read` inspects the transcript only. Supply a fresh `--request-id UUID` as well to collect the pilot’s news. If Rig reports `notDispatched` and asks for one-time access, ask to allow that exact command once.
+
 When `waiting` is true, end the turn. An accepted wait replaces the first, even if it returns news immediately. Refusals preserve the earlier wait. Reusing the UUID replays the original answer. The first result or deadline wakes the pilot once with each ready worker’s latest result. Without a target, `read` returns current wait status and any ready notice. With a target it also returns the recent transcript. In an ordinary shell use `read WHO --profile DIR` to inspect without consuming results.
 
 Existing delegation links remain navigable as history. New sends and waits are independent.
@@ -206,7 +208,7 @@ Deleting a page does not stop work. Sends, saved waits and enabled journals cont
 
 ## Limits and offline verification
 
-Keep the CLI with its matching Core. Whoami and ordinary conversation reads use [verified read access](ARCHITECTURE.md#read-ownership-and-direct-sqlite-access) under Core or a shared offline lock. Sends require Core and the profile write grant. Waits and agent reads can hand the same request to Core through the original conversation folder if direct contact fails before dispatch.
+Keep the CLI with its matching Core. Whoami and ordinary conversation reads use [verified read access](ARCHITECTURE.md#read-ownership-and-direct-sqlite-access) under Core or a shared offline lock. Sends require Core and the profile write grant. Only Rig-created conversations omitting `--profile` can hand the same wait or read to Core through their dedicated folder if direct contact fails before dispatch.
 
 Linux only. Targeted operations verify the original working directory, default shared daemon under `$HOME/.codex`, exact thread ID and saved rollout. The Codex home scopes identity. Accounts within it can change. Rig releases SQLite before contacting Codex. A thread unload can race the final send. An add accepted during unload may wait for a future native resume.
 

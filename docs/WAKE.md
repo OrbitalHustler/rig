@@ -1,11 +1,13 @@
 # Wait for conversations
 
-Send work once with [conversation send](CLI.md#use-a-conversation). From the pilot’s active Codex turn in its original Rig conversation folder, name the conversations to wait for. You can use numbers, Rig addresses or Rig UUIDs. An imported conversation can be a target. Only a Rig-created conversation with a dedicated folder can declare a wait.
+Send work once with [conversation send](CLI.md#use-a-conversation). From the pilot’s active Codex turn in its original working directory, name the conversations to wait for. You can use numbers, Rig addresses or Rig UUIDs. Imported conversations can be pilots and targets.
 
 ```sh
 request=$(cat /proc/sys/kernel/random/uuid)
 rig conversation wait 2 3 --in 20m --request-id "$request"
 ```
+
+An imported pilot adds `--profile DIR` to `wait` and `read`. Run `rig whoami --profile DIR` to verify the binding. If the sandbox blocks access before dispatch, ask to allow that command once. The project receives no files. See [targeted reads](CLI.md#use-a-conversation) for collecting news alongside a transcript.
 
 Save the request UUID before running the command. The duration is optional and accepts positive whole seconds, minutes or hours (`30s`, `20m`, `1h`). A timer by itself works too. A wait follows conversations. Use the message client ID to check which assignment a turn answered.
 
@@ -39,5 +41,7 @@ To exercise this without touching the desktop, use Linux with D-Bus, Python dbus
 ## Verify offline
 
 Build the debug binaries with `cargo build --locked --bins` and run `./experiments/codex/run together`. The [private pilot](../experiments/codex/together.py) starts two workers against a local scripted model. After Core is killed, both workers finish. On restart the pilot reads both results from one notice. A second restart must leave exactly one wake.
+
+Run `./experiments/codex/run imports` for [two imported pilots](../experiments/codex/imports.py) in one checkout, denied access and recovery after losing a reply.
 
 The [storage tests](../desktop/src/conversations/together/tests.rs) cover competing waits, deadlines, replay, held turns, Done, goal changes, and direct recovery after an uncertain delivery.

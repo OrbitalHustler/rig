@@ -3,8 +3,7 @@
 use super::*;
 use crate::{
     conversations::{
-        Profile,
-        cli::caller_profile,
+        cli::{caller_profile, native_caller, unique_binding},
         codex::{Operation, Outcome},
         load, valid_uuid,
     },
@@ -13,9 +12,26 @@ use crate::{
 };
 use std::{
     env, fs,
-    path::Path,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct Submission {
+    pub(super) id: String,
+    pub(super) root: String,
+    pub(super) thread: String,
+    pub(super) created: u64,
+    pub(super) command: Command,
+}
+
+// A managed folder is an entrance, never the identity of an imported fork
+// sharing the same checkout. File readers supply their own key.
+#[derive(Deserialize, Serialize)]
+pub enum Origin {
+    Managed(String),
+    Direct(PathBuf),
+}
 
 fn duration(v: &str) -> Result<Time> {
     let units = match v.as_bytes().last() {
@@ -38,11 +54,6 @@ pub(crate) fn agent(args: &[&str]) -> Result<Option<Outcome>> {
         return Ok(None);
     };
     let cwd = env::current_dir()?;
-    let dedicated = cwd.parent().is_some_and(|p| p.ends_with("conversations"))
-        && cwd
-            .file_name()
-            .and_then(|s| s.to_str())
-            .is_some_and(valid_uuid);
     let mut after = None;
     let mut targets = vec![];
     let mut id = None;
@@ -79,13 +90,7 @@ pub(crate) fn agent(args: &[&str]) -> Result<Option<Outcome>> {
         }
     }
     // An ordinary read never changes another conversation's last look.
-    if *verb == "read"
-        && targets.len() == 1
-        && id.is_none()
-        && (!dedicated
-            || env::var_os("CODEX_THREAD_ID").is_none()
-            || path.is_some_and(|p| !cwd.starts_with(p)))
-    {
+    if *verb == "read" && targets.len() == 1 && id.is_none() && path.is_some() {
         return Ok(None);
     }
     let command = if *verb == "wait" {
@@ -100,27 +105,26 @@ pub(crate) fn agent(args: &[&str]) -> Result<Option<Outcome>> {
             target: targets.pop(),
         }
     };
-    let thread = env::var("CODEX_THREAD_ID").context("Run inside a Rig Codex conversation")?;
-    ensure!(
-        valid_uuid(&thread) && env::var("CODEX_SESSION_ID").as_ref() == Ok(&thread),
-        "Missing or conflicting Codex identity"
-    );
-    ensure!(
-        dedicated,
-        "Run in the dedicated folder of a Rig-created Codex conversation"
-    );
-    let profile = Store::open(&caller_profile(path)?)?;
-    ensure!(
-        cwd.parent() == Some(profile.path.join("conversations").as_path()),
-        "Run in this profile’s original conversation folder"
-    );
-    let request = Request {
+    let (root, thread) = native_caller()?;
+    let from = if path.is_some() {
+        Origin::Direct(cwd.clone())
+    } else {
+        let key = cwd
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| valid_uuid(s));
+        let key = key
+            .filter(|_| cwd.parent().is_some_and(|p| p.ends_with("conversations")))
+            .context("From an imported Codex chat use --profile DIR in its original folder.")?;
+        Origin::Managed(key.to_owned())
+    };
+    let profile = Store::open(&caller_profile(path)?).map_err(submission_error)?;
+    let request = Submission {
         id: match id {
             Some(id) => id,
             None => crate::uuid()?,
         },
-        rig: cwd.file_name().unwrap().to_str().unwrap().to_owned(),
-        root: codex::home()?,
+        root,
         thread,
         created: SystemTime::now()
             .duration_since(UNIX_EPOCH)?
@@ -130,14 +134,16 @@ pub(crate) fn agent(args: &[&str]) -> Result<Option<Outcome>> {
     };
     let op = PageOperation::Team {
         request: request.clone(),
+        from,
     };
     let reply = match storage::request(&profile, op) {
         Ok(v) => v,
-        Err((Failure::NotDispatched, _)) => {
+        Err((Failure::NotDispatched, _)) if path.is_none() => {
             fs::File::open(profile.path.join("pages.sqlite"))
                 .context("Cannot read this Rig profile")?;
             folder::submit(&cwd, &request)?
         }
+        Err((Failure::NotDispatched, e)) => return Err(submission_error(e)),
         Err((_, e)) if e.is::<Refusal>() => return Err(e),
         Err((Failure::Unknown, _)) => json!({"requestId":request.id,"pending":true}),
         Err((_, e)) => return Err(e),
@@ -146,8 +152,10 @@ pub(crate) fn agent(args: &[&str]) -> Result<Option<Outcome>> {
         anyhow::bail!("{message}")
     }
     Ok(Some(if reply["pending"] == true {
-        let mut result = json!({"requestId":request.id,"message":reply["message"].as_str()
-            .unwrap_or("Check conversation read or repeat with the same --request-id. Do not issue another wait yet.")});
+        let message = reply["message"].as_str().map(str::to_owned).unwrap_or_else(|| {
+            format!("Check rig conversation read or repeat with the same --request-id. {IMPORT_HINT} Do not issue another wait yet.")
+        });
+        let mut result = json!({"requestId":request.id,"message":message});
         if reply["kept"] == true {
             result["kept"] = json!(true);
         }
@@ -157,19 +165,61 @@ pub(crate) fn agent(args: &[&str]) -> Result<Option<Outcome>> {
     }))
 }
 
-impl Request {
-    pub(crate) fn execute(&self, store: &CoreStore, db: &mut Connection) -> Result<Value> {
-        let actor = load(db, &self.rig)?;
+fn submission_error(error: anyhow::Error) -> anyhow::Error {
+    use std::io::{Error, ErrorKind};
+    if error.downcast_ref::<Error>().is_some_and(|e| {
+        matches!(
+            e.kind(),
+            ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
+        )
+    }) {
+        error
+            .context("Ask to allow this command once so it can reach Rig from the original folder.")
+    } else {
+        error
+    }
+}
+
+impl Submission {
+    pub(crate) fn execute(
+        self,
+        store: &CoreStore,
+        db: &mut Connection,
+        from: Origin,
+    ) -> Result<Value> {
+        let rig = unique_binding(db, &self.root, &self.thread)?
+            .context(Refusal("Expected one matching Rig conversation".into()))?;
+        let actor = load(db, &rig)?;
+        let matches = match from {
+            Origin::Direct(cwd) => Path::new(&actor.cwd) == cwd,
+            Origin::Managed(key) => {
+                !actor.imported
+                    && key == rig
+                    && Path::new(&actor.cwd)
+                        == super::super::profile_directory(db)?
+                            .join("conversations")
+                            .join(&key)
+            }
+        };
         ensure!(
-            !actor.imported
-                && actor.session.as_ref() == Some(&self.thread)
-                && matches!(actor.profile,Profile::Codex{root} if root==self.root)
-                && Path::new(&actor.cwd)
-                    == super::super::profile_directory(db)?
-                        .join("conversations")
-                        .join(&self.rig),
-            Refusal("Expected this conversation’s original Codex folder and thread".into())
+            matches && actor.session.as_ref() == Some(&self.thread),
+            Refusal(
+                "Run in this conversation’s original folder. Imported chats require --profile DIR."
+                    .into()
+            )
         );
+        Request {
+            id: self.id,
+            rig,
+            created: self.created,
+            command: self.command,
+        }
+        .execute(store, db)
+    }
+}
+
+impl Request {
+    fn execute(&self, store: &CoreStore, db: &mut Connection) -> Result<Value> {
         let lane = store.see.lanes.get(&self.rig);
         let _permit = lane.provider.lock().unwrap();
         let caller = number(db, &self.rig)?;
@@ -189,7 +239,8 @@ impl Request {
         if let Command::Read { target: Some(name) } = &self.command {
             let (rig, _) = subject(db, number(db, name)?)?;
             let binding = load(db, &rig)?;
-            let (Profile::Codex { root }, Some(session)) = (binding.profile, binding.session)
+            let (crate::conversations::Profile::Codex { root }, Some(session)) =
+                (binding.profile, binding.session)
             else {
                 anyhow::bail!("Unbound conversation")
             };
