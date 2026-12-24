@@ -119,8 +119,16 @@ impl Rows {
                 }
                 // A serialized read can legitimately move backwards or become
                 // empty after a terminal revert. Notifications never reach here.
-                if self.latest().turn != next.turn {
+                let previous = self.latest().turn;
+                if previous != next.turn {
                     self.done = None;
+                    // A correction to the enrolled turn is news. Keep its
+                    // settlement across other turns in case of a revert.
+                    if previous.map(|t| t.id) == self.baseline
+                        && next.turn.map(|t| t.id) == self.baseline
+                    {
+                        self.baseline = None;
+                    }
                 }
                 let first = self.latest.replace(next).is_none();
                 match self.current(now) {
