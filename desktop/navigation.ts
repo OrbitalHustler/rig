@@ -46,7 +46,7 @@ function reduce(state: State, action: Action): State {
 			if (action.kind === "close") {
 				tabs = tabs.filter((t) => t !== action.tab);
 				if (selected !== action.tab) return { ...state, tabs };
-				to = action.fallback;
+				to = action.fallback ?? "dashboard";
 			} else to = action.to;
 			if (action.kind === "visit" && action.background) {
 				if (to !== undefined && isTab(to) && !tabs.includes(to))
@@ -87,6 +87,7 @@ async function fingerprint(body: string) {
 }
 export type Layout = {
 	resume?: Resume;
+	journals?: string[];
 	rail?: import("./frame/Rail").Sizing;
 	tabs: Tab[];
 	selected: Destination | null;
@@ -98,7 +99,7 @@ export class Navigation {
 	// Hidden slots retain their position across deletion, restart and undo.
 	private state: State = {
 		tabs: [],
-		selected: "dashboard",
+		selected: null,
 		back: [],
 		forward: [],
 	};
@@ -153,6 +154,11 @@ export class Navigation {
 			collapsed: [...this.collapsed],
 		};
 	}
+	readonly reading = new Map<
+		string,
+		import("./conversation/Conversation").ReadingPlace
+	>();
+	readonly journals = new Set<string>();
 	readonly positions = new Map<number, Position & { body: string }>();
 	readonly panels = new Map<number | null, Panel>();
 	initial?: { tree?: number; focus?: string };
@@ -174,11 +180,18 @@ export class Navigation {
 				resume.positions[id] = { ...position, hash: await fingerprint(body) };
 			}
 		}
-		return { ...this.layout, resume, rail: this.rail };
+		return {
+			...this.layout,
+			resume,
+			journals: [...this.journals],
+			rail: this.rail,
+		};
 	}
 	async load(layout: Layout | null) {
+		this.state.selected = "dashboard";
 		if (!layout) return;
 		Object.assign(this.rail, layout.rail);
+		for (const id of layout.journals ?? []) this.journals.add(id);
 		this.state.tabs = [...new Set(layout.tabs)];
 		for (const id of layout.collapsed) this.collapsed.add(id);
 		const resume = layout.resume;

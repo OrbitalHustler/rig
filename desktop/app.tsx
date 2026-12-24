@@ -239,7 +239,7 @@ function Editor({ page, sessions }: { page: Page; sessions: EditorSessions }) {
 					heading={
 						<div className="page-heading">
 							<input
-								aria-label="Page title"
+								aria-label="Node title"
 								placeholder="Untitled"
 								ref={title}
 								onSelect={(e) => {
@@ -293,7 +293,7 @@ const errors = {
 	reply: "save Codex reply",
 	open: "open pages",
 	layout: "confirm layout save",
-	create: "confirm page creation",
+	create: "confirm node creation",
 	move: "confirm move",
 	delete: "confirm deletion",
 	restore: "confirm restore",
@@ -408,7 +408,7 @@ function Conflicts() {
 						Page #{draft.id} was {remote ? "edited" : "deleted"} elsewhere.
 						Autosave is paused.
 						{drafts.copy(draft.id)?.changed &&
-							" The previous copy changed or was deleted. Keep again to create a separate page."}
+							" The previous copy changed or was deleted. Keep again to create a separate node."}
 					</p>
 					<label>
 						Local title
@@ -453,7 +453,7 @@ function Conflicts() {
 							className="keep"
 							onClick={() => resolve(true)}
 						>
-							Keep as new page
+							Keep as new node
 						</button>
 					</div>
 				</dialog>
@@ -481,7 +481,7 @@ function App() {
 					: focus === "reply"
 						? document.querySelector<HTMLElement>(".chat .composer textarea")
 						: focus === "title"
-							? document.querySelector<HTMLElement>('[aria-label="Page title"]')
+							? document.querySelector<HTMLElement>('[aria-label="Node title"]')
 							: null;
 		// A full-width chat can cover the editor.
 		const preferred =
@@ -595,8 +595,8 @@ function App() {
 										{workspace.pages.length
 											? "No open tabs"
 											: workspace.undo !== null
-												? "No pages"
-												: "Create your first page"}
+												? "No nodes"
+												: "Create your first node"}
 									</h1>
 									<button
 										type="button"
@@ -604,11 +604,11 @@ function App() {
 										onClick={() => workspace.create(null)}
 									>
 										<Icon name="plus" />
-										New page
+										New node
 									</button>
 								</>
 							) : (
-								!failure && "Opening pages…"
+								!failure && "Opening nodes…"
 							)}
 						</div>
 					)}
@@ -744,7 +744,7 @@ workspace.capture = () => {
 			? active.id
 			: active?.matches(".composer textarea")
 				? "reply"
-				: active?.matches('[aria-label="Page title"]')
+				: active?.matches('[aria-label="Node title"]')
 					? "title"
 					: "markdown";
 	return { tree, focus };

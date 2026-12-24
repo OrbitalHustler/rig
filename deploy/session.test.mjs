@@ -205,7 +205,7 @@ exec "$0" "$@"`);
 	await expect.poll(() => waiting(second.child.pid)).toMatch(/lock/);
 	// The window can arrive first. Until the real owner is ready, there is
 	// no local writer, empty profile, successful save or second editor.
-	await expect(win.getByRole("button", { name: "New page" })).toBeDisabled();
+	await expect(win.getByRole("button", { name: "New node" })).toBeDisabled();
 	await expect(
 		win.getByRole("heading", { name: "No conversations yet" }),
 	).toHaveCount(0);
@@ -217,8 +217,8 @@ exec "$0" "$@"`);
 		"fixture-token",
 		"fixture-token",
 	]);
-	await win.getByRole("button", { name: "New page" }).first().click();
-	const initialTitle = win.getByRole("textbox", { name: "Page title" });
+	await win.getByRole("button", { name: "New node" }).first().click();
+	const initialTitle = win.getByRole("textbox", { name: "Node title" });
 	await initialTitle.fill("Session");
 	await expect(win.getByRole("status")).toHaveText("Saved");
 	const db = new DatabaseSync(join(profile, "pages.sqlite"), { timeout: 1000 });
@@ -356,7 +356,7 @@ exec "$0" "$@"`);
 	db.exec(
 		"CREATE TRIGGER fail BEFORE UPDATE ON pages BEGIN SELECT RAISE(ABORT,'blocked'); END",
 	);
-	const title = win.getByRole("textbox", { name: "Page title" });
+	const title = win.getByRole("textbox", { name: "Node title" });
 	const retrySave = win
 		.locator("footer")
 		.getByRole("button", { name: "Retry", exact: true });
@@ -424,7 +424,7 @@ exec "$0" "$@"`);
 	win = await launch();
 	await win.getByRole("tab", { name: "Held draft" }).click();
 	await expect(body()).toHaveText("First save and recovery");
-	await expect(win.getByRole("textbox", { name: "Page title" })).toHaveValue(
+	await expect(win.getByRole("textbox", { name: "Node title" })).toHaveValue(
 		"Held draft",
 	);
 	// Delay the 300ms debounce. Only a successful close flush can put the
@@ -435,7 +435,7 @@ exec "$0" "$@"`);
 			schedule(fn, ms === 300 ? 60000 : ms, ...args);
 	});
 	const draft = "Install Δ";
-	await win.getByRole("textbox", { name: "Page title" }).fill(draft);
+	await win.getByRole("textbox", { name: "Node title" }).fill(draft);
 	assert.equal(page(["read", 1]).title, "Held draft");
 	const exited = once(app.process(), "exit", {
 		signal: AbortSignal.timeout(30000),

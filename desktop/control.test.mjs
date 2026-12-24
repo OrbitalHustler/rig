@@ -149,8 +149,8 @@ test("only a live matching renderer can authorize a drain", async (t) => {
 		await expect.poll(async () => (await send())?.status).toBe("healthy");
 	}
 
-	await win.getByRole("button", { name: "New page" }).first().click();
-	const title = win.getByRole("textbox", { name: "Page title" });
+	await win.getByRole("button", { name: "New node" }).first().click();
+	const title = win.getByRole("textbox", { name: "Node title" });
 	await expect(title).toBeEditable();
 	db.exec(
 		"CREATE TRIGGER reject_save BEFORE UPDATE ON pages BEGIN SELECT RAISE(ABORT, 'save failed'); END",
@@ -236,8 +236,8 @@ test("health follows the editor's storage through suspension, exit and recovery"
 	const { profile, db, launch, restart } = fixture(t);
 	const owner = await restart();
 	const { win, send, exit } = await launch();
-	await win.getByRole("button", { name: "New page" }).first().click();
-	const title = win.getByRole("textbox", { name: "Page title" });
+	await win.getByRole("button", { name: "New node" }).first().click();
+	const title = win.getByRole("textbox", { name: "Node title" });
 	await expect(title).toBeEditable();
 	const { instance, status } = await send();
 	assert.equal(status, "healthy");

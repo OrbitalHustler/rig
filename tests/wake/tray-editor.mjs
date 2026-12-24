@@ -42,7 +42,7 @@ async function checkpoint(name) {
 	process.stdin.pause();
 }
 async function drain(win) {
-	const title = win.getByRole("textbox", { name: "Page title" });
+	const title = win.getByRole("textbox", { name: "Node title" });
 	await title.fill("Before Quit");
 	const exited = once(app.process(), "exit", {
 		signal: AbortSignal.timeout(12000),
@@ -57,7 +57,7 @@ async function drain(win) {
 }
 async function draft(win) {
 	const body = win.getByRole("textbox", { name: "Markdown" });
-	await expect(win.getByRole("textbox", { name: "Page title" })).toBeEditable();
+	await expect(win.getByRole("textbox", { name: "Node title" })).toBeEditable();
 	await body.focus();
 	db.exec("BEGIN IMMEDIATE");
 	try {
@@ -87,12 +87,12 @@ try {
 	const win = await launch();
 	const rows = win.locator("button.page");
 	await expect(
-		win.getByRole("button", { name: "New page" }).first(),
+		win.getByRole("button", { name: "New node" }).first(),
 	).toBeEnabled();
 	const initial = db
 		.prepare("SELECT count(*) AS n FROM pages WHERE deleted IS NULL")
 		.get().n;
-	await win.getByRole("button", { name: "New page" }).first().click();
+	await win.getByRole("button", { name: "New node" }).first().click();
 	await expect(rows).toHaveCount(initial + 1);
 	if (process.argv[3] === "draft") await draft(win);
 	else await drain(win);

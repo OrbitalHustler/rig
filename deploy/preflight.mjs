@@ -22,7 +22,7 @@ for (const reopen of [false, true]) {
 		win.on("crash", () => {
 			crashed = true;
 		});
-		const title = win.getByRole("textbox", { name: "Page title" });
+		const title = win.getByRole("textbox", { name: "Node title" });
 		const body = win.getByRole("textbox", { name: "Markdown" });
 		await expect(
 			win.getByRole("heading", { name: "No conversations yet", exact: true }),
@@ -32,7 +32,7 @@ for (const reopen of [false, true]) {
 				.getByRole("tab", { name: "Preflight", selected: false, exact: true })
 				.click();
 		} else {
-			await win.getByRole("button", { name: "New page" }).first().click();
+			await win.getByRole("button", { name: "New node" }).first().click();
 			await title.fill("Preflight");
 			await title.press("Enter");
 			await expect(body).toBeFocused();

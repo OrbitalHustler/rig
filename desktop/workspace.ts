@@ -6,7 +6,12 @@ import {
 	JournalSettings,
 	type Setting,
 } from "./journal-settings";
-import { type Direction, type Layout, Navigation } from "./navigation";
+import {
+	type Direction,
+	type Layout,
+	Navigation,
+	type Tab,
+} from "./navigation";
 import { type Change, indexTree, type Tree } from "./tree";
 import { writing as replies } from "./writing/session";
 
@@ -374,10 +379,30 @@ export class Workspace {
 		this.render();
 	}
 	middle(key: string, background = false) {
-		if (!this.canNavigate) return;
+		if (
+			!this.canNavigate ||
+			!this.conversations.some(
+				(row) => row.key === key && row.bound && row.provider === "codex",
+			)
+		)
+			return;
 		if (background) this.navigation.open(`chat:${key}`);
 		else this.navigation.visit(`chat:${key}`);
 		this.render("commit");
+	}
+	journal(key: string, open: boolean) {
+		if (!this.canNavigate) return;
+		if (open) this.navigation.journals.add(key);
+		else this.navigation.journals.delete(key);
+		this.render();
+	}
+	returnFromChat() {
+		if (this.navigation.back) this.travel("back");
+		else this.showDashboard();
+	}
+	selectTab(tab: Tab) {
+		if (typeof tab === "number") this.select(tab);
+		else this.middle(tab.slice(5));
 	}
 	showConversations() {
 		if (!this.canNavigate) return;
@@ -404,7 +429,7 @@ export class Workspace {
 		else this.navigation.visit(id);
 		this.render("commit");
 	}
-	closeTab(id: number) {
+	closeTab(id: Tab) {
 		if (!this.canNavigate) return;
 		this.navigation.close(id);
 		this.render("commit");

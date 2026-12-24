@@ -595,7 +595,7 @@ test("live editor keeps focus, resets stale history and resolves hidden drafts b
 	);
 	await page.locator("#page-1").click();
 	const body = page.getByLabel("Markdown", { exact: true });
-	const title = page.getByLabel("Page title");
+	const title = page.getByLabel("Node title");
 	const button = (name) => page.getByRole("button", { name, exact: true });
 	await body.focus();
 	await page.keyboard.insertText("old");
@@ -643,10 +643,10 @@ test("live editor keeps focus, resets stale history and resolves hidden drafts b
 	await expect(dialog).toBeVisible();
 	await expect(dialog.getByLabel("Local title")).toHaveValue("  Local  ");
 	await expect(dialog.getByLabel("Local Markdown")).toHaveValue("Newest  ✓");
-	await expect(button("Keep as new page")).toBeInViewport({ ratio: 1 });
+	await expect(button("Keep as new node")).toBeInViewport({ ratio: 1 });
 	if (process.env.RIG_EDITOR_SHOT)
 		await page.screenshot({ path: process.env.RIG_EDITOR_SHOT });
-	await button("Keep as new page").press("Enter");
+	await button("Keep as new node").press("Enter");
 	await expect(title).toHaveValue("  Local  ");
 	await expect(body).toHaveText("Newest  ✓");
 	await expect(page.locator("footer")).toContainText("Saved");
@@ -727,7 +727,7 @@ for (const cached of [true, false])
 		await page.evaluate(() => {
 			window.held = Promise.withResolvers();
 		});
-		await page.getByLabel("Page title").fill("Equal");
+		await page.getByLabel("Node title").fill("Equal");
 		await expect.poll(() => page.evaluate(() => window.writes.length)).toBe(2);
 		await body.press("Control+End");
 		await page.keyboard.insertText(" typing");

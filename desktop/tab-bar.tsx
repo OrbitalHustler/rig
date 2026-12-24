@@ -6,7 +6,7 @@ import { Icon } from "./icon";
 import { indexTree, nameOf } from "./tree";
 import type { Page, Workspace } from "./workspace";
 
-const pageSearch = "Search page titles or #ID";
+const pageSearch = "Search node titles or #ID";
 
 function matchingPages(pages: readonly Page[], query: string) {
 	const digits = /^#?(\d+)$/.exec(query)?.[1];
@@ -42,7 +42,7 @@ function QuickOpen({
 		<Finder
 			title="Quick open"
 			search={pageSearch}
-			empty="No matching pages"
+			empty="No matching nodes"
 			items={workspace.pages}
 			getMatches={matchingPages}
 			close={close}
@@ -72,7 +72,8 @@ export function TabBar({
 	setSearch: (b: boolean) => void;
 }) {
 	const { navigation, active, pages, collapsed, canNavigate } = workspace;
-	const tabs = navigation.tabs;
+	const tabs = navigation.visible;
+	const chats = new Map(workspace.conversations.map((row) => [row.key, row]));
 
 	const tree = indexTree(pages, collapsed);
 	function path(page: Page) {
@@ -102,9 +103,20 @@ export function TabBar({
 			if (e.ctrlKey && (key === "k" || key === "p")) {
 				e.preventDefault();
 				setSearch(true);
-			} else if (e.ctrlKey && key === "w" && workspace.active) {
+			} else if (
+				(e.ctrlKey || e.altKey) &&
+				key === "w" &&
+				(workspace.active || navigation.middle)
+			) {
 				e.preventDefault();
-				if (!e.repeat) workspace.closeTab(workspace.active.id);
+				const tab = navigation.selected;
+				if (
+					!e.repeat &&
+					tab &&
+					(typeof tab === "number" ||
+						(tab !== "dashboard" && tab !== "all" && tab !== "nodes"))
+				)
+					workspace.closeTab(tab);
 			} else if (
 				e.altKey &&
 				(key === "arrowleft" || key === "arrowright") &&
@@ -116,11 +128,19 @@ export function TabBar({
 			}
 		}
 		// Reserve navigation shortcuts before CodeMirror handles caret movement.
+		function mouse(e: MouseEvent) {
+			if (e.button !== 3 && e.button !== 4) return;
+			e.preventDefault();
+			if (!document.querySelector("dialog[open]"))
+				workspace.travel(e.button === 3 ? "back" : "forward");
+		}
+		window.addEventListener("mouseup", mouse, true);
 		window.addEventListener("keydown", key, true);
 		return () => {
 			window.removeEventListener("keydown", key, true);
+			window.removeEventListener("mouseup", mouse, true);
 		};
-	}, [workspace, canNavigate, setSearch]);
+	}, [workspace, canNavigate, setSearch, navigation]);
 	return (
 		<>
 			<div className="frame-top">
@@ -168,35 +188,44 @@ export function TabBar({
 				<div
 					className="frame-tabs tabs"
 					role="tablist"
-					aria-label="Open pages"
+					aria-label="Tabs"
 					onWheel={(e) => {
 						if (!e.deltaX) e.currentTarget.scrollLeft += e.deltaY;
 					}}
 				>
-					{tabs.map((page) => {
-						const name = nameOf(page);
-						const current = active?.id === page.id;
-						const failed = workspace.drafts.failed.has(page.id);
+					{tabs.map((id) => {
+						const page = typeof id === "number" ? tree.byId.get(id) : undefined;
+						const row =
+							typeof id === "string" ? chats.get(id.slice(5)) : undefined;
+						const name = page
+							? nameOf(page)
+							: (row?.name ?? (row ? `Codex #${row.number}` : "Unavailable"));
+						const current = navigation.selected === id;
+						const failed = page && workspace.drafts.failed.has(page.id);
 						return (
 							<div
 								ref={current ? revealTab : null}
-								key={page.id}
+								key={id}
 								className={current ? "frame-tab tab current" : "frame-tab tab"}
 							>
 								<button
 									type="button"
 									role="tab"
 									aria-selected={current}
-									title={`${path(page)}${page.parent === null ? "" : "  ›  "}${name} · #${page.id}`}
-									onClick={() => workspace.select(page.id)}
+									title={
+										page
+											? `${path(page)}${page.parent === null ? "" : "  ›  "}${name} · #${page.id}`
+											: `${name} · #${row?.number ?? "?"}`
+									}
+									onClick={() => workspace.selectTab(id)}
 									onAuxClick={(e) => {
-										if (e.button === 1) workspace.closeTab(page.id);
+										if (e.button === 1) workspace.closeTab(id);
 									}}
 								>
 									{failed ? (
 										<strong aria-hidden="true">!</strong>
 									) : (
-										<Icon name="page" />
+										<Icon name={page ? "page" : "chat"} />
 									)}
 									<span>{name}</span>
 								</button>
@@ -204,7 +233,7 @@ export function TabBar({
 									type="button"
 									title="Close tab"
 									aria-label={`Close ${name}`}
-									onClick={() => workspace.closeTab(page.id)}
+									onClick={() => workspace.closeTab(id)}
 								>
 									<Icon name="close" />
 								</button>
@@ -215,8 +244,8 @@ export function TabBar({
 				<button
 					type="button"
 					className="new-tab"
-					aria-label="New sibling page"
-					title="New sibling page"
+					aria-label="New sibling node"
+					title="New sibling node"
 					disabled={!workspace.canManage}
 					onClick={() => workspace.create(active?.parent ?? null)}
 				>

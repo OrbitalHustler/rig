@@ -47,7 +47,9 @@ function runs(turn: Turn) {
 	}
 	return groups;
 }
+export type ReadingPlace = { entry: string; offset: number };
 type Embedded = {
+	places: Map<string, ReadingPlace>;
 	header: React.ReactNode;
 	hidden: boolean;
 	middle: boolean;
@@ -193,6 +195,10 @@ export function Conversation({
 	const anchor = useRef<{ element: Element; top: number } | null>(null);
 
 	const first = turns[0]?.id;
+	const places = panel?.places;
+	const id = conversation.id;
+	const returning = useRef(places?.get(id));
+	const attempted = useRef<string>(undefined);
 	const latest = useCallback(() => {
 		const el = log.current;
 		if (el) el.scrollTop = el.scrollHeight;
@@ -213,7 +219,16 @@ export function Conversation({
 				? { element: entry, top: entry.getBoundingClientRect().top }
 				: null;
 		} else anchor.current = null;
-	}, []);
+		if (places && el.clientHeight && !returning.current) {
+			const key = anchor.current?.element.getAttribute("data-entry");
+			if (key && anchor.current)
+				places.set(id, {
+					entry: key,
+					offset: anchor.current.top - el.getBoundingClientRect().top,
+				});
+			else places.delete(id);
+		}
+	}, [places, id]);
 	const load = useCallback(() => earlier?.(), [earlier]);
 	// Changing width reflows the visible entry.
 	const layout = panel?.hidden ? null : panel?.middle ? "middle" : "panel";
@@ -232,13 +247,36 @@ export function Conversation({
 				`[data-attempt="${CSS.escape(panel.target)}"]`,
 			);
 		if (receipt) {
+			returning.current = undefined;
 			receipt.scrollIntoView({ block: "center" });
 			syncPosition();
 			panel?.reached();
 			return;
 		}
+		const place = returning.current;
+		if (place && first && log.current) {
+			const entry = log.current.querySelector<HTMLElement>(
+				`[data-entry="${CSS.escape(place.entry)}"]`,
+			);
+			if (!entry && earlier) {
+				if (attempted.current !== first) {
+					attempted.current = first;
+					load();
+				}
+				return;
+			}
+			returning.current = undefined;
+			if (entry) {
+				log.current.scrollTop +=
+					entry.getBoundingClientRect().top -
+					log.current.getBoundingClientRect().top -
+					place.offset;
+				syncPosition();
+				return;
+			}
+		}
 		if ((turns.length || panel) && follow.current) latest();
-	}, [turns, latest, panel, syncPosition]);
+	}, [turns, first, earlier, load, latest, panel, syncPosition]);
 	const { reason, name, since, watch } = conversation;
 	const [inbox, setInbox] = useState(false);
 	const [target, reveal] = useState<Moment | null>(null);

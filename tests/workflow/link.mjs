@@ -135,8 +135,8 @@ export async function testLink({
 	const browse = () => button("Link existing Codex").click();
 	const search = win.getByRole("textbox", { name: /Search name/ });
 	const options = win.locator(".matches button");
-	await button("New page").click();
-	await win.getByRole("textbox", { name: "Page title" }).fill("Planning");
+	await button("New node").click();
+	await win.getByRole("textbox", { name: "Node title" }).fill("Planning");
 	await browse();
 	await expect(win.getByText(/No saved Codex/)).toBeVisible();
 	await search.press("Escape");
@@ -452,7 +452,7 @@ export async function testLink({
 	await button("Start Codex").click();
 	await expect(win.getByText(/Conversation added/)).toBeVisible();
 	await expect(win.locator(".session")).toHaveCount(2);
-	await button("New page").click();
+	await button("New node").click();
 	await browse();
 	await expect(options).toHaveCount(3);
 	await search.fill(parentId);
@@ -472,7 +472,7 @@ export async function testLink({
 	proxy.close();
 	client.close();
 	// Leave the uncertain launch on its own page before testing recovery.
-	await button("New page").click();
+	await button("New node").click();
 	await expect(win.locator(".session")).toHaveCount(0);
 	console.log("PASS linked coordinator", linked.id);
 }

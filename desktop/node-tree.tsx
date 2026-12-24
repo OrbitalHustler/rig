@@ -56,7 +56,7 @@ function TreeDialog({
 			ref={ref}
 			onKeyDown={onKeyDown}
 			className={menu ? undefined : "confirm-delete"}
-			aria-label={menu ? "Page actions" : "Confirm deletion"}
+			aria-label={menu ? "Node actions" : "Confirm deletion"}
 			onCancel={close}
 			onPointerDown={(e) => {
 				if (menu && e.target === e.currentTarget) close();
@@ -365,7 +365,7 @@ export function NodeTree({
 						? "Delete selection"
 						: tree.children.has(page.id)
 							? "Delete subtree"
-							: "Delete page"}
+							: "Delete node"}
 					<kbd>Del</kbd>
 				</button>
 			</>
@@ -375,7 +375,7 @@ export function NodeTree({
 		<>
 			<nav
 				ref={trackFocusedRow}
-				aria-label="Pages"
+				aria-label="Nodes"
 				aria-busy={busy}
 				onContextMenu={(e) => {
 					e.preventDefault();
@@ -412,7 +412,7 @@ export function NodeTree({
 				<TreeDialog key="confirm" close={dismiss}>
 					<h1>
 						Delete {confirmation.action.expected.length}{" "}
-						{confirmation.action.expected.length === 1 ? "page" : "pages"}?
+						{confirmation.action.expected.length === 1 ? "node" : "nodes"}?
 					</h1>
 					<div className="delete-targets">
 						{confirmation.action.roots.map((id, i) => (
@@ -425,7 +425,7 @@ export function NodeTree({
 					<p>
 						{confirmation.action.expected.length > 1 &&
 							"Includes all descendants. "}
-						Undo in Pages.
+						Undo in Nodes.
 					</p>
 					<div className="choices">
 						<button type="button" onClick={dismiss}>

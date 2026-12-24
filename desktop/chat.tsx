@@ -15,6 +15,7 @@ import type { JournalSettings } from "./journal-settings";
 import { Outgoing, useWriting, WriteBox } from "./writing/Panel";
 
 export function Chat({
+	places,
 	middle,
 	expand,
 	settings,
@@ -27,6 +28,7 @@ export function Chat({
 	activity,
 	close,
 }: {
+	places: Map<string, import("./conversation/Conversation").ReadingPlace>;
 	middle: boolean;
 	expand: () => void;
 	settings: JournalSettings;
@@ -86,8 +88,13 @@ export function Chat({
 				<button
 					type="button"
 					className="chat-fold"
-					aria-label="Close conversation"
-					onClick={close}
+					aria-label={
+						middle ? "Return from conversation" : "Show conversation in middle"
+					}
+					onClick={(e) => {
+						if (middle) close();
+						else if (e.detail !== 1 || e.altKey) expand();
+					}}
 				>
 					<Badge row={badge} />
 					<span>
@@ -96,6 +103,14 @@ export function Chat({
 							Codex #{row.number} · {activity ?? "Unavailable"}
 						</span>
 					</span>
+				</button>
+				<button
+					type="button"
+					className="chat-dismiss"
+					aria-label="Close conversation"
+					onClick={close}
+				>
+					<Icon name="close" />
 				</button>
 				{!middle && (
 					<button
@@ -175,6 +190,7 @@ export function Chat({
 				detail={detail}
 				earlier={log.earlier}
 				panel={{
+					places,
 					header,
 					hidden: journal,
 					middle,

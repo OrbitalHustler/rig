@@ -110,7 +110,7 @@ export function Side({
 						<button
 							type="button"
 							id="new-page"
-							aria-label="New page"
+							aria-label="New node"
 							title="New node"
 							disabled={!canManage}
 							onClick={() => workspace.create(null)}

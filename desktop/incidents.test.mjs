@@ -83,7 +83,7 @@ test("desktop incidents survive crashes, veto, acknowledgement and restart", asy
 	await launch();
 	await win.locator("#new-page").click();
 	const text = "private note should not be logged";
-	await win.getByLabel("Page title").fill(text);
+	await win.getByLabel("Node title").fill(text);
 	await expect(win.locator("footer output")).toHaveText("Saved");
 	await promisify(execFile)(options.executablePath, options.args, {
 		env: options.env,
@@ -171,7 +171,7 @@ test("desktop incidents survive crashes, veto, acknowledgement and restart", asy
 	db.exec("BEGIN IMMEDIATE");
 	try {
 		await button("Hide Nodes").click();
-		await win.getByLabel("Page title").fill("new draft");
+		await win.getByLabel("Node title").fill("new draft");
 		await requestClose();
 		await expect(win.locator("footer")).toContainText("Retry");
 		assert.equal(rows().at(-1).event, "ready");
@@ -217,7 +217,7 @@ test("desktop incidents survive crashes, veto, acknowledgement and restart", asy
 	await button("2 incidents").click();
 	await expect(win.locator(".incident-row")).toHaveCount(2);
 	await expect(win.locator(".incidents")).not.toContainText("Renderer stopped");
-	await expect(win.getByLabel("Page title")).toHaveValue("new draft");
+	await expect(win.getByLabel("Node title")).toHaveValue("new draft");
 	await t.test(
 		"reports a refused stop to the desktop outside its logs",
 		async () => {
@@ -247,7 +247,7 @@ test("desktop incidents survive crashes, veto, acknowledgement and restart", asy
 	);
 	await launch();
 	await win.getByRole("tab").first().click();
-	await expect(win.getByLabel("Page title")).toHaveValue("new draft");
+	await expect(win.getByLabel("Node title")).toHaveValue("new draft");
 	await button("3 incidents").click();
 	await expect(win.locator(".incidents")).toContainText(
 		"Previous run ended without confirmation",

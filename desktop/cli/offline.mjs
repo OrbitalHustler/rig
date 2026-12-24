@@ -106,8 +106,8 @@ async function resize(width, height) {
 await resize(1120, 760);
 win.setDefaultTimeout(5000);
 const button = (name) => win.getByRole("button", { name, exact: true }).first();
-await button("New page").click();
-const title = win.getByRole("textbox", { name: "Page title" });
+await button("New node").click();
+const title = win.getByRole("textbox", { name: "Node title" });
 await title.fill("Rendering");
 await button("New Codex").click();
 await button("Start Codex").click();
@@ -603,7 +603,7 @@ await next.done;
 await expect(win.getByRole("button", { name: /Codex #5/ })).toBeEnabled();
 assert.equal(starts(), 5);
 
-await button("New page").click();
+await button("New node").click();
 await title.fill("Committed");
 await expect(win.locator(".session")).toHaveCount(0);
 await expect(win.getByRole("status")).toHaveText("Saved");

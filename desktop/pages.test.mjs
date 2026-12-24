@@ -161,11 +161,11 @@ function desktop(t, main = "desktop/main.cjs") {
 		assert.deepEqual(await exited, [0, null]);
 		app = undefined;
 	}
-	const title = () => win.getByRole("textbox", { name: "Page title" });
+	const title = () => win.getByRole("textbox", { name: "Node title" });
 	const body = () => win.getByRole("textbox", { name: "Markdown" });
 	const rows = () => win.getByRole("navigation").locator("button.page");
 	const create = () =>
-		win.getByRole("button", { name: "New page" }).first().click();
+		win.getByRole("button", { name: "New node" }).first().click();
 	const saved = () => expect(win.getByRole("status")).toHaveText("Saved");
 	const retry = () => win.getByRole("button", { name: "Retry" }).click();
 	const shot = (name) =>
@@ -465,7 +465,7 @@ test("local pages", { timeout: 60000 }, async (t) => {
 	db.exec("BEGIN IMMEDIATE");
 	await create();
 	await expect(win.getByRole("alert")).toContainText(
-		"Couldn’t confirm page creation",
+		"Couldn’t confirm node creation",
 	);
 	db.exec("ROLLBACK");
 	await retry();
@@ -646,14 +646,14 @@ test("nested editing, retries and independent profiles", {
 	db.exec("BEGIN IMMEDIATE");
 	await add("Workbench");
 	await expect(win.getByRole("alert")).toContainText(
-		"Couldn’t confirm page creation",
+		"Couldn’t confirm node creation",
 	);
 	await title().fill("Revised");
 	await expect(win.getByRole("alert")).toContainText("save");
 	db.exec("ROLLBACK");
 	await retry();
 	await expect(win.getByRole("alert")).toContainText(
-		"Couldn’t confirm page creation",
+		"Couldn’t confirm node creation",
 	);
 	await retry();
 	await write("Release notes", "Publish");
@@ -690,7 +690,7 @@ async function confirmDelete(win) {
 		.click();
 }
 
-test("Page actions routes shortcuts to the invoking row and returns focus", async (t) => {
+test("Node actions routes shortcuts to the invoking row and returns focus", async (t) => {
 	const { launch, rows, profile, database, title, body, close, shot } =
 		desktop(t);
 	const db = seedTree(t, profile, database, [
@@ -702,7 +702,7 @@ test("Page actions routes shortcuts to the invoking row and returns focus", asyn
 	const middle = win.locator("#page-2");
 	await rows().last().click();
 	await rows().first().click();
-	const menu = win.getByRole("dialog", { name: "Page actions" });
+	const menu = win.getByRole("dialog", { name: "Node actions" });
 	async function shortcut(key) {
 		await middle.click({ button: "right" });
 		await expect(menu).toBeVisible();
@@ -726,7 +726,7 @@ test("Page actions routes shortcuts to the invoking row and returns focus", asyn
 	await expect(rows()).toHaveText(["Review", "Atlas", "Draft"]);
 	await shortcut("Delete");
 	await expect(
-		win.getByRole("heading", { name: "Delete 1 page?" }),
+		win.getByRole("heading", { name: "Delete 1 node?" }),
 	).toBeVisible();
 	await expect(win.getByRole("button", { name: "Cancel" })).toBeFocused();
 	await win.keyboard.press("Delete");
@@ -762,7 +762,7 @@ test("collapsed deletion requires the exact confirmed pages even after refresh",
 	await root.click({ button: "right" });
 	await win.getByRole("button", { name: /Delete subtree/ }).click();
 	const heading = win.getByRole("dialog").getByRole("heading");
-	await expect(heading).toHaveText("Delete 3 pages?");
+	await expect(heading).toHaveText("Delete 3 nodes?");
 	await shot("delete-branch");
 	await win.getByRole("button", { name: "Cancel" }).click();
 	await expect(root).toBeFocused();
@@ -770,7 +770,7 @@ test("collapsed deletion requires the exact confirmed pages even after refresh",
 	await expect(title()).toHaveValue("Atlas");
 	await expect(rows().first()).toHaveAttribute("aria-current", "page");
 	await win.keyboard.press("Delete");
-	await expect(heading).toHaveText("Delete 3 pages?");
+	await expect(heading).toHaveText("Delete 3 nodes?");
 	fixtureRequest(home, database, { op: "create", token: "late", parent: 4 });
 	fixtureRequest(home, database, {
 		op: "create",
@@ -778,7 +778,7 @@ test("collapsed deletion requires the exact confirmed pages even after refresh",
 		parent: null,
 	});
 	await expect(win.locator("#page-6")).toHaveCount(1);
-	await expect(heading).toHaveText("Delete 3 pages?");
+	await expect(heading).toHaveText("Delete 3 nodes?");
 	await confirmDelete(win);
 	await expect(win.getByRole("alert")).toContainText("Nothing deleted");
 	await shot("stale");
@@ -788,7 +788,7 @@ test("collapsed deletion requires the exact confirmed pages even after refresh",
 	);
 	await expect(root).toBeFocused();
 	await win.keyboard.press("Delete");
-	await expect(heading).toHaveText("Delete 4 pages?");
+	await expect(heading).toHaveText("Delete 4 nodes?");
 	await confirmDelete(win);
 	await expect(rows()).toHaveText(["Atlas", "Untitled"]);
 	await expect(title()).toHaveValue("Atlas");
@@ -1261,7 +1261,7 @@ test("tabs, quick open and history track moved descendants across restart and un
 	await button("Collapse Workbench").click();
 	await body().focus();
 	await win.keyboard.press("Control+k");
-	const input = () => win.getByRole("textbox", { name: "Search page titles" });
+	const input = () => win.getByRole("textbox", { name: "Search node titles" });
 	await expect(input()).toBeFocused();
 	await input().fill("IMPLE");
 	const results = () => win.getByRole("dialog").locator(".matches button");
@@ -1531,7 +1531,7 @@ require(${JSON.stringify(resolve("desktop/main.cjs"))});
 	await d.resize(560, 360);
 	await d.rows().first().hover();
 	await win.getByRole("button", { name: "Add child to Atlas" }).click();
-	await expect(alert).toContainText("Couldn’t confirm page creation");
+	await expect(alert).toContainText("Couldn’t confirm node creation");
 	await expect(d.rows()).toHaveText(["Atlas", "Untitled"]);
 	const pages = () =>
 		db.prepare("SELECT id,token,parent_id FROM pages ORDER BY id").all();
@@ -1707,7 +1707,7 @@ test("filtering scrolled results reveals the target and distinguishes long dupli
 	await close();
 });
 
-test("reopening the sole tab skips redundant history without losing other visits", async (t) => {
+test("reopening the sole tab keeps each intervening dashboard visit", async (t) => {
 	const { launch, profile, database, rows, body, close } = desktop(t);
 	seedTree(t, profile, database, [
 		[1, "a", "One", "A", null],
@@ -1718,34 +1718,41 @@ test("reopening the sole tab skips redundant history without losing other visits
 	const back = win.getByRole("button", { name: "Back" }),
 		forward = win.getByRole("button", { name: "Forward" });
 	await expect(body()).toHaveText("A");
-	for (let i = 0; i < 2; i++) {
-		await win.keyboard.press("Control+w");
-		await expect(back).toBeEnabled();
-		await rows().first().click();
-		await expect(body()).toHaveText("A");
-		await back.click();
-		await expect(win.locator(".see-dashboard")).toBeVisible();
-		await expect(back).toBeDisabled();
-		await forward.click();
-		await expect(body()).toHaveText("A");
-		await expect(forward).toBeDisabled();
-	}
+	const dashboard = win.locator(".see-dashboard");
 	await win.keyboard.press("Control+w");
-	await back.click();
+	await expect(dashboard).toBeVisible();
+	await rows().first().click();
 	await expect(body()).toHaveText("A");
+	// The dashboard selected on close is a real visit between the two opens.
+	async function visit(direction, text) {
+		await direction.click();
+		if (text) await expect(body()).toHaveText(text);
+		else await expect(dashboard).toBeVisible();
+	}
+	await visit(back);
+	await visit(back, "A");
+	await visit(back);
+	await expect(back).toBeDisabled();
+	await visit(forward, "A");
+	await visit(forward);
+	await visit(forward, "A");
+	await expect(forward).toBeDisabled();
+	await win.keyboard.press("Control+w");
+	await visit(back, "A");
 	await win.keyboard.press("Control+w");
 	await rows().last().click();
-	await back.click();
-	await expect(body()).toHaveText("A");
-	await forward.click();
-	await expect(body()).toHaveText("B");
-	await back.click();
-	await expect(body()).toHaveText("A");
+	await visit(back);
+	await visit(back, "A");
+	await visit(forward);
+	await visit(forward, "B");
+	await visit(back);
+	await visit(back, "A");
 	await rows().last().press("Delete");
 	await confirmDelete(win);
 	await expect(rows()).toHaveCount(1);
-	await expect(forward).toBeDisabled();
 	await expect(body()).toHaveText("A");
+	await visit(forward);
+	await expect(forward).toBeDisabled();
 	await close();
 });
 
@@ -2338,8 +2345,8 @@ for (const { scenario, recovery, send, stalled } of [
 			context.pages()[0] ??
 			(await context.waitForEvent("page", { timeout: 5000 }));
 		win.setDefaultTimeout(5000);
-		await win.getByRole("button", { name: "New page" }).first().click();
-		const title = win.getByRole("textbox", { name: "Page title" });
+		await win.getByRole("button", { name: "New node" }).first().click();
+		const title = win.getByRole("textbox", { name: "Node title" });
 		await expect(title).toBeEditable();
 		db = fixtureDatabase(join(profile, "pages.sqlite"));
 		storage = childOf(electron);
@@ -2523,7 +2530,7 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 		Array(4).fill("Not checked"),
 	);
 	await expect(
-		rows.last().getByRole("button", { name: /Open Claude #5 personal/ }),
+		rows.last().getByRole("button", { name: /Herdr Claude #5 personal/ }),
 	).toHaveAttribute("title", /restart Claude/);
 	await shot("workers");
 	await resize(560, 360);
@@ -4067,7 +4074,7 @@ test("external renames keep Quick open on a valid page", async (t) => {
 		});
 	await expect(win.getByRole("button", { name: "Quick open" })).toBeEnabled();
 	await win.keyboard.press("Control+k");
-	const query = win.getByRole("textbox", { name: "Search page titles" });
+	const query = win.getByRole("textbox", { name: "Search node titles" });
 	const current = win.locator(".matches .highlight small");
 	await query.fill("Target");
 	await query.press("ArrowDown");
@@ -4084,7 +4091,7 @@ test("external renames keep Quick open on a valid page", async (t) => {
 	await query.fill("Renamed");
 	await expect(current).toHaveText("#3");
 	rename(3, "Gone");
-	await expect(win.getByText("No matching pages")).toBeVisible();
+	await expect(win.getByText("No matching nodes")).toBeVisible();
 	await win.keyboard.press("Enter");
 	await expect(query).toBeFocused();
 	assert.deepEqual(errors, []);
@@ -4149,7 +4156,7 @@ test("batch selection, drag, exact deletion and restart", async (t) => {
 	await expect(body()).toContainText("End draft");
 	assert.equal(await scroll(), top);
 	await key("Delete");
-	await expect(heading()).toHaveText("Delete 4 pages?");
+	await expect(heading()).toHaveText("Delete 4 nodes?");
 	await key("Escape");
 	await ctrl(1);
 	await shot("batch");
@@ -4201,7 +4208,7 @@ test("batch selection, drag, exact deletion and restart", async (t) => {
 	await selected("Work", "Plan", "Review");
 	await row(2).click({ button: "right" });
 	await win.getByRole("button", { name: /Delete selection/ }).click();
-	await expect(heading()).toHaveText("Delete 4 pages?");
+	await expect(heading()).toHaveText("Delete 4 nodes?");
 	await resize(620, 460);
 	await shot("batch-delete");
 	await win.getByRole("button", { name: "Cancel" }).click();
@@ -4218,7 +4225,7 @@ test("batch selection, drag, exact deletion and restart", async (t) => {
 	await expect(win.getByRole("alert")).toContainText("Nothing deleted");
 	await selected("Work", "Plan", "Review");
 	await key("Delete");
-	await expect(heading()).toHaveText("Delete 5 pages?");
+	await expect(heading()).toHaveText("Delete 5 nodes?");
 	await confirmDelete(win);
 	await expect(rows()).toHaveText([
 		"Journal",
@@ -6696,6 +6703,10 @@ test("a dirty reply cannot show Saved before send preparation", async (t) => {
 	const reply = win.locator(".composer textarea");
 	await expect(reply).toBeEditable();
 	await win.getByRole("button", { name: "When it has time" }).click();
+	// Editing is available during catch-up. Wait for Send before making the
+	// final edit and clicking in the same task, ahead of the draft debounce.
+	await reply.fill("first");
+	await expect(win.locator(".composer .write-send")).toBeEnabled();
 	await reply.evaluate((el, value) => {
 		Object.getOwnPropertyDescriptor(
 			HTMLTextAreaElement.prototype,
@@ -6857,7 +6868,7 @@ test("restoring the sole hidden tab selects its editor", async (t) => {
 	await d.rows().first().click();
 	await expect(d.body()).toHaveText("Before");
 	externalChange(d, "delete");
-	await expect(win.getByText("No pages", { exact: true })).toBeVisible();
+	await expect(win.getByText("No nodes", { exact: true })).toBeVisible();
 	externalChange(d, "restore");
 	await expect(win.getByRole("tab")).toBeVisible();
 	await expect(d.body()).toHaveText("Before", { timeout: 1500 });
@@ -6876,12 +6887,18 @@ test("restoring the sole hidden tab selects its editor", async (t) => {
 	await expect(d.body()).toBeFocused();
 	await win.keyboard.press("Control+w");
 	await win.keyboard.press("Control+w");
-	await expect(win.getByText("No open tabs")).toBeVisible();
+	await expect(
+		win.getByRole("button", { name: "Conversations", exact: true }),
+	).toHaveAttribute("aria-current", "true");
+	await expect(win.getByRole("tab")).toHaveCount(0);
 	externalChange(d, "delete");
 	await expect(d.rows()).toHaveCount(1);
 	externalChange(d, "restore");
 	await expect(d.rows()).toHaveCount(2);
-	await expect(win.getByText("No open tabs")).toBeVisible();
+	await expect(
+		win.getByRole("button", { name: "Conversations", exact: true }),
+	).toHaveAttribute("aria-current", "true");
+	await expect(win.getByRole("tab")).toHaveCount(0);
 	await d.close();
 });
 
@@ -6970,7 +6987,7 @@ for (const loss of ["desktop", "receipt", "receipt followed by deletion"])
 		});
 		const keep = async () => {
 			await win.getByRole("button", { name: /Review drafts/ }).click();
-			await win.getByRole("button", { name: "Keep as new page" }).click();
+			await win.getByRole("button", { name: "Keep as new node" }).click();
 		};
 		await keep();
 		await expect(win.locator("body")).toHaveAttribute("data-lost", "yes");
@@ -6998,7 +7015,7 @@ for (const loss of ["desktop", "receipt", "receipt followed by deletion"])
 			await expect(d.body()).toHaveText("Local ✓");
 		} else {
 			await expect(win.locator("footer")).toContainText(
-				"confirm page creation",
+				"confirm node creation",
 			);
 			assert.deepEqual(rows(), expected);
 			if (loss === "receipt followed by deletion") {
@@ -7013,7 +7030,7 @@ for (const loss of ["desktop", "receipt", "receipt followed by deletion"])
 				assert.deepEqual(rows(), expected);
 				await win.getByRole("button", { name: /Review drafts/ }).click();
 				await expect(win.getByText(/previous copy changed/)).toBeVisible();
-				await win.getByRole("button", { name: "Keep as new page" }).click();
+				await win.getByRole("button", { name: "Keep as new node" }).click();
 				expected.push(["Mine", "Local ✓"]);
 			} else {
 				await keep();
@@ -7108,7 +7125,7 @@ for (const restart of [false, true]) {
 		if (restart) {
 			await d.crash();
 			win = await d.launch(d.profile, undefined, undefined, false);
-			await expect(win.getByText("Opening pages…")).toBeVisible();
+			await expect(win.getByText("Opening nodes…")).toBeVisible();
 			await expect(win.locator("footer")).not.toContainText("Saved");
 		}
 		trial(d.profile, d.home);
@@ -7612,7 +7629,7 @@ function inventedSee(context, initial) {
 	};
 }
 
-async function seeDesktop(t) {
+async function seeDesktop(t, volume) {
 	const checkout = desktopCheckout(t);
 	symlinkSync(resolve("target"), join(checkout, "target"));
 	const d = desktop(t, join(checkout, "desktop/main.cjs"));
@@ -7713,6 +7730,56 @@ esac
 			},
 		],
 	};
+	if (volume) {
+		db.prepare("UPDATE pages SET body=? WHERE id=1").run(
+			"## Coastal walks\n\nCheck the tide before setting off.\n\n- [ ] Confirm the station entrance\n- [x] Find the lighthouse",
+		);
+		if (volume === "many") {
+			const page = db.prepare(
+				"INSERT INTO pages(id,token,title,parent_id,position) VALUES(?,?,?,?,?)",
+			);
+			for (let i = 4; i < 65; i++)
+				page.run(
+					i,
+					String(i),
+					[
+						"Harbour",
+						"Headland",
+						"Footpath",
+						"Island",
+						"Lighthouse",
+						"River mouth",
+					][i % 6] +
+						" " +
+						i,
+					i % 4 === 0 ? null : i - 1,
+					i,
+				);
+			for (let i = 12; i <= 77; i++) {
+				const key = crypto.randomUUID();
+				add.run(key, crypto.randomUUID());
+				const node = 4 + ((i - 12) % 60);
+				link.run(key, node);
+				const id = String(i);
+				const path = db
+					.prepare("SELECT title FROM pages WHERE id=?")
+					.get(node).title;
+				rows.push({
+					...rows[i % 10],
+					id,
+					name: `${rows[i % 10].name} · ${path}`,
+					nodes: [[{ id: String(node), name: path }]],
+					since: rows[0].since - i * 270,
+				});
+				initial.checkedIds.push(id);
+			}
+			initial.total = initial.checked = 77;
+		} else initial.rows = rows.slice(0, 3);
+		for (const row of rows)
+			db.prepare(
+				"INSERT INTO conversation_names SELECT rig,? FROM conversations WHERE number=?",
+			).run(row.name, row.id);
+	}
 	const preload = join(checkout, "desktop/preload.cjs");
 	const marker = "onConnection: (connected) => {";
 	writeFileSync(
@@ -7724,6 +7791,9 @@ esac
 				")(contextBridge," +
 				JSON.stringify(initial) +
 				")," +
+				(volume
+					? `talk:async (id,query)=>query.kind!=="page"?true:{running:null,before:null,revision:"1",users:[],turns:Array.from({length:25},(_,i)=>({id:String(i),items:[{id:String(i),atMs:null,kind:"message",from:i%2?"user":"agent",parts:[{kind:"text",text:i%2?"How far is the next crossing?":"The footbridge is "+(i+1)+" miles along the coastal path. Stay on the inland route at high tide."}]}]}))},`
+					: "") +
 				marker,
 		),
 	);
@@ -8439,5 +8509,195 @@ test("Nodes counts Markdown tasks, shares the menu and returns to the folded bra
 	await expect(button("Unfold Coast")).toBeVisible();
 	await button("New conversation on Coast").click();
 	await expect(button("New Claude")).toBeFocused();
+	await d.close();
+});
+
+test("one conversation fits the sidebar without a scrollbar", async (t) => {
+	const { d, win, publish, initial, rows } = await seeDesktop(t);
+	await publish({ ...initial, rows: [rows[0]] });
+	const items = win.locator(
+		'.rail section[aria-label="Conversations"] .rail-items',
+	);
+	await expect(items.locator(".rail-row")).toHaveCount(1);
+	assert.equal(
+		await items.evaluate((el) => el.scrollHeight - el.clientHeight),
+		0,
+	);
+	await expect(win.locator('.rail section[aria-label="Spaces"]')).toHaveCount(
+		0,
+	);
+	await d.close();
+});
+
+for (const volume of ["few", "many"])
+	test(`real frame keeps place with ${volume} records`, async (t) => {
+		const { d, win, button } = await seeDesktop(t, volume);
+		const side = win.locator(".rail");
+		const chat = side.locator('button[title^="Map the cliffs #1"]');
+		const shot = async (name, width) => {
+			await win.evaluate(() => document.fonts.ready.then(() => true));
+			await expect(button("Close window")).toBeInViewport({ ratio: 1 });
+			assert.equal(
+				await win.evaluate(() => document.documentElement.scrollWidth),
+				width,
+			);
+			await d.shot(`${volume}-${name}-${width}`);
+		};
+		for (const w of [1440, 1120, 760]) {
+			await d.resize(w, w === 1440 ? 900 : 760);
+			await button("Conversations").click();
+			await shot("conversations", w);
+			await button("Nodes").click();
+			await shot("nodes", w);
+			await win.locator(".node-title a").first().click();
+			const editor = win.locator(".editor");
+			await expect(d.title()).toHaveValue("Coastal walks");
+			await shot("node", w);
+			const box = await editor.boundingBox();
+			await win.locator(".session-open").first().click();
+			await expect(button("Journal")).toBeVisible();
+			await expect(win.locator(".read-log")).toContainText("25 miles");
+			await shot("beside", w);
+			const draft = win.getByRole("textbox", { name: "Message" });
+			await draft.fill("Walk at low tide");
+			assert.deepEqual(await editor.boundingBox(), box);
+			await win.locator(".chat-fold").dblclick();
+			await expect(win.locator(".chat")).toHaveAttribute("data-middle", "true");
+			await shot("chat", w);
+			const history = win.locator(".chat .read-log");
+			await history.evaluate((e) => {
+				e.scrollTop = 47;
+				e.dispatchEvent(new Event("scroll"));
+			});
+			const top = await history.evaluate((e) => e.scrollTop);
+			assert.ok(top > 0);
+			await expect(draft).toHaveValue("Walk at low tide");
+			await button("Conversations").click();
+			await button("Back").click();
+			await expect.poll(() => history.evaluate((e) => e.scrollTop)).toBe(top);
+			await button("Back").click();
+			await expect(win.locator(".chat")).toHaveAttribute(
+				"data-middle",
+				"false",
+			);
+			await expect(draft).toHaveValue("Walk at low tide");
+			await draft.fill("");
+			await button("Close conversation").click();
+			assert.deepEqual(await editor.boundingBox(), box);
+			await chat.click({ button: "middle" });
+			await expect(d.title()).toHaveValue("Coastal walks");
+			await chat.click();
+			await expect(win.getByRole("tab", { selected: true })).toHaveText(
+				"Map the cliffs",
+			);
+			await expect(
+				win.getByRole("tab", { name: "Map the cliffs" }),
+			).toHaveCount(1);
+			await button("Back").click();
+		}
+		await d.close();
+		const reopened = await d.launch();
+		await expect(
+			reopened.getByRole("tab", { name: "Map the cliffs" }),
+		).toHaveCount(1);
+		await expect(d.title()).toHaveCount(0);
+		await d.close();
+	});
+
+test("frame buttons stay reachable with overflowing tabs and close still drains", async (t) => {
+	const d = desktop(t);
+	const db = seedTree(
+		t,
+		d.profile,
+		d.database,
+		Array.from({ length: 9 }, (_, i) => [
+			i + 1,
+			String(i),
+			`Long title for tab ${i + 1}`,
+			"",
+			null,
+		]),
+	);
+	const win = await d.launch(d.profile, undefined, [560, 360]);
+	for (const row of await d.rows().all()) await row.click();
+	const button = (name) => win.getByRole("button", { name, exact: true });
+	// Headless Ozone has no window manager. Observe the native calls at its boundary.
+	const calls = await d.evaluateHandle(({ BrowserWindow }) => {
+		const window = BrowserWindow.getAllWindows()[0],
+			log = [];
+		window.minimize = () => log.push("minimize");
+		window.maximize = () => log.push("maximize");
+		window.isMaximized = () => log.at(-1) === "maximize";
+		window.unmaximize = () => log.push("restore");
+		return log;
+	});
+	for (const name of [
+		"Minimize",
+		"Maximize or restore",
+		"Maximize or restore",
+	]) {
+		await expect(button(name)).toBeInViewport({ ratio: 1 });
+		await button(name).click();
+	}
+	await expect
+		.poll(() => calls.jsonValue())
+		.toEqual(["minimize", "maximize", "restore"]);
+	db.exec(
+		"CREATE TRIGGER reject_frame BEFORE INSERT ON frame BEGIN SELECT RAISE(ABORT,'full'); END",
+	);
+	await button("Close window").click();
+	await expect(win.getByRole("alert")).toContainText("layout save");
+	db.exec("DROP TRIGGER reject_frame");
+	await d.retry();
+	await d.close();
+});
+
+test("Quick open adds background tabs without changing the node or Forward", async (t) => {
+	const d = desktop(t);
+	seedTree(
+		t,
+		d.profile,
+		d.database,
+		["Forest", "Village", "Shore", "Mountain"].map((name, i) => [
+			i + 1,
+			String(i),
+			name,
+			"",
+			null,
+		]),
+	);
+	const win = await d.launch();
+	const button = (name) => win.getByRole("button", { name, exact: true });
+	await win.locator("#page-1").click();
+	await win.locator("#page-2").click();
+	await button("Back").click();
+	for (const [name, gesture] of [
+		["Shore", { modifiers: ["Control"] }],
+		["Mountain", { button: "middle" }],
+	]) {
+		await win.keyboard.press("Control+k");
+		await win
+			.locator(".matches button")
+			.filter({ hasText: name })
+			.click(gesture);
+		await expect(win.getByRole("dialog")).toHaveCount(0);
+		await expect(win.getByRole("tab", { name })).toBeVisible();
+		await expect(d.title()).toHaveValue("Forest");
+		await expect(button("Forward")).toBeEnabled();
+	}
+	await button("Forward").click();
+	await expect(d.title()).toHaveValue("Village");
+	await d.close();
+});
+
+test("closing the last chat returns to Conversations", async (t) => {
+	const { win, d, button } = await seeDesktop(t, "few");
+	await win.locator('.rail-row[title^="Map the cliffs #1"]').click();
+	await expect(win.getByRole("tab", { selected: true })).toHaveText(
+		"Map the cliffs",
+	);
+	await win.keyboard.press("Alt+w");
+	await expect(button("Conversations")).toHaveAttribute("aria-current", "true");
+	await expect(win.getByRole("tab")).toHaveCount(0);
 	await d.close();
 });

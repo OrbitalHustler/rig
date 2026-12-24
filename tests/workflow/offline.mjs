@@ -103,8 +103,8 @@ await expect
 	.poll(() => win.evaluate(() => [innerWidth, innerHeight]))
 	.toEqual([1120, 760]);
 const button = (name) => win.getByRole("button", { name, exact: true }).first();
-await button("New page").click();
-const title = win.getByRole("textbox", { name: "Page title" });
+await button("New node").click();
+const title = win.getByRole("textbox", { name: "Node title" });
 await title.fill("Frame budget");
 await button("New Codex").click();
 await button("Start Codex").click();

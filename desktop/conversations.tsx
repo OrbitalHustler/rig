@@ -1,7 +1,9 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Chat } from "./chat";
 import { ConversationActions } from "./conversation-actions";
+import { Badge } from "./dashboard/Badge";
 import { AwayUndo } from "./dashboard/Inbox";
+import { age, full } from "./dashboard/TeamCard";
 import { Finder } from "./finder";
 import { Icon } from "./icon";
 import { LinkAction } from "./journal";
@@ -64,16 +66,19 @@ export function Conversations({
 	const rows =
 		page === null ? visible : visible.filter((row) => row.nodes.includes(page));
 	const see = workspace.see;
+	const states = new Map(see.snapshot?.rows.map((row) => [row.id, row]));
 	const activity = (row: Conversation) => see.status(row.number);
 	const middle = workspace.navigation.middle;
 	const panel = workspace.navigation.panels.get(page);
-	const [journalFor, showJournal] = useState<string>();
+	const { journals } = workspace.navigation;
 	const selected = middle ?? panel?.key;
 	const select = (key?: string) =>
-		workspace.panel(
-			key && !rows.some((row) => row.key === key) ? null : page,
-			key,
-		);
+		middle && key
+			? workspace.middle(key)
+			: workspace.panel(
+					key && !rows.some((row) => row.key === key) ? null : page,
+					key,
+				);
 	const [actions, setActions] = useState<string>();
 	// Folding affects browsing and new recipients, never a saved relationship.
 	const peers = workspace.conversations.filter(boundCodex);
@@ -283,6 +288,7 @@ export function Conversations({
 			{!form &&
 				rows.map((row) => {
 					const identity = label(row);
+					const state = states.get(String(row.number));
 					const codex = row.provider === "codex";
 					const actionable = codex && row.bound && workspace.canManage;
 					const undo =
@@ -318,19 +324,39 @@ export function Conversations({
 										? `Read in Rig · ${row.name ? `${row.name} · ` : ""}${row.cwd}`
 										: `Open in Herdr App · ${row.cwd}. A simultaneous stop can cause native attach to restart Claude.`
 								}
-								onClick={() =>
-									codex
-										? select(row.key)
-										: act({ action: "open", key: row.key })
+								onAuxClick={(e) => {
+									if (e.button === 1 && codex) workspace.middle(row.key, true);
+								}}
+								onDoubleClick={() => {
+									if (codex) workspace.middle(row.key);
+								}}
+								onClick={(e) =>
+									codex && (e.ctrlKey || e.metaKey || e.altKey)
+										? workspace.middle(row.key, !e.altKey)
+										: codex
+											? select(row.key)
+											: act({ action: "open", key: row.key })
 								}
 							>
 								{!codex && (
 									<span className="open-label">
-										Open <span aria-hidden="true">↗</span>
+										Herdr <span aria-hidden="true">↗</span>
 									</span>
 								)}
 								<span id={details} className="session-details">
-									<strong>{row.name ?? identity}</strong>
+									<strong>
+										{state && (
+											<span aria-hidden="true">
+												<Badge row={state} />
+											</span>
+										)}
+										<bdi>{row.name ?? identity}</bdi>
+										{state && state.since !== null && (
+											<small title={full.format(state.since * 1000)}>
+												{age(Date.now() / 1000, state.since)}
+											</small>
+										)}
+									</strong>
 									<span className="session-meta">
 										{row.name && <span>{identity}</span>}
 										{row.imported && <span className="linked">Linked</span>}
@@ -431,16 +457,18 @@ export function Conversations({
 					}}
 				/>
 			)}
+			{middle && !chat && <div role="alert">Conversation unavailable</div>}
 			{chat && (
 				<LinkAction value={links.action}>
 					<Chat
+						places={workspace.navigation.reading}
 						settings={workspace.journals}
 						middle={!!middle}
 						expand={() => workspace.middle(chat.key)}
-						journal={middle ? journalFor === middle : !!panel?.journal}
+						journal={middle ? journals.has(middle) : !!panel?.journal}
 						showJournal={(value) =>
 							middle
-								? showJournal(value ? middle : undefined)
+								? workspace.journal(middle, value)
 								: workspace.panel(page, chat.key, value)
 						}
 						key={chat.key}
@@ -450,7 +478,7 @@ export function Conversations({
 						activity={activity(chat)}
 						see={see}
 						close={() =>
-							middle ? workspace.travel("back") : select(undefined)
+							middle ? workspace.returnFromChat() : select(undefined)
 						}
 					/>
 				</LinkAction>
