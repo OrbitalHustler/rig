@@ -91,6 +91,8 @@
 }
 .db-row:is([data-reason="Asks permission"], [data-reason="Needs an answer"])
 	.db-reason,
+.here
+	.activity:is([data-state="Asks permission"], [data-state="Needs an answer"]),
 .db-stale {
 	background: #392b15;
 	color: #ecb354;
