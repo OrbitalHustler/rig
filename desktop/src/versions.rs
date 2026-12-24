@@ -59,6 +59,9 @@ const MIGRATIONS: &[(usize, Migration)] = &[
     (12, |db, _| {
         db.execute_batch(include_str!("migrations/12.sql"))
     }),
+    (13, |db, _| {
+        db.execute_batch(include_str!("migrations/13.sql"))
+    }),
 ];
 
 fn track(db: &Connection, table: &str) -> rusqlite::Result<()> {
@@ -128,6 +131,41 @@ pub(crate) fn recover(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+// One switch from the old file-based executor. Its queued claims cannot
+// send again. Leave all its files in place and never import them.
+fn check_previous_waits(dir: &Path) -> Result<()> {
+    use std::{
+        fs,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    let db =
+        Connection::open_with_flags(dir.join("pages.sqlite"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let schema = db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?;
+    if !matches!(schema, 11 | 12) {
+        return Ok(());
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(suffix) = name.to_str().and_then(|s| s.strip_prefix(".wait-")) else {
+            continue;
+        };
+        if !suffix.ends_with(".json") {
+            continue;
+        }
+        let wait: Value = serde_json::from_reader(fs::File::open(entry.path())?)?;
+        if wait["state"] == "pending" && u128::from(wait["deadlineMs"].as_u64().unwrap_or(0)) > now
+        {
+            ensure!(
+                dir.join(format!(".wake-{suffix}")).try_exists()?,
+                "An earlier Rig wait could still send. Let it finish or expire before deploying."
+            );
+        }
+    }
+    Ok(())
+}
+
 // rig-deploy lends its exclusive directory lock and an empty output file.
 // A snapshot is byte-for-byte, including when the target is an older schema.
 pub(crate) fn backup() -> Result<()> {
@@ -136,6 +174,7 @@ pub(crate) fn backup() -> Result<()> {
     lock.try_lock()?;
     let profile = crate::transport::Profile::open(&fs::read_link("/proc/self/fd/0")?)?;
     recover(&profile.path)?;
+    check_previous_waits(&profile.path)?;
     let mut source = fs::File::open(profile.path.join("pages.sqlite"))?;
     io::copy(&mut source, &mut io::stdout().lock())?;
     Ok(())
@@ -290,6 +329,32 @@ mod tests {
     use super::*;
     use std::process::Command;
 
+    #[test]
+    fn switch_only_blocks_waits_that_could_still_send() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        let dir = profile.path();
+        let db = Connection::open(dir.join("pages.sqlite"))?;
+        db.pragma_update(None, "user_version", 11)?;
+        let wait = dir.join(".wait-worker-task.json");
+        for (state, deadline, clear) in [
+            ("queued", u64::MAX, true),
+            ("pending", 0, true),
+            ("pending", u64::MAX, false),
+        ] {
+            let old = json!({"state":state,"deadlineMs":deadline});
+            std::fs::write(&wait, old.to_string())?;
+            assert_eq!(check_previous_waits(dir).is_ok(), clear);
+        }
+        let claim = dir.join(".wake-worker-task.json");
+        std::fs::write(&claim, "{}")?;
+        check_previous_waits(dir)?;
+        std::fs::remove_file(claim)?;
+        db.pragma_update(None, "user_version", 12)?;
+        assert!(check_previous_waits(dir).is_err());
+        db.pragma_update(None, "user_version", 13)?;
+        check_previous_waits(dir)
+    }
+
     fn baseline(db: &Connection) -> Result<()> {
         let (version, create) = MIGRATIONS[0];
         create(db, false)?;
@@ -370,6 +435,43 @@ mod tests {
             db.query_one("SELECT revision FROM pages", [], |r| r.get::<_, i64>(0))?,
             rev + 1
         );
+        Ok(())
+    }
+
+    #[test]
+    fn waits_start_empty_without_touching_act_or_delegations() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        baseline(&db)?;
+        for &(v, apply) in &MIGRATIONS[1..] {
+            if v > 12 {
+                break;
+            }
+            apply(&db, true)?;
+            db.pragma_update(None, "user_version", v as i64)?;
+        }
+        db.execute_batch(
+            "INSERT INTO frame VALUES(1,'{}');
+             INSERT INTO delegations VALUES('key','key','past');
+             INSERT INTO attempt(client,rig,binding,request,claimed_view,created,evidence)
+             VALUES('existing','key','{}','{}','{}',1,'unknown');",
+        )?;
+        let original = sequence(&db)?;
+        startup(&mut db)?;
+        startup(&mut db)?;
+        assert_eq!(sequence(&db)?, original);
+        db.query_one(
+            "SELECT 1 FROM team_control WHERE paused=0
+             AND (SELECT layout FROM frame WHERE id=1)='{}'
+             AND NOT EXISTS(SELECT 1 FROM team_wait)
+             AND NOT EXISTS(SELECT 1 FROM team_stop)
+             AND NOT EXISTS(SELECT 1 FROM team_request)
+             AND NOT EXISTS(SELECT 1 FROM team_pause)
+             AND (SELECT client FROM delegations)='past'
+             AND (SELECT count(*) FROM attempt)=1
+             AND (SELECT evidence FROM attempt WHERE client='existing')='unknown'",
+            [],
+            |_| Ok(()),
+        )?;
         Ok(())
     }
 
