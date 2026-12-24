@@ -2045,6 +2045,8 @@ async function sharedDaemon(t, home) {
 						status: { type: "idle" },
 					};
 					threads.set(threadId, thread);
+					if (fixture.holdStart)
+						return fixture.holdStart(() => socket.terminate());
 					if (fixture.fault === "lost") return socket.terminate();
 					if (fixture.fault === "stall") return;
 					socket.send(
@@ -2476,8 +2478,7 @@ for (const { scenario, recovery, send, stalled } of [
 					reply({ queuedSubmission: { ...params, id: "accepted" } });
 			};
 			const button = (name) => win.getByRole("button", { name, exact: true });
-			await button("New Codex").click();
-			await button("Start Codex").click();
+			await seedChat(win, "codex");
 			await win
 				.getByRole("group", { name: "Codex #1", exact: true })
 				.locator(".session-open")
@@ -2550,6 +2551,33 @@ test("close drains an edit behind a failed background read", async (t) => {
 	);
 });
 
+// Existing sessions for tests of reading, attachments and drafts. Use the
+// same bridge as All without injecting an initial turn into fixture history.
+async function seedChat(win, provider = "codex", inspect = () => {}) {
+	const page = Number(
+		(await win.locator(".node-path .copy-number").first().textContent()).slice(
+			1,
+		),
+	);
+	const plan = await win.evaluate(
+		(request) => window.pages.conversation(request),
+		{ page, action: "preview", provider },
+	);
+	assert.ok(plan.key, plan.message);
+	inspect(plan);
+	const result = await win.evaluate(
+		(request) => window.pages.conversation(request),
+		{ page, action: "start", key: plan.key, acknowledged: [] },
+	);
+	return { ...result, cwd: plan.cwd };
+}
+
+async function writeOnNode(win, words) {
+	const field = win.locator(".node-start textarea");
+	await field.fill(words);
+	await field.press("Enter");
+}
+
 async function rowAction(win, index, name = "Check") {
 	await win.locator(".here .session-more").nth(index).click();
 	await win
@@ -2569,16 +2597,15 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 	const click = (name) =>
 		win.getByRole("button", { name, exact: true }).click();
 	for (let i = 1; i <= 4; i++) {
-		await click("New Codex");
-		await click("Start Codex");
+		await seedChat(win, "codex");
 		await expect(
 			win
 				.getByRole("group", { name: `Codex #${i}`, exact: true })
 				.locator(".session-open"),
 		).toBeVisible();
 	}
-	await click("New Claude");
-	await click("Start in background");
+	await seedChat(win, "claude");
+	await win.locator(".more-here").click();
 	await expect(
 		win
 			.getByRole("group", { name: "Claude #5", exact: true })
@@ -2611,6 +2638,7 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 		"INSERT INTO conversation_names SELECT rig,? FROM conversations WHERE number=3",
 	).run(name);
 	db.exec("COMMIT");
+	await rowAction(win, 0);
 	await click("Refresh list");
 	const rows = win.locator(".session");
 	const open = win.getByRole("button", { name: /Codex #3.*Linked/ });
@@ -2841,12 +2869,15 @@ test("a lost first launch is visible on the dashboard after restart", async (t) 
 	const win = await d.launch();
 	await expect(win.getByRole("heading")).toHaveText("No conversations yet");
 	await d.create();
-	await win.getByRole("button", { name: "New Codex" }).click();
 	daemon.fault = "lost";
-	await win.getByRole("button", { name: "Start Codex" }).click();
+	const first = "Review the design and check the final crossing on Friday.";
+	await writeOnNode(win, first);
 	await expect(win.getByText(/Codex launch uncertain/)).toBeVisible();
 	await d.close();
-	await inspectPendingLaunch(await d.launch());
+	const reopened = await d.launch();
+	await inspectPendingLaunch(reopened);
+	await reopened.locator(".unsent-first summary").click();
+	await expect(reopened.locator(".unsent-first p")).toHaveText(first);
 	assert.equal(daemon.threads.size, 1);
 	await d.close();
 });
@@ -2872,11 +2903,11 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 		win.getByRole("button", { name, exact: true }).click();
 	await create();
 	await title().fill("Authentication");
-	await click("New Codex");
-	await expect(
-		win.getByText(/Check the local Codex installation/),
-	).toBeVisible();
-	await click("Cancel");
+	await writeOnNode(win, "Check the draft");
+	await expect(win.locator(".node-start [role=status]")).toContainText(/Codex/);
+	await expect(win.locator(".node-start textarea")).toHaveValue(
+		"Check the draft",
+	);
 	const daemon = await sharedDaemon(t, home);
 	await win.locator("#page-1").hover();
 	await click("Add child to Authentication");
@@ -2890,18 +2921,17 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 				"SELECT rig,provider,session,cwd,node AS page FROM conversations JOIN links USING(rig) ORDER BY number",
 			)
 			.all();
-	await click("New Codex");
-	await plannedFolder(win, profile);
-	await expect(win.locator(".trust-path")).toHaveCount(0);
-	await shot("codex-preview");
 	daemon.fault = "home";
-	await click("Start Codex");
-	await expect(win.getByText(/No conversation was started/)).toBeVisible();
+	await writeOnNode(win, "Check the draft");
+	await expect(win.locator(".node-start [role=status]")).toContainText(
+		/Codex|started/,
+	);
 	assert.deepEqual(rows(), []);
 	daemon.fault = "config";
-	await click("New Codex");
-	await click("Start Codex");
-	await expect(win.getByText(/Check the Rig executable/)).toBeVisible();
+	await writeOnNode(win, "Check the draft");
+	await expect(win.locator(".node-start [role=status]")).toContainText(
+		/Check the Rig executable/,
+	);
 	assert.deepEqual(rows(), []);
 	assert.equal(
 		daemon.calls.some((c) => c.method === "thread/start"),
@@ -2914,8 +2944,7 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 		"Claude",
 		"Codex",
 	].entries()) {
-		await click(`New ${provider}`);
-		await click(provider === "Claude" ? "Start in background" : "Start Codex");
+		await seedChat(win, provider.toLowerCase());
 		await expect(
 			win
 				.getByRole("group", { name: `${provider} #${index + 1}`, exact: true })
@@ -2944,9 +2973,8 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 	await title().fill("Renderer");
 	await win.locator("#page-2").press("Alt+ArrowLeft");
 	await expect(win.locator("nav > ul > li > .row > #page-2")).toBeVisible();
-	await click("New Codex");
 	daemon.fault = "lost";
-	await click("Start Codex");
+	await writeOnNode(win, "Try a new task");
 	await expect(win.getByText(/Codex launch uncertain/)).toBeVisible();
 	await close();
 	win = await launch();
@@ -2960,9 +2988,8 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 	const check = (i) => rowAction(win, i);
 	await check(4);
 	await expect(win.getByText(/still uncertain/)).toBeVisible();
-	await click("New Codex");
-	await expect(win.getByRole("button", { name: "Start Codex" })).toBeDisabled();
-	await click("Cancel");
+	await writeOnNode(win, "Check this too");
+	await expect(win.locator(".node-start button")).toHaveText("Start another");
 	assert.equal(daemon.threads.size, 3);
 	daemon.fault = "id";
 	await check(1);
@@ -2977,20 +3004,18 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 	await win.locator("#page-1").click();
 	await expect(win.locator(".session")).toHaveCount(0);
 	await win.locator("#page-2").click();
-	await click("New Codex");
-	await win.getByRole("checkbox").check();
 	daemon.fault = "stall";
-	await click("Start Codex");
+	await writeOnNode(win, "Start a different task");
+	await click("Start another");
 	await expect(win.getByText(/Codex launch uncertain/)).toBeVisible({
 		timeout: 8000,
 	});
 	await check(0);
 	await expect(win.getByText(/Live session found/)).toBeVisible();
 	assert.equal(daemon.threads.size, 4);
-	await click("New Codex");
-	await win.getByRole("checkbox").check();
 	daemon.fault = "lost-name";
-	await click("Start Codex");
+	await writeOnNode(win, "One further task");
+	await click("Start another");
 	await expect(win.getByText(/Codex launch uncertain/)).toBeVisible();
 	await close();
 	win = await reopenTab(await launch(), 1);
@@ -3034,9 +3059,8 @@ test("Codex keeps the confirmed ID when history stalls and blocks missing rollou
 	const click = (name) =>
 		win.getByRole("button", { name, exact: true }).click();
 	await create();
-	await click("New Codex");
-	await click("Start Codex");
-	await expect(win.getByText(/Codex ID saved/)).toBeVisible({ timeout: 8000 });
+	const receipt = await seedChat(win);
+	assert.match(receipt.message, /Codex ID saved/);
 	const db = fixtureDatabase(database);
 	t.after(() => db.close());
 	const rows = () =>
@@ -3107,14 +3131,11 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 		win.getByRole("button", { name, exact: true }).click();
 	await create();
 	await title().fill("Authentication");
-	await click("New Claude");
-	const folder = await plannedFolder(win, profile);
-	await expect(win.locator(".folder-path")).toHaveCSS(
-		"white-space",
-		"break-spaces",
-	);
-	await shot("claude-preview");
-	await click("Start in background");
+	const folder = (
+		await seedChat(win, "claude", (p) =>
+			assert.equal(dirname(p.cwd), join(profile, "conversations")),
+		)
+	).cwd;
 	await expect(
 		win
 			.getByRole("group", { name: "Claude #1", exact: true })
@@ -3123,9 +3144,11 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 	await win.locator("#page-1").hover();
 	await click("Add child to Authentication");
 	await title().fill("Authentication");
-	await click("New Claude");
-	const child = await plannedFolder(win, profile);
-	await click("Start in background");
+	const child = (
+		await seedChat(win, "claude", (p) =>
+			assert.equal(dirname(p.cwd), join(profile, "conversations")),
+		)
+	).cwd;
 	await expect(
 		win
 			.getByRole("group", { name: "Claude #2", exact: true })
@@ -3133,16 +3156,17 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 	).toBeVisible();
 	flag("lost");
 	flag("hidden");
-	await click("New Claude");
-	const third = await plannedFolder(win, profile);
-	await click("Start in background");
-	await expect(win.getByText(/Launch uncertain/)).toBeVisible();
-	await shot("claude-uncertain");
-	await click("New Claude");
+	const third = (
+		await seedChat(win, "claude", (p) =>
+			assert.equal(dirname(p.cwd), join(profile, "conversations")),
+		)
+	).cwd;
 	await expect(
-		win.getByRole("button", { name: "Start in background" }),
+		win.getByRole("button", { name: /Claude .*Uncertain/ }),
 	).toBeDisabled();
-	await click("Cancel");
+	await shot("claude-uncertain");
+	await writeOnNode(win, "Check before launching");
+	await expect(win.locator(".node-start button")).toHaveText("Start another");
 	assert.deepEqual(
 		inventory().map((r) => r.cwd),
 		[folder, child, third],
@@ -3191,9 +3215,11 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 		.locator(".session-open")
 		.click();
 	await expect(win.getByText(/Herdr App unavailable/)).toBeVisible();
-	await click("New Claude");
-	const fourth = await plannedFolder(win, profile);
-	await click("Start in background");
+	const fourth = (
+		await seedChat(win, "claude", (p) =>
+			assert.equal(dirname(p.cwd), join(profile, "conversations")),
+		)
+	).cwd;
 	await expect(
 		win
 			.getByRole("group", { name: "Claude #4", exact: true })
@@ -3237,17 +3263,21 @@ test("changed CCAM selection and timeouts release the editor without launching",
 	await create();
 	const click = (name) =>
 		win.getByRole("button", { name, exact: true }).click();
+	await click("All conversations");
+	await click("+ New");
 	await click("New Claude");
 	await expect(win.getByText("personal", { exact: true })).toBeVisible();
 	flag("switch");
 	await click("Start in background");
 	await expect(win.getByText(/account changed/)).toBeVisible();
 	flag("stall");
+	await click("+ New");
 	await click("New Claude");
 	await expect(win.getByText(/CCAM installation/)).toBeVisible({
 		timeout: 8000,
 	});
 	await click("Cancel");
+	await win.locator("#page-1").click();
 	await title().fill("Still editable");
 	await close();
 	assert.ok(!existsSync(join(home, "inventory.json")));
@@ -3281,8 +3311,7 @@ esac
 	const core = coreFixture(t, { home, database, profile });
 	await core.startCore();
 	for (const number of [1, 2]) {
-		for (const name of ["New Claude", "Start in background"])
-			await win.getByRole("button", { name, exact: true }).click();
+		await seedChat(win, "claude");
 		await expect(
 			win
 				.getByRole("group", { name: `Claude #${number}`, exact: true })
@@ -3352,12 +3381,8 @@ test("explicit profile refusal leaves no launch and allows a fresh start", async
 	const { flag, inventory } = account(home);
 	const win = await launch();
 	await create();
-	const click = (name) =>
-		win.getByRole("button", { name, exact: true }).click();
 	flag("refuse");
-	await click("New Claude");
-	await click("Start in background");
-	await expect(win.getByText(/Nothing was launched/)).toBeVisible();
+	assert.match((await seedChat(win, "claude")).message, /Nothing was launched/);
 	const db = fixtureDatabase(database);
 	assert.equal(
 		db.prepare("SELECT count(*) AS n FROM conversations").get().n,
@@ -3366,8 +3391,7 @@ test("explicit profile refusal leaves no launch and allows a fresh start", async
 	assert.ok(!existsSync(join(home, "inventory.json")));
 	db.close();
 	flag("refuse", false);
-	await click("New Claude");
-	await click("Start in background");
+	await seedChat(win, "claude");
 	await expect(
 		win
 			.getByRole("group", { name: "Claude #1", exact: true })
@@ -3402,8 +3426,7 @@ esac
 			);
 			let win = await launch();
 			await create();
-			for (const name of ["New Claude", "Start in background"])
-				await win.getByRole("button", { name, exact: true }).click();
+			await seedChat(win, "claude");
 			const open = () =>
 				win
 					.getByRole("group", { name: "Claude #1", exact: true })
@@ -3485,12 +3508,19 @@ test("managed directories isolate duplicate siblings and profiles and explain Cl
 		await title().fill("Plan");
 		if (id === "2") flag("switch");
 		else if (dir === second) flag("switch", false);
+		await click("All conversations");
+		await click("+ New");
 		await click("New Claude");
 		let cwd = await plannedFolder(win, dir);
 		await expect(win.locator(".trust-path")).toHaveText(
 			join(dir, "conversations"),
 		);
 		await expect(win.locator(".launch")).toContainText("current and future");
+		await expect(win.locator(".folder-path")).toHaveCSS(
+			"white-space",
+			"break-spaces",
+		);
+		await shot("claude-preview");
 		await expect(win.locator(".launch b")).toHaveText(
 			id === "2" ? "other" : "personal",
 		);
@@ -3508,6 +3538,7 @@ test("managed directories isolate duplicate siblings and profiles and explain Cl
 			await shot("claude-trust");
 			flag("untrusted", false);
 			await click("Refresh list");
+			await click("+ New");
 			await click("New Claude");
 			cwd = await plannedFolder(win, dir);
 		}
@@ -4171,18 +4202,16 @@ test("external children refresh in order without disturbing the editor or previe
 	await expect(rows()).toHaveText(["Root", "Alpha", "Zulu"]);
 	flag("lost");
 	flag("hidden");
-	await click("New Claude");
-	await click("Start in background");
-	await expect(win.getByText(/Launch uncertain/)).toBeVisible();
-	await click("New Claude");
-	const approval = win.getByRole("checkbox");
-	await approval.check();
+	assert.match((await seedChat(win, "claude")).message, /Launch uncertain/);
+	await writeOnNode(win, "Review");
+	const approval = win.locator(".node-start button");
+	await approval.focus();
 	add("Third");
 	await expect(rows()).toHaveText(["Root", "Alpha", "Zulu", "Third"]);
-	await expect(approval).toBeChecked();
+	await expect(approval).toHaveText("Start another");
 	await expect(approval).toBeFocused();
 	await shot("external-children");
-	await click("Cancel");
+	await win.locator(".node-start textarea").fill("");
 	await click("Collapse Root");
 	add("Fourth");
 	add("Other", null);
@@ -4524,8 +4553,7 @@ for (const phase of ["status", "resume", "saturated", "disconnect"])
 		const click = (name) =>
 			win.getByRole("button", { name, exact: true }).click();
 		await d.create();
-		await click("New Codex");
-		await click("Start Codex");
+		await seedChat(win, "codex");
 		await expect(win.locator(".session-open")).toBeVisible();
 		const [a] = daemon.threads.values();
 		a.status = { type: "active", activeFlags: [] };
@@ -4592,8 +4620,7 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 	await create();
 	await title().fill("Authentication");
 	for (let i = 1; i <= 2; i++) {
-		await button("New Codex").click();
-		await button("Start Codex").click();
+		await seedChat(win, "codex");
 		await expect(
 			win
 				.getByRole("group", { name: `Codex #${i}`, exact: true })
@@ -4746,8 +4773,7 @@ async function busyConversation(t) {
 	await button("Pause wakes").click();
 	await expect(button("Resume wakes")).toBeVisible();
 	await d.create();
-	await button("New Codex").click();
-	await button("Start Codex").click();
+	await seedChat(win, "codex");
 	await expect(win.locator(".session-open")).toBeVisible();
 	const [thread] = daemon.threads.values();
 	const turn = assignmentTurn(crypto.randomUUID(), "Work in progress");
@@ -5522,8 +5548,7 @@ test("Core refuses an unsaved deferred message without clearing the editor or ca
 	const win = await d.launch();
 	await d.create();
 	const button = (name) => win.getByRole("button", { name, exact: true });
-	await button("New Codex").click();
-	await button("Start Codex").click();
+	await seedChat(win, "codex");
 	await win.locator(".session-open").click();
 	const db = fixtureDatabase(d.database);
 	t.after(() => db.close());
@@ -6291,8 +6316,7 @@ test("historical delegations still open the right conversation and keep its draf
 	const button = (name) => win.getByRole("button", { name, exact: true });
 	for (let i = 1; i <= 3; i++) {
 		if (i <= 2) await create();
-		await button("New Codex").click();
-		await button("Start Codex").click();
+		await seedChat(win, "codex");
 		await expect(
 			win
 				.getByRole("group", { name: `Codex #${i}`, exact: true })
@@ -6366,8 +6390,7 @@ test("Usage reads only the selected Codex snapshot and clears stale totals", asy
 	const button = (name) => win.getByRole("button", { name, exact: true });
 	await create();
 	for (let i = 1; i <= 2; i++) {
-		await button("New Codex").click();
-		await button("Start Codex").click();
+		await seedChat(win, "codex");
 		await expect(
 			win
 				.getByRole("group", { name: `Codex #${i}`, exact: true })
@@ -6458,8 +6481,7 @@ test("conversation actions keep the current draft and dismiss on a save failure"
 	await create();
 	await title().fill("Authentication");
 	for (let i = 1; i <= 4; i++) {
-		await button("New Codex").click();
-		await button("Start Codex").click();
+		await seedChat(win, "codex");
 		await expect(
 			win
 				.getByRole("group", { name: `Codex #${i}`, exact: true })
@@ -6519,8 +6541,7 @@ test("All and page panels never sample activity directly", async (t) => {
 		win.getByRole("button", { name, exact: true }).click();
 	for (let i = 1; i <= 5; i++) {
 		if (i === 1 || i === 5) await d.create();
-		await click("New Codex");
-		await click("Start Codex");
+		await seedChat(win, "codex");
 		await expect(
 			win
 				.getByRole("group", { name: `Codex #${i}`, exact: true })
@@ -6633,6 +6654,8 @@ test("All conversations includes put-away rows and shows each live chat once", a
 	await win.locator("#page-1").click();
 	await win.getByRole("button", { name: /Undo deletion/ }).click();
 	await win.locator("#page-3").click();
+	await expect(rows).toHaveCount(4);
+	await win.locator(".more-here").click();
 	await expect(rows).toHaveCount(83);
 	await d.close();
 });
@@ -6852,12 +6875,13 @@ for (const kind of ["bind", "rows"])
 		const click = (name) =>
 			win.getByRole("button", { name, exact: true }).click();
 		await d.create();
-		await click("New Codex");
-		await click("Start Codex");
+		await seedChat(win, "codex");
 		const original = win.getByRole("group", { name: "Codex #1" });
 		await expect(original).toBeVisible();
 		const { db, startCore, cut } = coreFixture(t, d);
 		await startCore();
+		await click("All conversations");
+		await click("+ New");
 		await click("New Codex");
 		const saved = () =>
 			db.prepare("SELECT session FROM conversations WHERE number=2").get();
@@ -7310,8 +7334,7 @@ test("hidden Codex replies survive close veto, storage retry and journal reopen"
 	const { instance } = d.probe();
 	const texts = ["  \n  ", `${"✓".repeat(23000)} \n`];
 	for (const [index, text] of texts.entries()) {
-		await button("New Codex").click();
-		await button("Start Codex").click();
+		await seedChat(win, "codex");
 		await win
 			.getByRole("group", { name: `Codex #${index + 1}`, exact: true })
 			.locator(".session-open")
@@ -7357,8 +7380,7 @@ test("Send starts one message while See is checking", async (t) => {
 	const win = await d.launch();
 	const button = (name) => win.getByRole("button", { name, exact: true });
 	await d.create();
-	await button("New Codex").click();
-	await button("Start Codex").click();
+	await seedChat(win, "codex");
 	await win.locator(".session-open").click();
 	const draft = win.locator(".composer textarea");
 	await draft.fill("Start here");
@@ -7412,8 +7434,7 @@ test("close refuses a racing send but saves its exact editable reply", async (t)
 	let win = await d.launch();
 	const button = (name) => win.getByRole("button", { name, exact: true });
 	await d.create();
-	await button("New Codex").click();
-	await button("Start Codex").click();
+	await seedChat(win, "codex");
 	await win.locator(".session-open").click();
 	const text = "  pending ✓\n";
 	await win.locator(".composer textarea").fill(text);
@@ -7453,8 +7474,7 @@ test("close waits for a hidden Codex refusal", async (t) => {
 	let win = await d.launch();
 	const button = (name) => win.getByRole("button", { name, exact: true });
 	await d.create();
-	await button("New Codex").click();
-	await button("Start Codex").click();
+	await seedChat(win, "codex");
 	await win.locator(".session-open").click();
 	await expect(win.locator(".history")).toContainText("No messages yet");
 	// Now still requires a provider response. Later is committed in Rig first.
@@ -7535,8 +7555,7 @@ test("a dirty reply cannot show Saved before send preparation", async (t) => {
 	fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
 	const win = await d.launch();
 	await d.create();
-	await win.getByRole("button", { name: "New Codex" }).click();
-	await win.getByRole("button", { name: "Start Codex" }).click();
+	await seedChat(win, "codex");
 	await win.locator(".session-open").click();
 	const text = "first reply before debounce";
 	const reply = win.locator(".composer textarea");
@@ -7578,8 +7597,7 @@ test("a failed hidden reply stays accessible before retry", async (t) => {
 	const win = await d.launch();
 	const button = (name) => win.getByRole("button", { name, exact: true });
 	await d.create();
-	await button("New Codex").click();
-	await button("Start Codex").click();
+	await seedChat(win, "codex");
 	const open = win.locator(".session-open");
 	await open.click();
 	const reply = win.locator(".composer textarea");
@@ -7593,7 +7611,7 @@ test("a failed hidden reply stays accessible before retry", async (t) => {
 		await open.click();
 		await expect(reply).toHaveValue("do not hide this text");
 		await reply.fill("copy or edit while offline");
-		await expect(button("New Codex")).toBeDisabled();
+		await expect(button("Link existing Codex")).toBeDisabled();
 	} finally {
 		chmodSync(d.profile, 0o700);
 	}
@@ -7668,8 +7686,7 @@ test("narrow restore focuses the visible Journal control", async (t) => {
 	let win = await d.launch();
 	const button = (name) => win.getByRole("button", { name, exact: true });
 	await d.create();
-	await button("New Codex").click();
-	await button("Start Codex").click();
+	await seedChat(win, "codex");
 	await win.locator(".session-open").click();
 	await d.resize(740, 640);
 	await button("Journal").click();
@@ -7752,8 +7769,7 @@ test("deleted page keeps its failed reply available for copying", async (t) => {
 	const win = await d.launch();
 	const button = (name) => win.getByRole("button", { name, exact: true });
 	await d.create();
-	await button("New Codex").click();
-	await button("Start Codex").click();
+	await seedChat(win, "codex");
 	await win.locator(".session-open").click();
 	const text = "  Keep me ✓\n ";
 	await win.locator(".composer textarea").fill(text);
@@ -9437,7 +9453,7 @@ test("Nodes counts Markdown tasks, shares the menu and returns to the folded bra
 	await button("Back").click();
 	await expect(button("Unfold Coast")).toBeVisible();
 	await button("New conversation on Coast").click();
-	await expect(button("New Claude")).toBeFocused();
+	await expect(win.locator(".node-start textarea")).toBeFocused();
 	await d.close();
 });
 
@@ -10127,8 +10143,7 @@ test("two windows keep one live chat and one draft through takeover", async (t) 
 		w.getByRole("button", { name, exact: true }).click();
 	await d.create();
 	await d.title().fill("Voyage");
-	await click(a, "New Codex");
-	await click(a, "Start Codex");
+	await seedChat(a, "codex");
 	await expect(a.locator(".session-open")).toBeVisible();
 	const [thread] = daemon.threads.values();
 	thread.status = { type: "active", activeFlags: [] };
@@ -10341,12 +10356,16 @@ test("two windows keep separate Codex launch previews", async (t) => {
 	await b.locator("#page-1").click();
 	const button = (w, name) => w.getByRole("button", { name, exact: true });
 	for (const w of [a, b]) {
+		await button(w, "All conversations").click();
+		await button(w, "+ New").click();
 		await button(w, "New Codex").click();
 		await expect(button(w, "Start Codex")).toBeEnabled();
 	}
 	for (const w of [a, b]) {
 		await button(w, "Start Codex").click();
-		await expect(w.locator(".session-open")).toBeVisible({ timeout: 2000 });
+		await expect(w.locator(".session-open").last()).toBeVisible({
+			timeout: 2000,
+		});
 		await expect(w.locator(".conversation-notice")).toHaveCount(0);
 	}
 	assert.equal(daemon.threads.size, 2);
@@ -10597,8 +10616,7 @@ test("Journal interleaves saved facts and notes, jumps across pages and reports 
 	await d.title().fill("First island");
 	await d.create();
 	await d.title().fill("Island guide");
-	await button("New Codex").click();
-	await button("Start Codex").click();
+	await seedChat(w, "codex");
 	await expect(w.locator(".session-open")).toBeVisible();
 	const [thread] = daemon.threads.values();
 	const turns = Array.from({ length: 26 }, (_, i) => ({
@@ -10706,8 +10724,9 @@ test("Journal interleaves saved facts and notes, jumps across pages and reports 
 	await feed.getByText("Cut off").first().click();
 	await expect(w.getByText(/This turn is unavailable/)).toBeVisible();
 	await w.getByRole("tab", { name: "First island" }).click();
-	await w.locator(".earlier-work summary").click();
-	await w.locator(".earlier-work button").click();
+	if (await w.locator(".older button").count())
+		await w.locator(".older button").click();
+	await w.locator(".here .session-open").click();
 	await expect(w.locator("button.work-event:focus")).toContainText(
 		"First island",
 	);
@@ -10832,12 +10851,9 @@ test("Working nodes keep overlapping stretches, return visits and a worker journ
 	await d.resize(1120, 760);
 	await w.locator("#page-1").click();
 	await expect(w.locator(".here .session-open")).toHaveCount(0);
-	await w.locator(".earlier-work summary").click();
-	await expect(w.locator(".earlier-work .db-badge")).toBeVisible();
-	await expect(w.locator(".earlier-work summary")).toHaveCSS(
-		"list-style-type",
-		"none",
-	);
+	if (await w.locator(".older button").count())
+		await w.locator(".older button").click();
+	await expect(w.locator(".here .session-open .db-badge")).toBeVisible();
 	await d.shot("work-older");
 	await click("History");
 	await w.locator(".history-notes summary").click();
@@ -10846,7 +10862,7 @@ test("Working nodes keep overlapping stretches, return visits and a worker journ
 	);
 	await d.shot("work-history");
 	await w.keyboard.press("Escape");
-	await w.locator(".earlier-work button").click();
+	await w.locator(".here .session-open").click();
 	await expect(unknown).toBeFocused();
 	await click("Working nodes");
 	await click("Work on Sea routes");
@@ -11151,8 +11167,7 @@ test("Chat opens a 96,000 item history and restores a line on restart", async (t
 	fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
 	let win = await d.launch();
 	await d.create();
-	await win.getByRole("button", { name: "New Codex", exact: true }).click();
-	await win.getByRole("button", { name: "Start Codex", exact: true }).click();
+	await seedChat(win, "codex");
 	await win.locator(".session-open").waitFor();
 	const [thread] = daemon.threads.values();
 	// Metadata reads omit items. Only thread/items/list or read can return them.
@@ -11201,7 +11216,11 @@ test("Chat opens a 96,000 item history and restores a line on restart", async (t
 		el.closest(".read-log").getBoundingClientRect().top;
 	await line().evaluate((el) => {
 		el.scrollIntoView();
-		el.closest(".read-log").scrollTop += 7;
+		const log = el.closest(".read-log");
+		log.scrollTop += 7;
+		// Notify the reader in the same task as this scripted move. Otherwise
+		// a render can follow the tail before Chromium dispatches scroll.
+		log.dispatchEvent(new Event("scroll"));
 	});
 	await expect.poll(() => line().evaluate(y)).toBeCloseTo(-7, 0);
 	await win
@@ -11228,5 +11247,149 @@ test("Chat opens a 96,000 item history and restores a line on restart", async (t
 		],
 	);
 	console.log("96k items, ms", { first, back, restart });
+	await d.close();
+});
+
+test("node Send preserves the editor and gives Codex one first assignment", async (t) => {
+	const d = desktop(t);
+	const daemon = await sharedDaemon(t, d.home);
+	const queue = [];
+	daemon.add = (params, reply) => {
+		const queuedSubmission = { ...params, id: "first" };
+		queue.push(queuedSubmission);
+		daemon.queue = queue;
+		reply({ queuedSubmission });
+	};
+	fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
+	const win = await d.launch();
+	await d.create();
+	await d.title().fill("North shore");
+	await win.locator("#page-1").hover();
+	await win.getByRole("button", { name: "Add child to North shore" }).click();
+	await expect(d.title()).toBeFocused();
+	await d.title().fill("Crossing");
+	await d.body().fill("Note body stays private until read");
+	const words = "Check the ferry times for the morning.\nInclude Friday.";
+	const start = win.locator("form.node-start");
+	await expect(start.locator("button")).toBeDisabled();
+	const folder = join(d.profile, "nodes");
+	mkdirSync(folder, { recursive: true });
+	chmodSync(folder, 0o500);
+	try {
+		await writeOnNode(win, words);
+		await expect(start.locator("[role=status]")).toContainText(
+			"Cannot prepare the node folder",
+		);
+		await expect(start.locator("textarea")).toHaveValue(words);
+		assert.equal(daemon.threads.size, 0);
+	} finally {
+		chmodSync(folder, 0o700);
+	}
+	await writeOnNode(win, words);
+	await expect(win.locator(".started-on")).toHaveText(
+		"Started on: Crossing #2",
+	);
+	await expect(d.title()).toHaveValue("Crossing");
+	await expect(start.locator("textarea")).toHaveValue("");
+	await expect(win.locator(".here .reference bdi").first()).toHaveText(
+		"Check the ferry times for the",
+	);
+	await expect.poll(() => queue.length, { timeout: 14000 }).toBe(1);
+	assert.deepEqual(queue[0].input, [{ type: "text", text: words }]);
+	const instructions = daemon.calls.find(
+		(c) => c.method === "thread/resume" && c.params.developerInstructions,
+	).params.developerInstructions;
+	assert.ok(instructions.includes('["North shore","Crossing"]'));
+	assert.ok(instructions.includes(join(d.profile, "nodes/2")));
+	assert.ok(existsSync(join(d.profile, "nodes/2")));
+	assert.match(instructions, /page read 2 --profile/);
+	assert.doesNotMatch(JSON.stringify(daemon.calls), /Note body stays private/);
+	const db = fixtureDatabase(d.database);
+	const { rig } = db.prepare("SELECT rig FROM conversations").get();
+	db.close();
+	assert.ok(instructions.includes(rig));
+	const again = await win.evaluate((r) => window.pages.conversation(r), {
+		page: 2,
+		action: "write",
+		key: rig,
+		text: words,
+		acknowledged: [],
+	});
+	assert.equal(again.rows.length, 1);
+	assert.equal(daemon.threads.size, 1);
+	assert.equal(queue.length, 1);
+	await d.shot("first-letter");
+	await d.close();
+});
+
+test("a node start survives editor takeover and a lost reply", async (t) => {
+	const d = desktop(t),
+		daemon = await sharedDaemon(t, d.home);
+	const a = await d.launch();
+	await d.create();
+	await d.title().fill("Pier");
+	await d.saved();
+	await a.keyboard.press("Control+Shift+n");
+	const b = await secondWindow(d);
+	await b.getByRole("tab", { name: "Pier", exact: true }).click();
+	const take = (w) => w.getByRole("button", { name: "Edit here" });
+	const field = (w) => w.locator(".node-start textarea");
+	const gate = Promise.withResolvers();
+	daemon.holdStart = gate.resolve;
+	await writeOnNode(a, "Check the schedule");
+	const lose = await gate.promise;
+	await take(b).click();
+	await expect(field(b)).toHaveValue("Check the schedule");
+	await expect(field(b)).not.toBeEditable();
+	await take(a).click();
+	await expect(field(a)).not.toBeEditable();
+	lose();
+	await expect(field(a)).toBeEditable();
+	await expect(field(a)).toHaveValue("Check the schedule");
+	await expect(a.locator("form.node-start")).toContainText(
+		"Codex launch uncertain",
+	);
+	assert.equal(daemon.threads.size, 1);
+	await d.close();
+});
+
+test("retry of a node assignment restores the original node on a fresh connection", async (t) => {
+	const d = desktop(t),
+		daemon = await sharedDaemon(t, d.home);
+	fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
+	const win = await d.launch();
+	await d.create();
+	await d.title().fill("Pier");
+	const tries = [];
+	daemon.add = (params, reply, drop) => {
+		tries.push(params);
+		if (tries.length === 1) return drop();
+		reply({ queuedSubmission: { ...params, id: "restored" } });
+	};
+	await writeOnNode(win, "Check the schedule");
+	await expect.poll(() => tries.length).toBe(1);
+	await d.close();
+	await stopTrial(d.profile, "SIGKILL");
+	fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
+	const again = await d.launch();
+	await again.locator("#page-1").click();
+	if (!(await again.locator(".here .chat").count()))
+		await again.locator(".here .session-open").first().click();
+	const retry = again.getByRole("button", { name: "Send again" });
+	await expect(retry).toBeEnabled();
+	const since = daemon.calls.length;
+	await retry.click();
+	await again.getByRole("button", { name: "Send anyway" }).click();
+	await expect.poll(() => tries.length).toBe(2);
+	assert.deepEqual(tries[0].input, tries[1].input);
+	assert.ok(
+		daemon.calls
+			.slice(since)
+			.some(
+				(c) =>
+					c.method === "thread/resume" &&
+					c.params.developerInstructions?.includes("page read 1 --profile"),
+			),
+	);
 	await d.close();
 });

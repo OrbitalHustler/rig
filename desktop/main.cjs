@@ -427,11 +427,22 @@ function openWindow(diagnostics) {
 	const forms = new WeakMap();
 	handle(
 		"conversation",
-		({ page, action, key, acknowledged, provider }, sender) => {
+		({ page, action, key, acknowledged, provider, text }, sender) => {
 			if (page !== null && !validPage(page)) throw new Error("Missing page");
 			let request;
 			const { preview, inventory: snapshot } = forms.get(sender) ?? {};
 			switch (action) {
+				case "write":
+					if (
+						page === null ||
+						!valid(key) ||
+						typeof text !== "string" ||
+						!Array.isArray(acknowledged) ||
+						!acknowledged.every((id) => valid(id))
+					)
+						throw new Error("Invalid start");
+					request = { action, key, text, acknowledged };
+					break;
 				case "browse":
 					request = { action };
 					break;

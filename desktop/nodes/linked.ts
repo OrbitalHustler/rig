@@ -1,0 +1,58 @@
+import type { Conversation as Status } from "../dashboard/contract";
+import type { Conversation, Workspace } from "../workspace";
+import { inside } from "./inside";
+
+// A settled baseline has history but no dashboard row. A new, still empty
+// thread has neither. Keep it reachable while See reads its first turn.
+export function linked(workspace: Workspace, page: number) {
+	const snapshot = workspace.see.snapshot;
+	const states = new Map(snapshot?.rows.map((s) => [s.id, s]));
+	const byId = new Map(
+		workspace.conversations.map((r) => [String(r.number ?? r.key), r]),
+	);
+	const ids = new Map(
+		workspace.conversations.map((r) => [r.key, String(r.number ?? r.key)]),
+	);
+	const node = { id: String(page), name: "" };
+	const ended: string[] = [];
+	const projected: Status[] = [];
+	for (const [id, r] of byId) {
+		const state = states.get(id);
+		const here = r.nodes.includes(page);
+		if (!here && r.stretches?.some((s) => s.node === page && s.ended !== null))
+			ended.push(id);
+		const nodes = here ? [[node]] : [];
+		if (state) projected.push({ ...state, nodes });
+		else {
+			const since = snapshot?.settled?.[id];
+			const settled = !here || since !== undefined;
+			projected.push({
+				id,
+				name: r.name ?? "",
+				nodes,
+				agent: r.provider,
+				turn: null,
+				pilot: r.pilot && ids.get(r.pilot),
+				activity: settled ? "Done" : "Idle",
+				section: settled ? "Done recently" : "Member",
+				reason: settled ? "Done" : "Working",
+				since: since ?? null,
+				watch: "catching up",
+				questions: 0,
+				watches: [],
+				mail: [],
+				action: null,
+			});
+		}
+	}
+	return inside({ node, ended }, projected, Date.now() / 1000).map((group) => ({
+		...group,
+		entries: group.cards.flatMap((card, index) =>
+			card.lines.map(({ row, depth }) => ({
+				row: byId.get(row.id) as Conversation,
+				depth,
+				index,
+			})),
+		),
+	}));
+}

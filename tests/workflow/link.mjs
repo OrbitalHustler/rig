@@ -444,8 +444,16 @@ export async function testLink({
 		[id],
 	);
 	assert.deepEqual((await read(parentId)).turns, parentBefore.turns);
-	await button("New Codex").click();
-	await button("Start Codex").click();
+	await execute(rig, [
+		"conversation",
+		"create",
+		"--profile",
+		profile,
+		"--node",
+		String(linked.page),
+		"--request-id",
+		crypto.randomUUID(),
+	]);
 	await expect(win.locator(".session")).toHaveCount(2);
 	await button("New node").click();
 	await browse();
@@ -458,8 +466,8 @@ export async function testLink({
 	// A managed start must reject fork ancestry before naming the thread.
 	log.fault = "fork";
 	const start = log.calls.length;
-	await button("New Codex").click();
-	await button("Start Codex").click();
+	await win.locator(".node-start textarea").fill("Check the schedule");
+	await win.locator(".node-start textarea").press("Enter");
 	await expect(win.getByText(/Codex launch uncertain/)).toBeVisible();
 	const methods = log.calls.slice(start).map((c) => c.method);
 	assert.ok(methods.includes("thread/start"));

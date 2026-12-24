@@ -160,8 +160,9 @@ pub(crate) fn send(
         Ok(meta["status"]["type"].clone())
     };
     let mut status = check(&mut s)?;
-    if status == "notLoaded" {
-        s.call("thread/resume", json!({"excludeTurns":true}))?;
+    let beginning = crate::conversations::beginning::waiting(db, rig)?;
+    if status == "notLoaded" || beginning.is_some() {
+        s.resume_for_delivery(db, rig, beginning)?;
         status = check(&mut s)?;
     }
     ensure!(status == "idle", "Pilot is busy");
@@ -183,9 +184,10 @@ pub(crate) fn send(
             db,
             send,
             now_ms()?,
-            |tx, _, live| {
+            |tx, _, _| {
                 ensure!(
-                    delivery::eligible(tx, live, rig)?.as_ref() == Some(&wake),
+                    delivery::ready(tx, rig)?.as_ref() == Some(&wake)
+                        && crate::conversations::beginning::waiting(tx, rig)? == beginning,
                     "Wait changed"
                 );
                 Ok(())

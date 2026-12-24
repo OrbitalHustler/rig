@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { useDialog } from "./conversation-actions";
-import { HereDetail } from "./HereDetail";
+
 import { Reference } from "./reference";
-import { Summary } from "./summary";
+
 import { nameOf, outline } from "./tree";
 import type { Conversation, Workspace } from "./workspace";
 import "./work-links.css";
@@ -135,64 +135,5 @@ function Picker({
 				))}
 			</section>
 		</dialog>
-	);
-}
-
-export function EarlierWork({
-	workspace,
-	node,
-}: {
-	workspace: Workspace;
-	node: number;
-}) {
-	const groups = new Map<
-		string,
-		{ row: Conversation; end: number; visit: number }[]
-	>();
-	const states = workspace.see.snapshot?.rows;
-	for (const row of workspace.conversations) {
-		if (!row.bound || row.provider !== "codex" || row.nodes.includes(node))
-			continue;
-		const stretch = row.stretches?.find((s) => s.node === node);
-		if (stretch?.ended == null) continue;
-		const state = states?.find((s) => s.id === String(row.number));
-		const group =
-			state && ["Working", "Waiting", "Asleep"].includes(state.activity)
-				? "Moved elsewhere"
-				: "Older";
-		const list = groups.get(group) ?? [];
-		list.push({ row, end: stretch.ended, visit: stretch.id });
-		groups.set(group, list);
-	}
-	return (
-		<>
-			{["Moved elsewhere", "Older"].map((name) => {
-				const group = groups.get(name);
-				return (
-					group && (
-						<details className="earlier-work" key={name}>
-							<Summary>
-								{name} · {group.length}
-							</Summary>
-							{group
-								.sort((a, b) => b.end - a.end)
-								.map(({ row, end, visit }) => (
-									<button
-										type="button"
-										key={row.key}
-										onClick={() => workspace.middle(row.key, false, visit)}
-									>
-										<HereDetail
-											row={row}
-											state={states?.find((s) => s.id === String(row.number))}
-											until={end}
-										/>
-									</button>
-								))}
-						</details>
-					)
-				);
-			})}
-		</>
 	);
 }

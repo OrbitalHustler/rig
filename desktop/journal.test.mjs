@@ -5,7 +5,7 @@ import test from "node:test";
 import { expect } from "@playwright/test";
 import { openRenderer } from "./renderer-fixture.mjs";
 
-function fixture({ dashboard, extra = 0, reader, large }) {
+function fixture({ inside, dashboard, extra = 0, reader, large }) {
 	if (reader)
 		dashboard.reader = {
 			enabled: true,
@@ -125,7 +125,7 @@ function fixture({ dashboard, extra = 0, reader, large }) {
 		list: async () => ({
 			drafts: [],
 			sequence: 0,
-			rows,
+			rows: inside ? [...rows] : rows,
 			tree: {
 				pages: pages.map((p) => ({ ...p, revision: 1 })),
 				treeVersion: 0,
@@ -272,6 +272,94 @@ function fixture({ dashboard, extra = 0, reader, large }) {
 			return { outcome: window.result };
 		},
 	};
+	if (inside) {
+		pages[0].title = "Coastal walks";
+		pages[0].body =
+			"## North shore\n\nAllow an hour for the crossing. Leave time for the walk up to the lighthouse.\n\n## Winter edition\n\n- [x] Check the coastal path\n- [ ] Confirm the last ferry\n- [ ] Update the map\n\nThe old harbour path is closed after heavy rain.";
+		rows.length = 1;
+		Object.assign(rows[0], { number: 41, name: "Earlier survey" });
+		dashboard.lastTurns = { 41: { at: 1 } };
+		dashboard.settled = { 41: null };
+		dashboard.checkedIds = ["41"];
+		window.writes = 0;
+		window.pages.conversation = async (request) => {
+			if (request.action === "write") {
+				window.writes++;
+				const now = Math.floor(Date.now() / 1000);
+				for (const [number, name, activity, line] of [
+					[
+						102,
+						request.text,
+						"Working",
+						"I’m checking the timetable for Friday.",
+					],
+					[
+						103,
+						"Tide tables",
+						"Working",
+						"Compare the crossing times with low tide.",
+					],
+					[104, "Path notes", "Asleep", "Waiting for the survey."],
+					[105, "Ferry fares", "Done"],
+					[106, "Island guide", "Working", "Check the harbour map."],
+					[107, "Harbour map", "Done"],
+				]) {
+					const id = String(number);
+					const key = number === 102 ? request.key : id;
+					const pilot = number === 103 ? request.key : undefined;
+					const doneAt =
+						activity === "Done"
+							? now - (number === 105 ? 2 : 3) * 86400
+							: undefined;
+					const moved = number === 106;
+					if (doneAt) dashboard.settled[String(number)] = doneAt;
+					rows.push({
+						...rows[0],
+						number,
+						key,
+						name,
+						beginning: number === 102 ? 1 : undefined,
+						pilot,
+						nodes: moved ? [2] : [1],
+						stretches: [{ node: 1, ended: moved ? Date.now() : null }],
+					});
+					dashboard.checkedIds.push(id);
+					if (line)
+						dashboard.rows.push({
+							id,
+							name,
+							turn: null,
+							section: activity,
+							activity,
+							reason: activity,
+							nodes: [],
+							agent: "codex",
+							questions: 0,
+							mail: [],
+							watches: [],
+							watch: "current",
+							since: now - 360,
+							action: null,
+							pilot: pilot ? "102" : undefined,
+							line: { kind: "reply", text: line },
+						});
+				}
+				dashboard.total = dashboard.checked = dashboard.checkedIds.length;
+				window.publish();
+				throw Error("Lost reply");
+			}
+			return { rows: [...rows] };
+		};
+		const talk = window.pages.talk;
+		window.pages.talk = async () => {
+			const log = await talk();
+			const [question, answer] = log.turns[0].items;
+			question.parts[0].text = "Check the winter ferry timetable";
+			answer.parts[0].text = "I’m checking the timetable for Friday.";
+			return log;
+		};
+	}
+
 	if (large) {
 		const w = window;
 		w.calls = [];
@@ -1289,6 +1377,7 @@ test("double click follows the lower row even when unfolding scrolls it", async 
 		{ extra: 22 },
 	);
 	await page.locator("#page-1").click();
+	await page.locator(".more-here").click();
 	const row = page.locator(".conversation-item").nth(10);
 	const head = row.locator(".session-open");
 	await expect(head).toBeInViewport({ ratio: 1 });
@@ -1640,7 +1729,11 @@ test("Large chat resumes by item after restart and reads only new items", async 
 	await expect(row(7904)).toHaveCount(1);
 	await row(7933).evaluate((el) => {
 		el.scrollIntoView();
-		el.closest(".read-log").scrollTop += 7;
+		const log = el.closest(".read-log");
+		log.scrollTop += 7;
+		// Notify the reader in the same task as this scripted move. Otherwise
+		// a render can follow the tail before Chromium dispatches scroll.
+		log.dispatchEvent(new Event("scroll"));
 	});
 	const height = (el) =>
 		el.getBoundingClientRect().top -
@@ -1868,4 +1961,129 @@ for (const large of ["short", "receipt", "mixed"])
 			await expect(page.locator('[data-moment="3977"]')).toHaveCount(1);
 		}
 		assert.deepEqual(errors, []);
+	});
+for (const width of [1440, 760])
+	test(`Node groups and a lost start reply at ${width}`, async (t) => {
+		const { page: p, errors } = await openRenderer(
+			t,
+			{ width, height: 900 },
+			fixture,
+			{ inside: true },
+		);
+		const shot = async (name) => {
+			await p.evaluate(() => document.fonts.ready);
+			await p.screenshot({ path: resolve(dir, `${name}-${width}.png`) });
+		};
+		const dir = mkdtempSync(resolve("artifacts/node-"));
+		console.log(dir);
+		const box = p.locator(".node-start textarea");
+		const list = p.locator(".here");
+		await p.locator("#page-1").click();
+		await expect(list.locator(".older button")).toHaveText(/Older · 1/);
+		await expect(list.locator(".session-open")).toHaveCount(0);
+		await shot("old");
+		await list.locator(".older button").click();
+		const find = list.getByRole("searchbox");
+		await find.fill("none");
+		await expect(list).toContainText("No conversations found");
+		await find.fill("41");
+		await expect(list.locator(".session-open")).toContainText("Earlier survey");
+		await box.fill("Check the winter ferry timetable");
+		await p.locator("#page-2").click();
+		await expect(box).toHaveValue("");
+		await p.locator("#page-1").click();
+		await expect(box).toHaveValue("Check the winter ferry timetable");
+		await box.press("Enter");
+		await expect(p.locator("form.node-start")).toContainText("Check launch");
+		await expect(list).toContainText("Older · 1");
+		await p.locator("#page-2").click();
+		await p.locator("#page-1").click();
+		await p.getByRole("button", { name: "Check launch" }).click();
+		await expect(box).toHaveValue("");
+		await expect(p.locator(".started-on")).toContainText(
+			"Started on: Coastal walks #1",
+		);
+		await expect(list.locator(".session-open").first()).toContainText(
+			"Check the winter ferry timetable",
+		);
+		await expect(list.locator(".chat")).toBeVisible();
+		await expect(
+			list
+				.locator(".chat button")
+				.filter({ hasText: /^Send$/ })
+				.last(),
+		).toBeInViewport({ ratio: 1 });
+		await shot("launched");
+		await list.getByRole("button", { name: "Close conversation" }).click();
+		await expect(list.locator("h2")).toHaveText([
+			"Here now",
+			"Finished lately",
+			"Moved elsewhere",
+		]);
+		await expect(list.locator(".session-open")).toHaveCount(5);
+		await expect(list.locator(".older button")).toHaveText(/Older · 2/);
+		await expect(
+			list.locator(".session-open").filter({ hasText: "Tide tables" }),
+		).toHaveCount(1);
+		await list.locator(".older button").click();
+		await expect(list.locator(".session-open")).toHaveCount(7);
+		assert.equal(await p.evaluate(() => window.writes), 1);
+		await list.evaluate((el) => (el.scrollTop = 0));
+		await shot("groups");
+		assert.deepEqual(errors, []);
+	});
+
+for (const accepted of [false, true])
+	test(`Close during a node start waits for acceptance (${accepted})`, async (t) => {
+		const { page: p } = await openRenderer(
+			t,
+			{ width: 1440, height: 900 },
+			fixture,
+			{ inside: true },
+		);
+		await p.locator("#page-1").click();
+		await p.evaluate(() => {
+			const normal = window.pages.conversation;
+			window.pages.conversation = async (r) => {
+				if (r.action !== "write") return normal(r);
+				return new Promise((resolve) => {
+					window.releaseStart = (ok) =>
+						resolve(
+							ok
+								? {
+										rows: [
+											{
+												key: r.key,
+												number: 102,
+												bound: true,
+												name: r.text,
+												nodes: [1],
+												provider: "codex",
+												cwd: "/test",
+											},
+										],
+									}
+								: { message: "Cannot start now." },
+						);
+				});
+			};
+		});
+		const box = p.locator(".node-start textarea");
+		await box.fill("Review Friday's timetable");
+		await box.press("Enter");
+		await p.waitForFunction(() => !!window.releaseStart);
+		assert.equal(
+			await p.evaluate(async (ok) => {
+				const closing = window.pages.close();
+				window.releaseStart(ok);
+				return closing;
+			}, accepted),
+			accepted,
+		);
+		if (accepted) return;
+		await expect(p.locator("form.node-start")).toContainText(
+			"Cannot start now.",
+		);
+		await expect(box).toBeEditable();
+		await expect(box).toHaveValue("Review Friday's timetable");
 	});

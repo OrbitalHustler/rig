@@ -220,6 +220,14 @@ export function Chat({
 				<WorkNodes workspace={workspace} row={row} />
 			</div>
 			{silence && <small className="quiet-time">{silence}</small>}
+			{!journal && row.beginning && (
+				<div className="started-on">
+					Started on:{" "}
+					{workspace.pages.find((p) => p.id === row.beginning)?.title ||
+						"Untitled"}{" "}
+					#{row.beginning}
+				</div>
+			)}
 			<FolderChips workspace={workspace} chat={String(row.number)} />
 			{journal && (
 				<Journal
@@ -322,7 +330,10 @@ export function Chat({
 						writer.editor.target = undefined;
 					},
 					empty: log.page
-						? "No messages yet"
+						? writer.editor.snapshot?.attempts.length ||
+							writer.editor.snapshot?.messages?.length
+							? ""
+							: "No messages yet"
 						: !log.error && waiting === id
 							? "Reading…"
 							: "",

@@ -18,10 +18,14 @@ Open `/nodes/` for the synthetic 63-node tree. Links and New conversation report
 
 Run `RIG_CHROMIUM=/usr/sbin/chromium node desktop/nodes/check.mjs` at the repository root. Regenerate both contracts and examples with `RIG_UPDATE_DASHBOARD=1 cargo test -p rig-rules --test dashboard --test nodes`. The fixture in `rules/tests/many.txt` keeps the mockup’s node and link structure. It uses representative turn endings, requests and timed waits.
 
-## Inside a node preview
+## Inside a node
+
+The desktop holds each node’s draft across navigation in this window until Send. Unsubmitted drafts do not survive closing the window. Core saves the first message with the conversation reservation. The agent gets the node address, ancestry, folder and a read command separately from the message. The page stays open beside the new conversation. A settled first observation goes into Older. Done stays in Finished lately for three days.
+
+### Preview
 
 Open `/conversation/?scene=node`. The path leads to a two-node example of Nodes with working New conversation. The paper is a read-only stand-in. The editor, its saving and history, real launch and process recovery stay outside this preview. Drafts and checks live in their mounted node tab until reload. No provider or profile is contacted.
 
 The host passes ancestors, the node and conversation IDs with recorded ended links to `inside`. It supplies the current rows plus history in the same Conversation shape. For history, activity is Done and since is the time of Done, even outside the dashboard and Undo windows. A current link wins over a past one. No workspaces are inferred from folders.
 
-Start passes the first message and the node to read under one key. The host supplies a user-owned conversation. This example names it from up to six words. Append `#deleted`, `#refused`, `#pending` or `#lost` before Start to exercise each outcome. Check launch looks up the existing key only. A pending launch needs explicit confirmation for the IDs the host returned. The conversation Chromium suite checks both widths, the three-day boundary, links, drafts, refusal and lost replies.
+Send passes the first message and the node to read under one key. The host supplies a user-owned conversation. This example names it from up to six words. Append `#deleted`, `#refused`, `#pending` or `#lost` before Send to exercise each outcome. Check launch looks up the existing key only. A pending launch needs explicit confirmation for the IDs the host returned. The conversation Chromium suite checks both widths, the three-day boundary, links, drafts, refusal and lost replies.

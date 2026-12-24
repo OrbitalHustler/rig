@@ -13,7 +13,7 @@ import { projectedNow } from "../dashboard/generated";
 import { Open } from "../dashboard/TeamCard";
 import { many, manyRows } from "../nodes/generated";
 import { page } from "../nodes/inside";
-import { type Launch, NodePage } from "../nodes/NodePage";
+import { type Draft, type Launch, NodePage } from "../nodes/NodePage";
 import { applyCard } from "../questions/example";
 import { outline } from "../tree";
 import type { Writing } from "../writing/contract";
@@ -209,7 +209,8 @@ function changed(entry: Entry, state: State): Entry {
 }
 export function useWorld(lot: boolean) {
 	const tree = lot ? many.tree : many.tree.slice(0, 20);
-	const [drafts, edit] = useState<Record<string, string>>({});
+	const [drafts] = useState(() => new Map<string, Draft>());
+	const [, refreshDraft] = useState(0);
 	const [entries, set] = useState(
 		() =>
 			new Map(
@@ -323,10 +324,12 @@ export function useWorld(lot: boolean) {
 		};
 	}
 	function draft(id: string) {
-		return {
-			text: drafts[id] ?? "",
-			edit: (text: string) => edit((d) => ({ ...d, [id]: text })),
-		};
+		let d = drafts.get(id);
+		if (!d) {
+			d = { text: "", changed: () => refreshDraft((n) => n + 1) };
+			drafts.set(id, d);
+		}
+		return d;
 	}
 	function render(target: Target, open: Navigate, middle = false) {
 		const { id } = target;

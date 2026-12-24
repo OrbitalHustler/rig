@@ -317,7 +317,24 @@ function NodeBody({
 			<div className="side-middle" inert={workspace.frozen(page.id)}>
 				<NodePage
 					node={{ kind: "node", id: String(page.id), name: nameOf(page) }}
-					open={(target) => workspace.select(Number(target.id))}
+					draft={workspace.beginning(page.id)}
+					launch={
+						flank || passive
+							? undefined
+							: (request, check) => workspace.launch(page.id, request, check)
+					}
+					open={(target) => {
+						if (workspace.active?.id !== page.id) return;
+						workspace.panel(page.id, target.id);
+						requestAnimationFrame(() => {
+							if (document.activeElement?.closest(".node-start"))
+								document
+									.querySelector<HTMLTextAreaElement>(
+										'.here .chat textarea[aria-label="Message"]',
+									)
+									?.focus({ preventScroll: true });
+						});
+					}}
 					heading={
 						<div className="page-heading">
 							<input

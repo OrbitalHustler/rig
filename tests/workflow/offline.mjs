@@ -106,8 +106,17 @@ const button = (name) => win.getByRole("button", { name, exact: true }).first();
 await button("New node").click();
 const title = win.getByRole("textbox", { name: "Node title" });
 await title.fill("Frame budget");
-await button("New Codex").click();
-await button("Start Codex").click();
+await expect(win.locator("footer output")).toHaveText("Saved");
+execFileSync("target/debug/rig", [
+	"conversation",
+	"create",
+	"--profile",
+	profile,
+	"--node",
+	"1",
+	"--request-id",
+	crypto.randomUUID(),
+]);
 await expect(win.locator(".session-open")).toBeVisible();
 
 async function cli(...args) {
@@ -251,7 +260,14 @@ async function rows(states, screenshot) {
 			win.getByText(`#${number} · Codex thread found.`),
 		).toBeVisible();
 	}
-	await expect(sessions.locator(".activity")).toHaveText(states);
+	// Here now sorts by urgency. Check all three again by identity.
+	for (const [i, state] of states.entries()) {
+		await expect(
+			win
+				.getByRole("group", { name: `Codex #${i + 1}`, exact: true })
+				.locator(".activity"),
+		).toHaveText(state);
+	}
 	await win.screenshot({ path: `/screens/${screenshot}.png` });
 }
 function identify(

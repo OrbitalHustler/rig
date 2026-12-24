@@ -64,6 +64,7 @@ export type DashboardSnapshot = Dashboard & {
 	messages?: Message[];
 	checkedIds: string[];
 	reader?: ReaderStatus;
+	settled?: Record<string, number | null>;
 	lastTurns?: Record<string, { at: number | null; reply: string | null }>;
 	formerNodes?: { id: number; title: string; parent: number | null }[];
 	wakesPaused: boolean;

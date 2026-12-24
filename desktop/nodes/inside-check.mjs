@@ -117,7 +117,7 @@ export async function inside(visit, proof, width) {
 	);
 	await hash("");
 	await input.fill("Proof the map");
-	await button(middle, "Start").click();
+	await button(middle, "Send first message").click();
 	await expect(button(side, "Proof the map")).toHaveAttribute(
 		"aria-expanded",
 		"true",

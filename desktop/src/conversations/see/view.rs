@@ -23,6 +23,9 @@ struct View {
     // Includes quiet conversations that have no row on the dashboard.
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     last_turns: HashMap<String, Value>,
+    // Baseline (null) or Done time, independent of mail activity.
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    settled: HashMap<String, Option<Time>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     former_nodes: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -159,6 +162,19 @@ pub(super) fn dashboard(
                 .insert(id.clone(), serde_json::json!({"at":activity,"reply":reply}));
         }
         rows.watch = live.watch(key);
+        match rows.view(now).state {
+            rig_rules::State::Settled => {
+                view.settled.insert(id.clone(), None);
+            }
+            rig_rules::State::Done { at, .. } => {
+                view.settled.insert(id.clone(), Some(at));
+                let older = at + 3 * 86400;
+                if older > now {
+                    next = Some(next.map_or(older, |old: Time| old.min(older)));
+                }
+            }
+            _ => {}
+        }
         if let Some(at) = rows.next_change(now) {
             next = Some(next.map_or(at, |old: Time| old.min(at)));
         }

@@ -543,3 +543,20 @@ fn only_an_uninterrupted_automatic_wait_can_continue_a_goal() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn first_assignment_is_not_a_batch_even_when_more_arrives_during_launch() -> Result<()> {
+    let mut db = fixture()?;
+    human(&db, "a", "Do this first")?;
+    apply(&mut db, &send("next", "b", "1", "Later"))?;
+    let tx = db.transaction()?;
+    let first = delivery::freeze(&tx, "a", None)?;
+    assert!(first.from_user);
+    assert_eq!(first.text, "Do this first");
+    assert_eq!(mail::unread(&tx, 1, true)?.len(), 2);
+    tx.execute("INSERT INTO attempt(client,rig,binding,request,claimed_view,created,evidence) VALUES('first','a','{}','{}','{}',4,'pending')",[])?;
+    delivery::claimed(&first, &tx, "a", None, "first")?;
+    let later = delivery::freeze(&tx, "a", None)?;
+    assert!(later.text.contains("Later") && !later.text.contains("Do this first"));
+    Ok(())
+}

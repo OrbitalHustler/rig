@@ -39,6 +39,8 @@ type Result<T = object> =
 
 export type Provider = "claude" | "codex";
 export type Conversation = {
+	unsent?: string;
+	beginning?: number;
 	stretches?: import("./work-links").Stretch[];
 	delegations?: Record<string, string>;
 	pilot?: string;
@@ -68,6 +70,7 @@ export type Candidate = {
 	updated: number | null;
 };
 export type Reply = {
+	interrupted?: boolean;
 	candidates?: Candidate[];
 	rows?: Conversation[];
 	message?: string;
@@ -77,6 +80,7 @@ export type Reply = {
 	profile?: string;
 };
 type Request =
+	| { action: "write"; key: string; text: string; acknowledged: string[] }
 	| { action: "preview"; provider: Provider }
 	| { action: "list" | "browse" }
 	| { action: "open" | "check" | "link"; key: string }
@@ -134,6 +138,7 @@ declare global {
 
 type Paint = (mode?: "commit") => void;
 class Desktop {
+	readonly starts = new Map<number, import("./nodes/NodePage").Draft>();
 	windows: Workspace[] = [];
 	pages: Page[] = [];
 	loaded = false;
@@ -159,6 +164,47 @@ class Desktop {
 	working = false;
 }
 export class Workspace {
+	beginning(page: number) {
+		let draft = this.data.starts.get(page);
+		if (!draft) {
+			draft = { text: "", changed: () => this.render() };
+			this.data.starts.set(page, draft);
+		}
+		return draft;
+	}
+	async launch(
+		page: number,
+		request: import("./nodes/NodePage").Start,
+		check: boolean,
+	): Promise<import("./nodes/NodePage").Result> {
+		const { key, text, acknowledged } = request;
+		if (!this.canManage)
+			return check
+				? null
+				: { refused: "Wait for Rig to save this node before sending." };
+		const pending = this.conversations
+			.filter((row) => !row.bound && row.nodes.includes(page))
+			.map((row) => row.key);
+		if (!check && pending.length && pending.join() !== acknowledged.join())
+			return { pending };
+		const reply = await this.conversation(
+			page,
+			check ? { action: "list" } : { action: "write", key, text, acknowledged },
+		);
+		const row = reply?.rows?.find((r) => r.key === key);
+		if (row?.bound)
+			return {
+				started: { kind: "conversation", id: key, name: row.name ?? "Codex" },
+			};
+		if (!reply || (check && !reply.rows) || reply.interrupted) return null;
+		return {
+			refused:
+				reply.message ||
+				(row
+					? "Start unconfirmed. Check the conversation before starting another."
+					: "No launch found. Check before sending again."),
+		};
+	}
 	private data: Desktop;
 	get pages() {
 		return this.data.pages;
@@ -513,16 +559,21 @@ export class Workspace {
 			for (const w of this.data.windows) w.navigation.place = w.capture();
 			const savedReplies = replies.close();
 			const inFlight = this.data.moving;
+			const start = Array.from(this.data.starts.values()).find(
+				(d) => d.busy,
+			)?.busy;
 			this.data.generation++;
 			this.data.closing = true;
 			this.render();
 			await inFlight;
+			const launched = await start;
 			const [pagesSaved, repliesSaved, settingsSaved] = await Promise.all([
 				this.drafts.flush(),
 				savedReplies,
 				this.journals.drain(),
 			]);
 			if (
+				(!start || (launched && "started" in launched)) &&
 				settingsSaved &&
 				repliesSaved &&
 				!(inFlight && (this.failure || this.notice)) &&
@@ -937,6 +988,7 @@ export class Workspace {
 				if (reply.rows) this.setRows(reply.rows);
 			} catch {
 				reply = {
+					interrupted: true,
 					message: "Operation interrupted. Refresh the list before continuing.",
 				};
 			} finally {

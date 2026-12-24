@@ -103,6 +103,7 @@ export async function recovery({ win, root, daemon, cli, button, setModel }) {
 		timeout: 8000,
 	});
 	const row = win.locator(".session");
+	await win.locator(".older button").click();
 	await expect(row).toContainText("Idle");
 	await expect(row.getByRole("button").first()).toBeEnabled();
 	const linked = (await cli("list")).conversations.at(-1);
@@ -133,13 +134,19 @@ export async function recovery({ win, root, daemon, cli, button, setModel }) {
 	await expect(win.getByText(/Session unavailable/)).toBeVisible();
 	assert.deepEqual(servers(), []);
 	daemon("start");
+	await button("All conversations").click();
+	const previous = await row.count();
+	await button("+ New").click();
 	await button("New Codex").click();
+	// All also contains the intentionally uncertain launch from testLink.
+	await expect(button("Start Codex")).toBeDisabled();
+	await win.getByRole("checkbox", { name: /Start a separate/ }).check();
 	await expect(button("Start Codex")).toBeEnabled();
 	assert.equal(daemon("stop").status, "stopped");
 	assert.deepEqual(servers(), []);
 	daemon("start");
 	await button("Start Codex").click();
-	await expect(row).toHaveCount(2, {
+	await expect(row).toHaveCount(previous + 1, {
 		timeout: 8000,
 	});
 	assert.equal(servers().length, 1);

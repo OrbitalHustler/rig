@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useReducer, useState } from "react";
 import type { Navigate, Target } from "../dashboard/contract";
 import { Marks } from "../marks";
 import "./page.css";
@@ -16,7 +16,14 @@ export type Result =
 	| null;
 export type Launch = (request: Start, check: boolean) => Promise<Result>;
 
-type Draft = { text: string; edit: (value: string) => void };
+export type Draft = {
+	uncertain?: Start;
+	text: string;
+	error?: string;
+	pending?: string[];
+	busy?: Promise<Result>;
+	changed: () => void;
+};
 export function Starter({
 	draft,
 	node,
@@ -28,12 +35,10 @@ export function Starter({
 	launch: Launch;
 	draft?: Draft;
 }) {
-	const [local, setLocal] = useState("");
-	const { text, edit } = draft ?? { text: local, edit: setLocal };
-	const [error, report] = useState("");
-	const [busy, wait] = useState(false);
-	const [uncertain, keep] = useState<Start>();
-	const [pending, confirm] = useState<string[]>([]);
+	const [, refresh] = useReducer((n) => n + 1, 0);
+	const [local] = useState<Draft>(() => ({ text: "", changed: refresh }));
+	const form = draft ?? local;
+	const { text, error, busy, uncertain, pending = [] } = form;
 	async function send() {
 		if (busy || !text.trim()) return;
 		const request = uncertain ?? {
@@ -42,23 +47,23 @@ export function Starter({
 			node: node.id,
 			acknowledged: pending,
 		};
-		wait(true);
-		report("");
-		const result = await launch(request, !!uncertain).catch(() => null);
-		wait(false);
-		keep(result ? undefined : request);
-		confirm(result && "pending" in result ? result.pending : []);
+		form.error = undefined;
+		form.busy = launch(request, !!uncertain).catch(() => null);
+		form.changed();
+		const result = await form.busy;
+		form.busy = undefined;
+		form.uncertain = result ? undefined : request;
+		form.pending = result && "pending" in result ? result.pending : undefined;
 		if (!result)
-			return report(
-				"Rig lost the reply. Check whether it started before sending again.",
-			);
-		if ("refused" in result) return report(result.refused);
-		if ("pending" in result)
-			return report(
-				"An earlier launch is still pending. Start another conversation?",
-			);
-		edit("");
-		open(result.started);
+			form.error =
+				"Rig lost the reply. Check whether it started before sending again.";
+		else if ("refused" in result) form.error = result.refused;
+		else if ("pending" in result)
+			form.error =
+				"An earlier launch is still pending. Start another conversation?";
+		else form.text = "";
+		form.changed();
+		if (result && "started" in result) open(result.started);
 	}
 	return (
 		<form
@@ -81,12 +86,13 @@ export function Starter({
 						: "Start a conversation"
 				}
 				rows={1}
-				readOnly={busy || !!uncertain}
+				readOnly={!!busy || !!uncertain}
 				value={text}
 				onChange={(e) => {
-					edit(e.target.value);
-					report("");
-					confirm([]);
+					form.text = e.target.value;
+					form.error = undefined;
+					form.pending = undefined;
+					form.changed();
 				}}
 				onKeyDown={(e) => {
 					if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -95,14 +101,20 @@ export function Starter({
 					}
 				}}
 			/>
-			<button type="submit" disabled={busy || !text.trim()}>
+			<button
+				type="submit"
+				aria-label={
+					pending.length || uncertain || busy ? undefined : "Send first message"
+				}
+				disabled={!!busy || !text.trim()}
+			>
 				{busy
 					? "Checking…"
 					: uncertain
 						? "Check launch"
 						: pending.length
 							? "Start another"
-							: "Start"}
+							: "Send"}
 			</button>
 		</form>
 	);

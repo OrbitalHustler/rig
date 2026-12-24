@@ -70,7 +70,9 @@ export const NodeList = memo(
 							workspace.select(Number(target.id), mode === "background");
 							if (mode === "compose")
 								document
-									.querySelector<HTMLButtonElement>(".new-conversation button")
+									.querySelector<HTMLTextAreaElement>(
+										".node-work:not([data-flank]) .node-start textarea",
+									)
 									?.focus();
 						} else {
 							const row = rows.get(target.id);

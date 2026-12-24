@@ -184,11 +184,18 @@ impl Request {
             }
             Self::Reserve { preview, origin } => {
                 let (acknowledged, name) = match &origin {
-                    Origin::Desktop { acknowledged } => (acknowledged.as_slice(), None),
+                    Origin::Desktop { acknowledged, .. } => (acknowledged.as_slice(), None),
                     Origin::Cli { name } => (&[][..], name.as_deref()),
                 };
                 let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                 let result = reserve(&tx, &preview, acknowledged, name, None)?;
+                if matches!(result, Reservation::Fresh)
+                    && let Origin::Desktop {
+                        first: Some(text), ..
+                    } = origin
+                {
+                    beginning::save(&tx, &preview.key, &text)?;
+                }
                 tx.commit()?;
                 return Ok(json!(result));
             }

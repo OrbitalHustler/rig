@@ -1,6 +1,7 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { Chat } from "./chat";
 import { ConversationActions } from "./conversation-actions";
+import { attention } from "./dashboard/groups";
 import { AwayUndo } from "./dashboard/Inbox";
 import { excerpt } from "./dashboard/TeamCard";
 import { directory, emptySearch, PastDetail, SearchBar } from "./directory";
@@ -12,7 +13,8 @@ import { Icon } from "./icon";
 import { LinkAction } from "./journal";
 import { useJournalLinks } from "./journal-links";
 import { Marks } from "./marks";
-import { EarlierWork } from "./work-links";
+import { linked } from "./nodes/linked";
+import { Summary } from "./summary";
 
 import type { Conversation, Provider, Reply, Workspace } from "./workspace";
 import "./conversations.css";
@@ -60,8 +62,11 @@ export function Conversations({
 		page === null && !query.everywhere
 			? workspace.directory
 			: workspace.conversations;
-	const rows =
-		page === null ? scope : scope.filter((r) => r.nodes.includes(page));
+	const groups = page === null ? undefined : linked(workspace, page);
+	const rows = groups?.flatMap((g) => g.entries.map((e) => e.row)) ?? scope;
+	const [older, fold] = useState(false);
+	const [search, find] = useState("");
+	const [more, show] = useState<string[]>([]);
 	const past =
 		page === null
 			? directory(rows, workspace.pages, see.snapshot, query)
@@ -147,7 +152,11 @@ export function Conversations({
 				inline={page !== null}
 				links={
 					!middle && page !== null ? (
-						<Neighbors workspace={workspace} from={chatTarget(chat)} />
+						<Neighbors
+							workspace={workspace}
+							from={chatTarget(chat)}
+							exclude={chat.beginning === page ? workspace.owner : undefined}
+						/>
 					) : undefined
 				}
 				places={workspace.navigation.reading}
@@ -176,18 +185,20 @@ export function Conversations({
 	const newId = useId();
 	const actionsBar = (
 		<div className="new-conversation">
-			{(["claude", "codex"] as const).map((provider) => (
-				<button
-					type="button"
-					popoverTarget={past ? newId : undefined}
-					popoverTargetAction="hide"
-					key={provider}
-					disabled={!workspace.canManage}
-					onClick={() => preview(provider)}
-				>
-					<Icon name="plus" /> New {provider === "claude" ? "Claude" : "Codex"}
-				</button>
-			))}
+			{page === null &&
+				(["claude", "codex"] as const).map((provider) => (
+					<button
+						type="button"
+						popoverTarget={past ? newId : undefined}
+						popoverTargetAction="hide"
+						key={provider}
+						disabled={!workspace.canManage}
+						onClick={() => preview(provider)}
+					>
+						<Icon name="plus" /> New{" "}
+						{provider === "claude" ? "Claude" : "Codex"}
+					</button>
+				))}
 			<button
 				type="button"
 				popoverTarget={past ? newId : undefined}
@@ -200,6 +211,177 @@ export function Conversations({
 			{links.button}
 		</div>
 	);
+	function render(row: Conversation, index: number, depth = 0) {
+		const item = past?.[index];
+		const visit =
+			page !== null && !row.nodes.includes(page)
+				? row.stretches?.find((s) => s.node === page)
+				: undefined;
+		const identity = label(row);
+		const state = states.get(String(row.number));
+		const done = see.snapshot?.settled?.[String(row.number)];
+		const status =
+			page !== null && !state && typeof done === "number"
+				? "Done"
+				: activity(row);
+		const codex = row.provider === "codex";
+		const local = page !== null;
+		const expanded = local && chat?.key === row.key;
+		const actionable = workspace.canManage;
+		const line = state?.line && excerpt(state.line);
+		const undo =
+			page === null &&
+			see.snapshot?.putAwayUndo.find(
+				(click) => click.id === String(row.number),
+			);
+		const details = `conversation-${row.key}`;
+		return (
+			<div
+				key={row.key}
+				style={{ marginLeft: Math.min(2, depth) * 16 }}
+				className="conversation-item"
+				hidden={!!form && !expanded}
+				data-open={expanded}
+				ref={expanded ? reveal : null}
+			>
+				{item && item.heading !== past?.[index - 1]?.heading && (
+					<h3>{item.heading}</h3>
+				)}
+				<fieldset
+					className={expanded && !middle ? "session chat-bar" : "session"}
+					aria-label={identity}
+					onContextMenu={(e) => {
+						if (!actionable) return;
+						e.preventDefault();
+						e.currentTarget
+							.querySelector("button")
+							?.focus({ preventScroll: true });
+						setActions(row.key);
+					}}
+				>
+					<button
+						type="button"
+						className="session-open"
+						aria-label={
+							expanded && !middle
+								? "Close conversation"
+								: local
+									? [
+											!codex && "Herdr",
+											row.name,
+											identity,
+											row.provider === "claude" && row.profile,
+											row.imported && "Linked",
+											row.bound ? activity(row) : "Uncertain",
+										]
+											.filter(Boolean)
+											.join(" ")
+									: undefined
+						}
+						aria-expanded={codex ? row.key === selected : undefined}
+						disabled={
+							!row.bound ||
+							!(codex ? workspace.canNavigate : workspace.canManage)
+						}
+						title={
+							row.provider === "codex"
+								? local
+									? (row.name ?? identity)
+									: `Read in Rig · ${row.name ? `${row.name} · ` : ""}${row.cwd}`
+								: `Open in Herdr App · ${row.cwd}. A simultaneous stop can cause native attach to restart Claude.`
+						}
+						onAuxClick={(e) => {
+							if (e.button === 1 && codex) workspace.middle(row.key, true);
+						}}
+						onClick={(e) => {
+							if (!codex) return act({ action: "open", key: row.key });
+							if (e.ctrlKey || e.metaKey || e.altKey)
+								return workspace.middle(row.key, e.ctrlKey || e.metaKey);
+							if (visit?.ended != null)
+								return workspace.middle(row.key, false, visit.id);
+							if (e.detail === 1) first.current = row.key;
+							select(expanded ? undefined : row.key);
+						}}
+					>
+						{local ? (
+							<HereDetail
+								since={state ? state.since : done}
+								row={row}
+								state={state}
+								details={details}
+								until={visit?.ended ?? undefined}
+								line={expanded ? undefined : line}
+							/>
+						) : (
+							item && (
+								<PastDetail
+									status={status}
+									item={item}
+									state={state}
+									id={details}
+								/>
+							)
+						)}
+						{!row.bound ? (
+							<span className="uncertain">Uncertain</span>
+						) : (
+							codex &&
+							(local ||
+								(status &&
+									["Working", "Asleep", "Asks permission", "Checking"].includes(
+										status,
+									))) && (
+								<small className="activity" data-state={status}>
+									{status ?? "Unavailable"}
+								</small>
+							)
+						)}
+					</button>
+
+					{row.name && (
+						<span
+							aria-hidden="true"
+							className="session-hint"
+							data-name={row.name}
+						/>
+					)}
+					{codex && <Marks target={chatTarget(row)} where="card" />}
+					{undo && (
+						<AwayUndo key={JSON.stringify(undo)} see={see} click={undo} />
+					)}
+					{expanded && (
+						<button
+							type="button"
+							className="chat-expand"
+							aria-label="Open in middle"
+							onClick={() => workspace.middle(row.key)}
+						>
+							↗
+						</button>
+					)}
+					<button
+						type="button"
+						aria-label="Conversation actions"
+						className="session-more"
+						aria-describedby={details}
+						title="Conversation actions (Shift+F10)"
+						aria-haspopup="dialog"
+						disabled={!workspace.canManage}
+						onClick={() => setActions(row.key)}
+					>
+						•••
+					</button>
+				</fieldset>
+				{row.unsent && (
+					<details className="unsent-first">
+						<Summary>First message · Not sent</Summary>
+						<p>{row.unsent}</p>
+					</details>
+				)}
+				{expanded && reader}
+			</div>
+		);
+	}
 	const list = (
 		<div
 			onClickCapture={(e) => {
@@ -216,12 +398,7 @@ export function Conversations({
 				page === null ? "conversations directory" : "conversations here"
 			}
 		>
-			{page !== null && (
-				<>
-					<h2>Here now</h2>
-					<FolderChips workspace={workspace} node={page} />
-				</>
-			)}
+			{page !== null && <FolderChips workspace={workspace} node={page} />}
 			{!form && !past && actionsBar}
 			{picker && (
 				<Finder
@@ -357,164 +534,77 @@ export function Conversations({
 					space={workspace.all ? undefined : workspace.current.choice.name}
 				/>
 			)}
-			{(past?.map((item) => item.row) ?? rows).map((row, index) => {
-				const item = past?.[index];
-				const identity = label(row);
-				const state = states.get(String(row.number));
-				const status = activity(row);
-				const codex = row.provider === "codex";
-				const local = page !== null;
-				const expanded = local && chat?.key === row.key;
-				const actionable = workspace.canManage;
-				const line = state?.line && excerpt(state.line);
-				const undo =
-					page === null &&
-					see.snapshot?.putAwayUndo.find(
-						(click) => click.id === String(row.number),
+			{past?.map((item, i) => render(item.row, i))}
+			{groups?.flatMap((group) => {
+				const { name, entries, limit } = group;
+				const history = group.form === "older";
+				const chosen = entries.some((e) => e.row.key === chat?.key);
+				const expanded = more.includes(name);
+				const filter = search.trim().toLowerCase();
+				const visible = entries.filter(({ row, index }) => {
+					if (!row.bound || row.key === chat?.key) return true;
+					if (history)
+						return (
+							(older || chosen) &&
+							[row.name, label(row), row.cwd].some((s) =>
+								s?.toLowerCase().includes(filter),
+							)
+						);
+					return (
+						expanded ||
+						index < limit ||
+						group.cards[index].lines.some((l) => attention(l.row))
 					);
-				const details = `conversation-${row.key}`;
-				return (
-					<div
-						key={row.key}
-						className="conversation-item"
-						hidden={!!form && !expanded}
-						data-open={expanded}
-						ref={expanded ? reveal : null}
-					>
-						{item && item.heading !== past?.[index - 1]?.heading && (
-							<h3>{item.heading}</h3>
-						)}
-						<fieldset
-							className={expanded && !middle ? "session chat-bar" : "session"}
-							aria-label={identity}
-							onContextMenu={(e) => {
-								if (!actionable) return;
-								e.preventDefault();
-								e.currentTarget
-									.querySelector("button")
-									?.focus({ preventScroll: true });
-								setActions(row.key);
-							}}
-						>
+				});
+				return [
+					history ? (
+						<div className="older" key={name}>
 							<button
 								type="button"
-								className="session-open"
-								aria-label={
-									expanded && !middle
-										? "Close conversation"
-										: local
-											? [
-													!codex && "Herdr",
-													row.name,
-													identity,
-													row.provider === "claude" && row.profile,
-													row.imported && "Linked",
-													row.bound ? activity(row) : "Uncertain",
-												]
-													.filter(Boolean)
-													.join(" ")
-											: undefined
-								}
-								aria-expanded={codex ? row.key === selected : undefined}
-								disabled={
-									!row.bound ||
-									!(codex ? workspace.canNavigate : workspace.canManage)
-								}
-								title={
-									row.provider === "codex"
-										? local
-											? (row.name ?? identity)
-											: `Read in Rig · ${row.name ? `${row.name} · ` : ""}${row.cwd}`
-										: `Open in Herdr App · ${row.cwd}. A simultaneous stop can cause native attach to restart Claude.`
-								}
-								onAuxClick={(e) => {
-									if (e.button === 1 && codex) workspace.middle(row.key, true);
-								}}
-								onClick={(e) => {
-									if (!codex) return act({ action: "open", key: row.key });
-									if (e.ctrlKey || e.metaKey || e.altKey)
-										return workspace.middle(row.key, e.ctrlKey || e.metaKey);
-									if (e.detail === 1) first.current = row.key;
-									select(expanded ? undefined : row.key);
+								aria-expanded={older || chosen}
+								onClick={() => {
+									if (chosen) select(undefined);
+									fold(!(older || chosen));
+									find("");
 								}}
 							>
-								{local ? (
-									<HereDetail
-										row={row}
-										state={state}
-										details={details}
-										line={expanded ? undefined : line}
-									/>
-								) : (
-									item && (
-										<PastDetail
-											status={status}
-											item={item}
-											state={state}
-											id={details}
-										/>
-									)
-								)}
-								{!row.bound ? (
-									<span className="uncertain">Uncertain</span>
-								) : (
-									codex &&
-									(local ||
-										(status &&
-											[
-												"Working",
-												"Asleep",
-												"Asks permission",
-												"Checking",
-											].includes(status))) && (
-										<small className="activity" data-state={status}>
-											{status ?? "Unavailable"}
-										</small>
-									)
-								)}
+								{older || chosen ? "⌄" : "›"} Older · {entries.length}
 							</button>
-
-							{row.name && (
-								<span
-									aria-hidden="true"
-									className="session-hint"
-									data-name={row.name}
+							{(older || chosen) && (
+								<input
+									aria-label="Search older conversations"
+									type="search"
+									value={search}
+									onChange={(e) => find(e.target.value)}
+									placeholder="Search older conversations"
 								/>
 							)}
-							{codex && <Marks target={chatTarget(row)} where="card" />}
-							{undo && (
-								<AwayUndo key={JSON.stringify(undo)} see={see} click={undo} />
+							{(older || chosen) && !visible.length && (
+								<p>No conversations found</p>
 							)}
-							{expanded && (
-								<button
-									type="button"
-									className="chat-expand"
-									aria-label="Open in middle"
-									onClick={() => workspace.middle(row.key)}
-								>
-									↗
-								</button>
-							)}
-							<button
-								type="button"
-								aria-label="Conversation actions"
-								className="session-more"
-								aria-describedby={details}
-								title="Conversation actions (Shift+F10)"
-								aria-haspopup="dialog"
-								disabled={!workspace.canManage}
-								onClick={() => setActions(row.key)}
-							>
-								•••
-							</button>
-						</fieldset>
-						{expanded && reader}
-					</div>
-				);
+						</div>
+					) : (
+						<h2 key={name}>{name}</h2>
+					),
+					...visible.map((e) => render(e.row, e.index, e.depth)),
+					!history && (expanded || visible.length < entries.length) && (
+						<button
+							className="more-here"
+							type="button"
+							key={`${name}more`}
+							onClick={() =>
+								show(
+									expanded ? more.filter((n) => n !== name) : [...more, name],
+								)
+							}
+						>
+							{expanded
+								? "Show fewer"
+								: `${entries.length - visible.length} more`}
+						</button>
+					),
+				];
 			})}
-			{page !== null && !form && (
-				<EarlierWork workspace={workspace} node={page} />
-			)}
 			{notice && (
 				<div ref={message} className="conversation-notice" aria-live="polite">
 					{notice}

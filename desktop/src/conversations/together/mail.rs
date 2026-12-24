@@ -147,8 +147,8 @@ impl Terminal {
              UNION ALL SELECT 1 FROM team_request WHERE id=?1"
         )?.exists([&self.client])?, Refusal("That client ID has already been used. Check the original message.".into()));
         let (_, rows) = subject(tx, recipient)?;
-        let reason =
-            delivery::blocked(tx, live, &self.rig, &rows, false)?.unwrap_or("ready to send");
+        let reason = delivery::blocked(tx, live.watch(&self.rig) == Watch::Current, &rows, false)?
+            .unwrap_or("ready to send");
         Letter {
             request: &self.client,
             created: self.created,

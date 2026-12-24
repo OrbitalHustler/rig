@@ -11,11 +11,13 @@ export function label(row: Conversation) {
 export function HereDetail({
 	row,
 	state,
+	since = state?.since,
 	details,
 	line,
 	until,
 }: {
 	row: Conversation;
+	since?: number | null;
 	state?: Snapshot["rows"][number];
 	details?: string;
 	line?: string;
@@ -38,10 +40,9 @@ export function HereDetail({
 					until <Stamp at={until} mode="day" />
 				</small>
 			) : (
-				state &&
-				state.since !== null && (
-					<small title={full.format(state.since * 1000)}>
-						{age(Date.now() / 1000, state.since)}
+				since != null && (
+					<small title={full.format(since * 1000)}>
+						{age(Date.now() / 1000, since)}
 					</small>
 				)
 			)}

@@ -8,6 +8,23 @@ pub(super) struct Session {
 }
 
 impl Session {
+    pub(super) fn resume_for_delivery(
+        &mut self,
+        db: &Connection,
+        rig: &str,
+        beginning: Option<i64>,
+    ) -> Result<()> {
+        let mut params = json!({"excludeTurns":true});
+        if let Some(node) = beginning {
+            let guidance = self.client.guidance(&self.budget, &self.binding.cwd)?;
+            params["developerInstructions"] = json!(crate::conversations::beginning::instructions(
+                db, rig, node, &guidance
+            )?);
+        }
+        self.call("thread/resume", params)?;
+        Ok(())
+    }
+
     pub(super) fn open(binding: Binding) -> Result<Self> {
         let budget = Budget::new()?;
         let client = Client::open(&budget, &binding.root, Purpose::Messaging)?;

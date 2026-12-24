@@ -117,6 +117,9 @@ pub(super) fn submit(
         let original = by_id(db, &rig, *parent)?;
         s.observe(see, db, &[&original.request.client])?;
         ensure!(by_id(db, &rig, *parent)?.retryable(), "Delivery changed");
+        if let Some(node) = crate::conversations::beginning::retry(db, &rig, *parent)? {
+            s.resume_for_delivery(db, &rig, Some(node))?;
+        }
     }
     s.prepare(&request, &mut state)?;
     let claim = see.deciding(|live| {

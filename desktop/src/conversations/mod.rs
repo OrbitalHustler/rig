@@ -1,3 +1,4 @@
+mod beginning;
 mod claude;
 pub(crate) mod cli;
 pub(crate) mod codex;
@@ -62,6 +63,11 @@ pub enum Action {
         #[serde(default)]
         provider: Provider,
     },
+    Write {
+        key: String,
+        text: String,
+        acknowledged: Vec<String>,
+    },
     Start {
         preview: Preview,
         #[serde(default)]
@@ -104,6 +110,10 @@ pub fn uuid() -> Result<String> {
 
 #[derive(Serialize, Deserialize)]
 pub struct Summary {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unsent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    beginning: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pilot: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -239,7 +249,10 @@ pub(crate) fn summaries(db: &rusqlite::Transaction<'_>) -> Result<Vec<Summary>> 
     }
     let mut query = db.prepare(&format!(
         "SELECT number,rig,cwd,account,session IS NOT NULL,provider,name,{imported},
-            (SELECT p.rig FROM conversations p WHERE p.number=conversations.pilot)
+            (SELECT p.rig FROM conversations p WHERE p.number=conversations.pilot),
+            CASE WHEN session IS NULL THEN (SELECT words FROM team_mail m WHERE m.request=conversations.rig AND m.personal AND m.recipient=conversations.number) END,
+            (SELECT l.node FROM links l JOIN team_mail m ON m.request=l.rig
+                WHERE l.rig=conversations.rig AND l.initial AND m.recipient=conversations.number AND m.personal)
          FROM {source} ORDER BY number"
     ))?;
     let rows = query.query_map([], |r| {
@@ -248,6 +261,8 @@ pub(crate) fn summaries(db: &rusqlite::Transaction<'_>) -> Result<Vec<Summary>> 
         let bound = r.get(4)?;
         Ok(Summary {
             pilot: r.get(8)?,
+            unsent: r.get(9)?,
+            beginning: r.get(10)?,
             delegations: outgoing.remove(&key).unwrap_or_default(),
             number: (bound || provider != "claude").then_some(r.get(0)?),
             nodes: nodes(db, &key)?,
@@ -391,8 +406,13 @@ fn bind(db: &Connection, provider: Provider, key: &str, session: &str) -> Result
 
 #[derive(Deserialize, Serialize)]
 pub enum Origin {
-    Desktop { acknowledged: Vec<String> },
-    Cli { name: Option<String> },
+    Desktop {
+        acknowledged: Vec<String>,
+        first: Option<String>,
+    },
+    Cli {
+        name: Option<String>,
+    },
 }
 
 fn prepare_folder(cwd: &str) -> Result<()> {
@@ -812,6 +832,7 @@ fn visit(store: &Store, b: &Budget, key: &str, open: bool) -> Result<&'static st
 pub fn handle(store: &Store, page: Option<i64>, action: Action) -> Result<Value> {
     let b = Budget::new()?;
     let mut added_codex = false;
+    let writing = matches!(action, Action::Write { .. });
     let message = match action {
         Action::Browse => {
             return Ok(codex::existing::browse(store, &b, page).unwrap_or_else(|e| {
@@ -858,10 +879,19 @@ pub fn handle(store: &Store, page: Option<i64>, action: Action) -> Result<Value>
 
             return Ok(json!({"preview":Preview::new(store,uuid()?,page.into_iter().collect(),profile)?}));
         }
+        Action::Write { key, text, acknowledged } => {
+            let node = page.context("Missing node")?;
+            match beginning::launch(store, &b, node, key, text, acknowledged)? {
+                Launch::Bound(_) => String::new(),
+                Launch::Refused(reason) => return Ok(json!({"message":reason})),
+                Launch::Uncertain(message) => message.into(),
+                Launch::BindingUnconfirmed(_) => "Codex launch unconfirmed. Check before starting another conversation.".into(),
+            }
+        }
         Action::Start {
             preview,
             acknowledged,
-        } => match start(store, &b, &preview, Origin::Desktop { acknowledged })? {
+        } => match start(store, &b, &preview, Origin::Desktop { acknowledged, first: None })? {
             Launch::Bound(_) if matches!(preview.profile, Profile::Codex { .. }) => {
                 added_codex = true;
                 "Conversation added.".into()
@@ -882,7 +912,7 @@ pub fn handle(store: &Store, page: Option<i64>, action: Action) -> Result<Value>
         // A new chat is its own confirmation when the list refreshed.
         Ok(rows) => Ok(json!({"rows":rows,"message":if added_codex { "" } else { &message }})),
         Err(_) => Ok(
-            json!({"message":format!("{message} Rig could not refresh the conversation list.").trim_start()}),
+            json!({"interrupted":writing,"message":format!("{message} Rig could not refresh the conversation list.").trim_start()}),
         ),
     }
 }

@@ -5,7 +5,7 @@ import type { Navigate, Target } from "../dashboard/contract";
 import { Finder } from "../finder";
 import { Icon } from "../icon";
 import { page } from "../nodes/inside";
-import { type Launch, Starter } from "../nodes/NodePage";
+import { type Draft, type Launch, Starter } from "../nodes/NodePage";
 import { RowAction } from "../RowAction";
 import { type Choice, type Membership, membership, type Space } from "./spaces";
 
@@ -371,7 +371,7 @@ export function Placement({
 	space: Space;
 	target?: Target;
 	launch: Launch;
-	draft: { text: string; edit: (value: string) => void };
+	draft: Draft;
 	finish: (target: Target, node: string) => void;
 	attach: (id: string, node: string) => void;
 	change: (space: string, id: string) => void;

@@ -89,7 +89,20 @@ pub(crate) fn freeze(tx: &Transaction<'_>, rig: &str, request: Option<&str>) -> 
     } else {
         None
     };
-    let mail = mail::unread(tx, caller, true)?;
+    let mut mail = mail::unread(tx, caller, true)?;
+    // The first assignment is a turn of its own, even if more arrived during launch.
+    if mail
+        .first()
+        .is_some_and(|m| m.request_id == rig && m.sender.is_none())
+    {
+        let first = mail.remove(0);
+        return Ok(Batch {
+            news: None,
+            text: first.text,
+            from_user: true,
+            messages: vec![first.request_id],
+        });
+    }
     let notice = if paused(tx)? {
         None
     } else {
@@ -177,15 +190,14 @@ pub(crate) fn paused(db: &Connection) -> Result<bool> {
 // Pausing wakes holds team mail, while the person's own words may proceed.
 pub(super) fn blocked(
     db: &Connection,
-    live: &Live,
-    rig: &str,
+    current: bool,
     rows: &Rows,
     personal: bool,
 ) -> Result<Option<&'static str>> {
     let snapshot = rows.latest();
     Ok(if !personal && paused(db)? {
         Some("wakes are paused")
-    } else if live.watch(rig) != Watch::Current {
+    } else if !current {
         Some("checking the conversation")
     } else if rows.held() {
         Some(match snapshot.turn.map(|t| t.phase) {
@@ -212,10 +224,19 @@ pub(super) fn blocked(
 }
 
 pub(crate) fn eligible(db: &Connection, live: &Live, rig: &str) -> Result<Option<Wake>> {
+    if live.watch(rig) != Watch::Current {
+        return Ok(None);
+    }
+    ready(db, rig)
+}
+
+// Once joined, the provider has just confirmed the turn, idle status and
+// goal. Our own resume can trigger a new See check. Recheck saved work only.
+pub(crate) fn ready(db: &Connection, rig: &str) -> Result<Option<Wake>> {
     let caller = number(db, rig)?;
     let (_, rows) = subject(db, caller)?;
     let personal = paused(db)? && mail::human_waiting(db, caller)?;
-    if blocked(db, live, rig, &rows, personal)?.is_some() {
+    if blocked(db, true, &rows, personal)?.is_some() {
         return Ok(None);
     }
     let turn = rows.latest().turn.map(|t| t.id.to_string());
@@ -435,7 +456,7 @@ pub(crate) fn due(store: &Arc<CoreStore>, db: &mut Connection, at: Time) -> Resu
         let mut work = Vec::new();
         {
             let mut q = tx.prepare_cached(
-                "SELECT rig FROM conversations WHERE number IN (
+                "SELECT rig FROM conversations WHERE session IS NOT NULL AND number IN (
                    SELECT caller FROM team_wait WHERE notice IS NOT NULL AND client IS NULL AND NOT withdrawn
                    UNION SELECT pilot FROM team_stop WHERE pilot IS NOT NULL AND NOT seen AND client IS NULL
                    UNION SELECT recipient FROM mail_waiting)",

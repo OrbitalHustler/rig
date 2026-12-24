@@ -309,9 +309,7 @@
 .desktop .rail .row:not(:hover, :focus-within) .frame-marks {
 	visibility: hidden;
 }
-.desktop .here-detail bdi {
-	max-width: calc(100% - 32px);
-}
+
 .desktop .rail-chat,
 .desktop .rail .row {
 	position: relative;
@@ -433,4 +431,11 @@
 	.desktop .rail .row:is(:hover, :focus-within) .page {
 		margin-right: 19px;
 	}
+}
+.unsent-first p {
+	white-space: pre-wrap;
+	user-select: text;
+	overflow-wrap: anywhere;
+	max-height: 30vh;
+	overflow: auto;
 }

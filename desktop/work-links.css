@@ -19,8 +19,7 @@
 .work-picker::backdrop {
 	background: #0006;
 }
-.work-picker div,
-.earlier-work button {
+.work-picker div {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
@@ -62,31 +61,6 @@
 }
 .work-picker p[role="alert"] {
 	color: #f6b081;
-}
-.earlier-work {
-	margin: 12px 0;
-	font-size: 13px;
-}
-.earlier-work summary {
-	cursor: pointer;
-	padding: 6px;
-}
-.conversations .earlier-work button {
-	width: 100%;
-	text-align: left;
-	color: var(--muted);
-	padding: 6px 4px;
-}
-.conversations .earlier-work button:where(:hover, :focus-visible) {
-	color: var(--ink);
-}
-.earlier-work .here-detail {
-	flex-wrap: nowrap;
-	width: 100%;
-}
-.earlier-work .here-detail > small {
-	flex: none;
-	margin-left: auto;
 }
 .chat-views .work-button {
 	margin-left: auto;

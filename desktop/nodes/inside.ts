@@ -14,7 +14,7 @@ export const page = (node: NodeRef): Target => ({
 	name: node.name,
 });
 export function inside(
-	{ node, ended }: NodeMiddle,
+	{ node, ended }: Pick<NodeMiddle, "node" | "ended">,
 	rows: Conversation[],
 	now: number,
 ) {

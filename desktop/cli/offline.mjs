@@ -109,8 +109,17 @@ const button = (name) => win.getByRole("button", { name, exact: true }).first();
 await button("New node").click();
 const title = win.getByRole("textbox", { name: "Node title" });
 await title.fill("Rendering");
-await button("New Codex").click();
-await button("Start Codex").click();
+await expect(win.locator("footer output")).toHaveText("Saved");
+execFileSync("target/debug/rig", [
+	"conversation",
+	"create",
+	"--profile",
+	profile,
+	"--node",
+	"1",
+	"--request-id",
+	crypto.randomUUID(),
+]);
 await expect(win.locator(".session-open")).toBeVisible();
 const database = `${profile}/pages.sqlite`;
 const db = new DatabaseSync(database, { timeout: 1000 });
@@ -574,6 +583,8 @@ async function pauseStart(key, code = 0, page = 1) {
 	await arrived.promise;
 	return { done, release: resume.resolve };
 }
+await button("All conversations").click();
+await button("+ New").click();
 await button("New Codex").click();
 const c = crypto.randomUUID();
 const flight = await pauseStart(c);
@@ -596,8 +607,9 @@ await button("Start Codex").click();
 await expect(sessionRow(6)).toBeVisible();
 next.release();
 await next.done;
-await expect(win.getByRole("button", { name: /Codex #5/ })).toBeEnabled();
+await expect(sessionRow(5).locator(".session-open")).toBeEnabled();
 assert.equal(starts(), 5);
+await win.locator("#page-1").click();
 
 await button("New node").click();
 await title.fill("Committed");
