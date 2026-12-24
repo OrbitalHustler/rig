@@ -898,3 +898,25 @@ fn losing_codex_before_the_first_read_shows_the_letter_until_recovery() -> Resul
     assert_eq!(see.dashboard(&mut db)?["rows"][0]["reason"], "Working");
     Ok(())
 }
+
+pub(crate) fn observe_turn(
+    db: &mut Connection,
+    live: &mut Live,
+    key: &str,
+    turn: Turn,
+    at: Time,
+    gap: bool,
+) -> Result<()> {
+    let mut update = reading(&turn.id.to_string(), turn.phase);
+    update.gap = gap;
+    record::observe(db, &target(key), update, at, live)?;
+    Ok(())
+}
+
+pub(crate) fn board(db: &mut Connection, live: &Live, at: Time) -> Result<Value> {
+    Ok(view::dashboard(&db.transaction()?, live, at)?.0)
+}
+
+pub(crate) fn click(db: &mut Connection, live: &mut Live, row: &Value, at: Time) -> Result<bool> {
+    record::act(db, live, selection(row), at)
+}

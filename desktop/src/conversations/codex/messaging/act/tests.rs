@@ -653,3 +653,63 @@ fn same_words_only_the_exact_read_item_has_a_sender() -> Result<()> {
     }
     Ok(())
 }
+
+// Only the provider is absent. Use the same transaction and saved view as an idle wake.
+pub(crate) fn wake(
+    db: &mut Connection,
+    live: &mut Live,
+    rig: &str,
+    client: &str,
+    at: u64,
+) -> Result<Option<String>> {
+    let Some(wake) = delivery::eligible(db, live, rig)? else {
+        return Ok(None);
+    };
+    let send = Send {
+        rig: rig.into(),
+        client: client.into(),
+        source: Source::Wake {
+            request: wake.request.clone(),
+            news: None,
+        },
+        mode: Mode::Later,
+        text: String::new(),
+        reply_to: None,
+    };
+    let permit = claim(
+        live,
+        db,
+        send,
+        (at * 1000).try_into()?,
+        |tx, _, _| {
+            ensure!(
+                delivery::ready(tx, rig)?.as_ref() == Some(&wake),
+                "Wait changed"
+            );
+            Ok(())
+        },
+        |tx| Ok(lane::observed(tx, rig)?.current),
+    )?
+    .context("Reused wake client")?;
+    Ok(Some(permit.request.text))
+}
+
+pub(crate) enum Outcome {
+    Entered(TurnId),
+    QueueError,
+    Refused,
+}
+
+pub(crate) fn outcome(db: &mut Connection, see: &See, client: &str, result: Outcome) -> Result<()> {
+    let proof = match result {
+        Outcome::Entered(turn) => Proof::Read(turn, format!("item-{client}")),
+        Outcome::Refused => Proof::Refused,
+        Outcome::QueueError => Proof::Checking("Queue reply lost".into()),
+    };
+    let binding = lookup(db, client)?.context("Missing attempt")?.binding;
+    see.deciding(|live| {
+        record(db, client, &binding, proof)?;
+        live.submissions.remove(client);
+        Ok(())
+    })
+}

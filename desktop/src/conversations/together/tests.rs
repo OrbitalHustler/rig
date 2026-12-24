@@ -679,4 +679,5 @@ fn two_stops_join_an_unrelated_wait_without_taking_later_reports() -> Result<()>
     Ok(())
 }
 
+mod lives;
 mod messages;

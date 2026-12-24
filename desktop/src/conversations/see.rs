@@ -24,7 +24,7 @@ use tokio::sync::watch;
 pub(crate) mod record;
 use codex::act;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod view;
 
 pub(crate) use record::Selection;

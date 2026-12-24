@@ -21,3 +21,6 @@ tokio-tungstenite = { version = "0.29", default-features = false, features = ["h
 shlex = "2"
 which = "8"
 ts-rs = "11.1"
+
+[dev-dependencies]
+fastrand = { version = "2", default-features = false }

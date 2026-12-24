@@ -25,7 +25,7 @@ mod lane;
 pub(crate) mod legacy;
 pub mod talk;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub(crate) mod window;
 pub(crate) use lane::Lanes;
 pub(crate) mod notice;
