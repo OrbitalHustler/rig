@@ -26,7 +26,7 @@ profile="/absolute/path/to/your/open/profile"
 
 ## Page commands
 
-Use `"$rig" page` with an explicit `--profile` pointing to an existing absolute profile directory. The commands work with Core running or stopped. Use numeric page IDs from `tree` or the `page` field of [whoami](#identify-a-running-agent).
+Use `"$rig" page` with an explicit `--profile` pointing to an existing absolute profile directory. All page commands require a running Core. Open Rig to start it. A missing owner returns exit 1 and `notDispatched`. The CLI never starts a service. Use numeric page IDs from `tree` or the `page` field of [whoami](#identify-a-running-agent).
 
 ```sh
 "$rig" page tree --profile "$profile"
@@ -98,7 +98,7 @@ The trailing `--name` is optional. Rig trims surrounding spaces and accepts 1 to
 
 A verified creation returns `id` (the request UUID), `page` and `threadId`. The thread starts empty in `nodes/<page-id>/`. Creation sends no note or prompt and opens no terminal. The open desktop refreshes conversation rows about once a second without saving or replacing drafts. To add another conversation, repeat with a new UUID after the first binds.
 
-Both launch reservation and binding use verified Core storage while Core is running. The CLI must have read and write access to the existing database. Only connection refusal and a shared profile lock allow local storage. An interrupted reservation can leave a pending row without launching anything.
+Launch reservations and bindings require Core. The CLI proves read access to `pages.sqlite` and write access to the profile's empty `.control/write` file. This grant lets the CLI ask Core to change the database. An interrupted reservation can leave a pending row without launching anything.
 
 **Retry creation with exactly the same profile, page and request UUID.** A matching saved link is verified again without launching. A UUID identifies one conversation across the profile, including desktop creations. Another page, provider, directory or Codex home cannot take over a saved request. Separate profiles have independent keys.
 
@@ -184,7 +184,7 @@ Run `rig page tree --profile DIR`. Check that `undo` matches the suggested ID an
 
 ## Limits and offline verification
 
-Keep the CLI with its matching Core. Whoami and targeted conversation commands use [verified read access](ARCHITECTURE.md#read-ownership-and-direct-sqlite-access) to the existing rollback database. With Core stopped they use the same queries under a shared profile lock. A busy lock without a verified owner blocks the lookup. Send and delegate only need read access for the binding checks. Saving the delegation link separately needs write access. A failed link save never authorizes repeating a confirmed send.
+Keep the CLI with its matching Core. Whoami and targeted conversation commands use [verified read access](ARCHITECTURE.md#read-ownership-and-direct-sqlite-access) to the existing rollback database. With Core stopped they use the same queries under a shared profile lock. A busy lock without a verified owner blocks the lookup. Send and delegate only need read access for the binding checks. Saving the delegation link also needs Core and the profile write grant. A failed link save never authorizes repeating a confirmed send.
 
 Linux only. Targeted operations verify the original working directory, default shared daemon under `$HOME/.codex`, exact thread ID and saved rollout. The Codex home scopes identity. Accounts within it can change. Rig releases SQLite before contacting Codex. A page deletion or thread unload can race the final send. An add accepted during unload may wait for a future native resume.
 

@@ -276,7 +276,7 @@ export function PageTree({ workspace }: { workspace: Workspace }) {
 									className="add"
 									title="Add sibling"
 									aria-label={`Add sibling to ${name}`}
-									disabled={!!failure}
+									disabled={!workspace.canManage}
 									onClick={() => workspace.create(page.parent)}
 								>
 									<Icon name="sibling" />
@@ -286,7 +286,7 @@ export function PageTree({ workspace }: { workspace: Workspace }) {
 									className="add"
 									title="Add child"
 									aria-label={`Add child to ${name}`}
-									disabled={!!failure}
+									disabled={!workspace.canManage}
 									onClick={() => workspace.create(page.id)}
 								>
 									<Icon name="child" />

@@ -83,25 +83,14 @@ if mode == "peer" and os.fork():
     os.wait()
     sys.exit()
 database = p / "pages.sqlite"
-if not trial and mode in ("before-bridge", "empty-bridge", "partial-bridge"):
-    (p / ".control").mkdir(mode=0o700)
-    if mode != "before-bridge":
-        import resource, signal
-        limit = 4096 if mode == "partial-bridge" else 0
-        resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
-        signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
-        os.execv(os.environ["TEST_CORE"], [os.environ["TEST_CORE"], "bridge", database])
-    sys.exit(3)
-core = tree / "target/debug/rig-core"
-reply = subprocess.check_output([core, "bridge", database], input=b'{"id":1,"op":"snapshot"}\n')
-assert "value" in json.loads(reply), reply
-if trial and mode == "review":
-    assert "Dirty Ω" in reply.decode()
-    assert not (p / "nodes").exists()
-    assert not (p / "starts").read_text().split()[1:]
-db = sqlite3.connect(database)
-# Match the real bridge so the managed owner can open this profile.
-assert db.execute("PRAGMA journal_mode").fetchone() == ("delete",)
+if trial:
+    args = ["read", "42"] if mode == "review" else ["tree"]
+    reply = subprocess.check_output([tree / "target/debug/rig", "page", *args, "--profile", p])
+    assert json.loads(reply)
+    if mode == "review":
+        assert "Dirty Ω" in reply.decode()
+        assert not (p / "nodes").exists()
+        assert not (p / "starts").read_text().split()[1:]
 if mode == "exit":
     sys.exit(3)
 if mode == "early-close" and not trial:
@@ -133,6 +122,7 @@ while True:
             if (p / "veto").exists():
                 status = "veto"
             else:
+                db = sqlite3.connect(database)
                 db.execute("INSERT INTO pages(id,token,title,body) VALUES (42,'test','Title','Dirty Ω') "
                            "ON CONFLICT(id) DO UPDATE SET body=excluded.body")
                 db.commit()
@@ -188,7 +178,7 @@ def after(key, label):
     g[key] = wrapped
 after("close_desktop", "close")
 after("drain_core", "drain")
-after("check_managed_open", "backup")
+after("backup_profile", "backup")
 after("trial", "proof")
 replace = os.replace
 def publish(src, dest):
@@ -258,13 +248,18 @@ class Activation(unittest.TestCase):
         for binary in ("rig", "rig-core"):
             shutil.copy(Path(self.fixture.env["TEST_CORE"]).with_name(binary),
                         tree / "target/debug" / binary)
-        if mode == "broken-core":
+        if mode in ("broken-core", "trial-core"):
+            allowed = "schema|backup" if mode == "trial-core" else "schema"
             (tree / "target/debug/rig-core").write_text(
-                '#!/bin/sh\nif [ "$1" = schema ]; then exec "$TEST_CORE" "$@"; fi\nexit 3\n')
+                f'#!/bin/sh\ncase "$1" in\n{allowed}) exec "$TEST_CORE" "$@";;\n'
+                'serve) echo "$@" > "$0.trial";;\nesac\nexit 3\n')
         self.write_sidebar(tree / "desktop/sidebar", name)
         (tree / "mode").write_text(mode)
-        launcher = tree / "launcher"
-        launcher.write_text(launcher.read_text().replace("STARTUP = 15", "STARTUP = 2"))
+        # Only shorten deliberate failures. A normal restart can include
+        # the service manager's full two-second retry interval.
+        if mode != "ok":
+            launcher = tree / "launcher"
+            launcher.write_text(launcher.read_text().replace("STARTUP = 15", "STARTUP = 2"))
         (tree / "node_modules/electron/dist/electron").write_text(PEER)
         return tree
 
@@ -545,30 +540,32 @@ test "$value" != invalid
         self.manage("rollback")
         self.owner(a)
 
-    def retry_first_launch(self, mode):
-        tree = self.install("A", mode, code=1)
-        self.assertIn("Active: A", self.manage("status"))
+    def limited_core(self, size):
+        return subprocess.Popen(["/usr/bin/python3", "-I", "-c", """
+import os, resource, signal, sys
+size = int(sys.argv[3])
+resource.setrlimit(resource.RLIMIT_FSIZE, (size, size))
+signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
+os.execv(sys.argv[1], [sys.argv[1], "serve", "--profile", sys.argv[2], "--trial"])
+""", self.fixture.env["TEST_CORE"], self.profile, str(size)], env=self.fixture.env)
+
+    def retry_first_launch(self, limit):
+        tree = self.interrupt_install("A", "after selection")
         path = self.profile / "pages.sqlite"
-        if mode == "before-bridge":
-            self.assertEqual(path.stat().st_size, 0)
-        elif mode == "partial-bridge":
-            self.assertEqual(path.stat().st_size, 4096)
+        with self.limited_core(limit) as core:
+            self.assertEqual(core.wait(timeout=5), -signal.SIGXFSZ)
+        self.assertEqual(path.stat().st_size, limit)
+        if limit:
             self.assertTrue((self.profile / "pages.sqlite-journal").is_file())
-        else:
-            self.assertEqual(path.stat().st_size, 0)
-        (tree / "mode").write_text("ok")
         self.fixture.call(self.fixture.bin / "Rig")
         self.owner(tree)
         self.assertFalse(list(self.fixture.root.glob("backup-*.sqlite")))
 
-    def test_selected_before_bridge(self):
-        self.retry_first_launch("before-bridge")
+    def test_selected_empty_database(self):
+        self.retry_first_launch(0)
 
-    def test_selected_empty_bridge(self):
-        self.retry_first_launch("empty-bridge")
-
-    def test_selected_partial_bridge(self):
-        self.retry_first_launch("partial-bridge")
+    def test_selected_partial_database(self):
+        self.retry_first_launch(4096)
 
     def test_selected_desktop_lock_without_control(self):
         tree = self.interrupt_install("A", "after selection")
@@ -605,16 +602,23 @@ test "$value" != invalid
 
         # Stop only the real writer on its first append, after page 1 changed.
         size = path.stat().st_size
-        save = dict(id=1, op="save", page=dict(id=42, revision=revision, title="Growing", body="x" * 131072))
-        result = subprocess.run(["/usr/bin/python3", "-I", "-c", """
-import os, resource, signal, sys
-size = os.stat(sys.argv[2]).st_size
-resource.setrlimit(resource.RLIMIT_FSIZE, (size, size))
-signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
-os.execv(sys.argv[1], [sys.argv[1], "bridge", sys.argv[2]])
-""", self.fixture.env["TEST_CORE"], path], env=self.fixture.env, cwd=self.fixture.home,
-            input=json.dumps(save) + "\n", text=True, timeout=5)
-        self.assertEqual(result.returncode, -signal.SIGXFSZ)
+        cli = Path(self.fixture.env["TEST_CORE"]).with_name("rig")
+        with self.limited_core(size) as core:
+            try:
+                deadline = time.monotonic() + 4
+                while subprocess.run([cli, "core", "status", "--profile", self.profile],
+                                     capture_output=True).returncode:
+                    self.assertIsNone(core.poll())
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.02)
+                result = subprocess.run([cli, "page", "write", "42", "--revision", str(revision),
+                                         "--profile", self.profile], input=b"x" * 131072, timeout=5,
+                                        capture_output=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(core.wait(timeout=5), -signal.SIGXFSZ)
+            finally:
+                if core.poll() is None:
+                    core.kill()
         self.assertEqual(path.stat().st_size, size)
         self.assertGreater(int.from_bytes(path.read_bytes()[28:32], "big"), pages)
         return tree, committed
@@ -902,12 +906,15 @@ exec "$0" "$@"
 
     def test_broken_candidate(self):
         old = self.install("A")
-        for mode in ("exit", "broken-core", "crash"):
+        cases = ("exit", "broken-core", "trial-core", "crash")
+        for mode in cases:
             with self.subTest(mode=mode):
-                self.install(mode, mode, code=1)
+                tree = self.install(mode, mode, code=1)
+                if mode == "trial-core":
+                    self.assertIn("--trial", (tree / "target/debug/rig-core.trial").read_text())
                 self.assertIn("Active: A", self.manage("status"))
                 self.owner(old)
-        self.assertEqual((self.profile / "starts").read_text().split(), ["A"] * 4)
+        self.assertEqual((self.profile / "starts").read_text().split(), ["A"] * (len(cases) + 1))
 
     def test_trial_exit_failure_cannot_select_the_release(self):
         old = self.install("A")
@@ -919,7 +926,8 @@ exec "$0" "$@"
         self.install("A")
         target = self.install("B", "early-close", code=1)
         self.assertIn("Active: B", self.manage("status"))
-        self.assertIsNone(self.dispatcher["core_pid"](target, self.profile))
+        # The selected Core is independent of a window that exited early.
+        self.owner(target)
         self.assertEqual(len(list(self.fixture.root.glob("backup-*.sqlite"))), 1)
         (target / "mode").write_text("ok")
         self.fixture.call(self.fixture.bin / "Rig")
@@ -972,7 +980,7 @@ exec "$0" "$@"
                 INSERT INTO pages(id,token,title) VALUES(43,'keep','Retained');
                 PRAGMA user_version=6;
             """)
-        (tree / "target/debug/rig-core").write_text('#!/bin/sh\ntest "$1" = schema && echo 6\n')
+        (tree / "target/debug/rig-core").write_text('#!/bin/sh\nif [ "$1" = backup ]; then exec "$TEST_CORE" "$@"; fi\ntest "$1" = schema && echo 6\n')
         launcher = tree / "launcher"
         launcher.write_text(launcher.read_text().replace(
             '        prove(tree, int(args[1]))',

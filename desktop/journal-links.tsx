@@ -59,12 +59,13 @@ export function useJournalLinks(workspace: Workspace, page: number) {
 	const [source, inspect] = useState<Key>();
 	const live = workspace.pages.map((p) => p.id).join(",");
 	const data = snapshot?.live === live ? snapshot.links : undefined;
-	const loading = saving || snapshot?.revision !== revision || !data;
+	const { offline } = workspace.drafts;
+	const loading = offline || saving || snapshot?.revision !== revision || !data;
 	useLayoutEffect(() => {
 		let current = true;
 		inspect(undefined);
 		fail(false);
-		if (!saving)
+		if (!saving && !offline)
 			window.pages.journalLinks(page).then(
 				(result) => {
 					if (current) setData({ live, revision, links: result });
@@ -79,7 +80,7 @@ export function useJournalLinks(workspace: Workspace, page: number) {
 		return () => {
 			current = false;
 		};
-	}, [page, live, saving, revision]);
+	}, [page, live, saving, revision, offline]);
 	async function change(target: number, membership: Membership) {
 		save(true);
 		warn(false);
@@ -116,7 +117,7 @@ export function useJournalLinks(workspace: Workspace, page: number) {
 	// Keep the outcome with the initiating entry through the post-write read.
 	const pending =
 		saving || (!failed && revision > 0 && snapshot?.revision !== revision);
-	const status = failed ? (
+	const status = offline ? null : failed ? (
 		<div role="alert">
 			Journal links unavailable.{" "}
 			<button type="button" onClick={() => reload((n) => n + 1)}>

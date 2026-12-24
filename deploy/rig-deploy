@@ -166,31 +166,42 @@ def integrity(db):
         sys.exit("Database failed integrity check")
 
 
-def database(profile, fresh, backup=False, *, mode="ro"):
+def database(profile):
     path = profile / "pages.sqlite"
     if not os.path.lexists(path):
-        if fresh:
-            return 0, None
         sys.exit("Missing database in nonempty profile")
     if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
         sys.exit(f"Expected regular database at {path}")
-    with closing(sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True, timeout=2)) as db:
-        db.execute("BEGIN")
-        version, = db.execute("PRAGMA user_version").fetchone()
-        if not backup:
-            return version, None
-        with NamedTemporaryFile(dir=ROOT, prefix="backup-", suffix=".sqlite", delete=False) as out:
-            with closing(sqlite3.connect(out.name)) as copy:
-                db.backup(copy)
-                integrity(copy)
-            os.fsync(out.fileno())
-        sync_path(ROOT)
-        print("Backup:", out.name, flush=True)
-        return version, Path(out.name)
+    return path
+
+
+def reserve_database(profile):
+    # Keep an unambiguous first-open file across a kill before Core starts.
+    path = profile / "pages.sqlite"
+    os.close(os.open(path, os.O_RDONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    for entry in (path, profile, *profile.parents[:3]):
+        sync_path(entry)
+
+
+def backup_profile(tree, profile, owner, fresh):
+    if fresh and not os.path.lexists(profile / "pages.sqlite"):
+        return 0, None
+    database(profile)
+    with NamedTemporaryFile(dir=ROOT, prefix="backup-", suffix=".sqlite", delete=False) as out:
+        subprocess.run([tree / CORE, "backup"], stdin=owner, stdout=out, check=True, timeout=30)
+        path = Path(out.name)
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as copy:
+            integrity(copy)
+            version, = copy.execute("PRAGMA user_version").fetchone()
+        os.fsync(out.fileno())
+    sync_path(ROOT)
+    print("Backup:", path, flush=True)
+    return version, path
 
 
 def verify_open(profile, supported):
-    actual, _ = database(profile, False)
+    with closing(sqlite3.connect(database(profile).as_uri() + "?mode=ro", uri=True)) as db:
+        actual, = db.execute("PRAGMA user_version").fetchone()
     if actual != supported:
         raise RuntimeError(f"Core expected database version {supported}, found {actual}")
 
@@ -413,8 +424,7 @@ def ready(profile, tree, pid, exited, deadline):
 PROBE = r"""
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { existsSync, readFileSync, readlinkSync } from "node:fs";
-import { resolve, dirname } from "node:path";
+import { existsSync } from "node:fs";
 import { _electron, expect } from "@playwright/test";
 
 const [electron, main] = process.argv.slice(2);
@@ -446,17 +456,6 @@ for (const reopen of [false, true]) {
         await expect.poll(() => body.evaluate(el =>
             Array.from(el.querySelectorAll(".cm-line"), line => line.textContent).join("\n")
         )).toBe(note);
-        const children = readFileSync(`/proc/${child.pid}/task/${child.pid}/children`, "utf8");
-        const helper = resolve(dirname(main), "../target/debug/rig-core");
-        const bridge = children.trim().split(" ").find(pid => {
-            try {
-                return readlinkSync(`/proc/${pid}/exe`) === helper &&
-                    readFileSync(`/proc/${pid}/cmdline`, "utf8") ===
-                    `${helper}\0bridge\0${process.env.RIG_PROFILE_DIR}/pages.sqlite\0--subscribe\0`;
-            }
-            catch { return false; }
-        });
-        assert(bridge);
         const exited = once(child, "exit");
         await app.evaluate(({ BrowserWindow, ipcMain }, marker) => {
             ipcMain.once("drained", (_, ok) => {
@@ -465,7 +464,6 @@ for (const reopen of [false, true]) {
             BrowserWindow.getAllWindows()[0].close();
         }, process.env.HOME + "/closed-" + reopen);
         assert.deepEqual(await exited, [0, null]);
-        assert(!existsSync(`/proc/${bridge}`));
         assert(!crashed && existsSync("closed-" + reopen));
     } finally {
         if (child.exitCode === null && !child.signalCode) child.kill("SIGKILL");
@@ -482,14 +480,21 @@ def preflight(source, tree):
         sys.exit("Cannot supervise preflight")
     with TemporaryDirectory(prefix="rig-probe-", dir="/tmp") as home:
         profile = Path(home) / "profile"
+        profile.mkdir(mode=0o700)
+        env = {"HOME": home, "TMPDIR": home, "RIG_PROFILE_DIR": str(profile),
+               "PATH": "/usr/bin", "LANG": "C.UTF-8", "RIG_INSTALL_TRIAL": "1"}
         try:
+            core = subprocess.Popen([tree / CORE, "serve", "--profile", profile,
+                                     "--parent", str(os.getpid()), "--trial"],
+                                    env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
             result = subprocess.run(
                 ["node", "--input-type=module", "-", tree / PROGRAMS["Rig"], tree / MAIN],
                 cwd=source, input=PROBE, text=True, stdout=subprocess.PIPE,
-                env={"HOME": home, "TMPDIR": home, "RIG_PROFILE_DIR": str(profile),
-                     "PATH": "/usr/bin", "LANG": "C.UTF-8"},
-                timeout=60, check=True,
+                env=env, timeout=60, check=True,
             )
+            core.terminate()
+            if core.wait(timeout=5):
+                sys.exit("Preflight Core failed")
         finally:
             children = Path("/proc/thread-self/children")
             while pids := children.read_text().split():
@@ -749,9 +754,9 @@ def switch_desktop(state, profile, name, operation, lock, rollback):
         editor = close_desktop(profile, state.active)
         service = drain_core(profile, lock)
         try:
-            with exclusive(profile), ExitStack() as scratch:
-                version, backup = check_managed_open(profile, backup=True, fresh=not state.active,
-                                                      locked=True)
+            with exclusive(profile) as owner, ExitStack() as scratch:
+                fresh = not state.active or (not state.profile and not any(profile.iterdir()))
+                version, backup = backup_profile(tree, profile, owner, fresh)
                 prior = state.migration
                 restore = None
                 if version > supported:
@@ -764,15 +769,8 @@ def switch_desktop(state, profile, name, operation, lock, rollback):
                     prior = Migration(backup.name, name)
 
                 trial(tree, restore or backup, supported)
-                if not state.active and version == 0:
-                    # Every selected profile must have its own durable file,
-                    # including after a kill before the first real editor opens.
-                    path = profile / "pages.sqlite"
-                    if not path.exists():
-                        path.touch(mode=0o600, exist_ok=False)
-                    sync_path(path)
-                    for directory in (profile, *profile.parents[:3]):
-                        sync_path(directory)
+                if backup is None:
+                    reserve_database(profile)
                 if restore:
                     # Only a user-confirmed destructive downgrade changes files.
                     Selection(state.active, state.previous, str(profile), name, operation, prior).save()
@@ -937,7 +935,7 @@ def exclusive(profile):
                 if time.monotonic() >= deadline:
                     raise RuntimeError("Profile still busy. Retry after drain.") from None
                 time.sleep(0.05)
-        yield
+        yield fd
     finally:
         os.close(fd)
 
@@ -1002,8 +1000,6 @@ def confirm_core(tree, profile, run, lock):
         event(profile, tree, run, "failed", "service")
         print(f"Core startup unconfirmed ({error}). Reopen Rig to retry.", file=sys.stderr)
         return False
-    event(profile, tree, run, "ready")
-    event(profile, tree, run, "stop")
     return True
 
 
@@ -1067,31 +1063,6 @@ def publish(name):
         sys.exit(f"Selection replaced but durability uncertain ({error}). Check rig-deploy status.")
 
 
-def check_managed_open(profile, *, backup=False, fresh=False, locked=False):
-    try:
-        return database(profile, fresh, backup=backup)
-    except sqlite3.OperationalError as error:
-        if error.sqlite_errorcode != sqlite3.SQLITE_READONLY_ROLLBACK:
-            raise
-
-    # Already under startup_lock. Exclude Core and offline writers while
-    # checking the interrupted file and letting SQLite roll it back.
-    with nullcontext() if locked else exclusive(profile):
-        journal = profile / "pages.sqlite-journal"
-        if (journal.is_symlink() or not journal.is_file() or journal.stat().st_nlink != 1
-                or not os.access(journal, os.R_OK | os.W_OK)):
-            sys.exit("Expected a regular rollback journal")
-        # An interrupted append can leave page 1 ahead of the file length.
-        # Validate SQLite's rollback on a private pair before touching either original.
-        with TemporaryDirectory(dir=ROOT) as scratch:
-            copy = Path(scratch) / "pages.sqlite"
-            shutil.copyfile(profile / copy.name, copy)
-            shutil.copyfile(journal, copy.parent / journal.name)
-            with closing(sqlite3.connect(copy.as_uri() + "?mode=rw", uri=True)) as db:
-                integrity(db)
-        return database(profile, False, backup=backup, mode="rw")
-
-
 def spawn_editor(profile, tree, lock, args=(), *, request=None):
     env = dict(os.environ, RIG_PROFILE_DIR=str(profile), RIG_STARTUP_FD=str(lock))
     env.pop("RIG_ACTIVATION_TOKEN", None)
@@ -1134,6 +1105,8 @@ def open_session(profile, tree, lock, args, *, require_ready=False):
         while True:
             incumbent = open_recipient(profile, tree, deadline)
             child = spawn_editor(profile, tree, lock, args, request=run)
+            if not confirm_core(tree, profile, run, lock):
+                sys.exit(1)
             if require_ready:
                 ready(profile, tree, child.pid, lambda: child.poll() is not None, deadline)
                 break
@@ -1156,12 +1129,11 @@ def open_session(profile, tree, lock, args, *, require_ready=False):
                 raise RuntimeError("Editor exited before readiness")
             # The old editor closed or vetoed its close while we were launching.
             remaining(deadline)
-        database(profile, False)
-    except (Exception, SystemExit):
+    except Exception:
         event(profile, tree, run, "failed", "startup")
         raise
-    if not confirm_core(tree, profile, run, lock):
-        sys.exit(1)
+    event(profile, tree, run, "ready")
+    event(profile, tree, run, "stop")
 
 
 def open_desktop(args):
@@ -1176,7 +1148,14 @@ def open_desktop(args):
         if state.profile:
             # Finish an interrupted selection sync before the editor can migrate.
             sync_path(ROOT)
-            check_managed_open(profile)
+        elif not os.path.lexists(profile / "pages.sqlite"):
+            # Manual selection skips the managed install. Only an empty
+            # profile can be initialized here, before the first window opens.
+            profile.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with exclusive(profile):
+                if not any(profile.iterdir()):
+                    reserve_database(profile)
+        database(profile)
         runpy.run_path(str(tree / "launcher"))["open_session"](profile, tree, lock, args)
 
 
@@ -1213,6 +1192,8 @@ def main():
     if command == "rig" and args[:1] == ["--sidebar"]:
         if args != ["--sidebar"]:
             sys.exit("Expected rig --sidebar")
+        program = CORE
+    if command == "rig" and args[:1] == ["--restore-codex"] and len(args) == 5:
         program = CORE
     program = release(selected(), desktop=False) / program
     os.execv(program, [program, *args])

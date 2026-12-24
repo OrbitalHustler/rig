@@ -805,24 +805,43 @@ pub struct RollbackReader {
     file: fs::File,
 }
 
-impl RollbackReader {
-    // Under Core's exclusive lock, let SQLite roll back an interrupted write
-    // before admitting readers. A clean profile needs only read access.
-    pub fn open_owner(profile: &Path) -> Result<Self> {
-        let reader = Self::open(profile)?;
-        if reader.file.metadata()?.len() > 0
-            && !profile.join("pages.sqlite-journal").try_exists()?
-        {
+pub struct CoreStore {
+    pub reader: std::sync::Arc<RollbackReader>,
+    _owner: fs::File,
+}
+
+impl CoreStore {
+    // Keep one descriptor for the entire service lifetime. Only the owner
+    // may recover or upgrade this database before the first client arrives.
+    pub fn open(profile: &Path, owner: fs::File) -> Result<Self> {
+        owner.try_lock()?;
+        crate::versions::recover(profile)?;
+        let reader = RollbackReader::open(profile)?;
+        let current = if reader.file.metadata()?.len() == 0 {
+            false
+        } else {
             let db = reader.connection()?;
-            if crate::versions::is_current(&db)? {
+            let current = crate::versions::is_current(&db)?;
+            if current {
                 crate::versions::check(&db)?;
-                return Ok(reader);
             }
+            current
+        };
+        if !current {
+            Pages::open(&reader.path)?;
         }
-        Pages::open(&reader.path)?;
-        Ok(reader)
+        Ok(Self {
+            reader: std::sync::Arc::new(reader),
+            _owner: owner,
+        })
     }
 
+    pub(crate) fn writer(&self) -> Result<Pages> {
+        Pages::current(&self.reader.path)
+    }
+}
+
+impl RollbackReader {
     pub fn open(profile: &Path) -> Result<Self> {
         let path = profile.join("pages.sqlite");
         let file = database_file(&path)?;
@@ -831,17 +850,6 @@ impl RollbackReader {
 
     pub fn file(&self) -> &fs::File {
         &self.file
-    }
-
-    pub(crate) fn writer(&self) -> Result<Pages> {
-        check_rollback(&self.file)?;
-        Pages::current(&self.path)
-    }
-
-    pub fn sequence(&self) -> Result<i64> {
-        let db = self.connection()?;
-        check_schema(&db)?;
-        crate::versions::sequence(&db)
     }
 
     fn connection(&self) -> Result<Connection> {

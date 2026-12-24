@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import shutil
 import socket
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -38,29 +37,6 @@ class Status(unittest.TestCase):
         return subprocess.Popen(
             [BIN / "rig", "core", "status", *self.args], env=self.env, stdout=subprocess.PIPE,
         )
-
-    def test_local_list_refuses_invalid_profiles_without_side_effects(self):
-        subprocess.run([BIN / "rig-core", "bridge", self.db], env=self.env, input=b"",
-                       check=True, timeout=5)
-
-        def listing(code):
-            result = subprocess.run([BIN / "rig", "conversation", "list", *self.args],
-                                    env=self.env, capture_output=True, timeout=5)
-            self.assertEqual(result.returncode, code)
-            self.assertEqual(result.stderr, b"")
-            return json.loads(result.stdout)
-
-        def snapshot():
-            return {p.name: p.read_bytes() for p in self.root.iterdir()}
-
-        self.assertEqual(listing(0), {"conversations": []})
-        db = sqlite3.connect(self.db)
-        self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone(), ("wal",))
-        db.close()
-        before = snapshot()
-        self.assertEqual(set(before), {"pages.sqlite"})
-        self.assertEqual(listing(1), {"error": "Cannot open profile", "outcome": "notDispatched"})
-        self.assertEqual(snapshot(), before)
 
     def test_socket_alone_cannot_prove_ownership(self):
         fd = os.open(self.root, os.O_DIRECTORY)
@@ -149,7 +125,7 @@ class Status(unittest.TestCase):
             self.assertEqual(exchange(cli, code=0)["state"], "uncertain")
 
     def test_foreground_exec_waits_for_offline_reader_and_preserves_pid(self):
-        # An offline editor may still be reading the sequence when Core restarts.
+        # A sidebar may still be reading the profile when Core restarts.
         reader = os.open(self.root, os.O_DIRECTORY)
         self.addCleanup(os.close, reader)
         fcntl.flock(reader, fcntl.LOCK_SH)
@@ -179,7 +155,10 @@ class Status(unittest.TestCase):
                     raise
             self.assertEqual(core.returncode, 0)
             self.assertEqual(json.load(core.stdout), {"status": "stopped"})
-        self.assertEqual(list(self.root.iterdir()), [self.db])
+        self.assertEqual(set(self.root.iterdir()), {self.db, self.root / ".control"})
+        grant = self.root / ".control/write"
+        self.assertEqual(grant.read_bytes(), b"")
+        self.assertEqual(grant.stat().st_mode & 0o777, 0o600)
 
 
 if __name__ == "__main__":

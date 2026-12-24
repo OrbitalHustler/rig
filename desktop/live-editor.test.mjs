@@ -1,37 +1,66 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
-import { EventEmitter } from "node:events";
-import { PassThrough } from "node:stream";
+import { EventEmitter, once } from "node:events";
+import { mkdtempSync, rmdirSync, statSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import test from "node:test";
 import { expect } from "@playwright/test";
 import { runnerImport } from "vite";
 import { start, supervise } from "./core.cjs";
 import { openRenderer } from "./renderer-fixture.mjs";
 
-test("subscription events interleave with a save without consuming its receipt", async (t) => {
-	const child = Object.assign(new EventEmitter(), {
-		stdin: new PassThrough(),
-		stdout: new PassThrough(),
+test("numbered requests share one connection and a delayed response cannot hold up a save", async (t) => {
+	const profile = mkdtempSync(`${tmpdir()}/rig-frames-`);
+	const { dev, ino } = statSync(profile, { bigint: true });
+	const server = createServer();
+	t.after(() => {
+		server.close();
+		rmdirSync(profile);
 	});
+	server.listen(`\0rig-read-${dev}-${ino}`);
+	await once(server, "listening");
+	const peer = once(server, "connection");
 	t.mock.method(childProcess, "spawn", (_, args) => {
-		assert.deepEqual(args, ["bridge", "fixture", "--subscribe"]);
-		return child;
+		assert.deepEqual(args, ["window", profile]);
+		const helper = new EventEmitter();
+		queueMicrotask(() => helper.emit("exit", 0));
+		return helper;
 	});
-	const sequences = [];
-	const storage = start("fixture", (n) => sequences.push(n));
-	const write = (value) => child.stdout.write(`${JSON.stringify(value)}\n`);
-	write({ event: "change", sequence: 4 });
+	const changes = [];
+	const storage = start(profile, (n) => changes.push(n));
+	const [remote] = await peer;
+	t.after(() => remote.destroy());
 	assert.equal(await storage.ready, true);
-	const saved = storage.request({ op: "save", page: first });
-	const { id } = JSON.parse(child.stdin.read());
-	write({ event: "change", sequence: 5 });
-	write({ id, value: { status: "saved", revision: 2 } });
-	write({ event: "change", sequence: 8 });
-	assert.deepEqual(await saved, { status: "saved", revision: 2 });
-	assert.deepEqual(sequences, [4, 5, 8]);
+	const list = storage.request({ op: "snapshot" });
+	const save = storage.request({ op: "save", page: first });
+	const frame = (value) => {
+		const bytes = Buffer.from(JSON.stringify(value));
+		const prefix = Buffer.alloc(4);
+		prefix.writeUInt32BE(bytes.length);
+		return Buffer.concat([prefix, bytes]);
+	};
+	const expected = Buffer.concat([
+		frame({ id: 1, op: "snapshot" }),
+		frame({ id: 2, op: "save", page: first }),
+	]);
+	let received = Buffer.alloc(0);
+	while (received.length < expected.length)
+		received = Buffer.concat([received, (await once(remote, "data"))[0]]);
+	assert.deepEqual(received, expected);
+	const replies = Buffer.concat([
+		frame({ changed: 5 }),
+		frame({ id: 2, value: { status: "saved", revision: 2 } }),
+	]);
+	remote.write(replies.subarray(0, 3));
+	remote.write(replies.subarray(3));
+	assert.deepEqual(await save, { status: "saved", revision: 2 });
+	assert.deepEqual(changes, [5]);
+	remote.write(frame({ id: 1, value: "before" }));
+	assert.equal(await list, "before");
 	const interrupted = storage.request({ op: "save", page: second });
-	child.emit("close");
-	await assert.rejects(interrupted, /storage stopped/);
+	remote.destroy();
+	await assert.rejects(interrupted);
 	await storage.closed;
 });
 
@@ -102,19 +131,24 @@ async function fixture(t, overrides = {}) {
 		module: { Workspace },
 	} = await runnerImport("./desktop/workspace.ts");
 	const api = {
+		onConnection(fn) {
+			this.connection = fn;
+		},
+		checkpoint: async () => true,
 		onChange(fn) {
 			this.notify = fn;
 		},
 		onClose(fn) {
 			this.close = fn;
 		},
-		list: async () => ({ ...snapshot(), layout: null }),
+		list: async () => ({ ...snapshot(), drafts: [], layout: null }),
 		...overrides,
 	};
 	const timers = [];
 	globalThis.window = {
 		pages: api,
 		setTimeout(fn, ms) {
+			if (ms === 1000) return 1000;
 			timers.push({ fn, ms });
 			return timers.length;
 		},
@@ -138,6 +172,63 @@ async function fixture(t, overrides = {}) {
 	};
 }
 
+test("a later checkpoint cannot hide a save that stopped before dispatch", async (t) => {
+	const {
+		module: { Drafts },
+	} = await runnerImport("./desktop/drafts.ts");
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const copy = Promise.withResolvers();
+	const copies = [];
+	const saved = [];
+	globalThis.window = {
+		setTimeout,
+		pages: {
+			async checkpoint(_id, draft) {
+				copies.push(structuredClone(draft));
+				return copies.length === 2 ? copy.promise : true;
+			},
+			async save(page) {
+				saved.push(page.title);
+				return { status: "saved", revision: page.revision + 1 };
+			},
+		},
+	};
+	t.after(() => {
+		delete globalThis.window;
+	});
+	const drafts = new Drafts(
+		() => {},
+		() => {},
+	);
+	drafts.edit(first);
+	t.mock.timers.tick(300);
+	await settle();
+	t.mock.timers.tick(1000);
+	assert.deepEqual(copies, []);
+
+	drafts.offline = true;
+	drafts.edit(second);
+	t.mock.timers.tick(1000);
+	await settle();
+	assert.equal(copies[0].latest.title, "Second");
+	drafts.offline = false;
+	const dispatch = drafts.flush();
+	drafts.edit({ ...second, title: "Latest" });
+	copy.resolve(false);
+	assert.equal(await dispatch, false);
+	t.mock.timers.tick(1000);
+	await settle();
+	assert.equal(copies[2].latest.title, "Latest");
+	assert.equal(copies[2].pause, "notDispatched");
+	assert.equal(drafts.failed.get(2), "notDispatched");
+	assert.deepEqual(saved, ["First"]);
+	drafts.retry();
+	await settle();
+	assert.equal(drafts.dirty, false);
+	assert.deepEqual(saved, ["First", "Latest"]);
+	assert.equal(copies.at(-1), null);
+});
+
 test("attach during list, coalesced changes during a read and failed snapshots retain demand", async (t) => {
 	let read = Promise.withResolvers();
 	let calls = 0;
@@ -149,7 +240,7 @@ test("attach during list, coalesced changes during a read and failed snapshots r
 	} = await fixture(t, {
 		async list() {
 			this.notify(2);
-			return { ...snapshot(), layout: null };
+			return { ...snapshot(), drafts: [], layout: null };
 		},
 		snapshot() {
 			calls++;
@@ -325,7 +416,7 @@ test("failed reload or copy preserves the exact draft and leaves other saves ind
 	assert.equal(creates[1].treeVersion, 3);
 	assert.equal(creates[1].token, creates[0].token);
 	assert.equal(w.drafts.get(1).body, text);
-	assert.equal(w.changedCopies.has(1), true);
+	assert.equal(w.drafts.copy(1)?.changed, true);
 	assert.equal(w.pages[2].body, "Changed later");
 	assert.deepEqual(
 		attempts.map((p) => p.id),
@@ -337,7 +428,7 @@ test("lost restore or move cannot override a newer tree, even with the same undo
 	const actions = [];
 	let current = snapshot(2, [second], 2, 1);
 	const { workspace: w, api } = await fixture(t, {
-		list: async () => ({ ...current, layout: null }),
+		list: async () => ({ ...current, drafts: [], layout: null }),
 		async change(command) {
 			actions.push(command);
 			throw Error();
@@ -420,10 +511,18 @@ function renderer({ first, second }) {
 		onClose(fn) {
 			this.close = fn;
 		},
+		onConnection(fn) {
+			this.connection = fn;
+		},
+		checkpoint: async () => true,
 		onChange(fn) {
 			this.notify = fn;
 		},
-		list: async () => ({ ...structuredClone(window.state), layout: null }),
+		list: async () => ({
+			...structuredClone(window.state),
+			drafts: [],
+			layout: null,
+		}),
 		snapshot: async () => structuredClone(window.state),
 		journalLinks: async () => ({ incoming: [], outgoing: [] }),
 		activity: async () => ({}),

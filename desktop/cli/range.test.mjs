@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { once } from "node:events";
 import {
 	mkdirSync,
@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { promisify } from "node:util";
+import { serve } from "../fixture-core.mjs";
 
 test("discover and replay a verified inclusive turn range", async (t) => {
 	const home = mkdtempSync(join(tmpdir(), "r"));
@@ -33,10 +34,7 @@ test("discover and replay a verified inclusive turn range", async (t) => {
 	);
 	writeFileSync(path, "saved");
 	const file = join(home, "pages.sqlite");
-	execFileSync("target/debug/rig-core", ["bridge", file], {
-		env: { HOME: home },
-		input: "",
-	});
+	await serve(home).stop();
 	const db = new DatabaseSync(file);
 	db.exec("INSERT INTO pages(id,token,title) VALUES(1,'first','Page')");
 	db.prepare(

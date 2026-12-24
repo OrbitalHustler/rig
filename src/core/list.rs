@@ -9,113 +9,118 @@ const IO: Duration = Duration::from_secs(2);
 pub(super) async fn listen(
     listener: UnixListener,
     owner: &Owner,
-    reader: &Arc<RollbackReader>,
+    store: &Arc<CoreStore>,
     checks: &Arc<journal::Checks>,
     background_stop: &CancellationToken,
     storage_stop: &CancellationToken,
 ) -> Result<()> {
-    let (changes, _) = watch::channel(None);
-    // Dropping the set cancels even observers stalled in a socket write.
-    let mut observers = JoinSet::new();
+    let server = Arc::new(Storage {
+        owner: owner.clone(),
+        store: Arc::clone(store),
+        grant: admission::grant(&owner.profile.path)
+            .inspect_err(|error| eprintln!("Cannot prepare Core write access: {error}"))
+            .ok(),
+        checks: Arc::clone(checks),
+        background_stop: background_stop.clone(),
+        stop: storage_stop.clone(),
+        changes: watch::channel((0, None)).0,
+        window: tokio::sync::Mutex::new(()),
+    });
+    let mut clients = JoinSet::new();
     loop {
-        let (stream, _) = tokio::select! {
+        tokio::select! {
             biased;
-            _ = storage_stop.cancelled() => return Ok(()),
-            Some(_) = observers.join_next(), if !observers.is_empty() => continue,
-            result = listener.accept() => result?,
-        };
-        // Drain the admitted exchange (including verifier reap) on shutdown.
-        let _ = serve_storage(
-            owner,
-            reader,
-            checks,
-            background_stop,
-            stream,
-            &changes,
-            &mut observers,
-        )
-        .await;
+            _ = storage_stop.cancelled() => break,
+            Some(_) = clients.join_next(), if !clients.is_empty() => (),
+            result = listener.accept(), if clients.len() < 8 => {
+                let (socket, _) = result?;
+                clients.spawn(server.clone().serve(socket));
+            },
+        }
     }
+    while clients.join_next().await.is_some() {}
+    Ok(())
 }
 
-async fn serve_storage(
-    owner: &Owner,
-    reader: &Arc<RollbackReader>,
-    checks: &Arc<journal::Checks>,
-    background_stop: &CancellationToken,
-    mut socket: UnixStream,
-    changes: &watch::Sender<Option<i64>>,
-    observers: &mut JoinSet<()>,
-) -> Result<()> {
-    peer(&socket)?;
-    let request: Request = timeout(IO, frame(&mut socket)).await??;
-    ensure!(valid_uuid(&request.id));
-    let profile = request.header.profile();
-    ensure!(*profile == owner.profile, "Wrong profile");
+struct Storage {
+    owner: Owner,
+    store: Arc<CoreStore>,
+    grant: Option<admission::Identity>,
+    checks: Arc<journal::Checks>,
+    background_stop: CancellationToken,
+    stop: CancellationToken,
+    changes: watch::Sender<(i64, Option<i64>)>,
+    window: tokio::sync::Mutex<()>,
+}
 
-    let pages = matches!(request.header, Header::Pages(_));
-    let private = match request.header.payload_limit() {
-        Some(limit) => Some((transport::storage_peer(&socket)?, limit)),
-        None => None,
-    };
-    timeout(IO, send(&mut socket, owner)).await??;
-    let payload = if let Some((role, limit)) = private {
-        Some((role, timeout(IO, read_payload(&mut socket, limit)).await??))
-    } else {
-        None
-    };
-    let subscription = matches!(request.header, Header::Subscribe(_));
-    admission::admit(&mut socket, profile.database, pages, subscription).await?;
-    if subscription {
-        let current = reader.sequence()?;
-        changes.send_replace(Some(current));
-        observers.spawn(observe(socket, changes.subscribe()));
-        return Ok(());
-    }
-    let changes = changes.clone();
-    let reader = Arc::clone(reader);
-    let checks = Arc::clone(checks);
-    let background_stop = background_stop.clone();
-    let owner = owner.clone();
-    let bytes = tokio::task::spawn_blocking(move || -> Result<_> {
-        if let Some((role, payload)) = payload {
-            if matches!(request.header, Header::Read(_)) {
-                let query: rig_pages::ReadQuery = serde_json::from_slice(&payload)?;
-                let kind = query.kind();
-                return request.reply(owner, kind, query.execute(&reader, role));
-            }
-            let operation: rig_pages::PageOperation = serde_json::from_slice(&payload)?;
-            let kind = operation.kind();
-            // Storage outlives automatic checks during shutdown.
-            let failed = |rig: &str, version: &str| checks.failed(rig, version);
-            let value = operation.execute(
-                &reader,
-                role,
-                (!background_stop.is_cancelled()).then_some(&failed),
-            );
-            // Publish before encoding or writing the receipt, even on a lost reply.
-            if changes.receiver_count() > 0 {
-                let next = reader.sequence().ok();
-                changes.send_if_modified(|last| {
-                    if *last == next {
+impl Storage {
+    fn execute(&self, op: rig_pages::PageOperation, role: transport::StoragePeer) -> Result<Value> {
+        let failed = |rig: &str, version: &str| self.checks.failed(rig, version);
+        op.execute(
+            &self.store,
+            role,
+            (!self.background_stop.is_cancelled()).then_some(&failed),
+            &|sequence, page| {
+                self.changes.send_if_modified(|last| {
+                    if last.0 >= sequence {
                         return false;
                     }
-                    *last = next;
+                    *last = (sequence, page);
                     true
                 });
-            }
-            return request.reply(owner, kind, value);
-        }
-        request.reply(
-            owner,
-            "conversation_list_v1",
-            reader.conversation_list(LIMIT),
+            },
         )
-    })
-    .await??;
-    // On failure close without sending any partial result or diagnostic.
-    write_reply(socket, &bytes).await
+    }
+
+    async fn serve(self: Arc<Self>, mut socket: UnixStream) -> Result<()> {
+        peer(&socket)?;
+        let request: Request = timeout(IO, frame(&mut socket)).await??;
+        ensure!(valid_uuid(&request.id) && *request.header.profile() == self.owner.profile);
+        let window = matches!(request.header, Header::Window(_));
+        let role = if matches!(request.header, Header::ListV1(_)) {
+            None
+        } else {
+            Some(timeout(IO, transport::storage_peer(&socket, &request.header)).await??)
+        };
+        timeout(IO, send(&mut socket, &self.owner)).await??;
+        let payload = if let Some(limit) = request.header.payload_limit() {
+            Some(timeout(IO, read_payload(&mut socket, limit)).await??)
+        } else {
+            None
+        };
+        let grant = if window || matches!(request.header, Header::Pages(_)) {
+            Some(self.grant.context("No write grant")?)
+        } else {
+            None
+        };
+        admission::admit(&mut socket, self.owner.profile.database, grant, window).await?;
+        if window {
+            return self.serve_window(socket).await;
+        }
+        let bytes = tokio::task::spawn_blocking(move || -> Result<_> {
+            let reader = &self.store.reader;
+            let owner = self.owner.clone();
+            if let Some(payload) = payload {
+                let role = role.context("Missing storage peer")?;
+                if matches!(request.header, Header::Read(_)) {
+                    let query: rig_pages::ReadQuery = serde_json::from_slice(&payload)?;
+                    return request.reply(owner, query.kind(), query.execute(reader, role));
+                }
+                let operation: rig_pages::PageOperation = serde_json::from_slice(&payload)?;
+                return request.reply(owner, operation.kind(), self.execute(operation, role));
+            }
+            request.reply(
+                owner,
+                "conversation_list_v1",
+                reader.conversation_list(LIMIT),
+            )
+        })
+        .await??;
+        write_reply(socket, &bytes).await
+    }
 }
+
+mod window;
 
 async fn read_payload(socket: &mut UnixStream, limit: usize) -> Result<Vec<u8>> {
     let size = socket.read_u32().await? as usize;
@@ -161,49 +166,5 @@ async fn stalled_output_releases_the_reader() -> Result<()> {
     rustix::net::sockopt::set_socket_send_buffer_size(&server, 8192)?;
     let result = timeout(IO * 2, write_reply(server, &vec![0; LIMIT])).await?;
     assert!(result.is_err_and(|e| e.is::<tokio::time::error::Elapsed>()));
-    Ok(())
-}
-
-async fn observe(mut socket: UnixStream, mut changes: watch::Receiver<Option<i64>>) {
-    let (mut input, mut output) = socket.split();
-    let mut byte = [0];
-    let push = async {
-        let mut last = None;
-        loop {
-            let current = *changes.borrow_and_update();
-            let Some(sequence) = current else { return };
-            if current != last && output.write_i64(sequence).await.is_err() {
-                return;
-            }
-            last = current;
-            if changes.changed().await.is_err() {
-                return;
-            }
-        }
-    };
-    tokio::select! {
-        _ = input.read(&mut byte) => (),
-        _ = push => (),
-    }
-}
-
-#[tokio::test]
-async fn stalled_observer_does_not_hold_a_watch_borrow_or_delay_shutdown() -> Result<()> {
-    let (server, _silent) = UnixStream::pair()?;
-    server.writable().await?;
-    while server.try_write(&[0; 8192]).is_ok() {}
-    let (changes, rx) = watch::channel(Some(1));
-    let mut observers = JoinSet::new();
-    observers.spawn(observe(server, rx));
-    tokio::task::yield_now().await;
-    changes.send_replace(Some(2));
-    let (server, mut client) = UnixStream::pair()?;
-    observers.spawn(observe(server, changes.subscribe()));
-    assert_eq!(timeout(IO, client.read_i64()).await??, 2);
-    drop(client);
-    timeout(IO, observers.join_next()).await?.unwrap()?;
-    assert_eq!(changes.receiver_count(), 1);
-    drop(observers);
-    timeout(IO, changes.closed()).await?;
     Ok(())
 }

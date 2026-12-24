@@ -14,11 +14,12 @@ const { isDeepStrictEqual } = require("node:util");
 const { mkdirSync, realpathSync } = fs;
 const { join, dirname, basename } = require("node:path");
 const { pathToFileURL } = require("node:url");
-const { supervise } = require("./core.cjs");
+const { supervise, Disconnected } = require("./core.cjs");
 const createDiagnostics = require("./diagnostics.cjs");
 const windowState = require("./window.cjs");
 const profileDirectory = require("./profile.cjs");
 const createJournal = require("./journal.cjs");
+const records = require("./recovery.cjs");
 const { validUUID: valid } = createJournal;
 
 let directory;
@@ -68,7 +69,25 @@ function boundedJob(binary, args, timeout, input, signal) {
 	const limit = (activity ? 1 : 8) * 1024 * 1024;
 	const child = spawn(join(__dirname, "../target/debug", binary), args, {
 		signal,
-		env: { HOME: process.env.HOME },
+		env:
+			command === "bridge"
+				? Object.fromEntries(
+						[
+							"HOME",
+							"USER",
+							"LANG",
+							"SHELL",
+							"XDG_RUNTIME_DIR",
+							"XDG_CONFIG_HOME",
+							"XDG_STATE_HOME",
+							"XDG_DATA_HOME",
+							"DISPLAY",
+							"WAYLAND_DISPLAY",
+							"XAUTHORITY",
+							"DBUS_SESSION_BUS_ADDRESS",
+						].map((key) => [key, process.env[key]]),
+					)
+				: { HOME: process.env.HOME },
 		// Keep admitted mutations alive across terminal Ctrl+C.
 		detached: mutation || command === "bridge",
 		stdio: ["pipe", "pipe", "ignore"],
@@ -144,11 +163,16 @@ function openWindow(diagnostics) {
 			return diagnostics[method](id);
 		});
 	}
-	const bridge = supervise(database, (sequence) => {
-		if (!stopping && !contents.isDestroyed()) contents.send("change", sequence);
-	});
 	let stopping = false;
-	// Activity never enters the foreground child or its request queue.
+	function announce(name, value) {
+		if (!stopping && !contents.isDestroyed()) contents.send(name, value);
+	}
+	const core = supervise(
+		directory,
+		(sequence) => announce("change", sequence),
+		undefined,
+		(ok) => announce("connection", ok),
+	);
 	let probe;
 	ipcMain.handle("activity", async (event, page) => {
 		if (!trusted(event) || stopping || probe || !validPage(page)) return;
@@ -167,52 +191,78 @@ function openWindow(diagnostics) {
 			probe = undefined;
 		}
 	});
-	// A background read may finish ahead of a foreground request. Never
-	// queue foreground writes behind one another or consume a preview here.
-	let refreshing;
-	let foreground = false;
+	async function snapshot() {
+		if (stopping || !core.current) return;
+		try {
+			return await (await core.acquire()).request({ op: "snapshot" });
+		} catch {
+			return;
+		}
+	}
 	ipcMain.handle("snapshot", (event) => {
 		if (trusted(event)) return snapshot();
 	});
-	async function request(operation) {
-		let submitted = false;
+
+	let conversation;
+	async function ask(operation) {
+		if (conversation) throw new Error("Conversation busy");
+		const input = `${JSON.stringify({ id: 1, ...operation })}\n`;
+		conversation = boundedJob("rig-core", ["bridge", database], 120000, input);
 		try {
-			const child = await bridge.acquire();
-			if (stopping || bridge.current !== child) throw new Error("Unavailable");
-			submitted = true;
-			return await child.request(operation);
-		} catch (error) {
-			if (operation.op === "save")
-				return submitted ? "unknown" : "notDispatched";
-			throw error;
-		}
-	}
-	async function snapshot() {
-		if (stopping || foreground || refreshing || !bridge.current) return;
-		refreshing = request({ op: "snapshot" });
-		try {
-			return await refreshing;
-		} catch {
-			return;
+			const { code, stdout } = await conversation.closed;
+			if (code !== 0) throw new Error("Conversation interrupted");
+			const reply = JSON.parse(stdout);
+			if (reply.error) throw new Error("Conversation failed");
+			return reply.value;
 		} finally {
-			refreshing = undefined;
+			conversation = undefined;
 		}
 	}
+
 	function handle(channel, operation, present = (value) => value) {
 		ipcMain.handle(channel, async (event, arg) => {
-			if (stopping || foreground || !trusted(event))
-				throw new Error("Unavailable");
-			foreground = true;
+			if (stopping || !trusted(event)) throw new Error("Unavailable");
+			const command = operation(arg);
+			if (channel === "conversation") return present(await ask(command), arg);
 			try {
-				if (refreshing) await refreshing.catch(() => {});
-				if (stopping) throw new Error("Unavailable");
-				return present(await request(operation(arg)), arg);
-			} finally {
-				foreground = false;
+				const session = await core.acquire();
+				return present(await session.request(command), arg);
+			} catch (error) {
+				if (channel === "save")
+					return error instanceof Disconnected ? "disconnected" : "rejected";
+				if (channel === "list" && error instanceof Disconnected) return;
+				throw error;
 			}
 		});
 	}
-	handle("list", () => ({ op: "list" }));
+	const drafts = records(directory, "draft");
+	ipcMain.handle("checkpoint", (event, id, draft) => {
+		if (
+			stopping ||
+			!trusted(event) ||
+			!validPage(id) ||
+			(draft !== null && draft?.latest?.id !== id)
+		)
+			return false;
+		try {
+			if (draft === null) drafts.remove(id);
+			else drafts.write(id, draft);
+			return true;
+		} catch {
+			return false;
+		}
+	});
+	handle(
+		"list",
+		() => ({ op: "list" }),
+		(result) => ({
+			...result,
+			drafts: fs.readdirSync(directory).flatMap((file) => {
+				const found = /^\.draft-(\d+)\.json$/.exec(file);
+				return found ? [drafts.read(found[1])] : [];
+			}),
+		}),
+	);
 	handle("remember", ({ tabs, selected, collapsed, resume }) => ({
 		op: "remember",
 		layout: { tabs, selected, collapsed, resume },
@@ -455,7 +505,7 @@ function openWindow(diagnostics) {
 	async function stop(drained = false, failed = false) {
 		if (stopping) return;
 		stopping = true;
-		bridge.pause();
+		core.pause();
 		probe?.child.kill("SIGKILL");
 		inspection?.child.kill("SIGKILL");
 		for (const reader of jobs.values()) reader?.kill("SIGKILL");
@@ -463,7 +513,8 @@ function openWindow(diagnostics) {
 			probe?.closed,
 			inspection?.closed,
 			submission,
-			bridge.current?.stop(),
+			core.current?.stop(),
+			conversation?.closed,
 			journal.stop(),
 			...jobs.keys(),
 		]);
@@ -493,13 +544,13 @@ function openWindow(diagnostics) {
 			acknowledge?.("veto");
 			acknowledge = undefined;
 			closing = false;
-			bridge.resume();
+			core.resume();
 		}
 	});
 	function close(reply) {
 		contents.send("close");
 		closing = true;
-		bridge.pause();
+		core.pause();
 		acknowledge = reply;
 	}
 	win.on("close", (event) => {
@@ -539,14 +590,13 @@ function openWindow(diagnostics) {
 					: respond(status);
 			if (!available()) return reply("unavailable");
 			const handler = registered;
-			const storage = bridge.current;
+			const storage = core.current;
 			const valid = () =>
 				current() &&
 				available() &&
 				handler === registered &&
-				(op !== "probe" || storage === bridge.current);
-			// Probe through the editor's own read slot. Its socket can expire
-			// without cancelling the read or releasing a queued foreground save.
+				(op !== "probe" || storage === core.current);
+			// A probe shares the connection without holding up a save.
 			if (op === "probe") {
 				const result = await snapshot();
 				if (!valid() || !result) return reply("unavailable");
@@ -567,6 +617,8 @@ function openWindow(diagnostics) {
 			if (op === "probe") reply("healthy");
 			else close(reply);
 		});
+		// Complete the first greeting while Chromium loads the editor.
+		void core.acquire().catch(() => {});
 	}
 }
 
@@ -583,28 +635,11 @@ function validSend(client, text) {
 // The single desktop lock serializes publication and removal. Only a
 // published copy permits dispatch. An abandoned temporary never does.
 function chatRecovery(root, resolved) {
-	function syncDirectory() {
-		const fd = fs.openSync(root, "r");
-		try {
-			fs.fsyncSync(fd);
-		} finally {
-			fs.closeSync(fd);
-		}
-	}
-	function file(id) {
+	const files = records(root, "chat");
+	function read(id) {
 		if (id !== id.toLowerCase()) throw new Error("Invalid recovery scope");
-		return join(root, `.chat-${id}.json`);
-	}
-	function read(id, suffix = "") {
-		const path = file(id) + suffix;
-		const stat = fs.lstatSync(path, { throwIfNoEntry: false });
-		if (!stat) return null;
-		if ((stat.mode & 0o7777) !== 0o600)
-			throw new Error("Recovery copy is not private");
-		const data = new TextDecoder("utf-8", { fatal: true }).decode(
-			fs.readFileSync(path),
-		);
-		const record = JSON.parse(data);
+		const record = files.read(id);
+		if (!record) return null;
 		if (record.state === "editing") return record;
 		if (!validSend(record.client, record.text))
 			throw new Error("Invalid recovery copy");
@@ -621,26 +656,7 @@ function chatRecovery(root, resolved) {
 		return existing;
 	}
 	function publish(id, message) {
-		const suffix = `.${randomUUID()}`;
-		const temp = file(id) + suffix;
-		const fd = fs.openSync(temp, "wx", 0o600);
-		try {
-			try {
-				fs.writeFileSync(fd, JSON.stringify(message));
-				fs.fsyncSync(fd);
-			} finally {
-				fs.closeSync(fd);
-			}
-			if (!isDeepStrictEqual(read(id, suffix), message))
-				throw new Error("Unverified recovery copy");
-			fs.renameSync(temp, file(id));
-		} catch (error) {
-			fs.unlinkSync(temp);
-			throw error;
-		}
-		// Until sync succeeds no provider call is possible.
-		resolved.set(id, { message });
-		syncDirectory();
+		files.write(id, message, () => resolved.set(id, { message }));
 		resolved.delete(id);
 	}
 	return {
@@ -652,23 +668,18 @@ function chatRecovery(root, resolved) {
 			publish(id, message);
 		},
 		save(id, text) {
-			const existing = writable(id);
+			writable(id);
 			if (text !== "") publish(id, { state: "editing", text });
 			else {
-				if (existing) fs.unlinkSync(file(id));
-				syncDirectory();
+				files.remove(id);
 				resolved.delete(id);
 			}
 		},
 		clear(id, message) {
 			try {
 				const existing = read(id);
-				if (existing) {
-					if (!isDeepStrictEqual(existing, message)) return false;
-					fs.unlinkSync(file(id));
-				}
-				// A previous discard may have removed the file before sync failed.
-				syncDirectory();
+				if (existing && !isDeepStrictEqual(existing, message)) return false;
+				files.remove(id);
 				return true;
 			} catch {
 				return false;

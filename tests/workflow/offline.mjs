@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
@@ -13,7 +13,7 @@ const profile = "/fixture/profile";
 assert.equal(process.env.RIG_PROFILE_DIR, profile);
 const root = "/fixture/.codex";
 
-const rig = "/app/Rig tools/rig";
+const rig = "/app/Rig tools/debug/rig";
 let external;
 const model = createServer(async (req, res) => {
 	let body = "";
@@ -64,22 +64,29 @@ function daemon(cmd) {
 daemon("start");
 console.log("Codex", daemon("version").appServerVersion);
 const execute = promisify(execFile);
-// Admit Core before the editor can hold the shared offline lock.
 const coreBinary = "/app/target/debug/rig-core";
 mkdirSync(profile);
-execFileSync(coreBinary, ["bridge", `${profile}/pages.sqlite`], { input: "" });
-const owner = spawn(coreBinary, ["serve", "--profile", profile]);
-await expect
-	.poll(async () => {
-		const status = await execute(rig, [
-			"core",
-			"status",
-			"--profile",
-			profile,
-		]).catch(() => null);
-		return status && JSON.parse(status.stdout).pid;
-	})
-	.toBe(owner.pid);
+async function startOwner() {
+	const owner = spawn(coreBinary, ["serve", "--profile", profile]);
+	await expect
+		.poll(async () => {
+			const status = await execute(rig, [
+				"core",
+				"status",
+				"--profile",
+				profile,
+			]).catch(() => null);
+			return status && JSON.parse(status.stdout).pid;
+		})
+		.toBe(owner.pid);
+	return owner;
+}
+async function stopOwner() {
+	const stopped = once(owner, "exit");
+	owner.kill();
+	assert.deepEqual(await stopped, [0, null]);
+}
+let owner = await startOwner();
 const app = await _electron.launch({
 	executablePath: "/app/node_modules/electron/dist/electron",
 	args: ["--ozone-platform=headless", "--disable-gpu", "desktop/main.cjs"],
@@ -309,15 +316,11 @@ async function* coordinate() {
 			worker.job,
 		);
 	await Promise.all(workers.map((w) => w.job.started.promise));
-	const stopped = once(owner, "exit");
-	owner.kill();
-	assert.deepEqual(await stopped, [0, null]);
-	// A broken installation must fail before reserving another conversation.
-	copyFileSync(coreBinary, "/fixture/renamed-core");
+	// Same release, but with its CLI missing. No conversation may be reserved.
 	function core(request) {
 		return JSON.parse(
 			execFileSync(
-				"/fixture/renamed-core",
+				"/app/broken/rig-core",
 				["bridge", `${profile}/pages.sqlite`],
 				{
 					input: JSON.stringify({
@@ -335,6 +338,7 @@ async function* coordinate() {
 	const refused = core({ action: "start", preview });
 	assert.match(refused.message, /Check the Rig executable/);
 	assert.equal(refused.rows.length, initial.length + workers.length);
+	await stopOwner();
 
 	for (const worker of workers) {
 		const result = yield `${command} status ${worker.id} --profile ${profile}`;
@@ -342,6 +346,7 @@ async function* coordinate() {
 		assert.equal(result.status.type, "active");
 	}
 	await challengeIdentity();
+	owner = await startOwner();
 	await rows(["Working", "Working", "Working"], "working");
 	for (const worker of workers) worker.job.release.resolve();
 	for (const worker of workers) {
@@ -620,6 +625,7 @@ await recovery({
 	},
 });
 await app.close();
+await stopOwner();
 assert.equal(daemon("version").status, "running");
 assert.equal(daemon("stop").status, "stopped");
 model.close();

@@ -17,6 +17,7 @@ import { createRequire } from "node:module";
 import { connect } from "node:net";
 import { DatabaseSync } from "node:sqlite";
 import { _electron, expect } from "@playwright/test";
+import { serve } from "../fixture-core.mjs";
 
 assert.equal(process.cwd(), "/app");
 assert.equal(process.env.HOME, "/fixture");
@@ -89,6 +90,7 @@ const launchDesktop = () =>
 		chromiumSandbox: true,
 		timeout: 10000,
 	});
+const owner = serve(profile);
 const app = await launchDesktop();
 const win = await app.firstWindow({ timeout: 5000 });
 async function resize(width, height) {
@@ -679,6 +681,11 @@ assert.equal(saved(offline), undefined);
 await assert.rejects(once(connect(socket), "connect"), {
 	code: "ECONNREFUSED",
 });
+// This private namespace has no user service manager. Verify the guidance
+// and that retrying after the explicit daemon start creates exactly one row.
+assert.match((await create(offline, 1)).error, /systemd user manager/);
+assert.equal(saved(offline), undefined);
+daemon("start");
 const recovered = await create(offline);
 assert.equal(saved(offline).session, recovered.threadId);
 assert.deepEqual(await create(offline), recovered);
@@ -704,6 +711,7 @@ assert.deepEqual(await create(a), firstCreated);
 assert.equal(db.prepare("SELECT count(*) AS n FROM conversations").get().n, 9);
 db.close();
 await restarted.close();
+await owner.stop();
 assert.equal(daemon("stop").status, "stopped");
 console.log("PASS unloaded and unavailable daemon");
 process.exit();

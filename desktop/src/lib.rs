@@ -1,6 +1,4 @@
 mod conversations;
-#[cfg(test)]
-mod page_tests;
 mod pages;
 mod profile;
 mod storage;
@@ -20,8 +18,6 @@ use std::{
     io::{self, BufRead, Write},
     panic,
     path::PathBuf,
-    sync::{Arc, Mutex},
-    time::Duration,
 };
 
 thread_local! {
@@ -77,21 +73,38 @@ fn handle(profile: &transport::Profile, operation: Operation) -> transport::Outc
                 json!({"message":"Could not verify the operation. Refresh the list before continuing."})
             }))
         }
-        Operation::Storage(PageOperation::State { .. } | PageOperation::Command { .. }) => Err((
+        Operation::Storage(
+            operation @ (PageOperation::JournalLinks { .. }
+            | PageOperation::SetJournalLink(_)
+            | PageOperation::JournalAuto(_)
+            | PageOperation::Journal { .. }
+            | PageOperation::JournalCommit(_)),
+        ) => storage::request(profile, operation),
+        Operation::Storage(_) => Err((
             transport::Failure::NotDispatched,
             anyhow::anyhow!("Internal storage operation"),
         )),
-        Operation::Storage(operation) => storage::request(profile, operation),
     }
 }
 
 pub use conversations::{
-    RollbackReader,
+    CoreStore, RollbackReader,
     cli::{Bound, ConversationList, USAGE as CONVERSATION_USAGE, WHOAMI_USAGE, conversation_cli},
     codex::{Operation as MessageOperation, Outcome},
     reads::{Bindings, Query as ReadQuery},
     uuid, valid_uuid,
 };
+
+// Installed binaries live under <release>/target/debug. A checkout has
+// the same layout but no release launcher.
+pub fn installed_release(exe: &std::path::Path) -> Result<Option<&std::path::Path>> {
+    if let Some(tree) = exe.ancestors().nth(3)
+        && tree.join("launcher").try_exists()?
+    {
+        return Ok(Some(tree));
+    }
+    Ok(None)
+}
 
 pub fn sidebar(path: Option<&str>) -> Result<Value> {
     let db = match path {
@@ -120,17 +133,14 @@ fn sidebar_database() -> Result<PathBuf> {
     Ok(profile.join("pages.sqlite"))
 }
 
-use storage::Mode;
 pub fn desktop() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let mode = args.next();
     let args: Vec<_> = args.collect();
     match (mode.as_deref().and_then(|s| s.to_str()), args.as_slice()) {
-        (Some("bridge"), [path]) => bridge(path.as_ref(), Mode::Standalone),
-        (Some("bridge"), [path, flag]) if flag == "--subscribe" => {
-            bridge(path.as_ref(), Mode::Subscribe)
-        }
-        (Some("bridge"), [path, flag]) if flag == "--client" => bridge(path.as_ref(), Mode::Client),
+        (Some("bridge"), [path]) => bridge(path.as_ref()),
+        (Some("window"), [path]) => transport::greet_window(path.as_ref()),
+        (Some("backup"), []) => versions::backup(),
         (Some("schema"), []) => {
             println!("{}", versions::LATEST);
             Ok(())
@@ -162,29 +172,11 @@ pub fn desktop() -> Result<()> {
     }
 }
 
-fn bridge(path: &std::path::Path, mode: Mode) -> Result<()> {
-    let subscribe = mode == Mode::Subscribe;
-    let profile = storage::connect(path, mode)?;
-    let gate = Arc::new(Mutex::new(()));
-    if subscribe {
-        let profile = profile.clone();
-        let gate = gate.clone();
-        std::thread::spawn(move || observe(profile, gate));
-    }
+fn bridge(path: &std::path::Path) -> Result<()> {
+    let profile = conversations::reads::helper(path)?;
     for line in io::stdin().lock().lines() {
         let Request { id, operation } = serde_json::from_str(&line?)?;
-        if subscribe
-            && matches!(
-                operation,
-                Operation::Storage(PageOperation::Create {
-                    tree_version: None,
-                    ..
-                })
-            )
-        {
-            anyhow::bail!("Missing treeVersion");
-        }
-        let result = dispatch(&gate, &profile, operation);
+        let result = handle(&profile, operation);
         let reply = match result {
             Ok(value) => json!({"id":id,"value":value}),
             Err((outcome, error)) => {
@@ -197,56 +189,4 @@ fn bridge(path: &std::path::Path, mode: Mode) -> Result<()> {
         out.flush()?;
     }
     Ok(())
-}
-
-// Closing any descriptor for this database releases process-wide record
-// locks. Both dispatch and subscription proof use this gate through drop.
-fn dispatch(
-    gate: &Mutex<()>,
-    profile: &transport::Profile,
-    operation: Operation,
-) -> transport::Outcome<Value> {
-    let _guard = gate.lock().unwrap();
-    handle(profile, operation)
-}
-
-#[tokio::main(flavor = "current_thread")]
-async fn observe(profile: transport::Profile, gate: Arc<Mutex<()>>) {
-    use tokio::io::AsyncReadExt;
-    use transport::Subscription;
-    let mut last = None;
-    let mut publish = |sequence: i64| -> io::Result<()> {
-        if last != Some(sequence) {
-            let mut out = io::stdout().lock();
-            writeln!(out, "{}", json!({"event":"change","sequence":sequence}))?;
-            out.flush()?;
-            last = Some(sequence);
-        }
-        Ok(())
-    };
-    loop {
-        match transport::subscribe(&profile, &gate).await {
-            Ok(Subscription::Online(mut stream)) => {
-                if let Ok(Ok(first)) =
-                    tokio::time::timeout(Duration::from_secs(2), stream.read_i64()).await
-                {
-                    if publish(first).is_err() {
-                        return;
-                    }
-                    while let Ok(n) = stream.read_i64().await {
-                        if publish(n).is_err() {
-                            return;
-                        }
-                    }
-                }
-            }
-            Ok(Subscription::Offline(n)) => {
-                if publish(n).is_err() {
-                    return;
-                }
-            }
-            Err(_) => (),
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
 }

@@ -156,7 +156,7 @@ impl Bindings<'_> {
     }
 }
 
-pub(super) fn helper(path: &Path) -> Result<Store> {
+pub(crate) fn helper(path: &Path) -> Result<Store> {
     let path = std::path::absolute(path)?;
     let store = Store::open(path.parent().context("Missing profile")?)?;
     ensure!(path == store.path.join("pages.sqlite"), "Wrong database");

@@ -106,6 +106,7 @@ function fixture() {
 			return { ...window.auto, observed: window.entries.at(-1)?.to };
 		},
 		list: async () => ({
+			drafts: [],
 			sequence: 0,
 			rows,
 			tree: {
@@ -117,6 +118,8 @@ function fixture() {
 		}),
 		activity: async () => ({ a: "Idle", b: "Working" }),
 		onChange() {},
+		onConnection() {},
+		checkpoint: async () => true,
 		recoverChat: async () => null,
 		saveChat: async () => true,
 		readChat: async () => ({ turns: [turn(8)] }),

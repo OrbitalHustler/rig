@@ -26,7 +26,11 @@ contextBridge.exposeInMainWorld("pages", {
 	sendChat: (id, client, text) =>
 		ipcRenderer.invoke("chat", "send", id, client, text),
 	activity: (page) => ipcRenderer.invoke("activity", page),
+	checkpoint: (id, draft) => ipcRenderer.invoke("checkpoint", id, draft),
 	snapshot: () => ipcRenderer.invoke("snapshot"),
+	onConnection: (connected) => {
+		ipcRenderer.on("connection", (_event, ok) => connected(ok));
+	},
 	onChange: (changed) => {
 		ipcRenderer.on("change", (_event, sequence) => changed(sequence));
 	},

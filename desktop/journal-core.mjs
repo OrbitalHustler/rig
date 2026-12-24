@@ -29,6 +29,7 @@ function wait(t, check, options) {
 }
 
 async function start(t, f) {
+	await f.stopFixture();
 	const child = spawn(core, ["serve", "--profile", f.home], {
 		...options(f),
 		timeout: 0,
@@ -47,6 +48,7 @@ async function start(t, f) {
 		async stop() {
 			child.kill("SIGTERM");
 			assert.deepEqual(await exited, [0, null]);
+			f.startFixture();
 		},
 		async crash() {
 			child.kill("SIGKILL");
@@ -138,7 +140,7 @@ export function coreScenarios(setup) {
 		assert.equal(verified("journalCommit", commit).published, 1);
 		assert.equal(f.request("journalCommit", commit).error, true);
 		assert.equal(f.status().held, false);
-		const { id: page } = f.store("create", { token: "target" });
+		const { id: page } = cli(f, "page", "create");
 		const link = { rig, page, to: 1, linked: true };
 		assert.deepEqual(f.request("setJournalLink", link, copy), {
 			id: 1,

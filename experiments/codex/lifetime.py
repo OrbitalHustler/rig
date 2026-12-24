@@ -59,21 +59,28 @@ def probe(lab):
         )
         return json.loads(result)["value"]
 
-    bridge(op="create", token="seed")
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        requests = [
-            pool.submit(bridge, op="conversation", page=1, request=dict(action="browse")) for _ in range(2)
-        ]
-        assert all("candidates" in request.result() for request in requests)
-    pid = json.loads((lab.home / "app-server-daemon/daemon.pid").read_text())["pid"]
-    unit = Path(f"/proc/{pid}/cgroup").read_text().strip().split("/")[-1]
-    assert unit.startswith("rig-codex-") and (lab.home / unit).is_file()
-    client = lab.client()
     args = ["--profile", profile]
 
     def ready():
         result = sp.run([BIN / "rig", "core", "status", *args], env=lab.env, capture_output=True, timeout=2)
         return result.returncode == 0 and json.loads(result.stdout)["pid"] == core.pid
+
+    core = sp.Popen([BIN / "rig-core", "serve", *args, "--trial"], env=lab.env)
+    try:
+        until(ready)
+        sp.run([BIN / "rig", "page", "create", *args], env=lab.env, input=b"", capture_output=True, check=True, timeout=5)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            requests = [
+                pool.submit(bridge, op="conversation", page=1, request=dict(action="browse")) for _ in range(2)
+            ]
+            assert all("candidates" in request.result() for request in requests)
+    finally:
+        core.terminate()
+        core.wait(timeout=6)
+    pid = json.loads((lab.home / "app-server-daemon/daemon.pid").read_text())["pid"]
+    unit = Path(f"/proc/{pid}/cgroup").read_text().strip().split("/")[-1]
+    assert unit.startswith("rig-codex-") and (lab.home / unit).is_file()
+    client = lab.client()
 
     for sig in (signal.SIGTERM, signal.SIGKILL):
         core = sp.Popen([BIN / "rig-core", "serve", *args], env=lab.env)

@@ -1,6 +1,6 @@
 # Conversation foundations
 
-**0.3 only.** Prove the candidate against a copy of the final backup with automation off. Confirm the release before starting any real jobs. Stop after the verified rollout and push.
+**0.4 handoff.** Core is the sole database writer. The running editor keeps one verified connection and reconciles unconfirmed drafts after a lost connection or window. Stop before 0.5.
 
 Work autonomously under [the operating rules](../AGENTS.md#iterate-quickly-on-the-personal-beta). Ask Mathieu only about user-visible design decisions. Local Rig deployments, restarts and GitHub pushes are authorized with the backup, verification, rollback and privacy checks there. Stop and report any failed or suspect deployment or push. Never delete user data or stop, move or restart shared Codex or Herdr.
 
@@ -14,6 +14,11 @@ Work autonomously under [the operating rules](../AGENTS.md#iterate-quickly-on-th
 | 0.6 Page history | Save previous text, author and reason. Restore a chosen version. |
 
 ## Ledger
+
+- 2026-12-23. 0.4 implemented. The [window](../src/core/list/window.rs) multiplexes reads, saves and change notifications. [Draft recovery](../desktop/drafts.ts) protects unconfirmed edits after about a second. Checked Core loss, rapid reopen, manual first install, backup, rollback, [saved terminal restore](LAUNCHER.md#start-and-check-core) and actionable CLI failures. Schema stays at 7.
+
+- 2026-12-23. 0.4 design cleared. Retain pending text, pause decisions and unresolved copies across restart. Reproduced an offline write and the loss of a stalled draft. Previous release median to a loaded title was 278 ms in seven headless launches.
+- 2026-12-23. Merged the rules crate and passive listener through `068cb07`, verified and pushed as `0b81d3c`. The installed release stayed at `16d4db5` after its verified 0.3 rollout.
 
 - 2026-12-23. 0.3. [Interruption tests](../deploy/test_activation.py) cover first install and eight upgrade boundaries. [Real Electron](../deploy/session.test.mjs) verified a vetoed close, a pending edit in both the backup and reopened profile, and an edit kept on rollback. [Private waits](../tests/wake/offline.mjs) stayed pending in the trial and delivered once after selection.
 - 2026-12-23. 0.3 design. Drain edits and Core, check the backup, then test a disposable profile with a held Core and hidden editor. Discard the entire trial before selecting once. The selected release opens the original database and runs its normal transactional migration. Keep explicit restore for a consented downgrade.

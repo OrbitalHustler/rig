@@ -10,6 +10,8 @@ Each page keeps its own undo and redo history, cursor, selection and scroll posi
 
 An external title or text revision clears that page's undo and redo history, including in closed tabs. Later local undo stops at the external revision. Other pages keep their histories.
 
+Keep typing if Core disconnects. The footer shows that edits are unsaved. After about a second without confirmation, the editor keeps a private recovery copy and updates it while you type. A sudden power loss can still lose edits since the last copy. Reconnecting and reopening use the same checks against the saved text. A failed write waits for **Retry**.
+
 If another client changes or deletes a page with local edits, the editor pauses autosave for that draft. Choose **Review drafts** to inspect and copy the local title and Markdown. **Keep as new page** preserves the other client's version. **Discard and reload** accepts the saved state. Switching pages keeps unresolved drafts available, and they must be resolved before closing. Agents use the same [page commands](CLI.md#page-commands) as a terminal user.
 
 ## From a sentence to a side conversation

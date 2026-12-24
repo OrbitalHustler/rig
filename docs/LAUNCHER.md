@@ -7,7 +7,7 @@ Run `./deploy/install.py` once from the source tree as the intended user. It ins
 | Command under ~/.local/bin | Purpose |
 | --- | --- |
 | `Rig` | Open desktop, also used by KDE |
-| `rig` | CLI, retaining the caller's working directory. The dispatcher routes `rig --sidebar` to the selected release’s `rig-core --sidebar` for Herdr App |
+| `rig` | CLI, retaining the caller's working directory. Herdr sidebar and saved Codex restore commands use the selected release’s `rig-core` |
 | `rig-deploy` | Independent launcher and recovery program, also the target of the two relative links above |
 
 Use one installer at a time with stable, trusted parent directories. Retry the same installer after interruption. It accepts identical files and refuses conflicts. Changes to the bootstrap itself require separate deliberate maintenance. Never reinstall it during a release switch.
@@ -33,7 +33,7 @@ Rebuild any incomplete release from its committed sources. Updating the dispatch
 
 Open **Rig** from the menu or run `~/.local/bin/Rig` once after login. The launcher selects the active release, opens or focuses its editor, verifies Core and exits. A second click during a close waits for the editor to exit or veto the close. A window that lacks storage can still receive focus. Window placement is up to the compositor.
 
-The installed runtime requires a systemd user manager. One transient service per profile handles [waits and automatic journals](WAKE.md#installed-core-on-linux) even when the editor is closed. There is no login autostart. The checkout, CLI and sidebar never start Core by opening the profile. To stop the editor and service together, use [Quit Rig Core](WAKE.md#rig-core-in-the-kde-tray).
+The installed runtime requires a systemd user manager. One transient service per profile handles [waits and automatic journals](WAKE.md#installed-core-on-linux) even when the editor is closed. There is no login autostart. Open Rig before restoring saved Herdr terminals. The CLI and sidebar never start Core. A terminal saved with a release-specific command may need reopening from the Rig page. To stop the editor and service together, use [Quit Rig Core](WAKE.md#rig-core-in-the-kde-tray).
 
 Check `~/.local/bin/rig core status --profile "$profile"` with the physical absolute directory. Success identifies the verified owner at that instant. If the journal shows **Core unavailable**, its saved setting remains intact. Check incidents, correct the cause, then reopen Rig to retry the service. An existing window can stay open.
 
@@ -53,13 +53,13 @@ From inside the trusted repository run `~/.local/bin/rig-deploy` without argumen
 
 Choose one stable profile per installation. Export `RIG_PROFILE_DIR` with the physical absolute path for an existing profile. Otherwise the dispatcher uses `rig` under absolute XDG_DATA_HOME or the default `~/.local/share`. Rig rejects symlinks and parent traversal. Checkout files do not influence the default. Use the same environment for the KDE launcher and every switch. Managed desktop launches refuse a different profile. CLI arguments and working directories remain independent.
 
-If a crash interrupts a write, open Rig normally. When SQLite needs to roll back a managed profile, Rig takes the startup and profile locks and checks a private copy of the database and journal before allowing recovery of the originals. Allow temporary space for that pair in the installation directory. If startup fails, keep both files together and check the error before retrying. Never delete the journal to force an open.
+If a crash interrupts a write, open Rig normally. Under the exclusive profile lock, Core checks a private copy of the database and rollback journal before recovering the originals. Allow space for that pair in the temporary directory. If startup fails, keep both files together and check the error before retrying. Never delete the journal to force an open.
 
 The dispatcher holds a nonblocking writer lock from staging through confirmation. Retry a busy writer later. You can keep editing during the build. A switch first drains the editor, including unsent replies. For an uncertain send, check the queue and history with its original client ID. Never resend to repair a missing receipt.
 
 1. Stage the committed local main and check the candidate’s `rig-core schema`. Check the adopted sidebar before disturbing an open editor.
 2. Drain edits, unsent replies and layout. A veto, unverifiable lock holder or lost acknowledgment stops the switch. Check the window. After a confirmed close, stop Core and its pending retries. The service has up to 180 seconds to drain.
-3. Hold exclusive profile access through confirmation. Make a private SQLite backup under `~/.local/opt/rig/backup-*.sqlite` and run `integrity_check` on it. Keep the printed path. The copy covers committed database changes through the drain. It excludes external files and later edits.
+3. Hold exclusive profile access through confirmation. Have `rig-core backup` make a private SQLite backup under `~/.local/opt/rig/backup-*.sqlite` and run `integrity_check` on it. Keep the printed path. The copy covers committed database changes through the drain. It excludes external files and later edits.
 4. A temporary systemd user unit starts the candidate Core on a copy of that backup, or an empty file on first install. [Rust storage](../desktop/src/versions.rs) migrates the copy. The trial has no automatic jobs, tray or provider calls. A headless editor must read the pages and report a loaded view through its own control socket while the same Core owns storage. Require a drained editor and successful exits from both processes, then discard the copy.
 5. Confirm the release by replacing the selection record once. Publish the sidebar if adopted. Open the original profile normally and verify the editor, Core and database version. The installed editor must answer a fresh health probe. Closing it before that reply leaves startup unconfirmed. The selected build applies its transactional migration on open. Only this real session can resume automatic journals and saved waits.
 
@@ -106,7 +106,7 @@ After `mise run desktop-build`, run `python3 -B deploy/test_launcher.py`, `pytho
 
 ## Linux desktop control
 
-The profile lock holder listens at `PROFILE/.control/desktop.sock` (Unix stream). Use stable trusted local paths and the same trusted user. Check that .control is a real directory owned by that user with mode 0700. For long paths connect relative to that directory. Verify SO_PEERCRED uid and pid before sending. A stale socket or unavailable control tells you nothing about whether the profile is in use.
+The running Electron main process listens at `PROFILE/.control/desktop.sock` (Unix stream). Use stable trusted local paths and the same trusted user. Check that .control is a real directory owned by that user with mode 0700. For long paths connect relative to that directory. Verify SO_PEERCRED uid and pid before sending. A stale socket or unavailable control tells you nothing about whether the profile is in use.
 
 Send one UTF-8 JSON object (maximum 65536 bytes), then `shutdown(SHUT_WR)`. Read one JSON object through EOF. Use a fresh connection and random 32 lowercase hex digit nonce each time. Bound the entire operation. Main allows two seconds for input, storage probe and renderer response, then up to fifteen seconds for a drain reply.
 
@@ -114,16 +114,16 @@ Send one UTF-8 JSON object (maximum 65536 bytes), then `shutdown(SHUT_WR)`. Read
 {"op":"probe","profile":"/home/me/data/rig","release":"/home/me/.local/opt/rig/releases/r1","nonce":"8d400b149a8a432aa01889513768270d"}
 ```
 
-Require all request fields echoed exactly, plus numeric `pid` matching the peer, per-launch UUID `instance` and `status`. Use physical absolute paths. Release is the parent of desktop fixed at startup. For activation require the newly launched process and immutable staged tree. A development checkout reports its own directory. Only `healthy` confirms this probe read pages and conversation summaries through the current editor storage process and a fresh renderer task saw the loaded view. A busy read slot can give `unavailable`. An empty probe reply can mean the two seconds elapsed. Retry probes with fresh nonces against the same peer within the startup deadline. Probes never restart missing storage. A foreground operation can recover it. Read success makes no prediction about future saves.
+Require all request fields echoed exactly, plus numeric `pid` matching the peer, per-launch UUID `instance` and `status`. Use physical absolute paths. Release is the parent of desktop fixed at startup. For activation require the newly launched process and immutable staged tree. A development checkout reports its own directory. Only `healthy` confirms this probe read pages and conversation summaries through the editor's current Core connection and a fresh renderer task saw the loaded view. An empty probe reply can mean the two seconds elapsed. Retry probes with fresh nonces against the same peer within the startup deadline. Probes never start Core. The editor reconnects automatically when Core returns. Read success makes no prediction about future saves.
 
-To close, send `op` equal to `close` with the same paths, fresh nonce and the observed `instance`. Pin the process with pidfd before submitting and verify the peer again. Require both `drained` (save, layout and child shutdown complete) and observed exit. A `veto` leaves the window open for recovery. Stop on `unavailable`, invalid or missing reply, mismatch or timeout. A submitted close may finish after disconnection. Never force exit or infer success. Recheck selection under serialization before acting on a result.
+To close, send `op` equal to `close` with the same paths, fresh nonce and the observed `instance`. Pin the process with pidfd before submitting and verify the peer again. Require both `drained` (edits and layout saved, window connection closed) and observed exit. A `veto` leaves the window open for recovery. Stop on `unavailable`, invalid or missing reply, mismatch or timeout. A submitted close may finish after disconnection. Never force exit or infer success. Recheck selection under serialization before acting on a result.
 
 After `mise run desktop-build`, run `node --test desktop/control.test.mjs` for disposable Electron checks using the [Python client fixture](../desktop/control.py).
 
 ## Running from the checkout
 
-**After a failed save under `mise run desktop`, use Retry and close the window normally.** A second Ctrl+C can force the task to exit and lose fresh edits. To keep using Ctrl+C after a veto, build first and start Electron directly with the same profile selection.
+`mise run desktop` starts the checkout's Core and stops its own child when the app exits. An existing Core keeps its lock. **If saving fails, use Retry and close normally.** A second Ctrl+C can force the task to exit and lose fresh edits. To keep using Ctrl+C after a veto, build first and start Electron directly with the same profile selection.
 
 ```sh
-mise run desktop-build && node_modules/electron/dist/electron desktop/main.cjs
+mise run desktop-build && node_modules/electron/dist/electron desktop/dev.cjs
 ```

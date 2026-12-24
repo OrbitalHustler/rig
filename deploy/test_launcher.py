@@ -312,7 +312,10 @@ stage(["stage"])
         )
         self.assertEqual(shlex.split(entry), [str(self.bin / "Rig")])
         self.call(*shlex.split(entry), code=1)
-        output = (self.home / "opened").read_text()
+        # A failed service start can return before the editor finishes.
+        # This fixture holds the inherited startup lock until it exits.
+        with runpy.run_path(str(self.bin / "rig-deploy"))["startup_lock"](wait=True):
+            output = (self.home / "opened").read_text()
         self.assertEqual(
             output.splitlines(),
             [
@@ -330,6 +333,7 @@ stage(["stage"])
             (self.bin / "rig", second, "rig", ["a b", "*", "--sidebar"]),
             (first / "target/debug/rig", first, "rig", ["a b", "*"]),
             (self.bin / "rig", second, "rig-core", ["--sidebar"]),
+            (self.bin / "rig", second, "rig-core", ["--restore-codex", "a b", "key", "attempt", "ticket"]),
             (first / "target/debug/rig-core", first, "rig-core", ["bridge", "a b"]),
         ]:
             self.assertEqual(

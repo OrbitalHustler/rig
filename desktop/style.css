@@ -246,6 +246,11 @@ footer {
 	color: var(--muted);
 	font-size: 12px;
 }
+footer:has(output + [role="alert"]) {
+	flex-wrap: wrap;
+	row-gap: 2px;
+	padding-block: 4px;
+}
 h1 {
 	font-size: 20px;
 	letter-spacing: -0.4px;

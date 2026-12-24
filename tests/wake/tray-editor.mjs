@@ -12,7 +12,10 @@ const db = new DatabaseSync(join(profile, "pages.sqlite"));
 let app;
 async function launch() {
 	app = await _electron.launch({
-		executablePath: resolve("node_modules/electron/dist/electron"),
+		executablePath: resolve(
+			process.argv[2],
+			"../../node_modules/electron/dist/electron",
+		),
 		args: ["--ozone-platform=headless", "--disable-gpu", process.argv[2]],
 		env: process.env,
 		chromiumSandbox: true,

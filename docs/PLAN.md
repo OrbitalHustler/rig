@@ -4,7 +4,7 @@ The [vision](VISION.md) and [linked conversation design](CONVERSATIONS.md) descr
 
 ## First beta
 
-Use the [local desktop](ARCHITECTURE.md#desktop-beta-decision) for the first beta. Electron runs the editor. The Rust bridge routes each storage operation to Core or uses the same handlers under a shared lock when Core is offline.
+Use the [local desktop](ARCHITECTURE.md#desktop-beta-decision) for the first beta. Electron runs the editor. Core owns the database. During an outage the editor keeps [local drafts](PAGES.md#markdown-editing-history) and reconnects automatically.
 
 Try one real morning of work with the local outliner. Use the Workspace mockup as the reference, including its compact tree, tabs and collapsible right panel. Start with a single Markdown editor. Add the panel when it has useful context to show, such as a heading outline. The release test is simple. Capture a thought, organize it, switch away, then find it tomorrow with the latest text intact.
 
@@ -37,7 +37,7 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 - [x] Provide one development command that builds and opens a dedicated Linux window. Use the project's Electron dependency and lockfiles. Document how to select an isolated data directory and reopen it.
 - [x] Show a compact page list, create and select pages, rename inline and edit plain Markdown in CodeMirror. Store title and body in SQLite under a stable page ID. Autosave as the user types.
-- [x] Verify two pages retain their own edits across switching and restart. Force a failed save, keep the draft visible and retry successfully. Confirm normal close stops the editor’s Rust bridge. Installed Core keeps running for background work. Inspect the running UI and provide a screenshot and launch instructions.
+- [x] Verify two pages retain their own edits across switching and restart. Force a failed save, keep the draft visible and retry successfully. Confirm normal close drains edits and frees the window connection. Installed Core keeps running for background work. Inspect the running UI and provide a screenshot and launch instructions.
 
 ### Finish the tree and persistence checks
 
@@ -170,7 +170,7 @@ The desktop can close or restart without ending accepted work. Keep intent and p
 Keep the [lessons from missed failures](REVIEW.md#detect-what-reviews-miss) here. Git retains individual reviews.
 
 - **Storage and restart.** A buffered receipt still counts after the sender exits. An interrupted exchange can leave a committed write without a reply. [Cut the reply](../desktop/pages.test.mjs) before the first byte and after buffering it. Check the saved data and the number of writes after retry.
-- **Caller access.** The public list, private lookups and writes have distinct permissions. [Exercise each caller](../tests/wake/list.py) with Core running, busy and stopped. Keep the shared lock until an offline operation finishes.
+- **Caller access.** The public list, private lookups and writes have distinct permissions. [Exercise each caller](../tests/wake/list.py) with Core running, busy and stopped. Keep the shared lock until an offline read finishes.
 - **Installation.** A process can die before the first schema commits or while a later save grows the database. [Exercise both](../deploy/test_activation.py) through the installed launcher. Require a usable first launch or the last committed note and its backup. On direct Core restart, check the first read before any client writes.
 - **Drafts and navigation.** Closing, switching and tree commands must wait for pending edits. Check [failed saves, focus, selection and scroll](../desktop/pages.test.mjs) in the running editor. Wait for the next action to be enabled even after an error disappears.
 - **Provider actions.** Preserve a confirmed launch or send when the next local write fails. [Replay a creation request](CLI.md) by its original ID. After an uncertain send, inspect queue and history by client ID before acting. Verify the active thread before focusing a terminal, including after a native switch.

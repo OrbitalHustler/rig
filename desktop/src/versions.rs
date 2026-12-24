@@ -73,6 +73,46 @@ pub(crate) fn check(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+// Called only with the profile drained and locked. Recover a private pair
+// first. A failed rollback must leave both originals available to SQLite.
+pub(crate) fn recover(dir: &Path) -> Result<()> {
+    use std::fs;
+    let journal = dir.join("pages.sqlite-journal");
+    if !journal.try_exists()? {
+        return Ok(());
+    }
+    crate::profile::database_metadata(&journal)?;
+    fs::File::options().read(true).write(true).open(&journal)?;
+    let path = dir.join("pages.sqlite");
+    let private = tempfile::tempdir()?;
+    let copy = private.path().join("pages.sqlite");
+    fs::copy(&path, &copy)?;
+    fs::copy(&journal, private.path().join("pages.sqlite-journal"))?;
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let scratch = Connection::open_with_flags(copy, flags)?;
+    ensure!(
+        scratch.query_one("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? == "ok",
+        "Interrupted database failed integrity check"
+    );
+    // Reading page one lets SQLite roll back without running migrations.
+    Connection::open_with_flags(path, flags)?
+        .pragma_query_value(None, "user_version", |_| Ok(()))?;
+    Ok(())
+}
+
+// rig-deploy lends its exclusive directory lock and an empty output file.
+// A snapshot is byte-for-byte, including when the target is an older schema.
+pub(crate) fn backup() -> Result<()> {
+    use std::{fs, io, os::fd::AsFd};
+    let lock = fs::File::from(io::stdin().as_fd().try_clone_to_owned()?);
+    lock.try_lock()?;
+    let profile = crate::transport::Profile::open(&fs::read_link("/proc/self/fd/0")?)?;
+    recover(&profile.path)?;
+    let mut source = fs::File::open(profile.path.join("pages.sqlite"))?;
+    io::copy(&mut source, &mut io::stdout().lock())?;
+    Ok(())
+}
+
 pub(crate) fn startup(db: &mut Connection) -> Result<()> {
     if is_current(db)? {
         return check(db);

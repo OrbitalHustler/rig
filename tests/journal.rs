@@ -70,8 +70,61 @@ fn commit(attempt: &str, expected: i64, from: i64, to: i64, body: Option<&str>) 
         "expected":expected,"from":from,"to":to,"fingerprint":" opaque λ ","body":body})
 }
 
-fn setup(path: &Path) -> Connection {
-    send(path, json!({"id":1,"op":"create","token":"page"}));
+struct Core(std::process::Child);
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        self.0.wait().unwrap();
+    }
+}
+
+fn start(path: &Path) -> Core {
+    let dir = path.parent().unwrap();
+    let core = Core(
+        Command::new(env!("CARGO_BIN_EXE_rig-core"))
+            .env_clear()
+            .args(["serve", "--profile"])
+            .arg(dir)
+            .arg("--trial")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    for _ in 0..100 {
+        if Command::new(env!("CARGO_BIN_EXE_rig"))
+            .env_clear()
+            .args(["core", "status", "--profile"])
+            .arg(dir)
+            .output()
+            .unwrap()
+            .status
+            .success()
+        {
+            return core;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("Core did not start")
+}
+
+fn create(path: &Path) {
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_rig"))
+            .env_clear()
+            .args(["page", "create", "--profile"])
+            .arg(path.parent().unwrap())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+fn setup(path: &Path) -> (Core, Connection) {
+    let core = start(path);
+    create(path);
     let db = Connection::open(path).unwrap();
     db.execute(
         "INSERT INTO conversations(rig,page,cwd,account,root,session,provider)
@@ -79,15 +132,16 @@ fn setup(path: &Path) -> Connection {
         [RIG, THREAD],
     )
     .unwrap();
-    db
+    (core, db)
 }
 
 #[test]
 fn unavailable_owner_cannot_be_bypassed_by_manual_storage() {
     let dir = tempfile::tempdir().unwrap();
     let path = &dir.path().join("pages.sqlite");
-    let db = setup(path);
+    let (_core, db) = setup(path);
     let (_owner, attempt) = claim(path, RIG, 0);
+    drop(_core);
     let lock = std::fs::File::open(dir.path()).unwrap();
     lock.lock().unwrap();
     let entry = commit(&attempt, 0, 0, 1, Some(TEXT));
@@ -99,6 +153,7 @@ fn unavailable_owner_cannot_be_bypassed_by_manual_storage() {
         0
     );
     drop(lock);
+    let _core = start(path);
     assert_eq!(send(path, entry)["value"]["published"], 1);
 }
 
@@ -106,7 +161,7 @@ fn unavailable_owner_cannot_be_bypassed_by_manual_storage() {
 fn quiet_coverage_survives_restart_and_competing_writers() {
     let dir = tempfile::tempdir().unwrap();
     let path = &dir.path().join("pages.sqlite");
-    let db = setup(path);
+    let (_core, db) = setup(path);
     let initial_version: i64 = db
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
@@ -186,7 +241,7 @@ fn quiet_coverage_survives_restart_and_competing_writers() {
 fn only_the_active_binding_owns_saved_history() {
     let dir = tempfile::tempdir().unwrap();
     let path = &dir.path().join("pages.sqlite");
-    let db = setup(path);
+    let (_core, db) = setup(path);
     let (_owner, attempt) = claim(path, RIG, 0);
     let failed = json!({"id":1,"error":true,"outcome":"unknown"});
     assert_eq!(
@@ -216,7 +271,7 @@ fn only_the_active_binding_owns_saved_history() {
 fn links_follow_only_live_pages_and_published_ranges() {
     let dir = tempfile::tempdir().unwrap();
     let path = &dir.path().join("pages.sqlite");
-    let db = setup(path);
+    let (_core, db) = setup(path);
     let links = |page| send(path, json!({"id":1,"op":"journalLinks","page":page}))["value"].clone();
     let set = |page, to, linked| {
         send(
@@ -232,9 +287,8 @@ fn links_follow_only_live_pages_and_published_ranges() {
             .unwrap(),
         0
     );
-    for token in ["a", "b"] {
-        send(path, json!({"id":1,"op":"create","token":token}));
-    }
+    create(path);
+    create(path);
     let (_owner, attempt) = claim(path, RIG, 0);
     send(path, commit(&attempt, 0, 0, 1, None));
     let (_owner, attempt) = claim(path, RIG, 1);
@@ -289,7 +343,7 @@ fn links_follow_only_live_pages_and_published_ranges() {
 fn identical_publications_from_distinct_sources_are_independent() {
     let dir = tempfile::tempdir().unwrap();
     let path = &dir.path().join("pages.sqlite");
-    let db = setup(path);
+    let (_core, db) = setup(path);
     let second = "dddddddd-dddd-dddd-dddd-dddddddddddd";
     db.execute(
         "INSERT INTO conversations(rig,page,cwd,account,root,session,provider)
@@ -336,7 +390,7 @@ fn identical_publications_from_distinct_sources_are_independent() {
 fn discovery_preserves_concurrent_wait_snapshot() {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("pages.sqlite");
-    let db = setup(&path);
+    let (_core, db) = setup(&path);
     std::fs::create_dir_all(home.path().join("nodes/1")).unwrap();
     db.execute(
         "INSERT INTO conversations(rig,page,cwd,account,root,session,provider)
@@ -388,7 +442,7 @@ fn resolution_revokes_publication_and_quiet_progress_across_restart() {
     for body in [None, Some(TEXT)] {
         let dir = tempfile::tempdir().unwrap();
         let path = &dir.path().join("pages.sqlite");
-        setup(path);
+        let (_core, _) = setup(path);
         let failed = json!({"id":1,"error":true,"outcome":"unknown"});
         let check = |held: Option<&str>, count: usize| {
             // Each request opens the same profile in a fresh process.

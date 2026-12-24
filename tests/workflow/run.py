@@ -19,7 +19,7 @@ print("Screenshots", output, flush=True)
 mounts = []
 for entry in ("node_modules", "desktop", "target/desktop", "target/debug/rig",
               "target/debug/rig-core", "tests/workflow"):
-    mounts.extend(["--ro-bind", repo / entry, "/app/" + entry.replace("target/debug", "Rig tools")])
+    mounts.extend(["--ro-bind", repo / entry, "/app/" + entry.replace("target/debug", "Rig tools/debug")])
 
 subprocess.run(
     [
@@ -30,7 +30,8 @@ subprocess.run(
         "--tmpfs", "/tmp", "--tmpfs", "/fixture", "--ro-bind", package, "/package",
         "--symlink", "/package/bin/codex", "/fixture/.local/bin/codex",
         "--bind", output, "/screens", *mounts,
-        "--symlink", "/app/Rig tools", "/app/target/debug",
+        "--ro-bind", repo / "target/debug/rig-core", "/app/broken/rig-core",
+        "--symlink", "/app/Rig tools/debug", "/app/target/debug",
         "--chdir", "/app", "node", "tests/workflow/offline.mjs",
     ],
     env=dict(HOME="/fixture", PATH="/package/bin:/usr/bin", USER="fixture",
