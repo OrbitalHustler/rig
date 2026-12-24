@@ -382,6 +382,11 @@ function openWindow(diagnostics) {
 			}),
 		}),
 	);
+	handle("nodeDraft", ({ node, request, text }) => {
+		if (!validPage(node) || !valid(request) || typeof text !== "string")
+			throw new Error("Invalid node draft");
+		return { op: "nodeDraft", node, request, text };
+	});
 	handle("remember", (layout) => ({ op: "remember", layout }));
 	handle(
 		"change",

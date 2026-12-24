@@ -836,3 +836,65 @@ fn progress_repaints_without_decisions_and_survives_a_restart() -> Result<()> {
     assert_eq!(see.dashboard(&mut db)?["lastTurns"]["4"]["at"], 45);
     Ok(())
 }
+
+#[test]
+fn the_first_letter_counts_before_binding_and_through_claim() -> Result<()> {
+    let mut db = fixture()?;
+    db.execute_batch("INSERT INTO team_mail(request,recipient,created,words) VALUES('new',2,1000,'The whole first message')")?;
+    let see = See::default();
+    let row = |db: &mut Connection| -> Result<Value> { Ok(see.dashboard(db)?["rows"][0].take()) };
+    let launch = row(&mut db)?;
+    assert_eq!(launch["section"], "Your turn");
+    assert_eq!(launch["reason"], "Launch unconfirmed");
+    assert_eq!(launch["line"]["text"], "The whole first message");
+    bind("new").apply(&mut db)?;
+    assert_eq!(row(&mut db)?["reason"], "Starting");
+    db.execute_batch(
+        "INSERT INTO attempt(client,rig,binding,request,claimed_view,created,evidence)
+        VALUES('one','new','{}','{}','{}',1,'pending');
+        UPDATE team_mail SET client='one' WHERE request='new'",
+    )?;
+    assert_eq!(row(&mut db)?["reason"], "Starting");
+    see.deciding(|live| {
+        live.submissions
+            .insert("one".into(), Some("Refusal could not be saved"));
+        Ok(())
+    })?;
+    let unsaved = row(&mut db)?;
+    assert_eq!(unsaved["section"], "Your turn");
+    assert_eq!(unsaved["line"]["text"], "The whole first message");
+    db.execute_batch("UPDATE attempt SET evidence='queued',queue='q'")?;
+    assert_eq!(row(&mut db)?["reason"], "Starting");
+    db.execute_batch("UPDATE attempt SET evidence='refused',queue=NULL")?;
+    let problem = row(&mut db)?;
+    assert_eq!(problem["section"], "Your turn");
+    assert_eq!(problem["reason"], "Check delivery");
+    assert_eq!(problem["line"]["text"], "The whole first message");
+    Ok(())
+}
+
+#[test]
+fn losing_codex_before_the_first_read_shows_the_letter_until_recovery() -> Result<()> {
+    let mut db = fixture()?;
+    db.execute("INSERT INTO team_mail(request,recipient,created,words) VALUES('new',2,1000,'Check the crossing')",[])?;
+    bind("new").apply(&mut db)?;
+    let see = See::default();
+    let t = target("new");
+    see.receive(&mut db, &t, Update::Lost);
+    let d = see.dashboard(&mut db)?;
+    let row = &d["rows"][0];
+    assert_eq!(row["section"], "Your turn");
+    assert_eq!(row["reason"], "Cannot start delivery. Rig will retry");
+    assert_eq!(row["line"]["text"], "Check the crossing");
+    let mut empty = reading(FIRST, Phase::Running(None));
+    empty.snapshot.turn = None;
+    see.receive(&mut db, &t, Update::Read(empty));
+    assert_eq!(see.dashboard(&mut db)?["rows"][0]["reason"], "Starting");
+    see.receive(
+        &mut db,
+        &t,
+        Update::Read(reading(FIRST, Phase::Running(None))),
+    );
+    assert_eq!(see.dashboard(&mut db)?["rows"][0]["reason"], "Working");
+    Ok(())
+}

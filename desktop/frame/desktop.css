@@ -310,12 +310,12 @@
 	margin: 4px 0 8px;
 }
 .here .new-conversation {
-	justify-content: flex-end;
+	justify-content: flex-start;
 	gap: 2px 8px;
-	margin: 0 0 8px;
+	margin: 12px 0 0;
 }
 .here .new-conversation :where(button) {
-	color: #a4a9b3;
+	color: #898f9b;
 	font-size: 12px;
 	padding-inline: 3px;
 }

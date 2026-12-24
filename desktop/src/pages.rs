@@ -132,6 +132,19 @@ impl Pages {
         });
         if initial {
             value["layout"] = json!(self.layout()?);
+            let mut drafts = tx.prepare("SELECT node,request,text FROM node_draft")?;
+            let starts = drafts
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if !starts.is_empty() {
+                value["starts"] = json!(starts);
+            }
         }
         Ok(value)
     }

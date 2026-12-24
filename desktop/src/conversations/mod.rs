@@ -112,6 +112,12 @@ pub fn uuid() -> Result<String> {
 pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
     unsent: Option<String>,
+    #[serde(
+        default,
+        rename = "firstWords",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    first_words: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     beginning: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -250,7 +256,7 @@ pub(crate) fn summaries(db: &rusqlite::Transaction<'_>) -> Result<Vec<Summary>> 
     let mut query = db.prepare(&format!(
         "SELECT number,rig,cwd,account,session IS NOT NULL,provider,name,{imported},
             (SELECT p.rig FROM conversations p WHERE p.number=conversations.pilot),
-            CASE WHEN session IS NULL THEN (SELECT words FROM team_mail m WHERE m.request=conversations.rig AND m.personal AND m.recipient=conversations.number) END,
+            (SELECT coalesce(original,words) FROM team_mail m WHERE m.request=conversations.rig AND m.personal AND m.recipient=conversations.number),
             (SELECT l.node FROM links l JOIN team_mail m ON m.request=l.rig
                 WHERE l.rig=conversations.rig AND l.initial AND m.recipient=conversations.number AND m.personal)
          FROM {source} ORDER BY number"
@@ -258,10 +264,15 @@ pub(crate) fn summaries(db: &rusqlite::Transaction<'_>) -> Result<Vec<Summary>> 
     let rows = query.query_map([], |r| {
         let key: String = r.get(1)?;
         let provider: String = r.get(5)?;
-        let bound = r.get(4)?;
+        let bound: bool = r.get(4)?;
+        let first: Option<String> = r.get(9)?;
+        let name: Option<String> = r.get(6)?;
         Ok(Summary {
             pilot: r.get(8)?,
-            unsent: r.get(9)?,
+            first_words: first
+                .as_ref()
+                .is_some_and(|s| Some(beginning::title(s).trim()) == name.as_deref()),
+            unsent: if bound { None } else { first },
             beginning: r.get(10)?,
             delegations: outgoing.remove(&key).unwrap_or_default(),
             number: (bound || provider != "claude").then_some(r.get(0)?),
@@ -272,7 +283,7 @@ pub(crate) fn summaries(db: &rusqlite::Transaction<'_>) -> Result<Vec<Summary>> 
             profile: r.get(3)?,
             bound,
             provider,
-            name: r.get(6)?,
+            name,
             imported: r.get(7)?,
         })
     })?;

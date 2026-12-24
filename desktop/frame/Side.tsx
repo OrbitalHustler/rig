@@ -164,7 +164,10 @@ export function Side({
 											<button
 												type="button"
 												className="rail-row"
-												disabled={!canNavigate || !key}
+												disabled={
+													!canNavigate ||
+													(!key && row.reason !== "Launch unconfirmed")
+												}
 												aria-current={
 													key !== undefined && navigation.middle === key
 												}
@@ -178,7 +181,9 @@ export function Side({
 													.filter(Boolean)
 													.join("\n")}
 												onClick={(e) =>
-													key && workspace.middle(key, e.ctrlKey || e.metaKey)
+													key
+														? workspace.middle(key, e.ctrlKey || e.metaKey)
+														: workspace.panel(null)
 												}
 												onAuxClick={(e) => {
 													if (key && e.button === 1)
@@ -187,8 +192,12 @@ export function Side({
 											>
 												<Badge row={row} />
 												<span>{row.name}</span>
-												{row.since !== null && (
-													<small>{age(now, row.since)}</small>
+												{row.reason === "Starting" ? (
+													<small>Starting</small>
+												) : (
+													row.since !== null && (
+														<small>{age(now, row.since)}</small>
+													)
 												)}
 											</button>
 											<Marks

@@ -2023,6 +2023,13 @@ async function sharedDaemon(t, home) {
 				case "thread/list":
 					return send({ data: [...threads.values()], nextCursor: null });
 				case "config/read":
+					if (fixture.beforeReservation) {
+						const resolve = fixture.beforeReservation;
+						fixture.beforeReservation = undefined;
+						return resolve(() =>
+							send({ config: { developer_instructions: null } }),
+						);
+					}
 					return send({
 						config:
 							fixture.fault === "config"
@@ -2136,6 +2143,13 @@ async function sharedDaemon(t, home) {
 					return reply();
 				}
 				case "thread/resume":
+					if (fixture.refuseFirst && params.developerInstructions)
+						return socket.send(
+							JSON.stringify({
+								id,
+								error: { code: -32600, message: "Cannot resume" },
+							}),
+						);
 					if (fixture.stallResume) {
 						socket.once("close", () => {
 							fixture.left = true;
@@ -2579,7 +2593,14 @@ async function writeOnNode(win, words) {
 }
 
 async function rowAction(win, index, name = "Check") {
-	await win.locator(".here .session-more").nth(index).click();
+	const menu =
+		typeof index === "number"
+			? win.locator(".here .session-more").nth(index)
+			: win
+					.locator(".here")
+					.getByRole("group", { name: index, exact: true })
+					.locator(".session-more");
+	await menu.click();
 	await win
 		.getByRole("dialog")
 		.getByRole("button", { name, exact: true })
@@ -2985,17 +3006,21 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 	assert.deepEqual(rows().slice(0, 4), original);
 	assert.equal(rows()[4].session, null);
 	await expect(win.getByRole("button", { name: /Codex #5/ })).toBeDisabled();
-	const check = (i) => rowAction(win, i);
-	await check(4);
+	const check = async (identity) => {
+		const more = win.locator(".more-here").filter({ hasText: /\d+ more/ });
+		if (await more.isVisible()) await more.click();
+		await rowAction(win, identity);
+	};
+	await check("Codex #5");
 	await expect(win.getByText(/still uncertain/)).toBeVisible();
 	await writeOnNode(win, "Check this too");
 	await expect(win.locator(".node-start button")).toHaveText("Start another");
 	assert.equal(daemon.threads.size, 3);
 	daemon.fault = "id";
-	await check(1);
+	await check("Codex #2");
 	await expect(win.getByText(/Session unavailable/)).toBeVisible();
 	daemon.fault = "";
-	await check(3);
+	await check("Codex #4");
 	await expect(win.getByText(/Codex thread found/)).toBeVisible();
 	assert.equal(
 		daemon.calls.findLast((call) => !call.observer).params.threadId,
@@ -3010,7 +3035,7 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 	await expect(win.getByText(/Codex launch uncertain/)).toBeVisible({
 		timeout: 8000,
 	});
-	await check(0);
+	await check("Claude #1");
 	await expect(win.getByText(/Live session found/)).toBeVisible();
 	assert.equal(daemon.threads.size, 4);
 	daemon.fault = "lost-name";
@@ -3024,7 +3049,7 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 		[...daemon.threads.values()].at(-1).name,
 		`rig-${rows()[6].rig}`,
 	);
-	await check(6);
+	await check("Codex #7");
 	await expect(win.getByText(/still uncertain/)).toBeVisible();
 	assert.equal(daemon.threads.size, 5);
 	assert.doesNotMatch(
@@ -11318,7 +11343,24 @@ test("node Send preserves the editor and gives Codex one first assignment", asyn
 	assert.equal(again.rows.length, 1);
 	assert.equal(daemon.threads.size, 1);
 	assert.equal(queue.length, 1);
+	await expect(win.locator(".here .activity")).toHaveText("Starting");
+	await expect(win.locator(".rail-chat")).toContainText("Check the ferry");
+	await expect(
+		win.locator('.here .chat textarea[aria-label="Message"]'),
+	).toHaveAttribute("placeholder", "Write to Codex");
 	await d.shot("first-letter");
+	await win.getByRole("button", { name: "Conversations", exact: true }).click();
+	await expect(win.locator(".db-row[data-id='1']")).toHaveAttribute(
+		"data-reason",
+		"Starting",
+	);
+	await win.getByRole("button", { name: "Nodes", exact: true }).first().click();
+	await expect(win.locator(".node-people")).toContainText("Check the ferry");
+	await d.close();
+	const againWin = await d.launch();
+	await againWin.locator("#page-2").click();
+	await expect(againWin.locator("form.node-start textarea")).toHaveValue("");
+	assert.equal(queue.length, 1);
 	await d.close();
 });
 
@@ -11338,6 +11380,7 @@ test("a node start survives editor takeover and a lost reply", async (t) => {
 	daemon.holdStart = gate.resolve;
 	await writeOnNode(a, "Check the schedule");
 	const lose = await gate.promise;
+	await expect(a.locator(".rail-chat .rail-row")).toContainText("Starting");
 	await take(b).click();
 	await expect(field(b)).toHaveValue("Check the schedule");
 	await expect(field(b)).not.toBeEditable();
@@ -11391,5 +11434,109 @@ test("retry of a node assignment restores the original node on a fresh connectio
 					c.params.developerInstructions?.includes("page read 1 --profile"),
 			),
 	);
+	await d.close();
+});
+
+test("unsent words on a node survive closing Rig", async (t) => {
+	const d = desktop(t);
+	let w = await d.launch();
+	await d.create();
+	await d.title().fill("Island");
+	const words = "The last ferry\nfrom the island";
+	await w.locator("form.node-start textarea").fill(words);
+	await d.close();
+	w = await d.launch();
+	await w.locator("#page-1").click();
+	await expect(w.locator("form.node-start textarea")).toHaveValue(words);
+	await w.locator("form.node-start textarea").fill("");
+	await d.close();
+	w = await d.launch();
+	await w.locator("#page-1").click();
+	await expect(w.locator("form.node-start textarea")).toHaveValue("");
+	await d.close();
+});
+
+for (const edit of [true, false])
+	test(`node drafts and a surviving launch bridge (new edit ${edit})`, async (t) => {
+		const d = desktop(t),
+			daemon = await sharedDaemon(t, d.home);
+		const gate = Promise.withResolvers();
+		daemon.beforeReservation = gate.resolve;
+		let w = await d.launch();
+		await d.create();
+		await d.title().fill("Harbour");
+		const words = "Check the morning crossing";
+		await writeOnNode(w, words);
+		const release = await gate.promise;
+		await d.crash();
+		w = await d.launch();
+		await w.locator("#page-1").click();
+		const box = w.locator("form.node-start textarea");
+		await expect(box).toHaveValue(words);
+		if (edit) {
+			await box.fill("Review the evening route");
+			await d.close();
+		}
+		release();
+		await expect.poll(() => daemon.threads.size).toBe(1);
+		if (!edit) {
+			await expect(box).toHaveValue("");
+			await d.close();
+		}
+		w = await d.launch();
+		await w.locator("#page-1").click();
+		await expect(w.locator("form.node-start textarea")).toHaveValue(
+			edit ? "Review the evening route" : "",
+		);
+		assert.equal(daemon.threads.size, 1);
+		await d.close();
+	});
+
+test("node start shows a failed preflight until the first delivery", {
+	timeout: 36000,
+}, async (t) => {
+	const d = desktop(t),
+		daemon = await sharedDaemon(t, d.home);
+	fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
+	daemon.refuseFirst = true;
+	const w = await d.launch();
+	await d.create();
+	const words = "Verify the evening route with the new map.";
+	await writeOnNode(w, words);
+	const reason = "Cannot start delivery. Rig will retry";
+	await expect(w.locator(".here .activity")).toHaveText(reason);
+	await expect(w.locator(".rail-chat button.rail-row").last()).toHaveAttribute(
+		"title",
+		/Cannot start delivery/,
+	);
+	const open = (name) =>
+		w.getByRole("button", { name, exact: true }).first().click();
+	await open("Conversations");
+	const row = w.locator(".db-row[data-id='1']");
+	await expect(row).toHaveAttribute("data-section", "Your turn");
+	await expect(row).toContainText(words);
+	await open("Nodes");
+	await expect(w.locator(".node-people")).toContainText(reason);
+	await open("Conversations");
+	const adds = [];
+	daemon.add = (params, reply) => {
+		adds.push(params);
+		const thread = daemon.threads.get(params.threadId);
+		thread.turns.push({
+			...assignmentTurn(params.clientUserMessageId, words),
+			status: "inProgress",
+			completedAt: null,
+		});
+		thread.status = { type: "active", activeFlags: [] };
+		reply({ queuedSubmission: { ...params, id: "accepted" } });
+		daemon.changed(thread);
+	};
+	daemon.refuseFirst = false;
+	daemon.changed([...daemon.threads.values()][0]);
+	await expect(row).toHaveAttribute("data-reason", "Working", {
+		timeout: 16000,
+	});
+	assert.equal(adds.length, 1);
+	assert.equal(adds[0].input[0].text, words);
 	await d.close();
 });

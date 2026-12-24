@@ -74,6 +74,8 @@ def compared_columns(db, version):
         columns["boundaries"] = ("id", "first_turn")
     if column_names(db, "team_mail"):
         columns["team_mail"] = ("id", "sender", "recipient", "words")
+    if names := column_names(db, "node_draft"):
+        columns["node_draft"] = names
     return columns
 
 
@@ -103,6 +105,7 @@ def inspect(path, version, baseline=None):
         running, = db.execute("SELECT count(*) FROM see WHERE json_type(phase,'$.Running') IS NOT NULL").fetchone()
         waits, = db.execute("SELECT count(*) FROM team_wait WHERE NOT withdrawn").fetchone()
         drafts, = db.execute("SELECT count(*) FROM draft WHERE text!=''").fetchone()
+        drafts += len(result.get("node_draft", ()))
         print(f"Schema {version}, {len(result['pages'])} pages, {len(result['conversations'])} chats, "
               f"{running} running, {waits} waits, {drafts} unsent drafts", flush=True)
         require(not db.execute("""SELECT 1 FROM attempt WHERE evidence='pending'
@@ -199,12 +202,13 @@ def phrases(line):
 def scan(source, old, new):
     private, snippets = {}, set()
     with closing(read(source)) as db:
+        extra = (" UNION ALL SELECT text,NULL,NULL FROM node_draft" if column_names(db, "node_draft") else "")
         for row in db.execute("""SELECT title,body,token FROM pages
             UNION ALL SELECT title,body,NULL FROM page_versions
             UNION ALL SELECT rig,session,NULL FROM conversations
             UNION ALL SELECT text,NULL,NULL FROM draft
             UNION ALL SELECT words,NULL,NULL FROM team_mail
-            UNION ALL SELECT body,NULL,NULL FROM journal"""):
+            UNION ALL SELECT body,NULL,NULL FROM journal""" + extra):
             for value in filter(None, row):
                 for line in value.splitlines():
                     snippets.update(phrases(line))

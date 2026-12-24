@@ -84,6 +84,9 @@ const MIGRATIONS: &[(usize, Migration)] = &[
     (20, |db, _| {
         db.execute_batch(include_str!("migrations/20.sql"))
     }),
+    (21, |db, _| {
+        db.execute_batch(include_str!("migrations/21.sql"))
+    }),
 ];
 
 fn track(db: &Connection, table: &str) -> rusqlite::Result<()> {
@@ -289,25 +292,33 @@ pub(crate) fn prepare_restore(current: &Path, copy: &Path) -> Result<Value> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     let tx = db.transaction()?;
-    if version(&saved)? >= 11 && version(&tx)? < 11 {
-        let count: i64 = saved.query_one(
+    let before = version(&saved)?;
+    let after = version(&tx)?;
+    let mut count = 0_i64;
+    if before >= 21 && after < 21 {
+        count += saved.query_one("SELECT count(*) FROM node_draft", [], |r| {
+            r.get::<_, i64>(0)
+        })?;
+    }
+    if before >= 11 && after < 11 {
+        count += saved.query_one(
             "SELECT (SELECT count(*) FROM draft WHERE text!='')+
             (SELECT count(*) FROM attempt WHERE evidence!='read' AND removal IS NOT 'deleted')",
             [],
-            |r| r.get(0),
+            |r| r.get::<_, i64>(0),
         )?;
-        if count > 0 {
-            eprintln!(
-                "The older Rig cannot show {count} drafts or unresolved deliveries. Recover their text first. The current backup is {}.",
-                current.display()
-            );
-            // Older launchers run this bounded inspection before their own
-            // interactive RESTORE confirmation. Never wait for stdin here.
-            ensure!(
-                std::env::var("RIG_RECOVERED").as_deref() == Ok("YES"),
-                "Restore cancelled. After recovering these words, run RIG_RECOVERED=YES rig-deploy rollback."
-            );
-        }
+    }
+    if count > 0 {
+        eprintln!(
+            "The older Rig cannot show {count} drafts or unresolved deliveries. Recover their text first. The current backup is {}.",
+            current.display()
+        );
+        // Older launchers run this bounded inspection before their own
+        // interactive RESTORE confirmation. Never wait for stdin here.
+        ensure!(
+            std::env::var("RIG_RECOVERED").as_deref() == Ok("YES"),
+            "Restore cancelled. After recovering these words, run RIG_RECOVERED=YES rig-deploy rollback."
+        );
     }
     let now = snapshot(&saved)?;
     let mut old = snapshot(&tx)?;

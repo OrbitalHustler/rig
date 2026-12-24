@@ -44,6 +44,7 @@ class Release(unittest.TestCase):
             db.execute("""INSERT INTO conversations(number,rig,cwd,account,root)
                 VALUES(7,'rig-seven','/work','test','/root')""")
             db.execute("INSERT INTO draft(rig,text) VALUES('rig-seven','keep me')")
+            db.execute("INSERT INTO node_draft(node,request,text) VALUES(7,'first','unsent question for the harbour schedules')")
         self.d.stage = lambda: fixture.prepare(self.api["local"]() + "-build", "ok").name
 
     def commit(self, line):
@@ -72,6 +73,7 @@ class Release(unittest.TestCase):
         with closing(sqlite3.connect(self.file)) as db:
             self.assertEqual(db.execute("SELECT body FROM pages WHERE id=42").fetchone(), ("Dirty Ω",))
             self.assertEqual(db.execute("SELECT text FROM draft").fetchone(), ("keep me",))
+            self.assertEqual(db.execute("SELECT text FROM node_draft").fetchone(), ("unsent question for the harbour schedules",))
         self.assertTrue(list(self.d.ROOT.glob("backup-*.sqlite")))
 
     def test_closed_window(self):
@@ -178,7 +180,7 @@ class Release(unittest.TestCase):
         short = "Confidential Acorn launch budget"
         with closing(sqlite3.connect(self.file)) as db, db:
             db.execute("UPDATE draft SET text=?", (short,))
-        for line in ("// " + short, "API_KEY=" + "aVeryLongSecretValue",
+        for line in ("// " + short, "// unsent question for the harbour schedules", "API_KEY=" + "aVeryLongSecretValue",
                      "PASSWORD=" + "correct.horse.battery.staple!",
                      "SERVICE_API_KEY=" + "aVeryLongSecretValue"):
             self.commit(line)

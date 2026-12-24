@@ -49,6 +49,7 @@ contextBridge.exposeInMainWorld("pages", {
 		ipcRenderer.on("change", (_event, sequence) => changed(sequence));
 	},
 	list: () => ipcRenderer.invoke("list"),
+	nodeDraft: (draft) => ipcRenderer.invoke("nodeDraft", draft),
 	remember: (layout) => ipcRenderer.invoke("remember", layout),
 	change: (request) => ipcRenderer.invoke("change", request),
 	create: (request) => ipcRenderer.invoke("create", request),

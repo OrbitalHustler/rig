@@ -63,6 +63,7 @@ export type DashboardSnapshot = Dashboard & {
 	pilotChanges?: PilotChange[];
 	messages?: Message[];
 	checkedIds: string[];
+	launching?: Record<string, string>;
 	reader?: ReaderStatus;
 	settled?: Record<string, number | null>;
 	lastTurns?: Record<string, { at: number | null; reply: string | null }>;

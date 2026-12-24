@@ -29,16 +29,17 @@ export const NodeList = memo(
 			[pages],
 		);
 		const tree = scope.tree.map((n) => ({ ...n, tasks: tasks.get(n.id) ?? 0 }));
-		const rows = new Map(
-			conversations.filter((r) => r.bound).map((r) => [String(r.number), r]),
-		);
+		const rows = new Map(conversations.map((r) => [String(r.number), r]));
 		const people = (workspace.dashboard?.rows ?? []).flatMap((row) => {
 			const chat = rows.get(row.id);
-			return chat && row.activity !== "Done"
+			return row.activity !== "Done"
 				? [
 						{
 							...row,
-							nodes: chat.nodes.map(String).filter((id) => scope.ids.has(id)),
+							nodes: (
+								chat?.nodes.map(String) ??
+								row.nodes.flatMap((p) => p.slice(-1).map((n) => n.id))
+							).filter((id) => scope.ids.has(id)),
 						},
 					]
 				: [];
@@ -76,7 +77,8 @@ export const NodeList = memo(
 									?.focus();
 						} else {
 							const row = rows.get(target.id);
-							if (row) workspace.middle(row.key, mode === "background");
+							if (row && !row.bound) workspace.panel(null);
+							else if (row) workspace.middle(row.key, mode === "background");
 						}
 					}}
 				/>

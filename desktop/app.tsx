@@ -390,6 +390,7 @@ const saveErrors = {
 const errors = {
 	checkpoint: "update the local draft copy",
 	refresh: "refresh pages",
+	startDraft: "save the first message on a node",
 	reply: "save Codex reply",
 	open: "open pages",
 	layout: "confirm layout save",

@@ -20,6 +20,8 @@ struct View {
     #[serde(flatten)]
     dashboard: Dashboard,
     checked_ids: Vec<String>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    launching: HashMap<String, String>,
     // Includes quiet conversations that have no row on the dashboard.
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     last_turns: HashMap<String, Value>,
@@ -87,6 +89,26 @@ pub(super) fn dashboard(
         nodes
     };
     let mut links = HashMap::<String, Vec<usize>>::new();
+    let mut first_letters = HashMap::new();
+    let mut letters = tx.prepare(
+        "SELECT c.rig,m.delivery,m.words,m.submission FROM mail_status m
+         JOIN conversations c ON c.number=m.recipient AND m.request=c.rig
+         LEFT JOIN see s ON s.rig=c.rig
+         WHERE m.personal AND s.turn IS NULL AND m.delivery!='removed'",
+    )?;
+    for letter in letters.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            (
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ),
+        ))
+    })? {
+        let (rig, letter) = letter?;
+        first_letters.insert(rig, letter);
+    }
     let mut query = tx.prepare("SELECT rig,node FROM current_links")?;
     let mut rows = query.query([])?;
     while let Some(r) = rows.next()? {
@@ -95,7 +117,7 @@ pub(super) fn dashboard(
             indices.push(i)
         }
     }
-    let mut query = tx.prepare(&format!("{SOURCE} ORDER BY c.number"))?;
+    let mut query = tx.prepare(&format!("{SOURCE} OR EXISTS(SELECT 1 FROM team_mail m WHERE m.request=c.rig AND m.recipient=c.number AND m.personal) ORDER BY c.number"))?;
     let mut rows = query.query([])?;
     let mut chats = Vec::new();
     let mut next = tx.query_one(
@@ -218,7 +240,7 @@ pub(super) fn dashboard(
         } else {
             None
         };
-        let details = Details {
+        let mut details = Details {
             pilot: r.get("pilot")?,
             reported: tx
                 .prepare_cached(
@@ -252,6 +274,40 @@ pub(super) fn dashboard(
             last_activity: activity,
             ..Details::default()
         };
+        if let Some((delivery, text, client)) = first_letters.remove(key) {
+            let issue = if r.get_ref("session")?.as_str_or_null()?.is_none() {
+                view.launching.insert(id.clone(), key.to_owned());
+                Some(Status::Launch)
+            } else {
+                match delivery.as_str() {
+                    "unknown" | "refused" => Some(Status::Delivery),
+                    "pending"
+                        if client
+                            .as_ref()
+                            .and_then(|id| live.submissions.get(id))
+                            .is_some_and(Option::is_some) =>
+                    {
+                        Some(Status::Delivery)
+                    }
+                    "waiting"
+                        if live.start_failures.contains(key)
+                            || matches!(rows.watch, Watch::NotWatching { .. }) =>
+                    {
+                        Some(Status::StartRetry)
+                    }
+                    _ => None,
+                }
+            };
+            details.starting = issue.is_none();
+            details.personal = issue.or(details.personal);
+            details.pending_mail = details
+                .pending_mail
+                .saturating_sub(usize::from(delivery == "waiting"));
+            details.line = Some(Line::Task {
+                text,
+                asked_by: None,
+            });
+        }
         chats.push((number, record.rows, details));
     }
     // A quiet lead still locates the worker who is asking. Pilot links are acyclic.
@@ -276,7 +332,11 @@ pub(super) fn dashboard(
     }
     chats.sort_unstable_by_key(|(number, _, d)| (d.order, *number));
     for (number, rows, d) in chats {
-        view.dashboard.push(number, &rows, now, d)
+        if d.personal == Some(Status::Launch) {
+            view.dashboard.rows.extend(rows.dashboard(number, now, d));
+        } else {
+            view.dashboard.push(number, &rows, now, d)
+        }
     }
     Ok((serde_json::to_value(view)?, next))
 }

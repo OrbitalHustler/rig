@@ -40,13 +40,34 @@ export function watch<T>(
 
 // One per window. Only a read can change a row.
 export class See {
-	snapshot: DashboardSnapshot | null = null;
+	private saved: DashboardSnapshot | null = null;
+	get snapshot(): DashboardSnapshot | null {
+		const snapshot = this.saved;
+		const pending = snapshot?.launching;
+		if (!snapshot || !pending) return snapshot;
+		// An unbound reservation is still in progress only in the desktop
+		// that holds its launch request. A restart cannot assume success.
+		return {
+			...snapshot,
+			rows: snapshot.rows.map((r) =>
+				pending[r.id] && this.starting(pending[r.id])
+					? {
+							...r,
+							section: "Working",
+							activity: "Working",
+							reason: "Starting",
+						}
+					: r,
+			),
+		};
+	}
 	available = true;
 	private reader?: ReturnType<typeof watch>;
 	private pending = new Map<string, ReturnType<SeeBridge["dashboardAction"]>>();
 	constructor(
 		private bridge: SeeBridge,
 		private render: () => void,
+		private starting: (key: string) => boolean = () => false,
 	) {
 		this.connect(true);
 	}
@@ -55,7 +76,7 @@ export class See {
 		this.available = online && !this.snapshot;
 		this.reader = online
 			? watch(this.bridge.onDashboard, this.bridge.dashboard, (next) => {
-					if (next) this.snapshot = next;
+					if (next) this.saved = next;
 					this.available = !!next;
 					this.render();
 				})
@@ -66,6 +87,14 @@ export class See {
 		if (!this.available) return "Unavailable";
 		if (!this.snapshot) return "Checking";
 		const row = this.snapshot.rows.find((r) => r.id === id);
+		if (
+			row &&
+			(row.reason === "Starting" ||
+				row.reason === "Launch unconfirmed" ||
+				row.reason === "Cannot start delivery. Rig will retry" ||
+				row.reason === "Check delivery")
+		)
+			return reasonText(row);
 		if (!this.snapshot.checkedIds.includes(id)) return "Not checked";
 		return row ? reasonText(row) : "Idle";
 	}

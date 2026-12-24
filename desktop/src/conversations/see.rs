@@ -31,6 +31,7 @@ pub(crate) use record::Selection;
 
 #[derive(Default)]
 pub(crate) struct Live {
+    pub(super) start_failures: std::collections::HashSet<String>,
     watches: HashMap<String, Watch>,
     // No proof on disk. None while submitting, otherwise the unsaved outcome.
     pub(crate) submissions: HashMap<String, Option<&'static str>>,

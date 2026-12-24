@@ -90,6 +90,7 @@ function fixture({ inside, dashboard, extra = 0, reader, large }) {
 	window.auto = { version: "test", off: true, enabled: false, held: false };
 
 	window.pages = {
+		nodeDraft: async () => {},
 		journalLinks: async (page, rig) => ({
 			incoming: links
 				.filter((l) => l.page === page)
@@ -147,7 +148,9 @@ function fixture({ inside, dashboard, extra = 0, reader, large }) {
 			return "applied";
 		},
 		seeHistory: async () => [],
-		onChange() {},
+		onChange(listener) {
+			window.refreshList = () => listener(1);
+		},
 		onConnection(listener) {
 			window.connection = listener;
 		},
@@ -318,6 +321,7 @@ function fixture({ inside, dashboard, extra = 0, reader, large }) {
 						number,
 						key,
 						name,
+						firstWords: number === 102,
 						beginning: number === 102 ? 1 : undefined,
 						pilot,
 						nodes: moved ? [2] : [1],
@@ -1996,9 +2000,25 @@ for (const width of [1440, 760])
 		await box.press("Enter");
 		await expect(p.locator("form.node-start")).toContainText("Check launch");
 		await expect(list).toContainText("Older · 1");
-		await p.locator("#page-2").click();
-		await p.locator("#page-1").click();
-		await p.getByRole("button", { name: "Check launch" }).click();
+		if (width === 760) {
+			await p.evaluate(() => {
+				window.pages.snapshot = async () => ({
+					...(await window.pages.list()),
+					sequence: 1,
+				});
+				window.refreshList();
+			});
+			await expect(list.locator(".session-open").first()).toContainText(
+				"Check the winter ferry timetable",
+			);
+			await expect(box).toBeEditable();
+			await expect(box).toHaveValue("");
+			await list.locator(".session-open").first().click();
+		} else {
+			await p.locator("#page-2").click();
+			await p.locator("#page-1").click();
+			await p.getByRole("button", { name: "Check launch" }).click();
+		}
 		await expect(box).toHaveValue("");
 		await expect(p.locator(".started-on")).toContainText(
 			"Started on: Coastal walks #1",
@@ -2087,3 +2107,34 @@ for (const accepted of [false, true])
 		await expect(box).toBeEditable();
 		await expect(box).toHaveValue("Review Friday's timetable");
 	});
+
+test("an unsaved node draft blocks close and retries the latest edit", async (t) => {
+	const { page: p } = await openRenderer(
+		t,
+		{ width: 1440, height: 900 },
+		fixture,
+		{ inside: true },
+	);
+	await p.locator("#page-1").click();
+	const field = p.locator("form.node-start textarea");
+	await p.evaluate(() => {
+		window.pages.nodeDraft = async () => {
+			throw Error("Disk full");
+		};
+	});
+	await field.fill("Check the return route.");
+	await expect(p.getByRole("alert")).toContainText("save the first message");
+	assert.equal(await p.evaluate(() => window.pages.close()), false);
+	await expect(field).toHaveValue("Check the return route.");
+	await p.evaluate(() => {
+		window.pages.nodeDraft = async (d) => {
+			window.savedStart = d;
+		};
+	});
+	await field.fill("Check the return route on Sunday.");
+	assert.equal(await p.evaluate(() => window.pages.close()), true);
+	assert.equal(
+		await p.evaluate(() => window.savedStart.text),
+		"Check the return route on Sunday.",
+	);
+});

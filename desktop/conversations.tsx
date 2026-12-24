@@ -323,7 +323,9 @@ export function Conversations({
 							)
 						)}
 						{!row.bound ? (
-							<span className="uncertain">Uncertain</span>
+							<span className="uncertain">
+								{state?.reason === "Starting" ? "Starting" : "Uncertain"}
+							</span>
 						) : (
 							codex &&
 							(local ||
@@ -399,7 +401,7 @@ export function Conversations({
 			}
 		>
 			{page !== null && <FolderChips workspace={workspace} node={page} />}
-			{!form && !past && actionsBar}
+
 			{picker && (
 				<Finder
 					key={picker.message ?? "inventory"}
@@ -605,6 +607,7 @@ export function Conversations({
 					),
 				];
 			})}
+			{!form && !past && actionsBar}
 			{notice && (
 				<div ref={message} className="conversation-notice" aria-live="polite">
 					{notice}

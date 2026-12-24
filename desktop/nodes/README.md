@@ -20,7 +20,7 @@ Run `RIG_CHROMIUM=/usr/sbin/chromium node desktop/nodes/check.mjs` at the reposi
 
 ## Inside a node
 
-The desktop holds each node’s draft across navigation in this window until Send. Unsubmitted drafts do not survive closing the window. Core saves the first message with the conversation reservation. The agent gets the node address, ancestry, folder and a read command separately from the message. The page stays open beside the new conversation. A settled first observation goes into Older. Done stays in Finished lately for three days.
+Each node has one first-message draft shared by both windows. Core saves edits in node_draft and loads them at startup. The saved edit ID doubles as the launch key. A late launch can only clear its own draft. Closing waits for saves and stays open on error. Core saves the first message with the conversation reservation. The agent gets the node address, ancestry, folder and a read command separately from the message. The page stays open beside the new conversation. A settled first observation goes into Older. Done stays in Finished lately for three days.
 
 ### Preview
 

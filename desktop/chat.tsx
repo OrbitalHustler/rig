@@ -53,7 +53,11 @@ export function Chat({
 	close: () => void;
 }) {
 	const id = row.key;
-	const writer = useWriting(id, row.name ?? "Codex", see?.available ?? false);
+	const writer = useWriting(
+		id,
+		row.firstWords ? "Codex" : (row.name ?? "Codex"),
+		see?.available ?? false,
+	);
 	const links = rows.flatMap((peer) => {
 		const outgoing = row.delegations?.[peer.key];
 		const incoming = peer.delegations?.[id];

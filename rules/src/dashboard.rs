@@ -12,6 +12,7 @@ pub struct Details {
     pub pilot: Party,
     pub reported: bool,
     pub pending_mail: usize,
+    pub starting: bool,
     pub personal: Option<Status>,
     pub leads_request: bool,
     pub put_away: bool,
@@ -72,6 +73,11 @@ pub enum Placement {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 pub enum Status {
+    Starting,
+    #[serde(rename = "Launch unconfirmed")]
+    Launch,
+    #[serde(rename = "Cannot start delivery. Rig will retry")]
+    StartRetry,
     Working,
     #[serde(rename = "Waiting for next goal turn")]
     GoalGap,
@@ -327,6 +333,7 @@ fn project(i: Id, rows: &Rows, view: View, d: Details, context: Context) -> Opti
         State::Finished(a) if !d.put_away && context.delegated => {
             (Member, Status::Stop(a.reason), ended, None)
         }
+        State::NoTurns if d.starting => (Working, Status::Starting, None, None),
         _ if context.pending => (Working, Status::Pending, None, undo),
         State::Finished(a) if !d.put_away && view.watch != Watch::Current => {
             (Working, Status::Stop(a.reason), ended, None)
@@ -357,6 +364,7 @@ fn project(i: Id, rows: &Rows, view: View, d: Details, context: Context) -> Opti
             _ if context.asleep => Activity::Asleep,
             State::Finished(_) => Activity::Finished,
             State::Done { .. } => Activity::Done,
+            State::NoTurns if d.starting => Activity::Working,
             _ => Activity::Idle,
         },
         questions: 0,

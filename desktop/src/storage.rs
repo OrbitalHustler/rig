@@ -65,6 +65,11 @@ pub enum PageOperation {
     PageHistory {
         command: PageCommand,
     },
+    NodeDraft {
+        node: i64,
+        request: String,
+        text: String,
+    },
     Remember {
         layout: Value,
     },
@@ -112,6 +117,7 @@ impl PageOperation {
             Self::Snapshot => "snapshot",
             Self::Command { .. } => "command",
             Self::PageHistory { .. } => "pageHistory",
+            Self::NodeDraft { .. } => "nodeDraft",
             Self::Remember { .. } => "remember",
             Self::Change {
                 change: Change::Move { .. },
@@ -186,6 +192,7 @@ impl PageOperation {
                 | Self::DashboardAction { .. }
                 | Self::WorkLink(_)
                 | Self::SeeHistory { .. }
+                | Self::NodeDraft { .. }
                 | Self::Remember { .. }
                 | Self::Change { .. }
                 | Self::Create { .. }
@@ -237,7 +244,11 @@ impl PageOperation {
             Self::State { request } => {
                 use conversations::state::Request;
                 let binding = matches!(request, Request::Bind { .. } | Request::Import { .. });
+                let reserved = matches!(request, Request::Reserve { .. });
                 let result = request.apply(&mut pages.0)?;
+                if reserved {
+                    store.see.changed();
+                }
                 if binding && pages.0.total_changes() > 0 {
                     store.see.reload();
                 }
@@ -268,6 +279,24 @@ impl PageOperation {
                 );
             }
             Self::List | Self::Snapshot => pages.snapshot(matches!(self, Self::List))?,
+            Self::NodeDraft {
+                node,
+                request,
+                text,
+            } => {
+                ensure!(
+                    node > 0 && conversations::valid_uuid(&request),
+                    "Invalid node draft"
+                );
+                if text.is_empty() {
+                    pages
+                        .0
+                        .execute("DELETE FROM node_draft WHERE node=?", [node])?;
+                } else {
+                    pages.0.execute("INSERT INTO node_draft(node,request,text) VALUES(?,?,?) ON CONFLICT(node) DO UPDATE SET request=excluded.request,text=excluded.text",rusqlite::params![node,request,text])?;
+                }
+                Value::Null
+            }
             Self::Remember { layout } => json!(pages.remember(layout)?),
             Self::Create {
                 copy,

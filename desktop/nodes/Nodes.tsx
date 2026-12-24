@@ -55,7 +55,9 @@ function People({ people, open }: { people: Person[]; open: Open }) {
 				>
 					<Badge row={p} />
 					<span>{p.name}</span>
-					{attention(p) && <small>{reasonText(p)}</small>}
+					{(attention(p) || p.reason === "Starting") && (
+						<small>{reasonText(p)}</small>
+					)}
 				</Link>
 			))}
 			{shown.length < people.length && (

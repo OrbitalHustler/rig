@@ -37,16 +37,21 @@ pub(super) fn launch(
     )
 }
 
-pub(super) fn save(tx: &rusqlite::Transaction<'_>, rig: &str, text: &str) -> Result<()> {
-    let name: String = text
-        .split_whitespace()
+pub(super) fn title(text: &str) -> String {
+    text.split_whitespace()
         .take(6)
         .collect::<Vec<_>>()
         .join(" ")
         .chars()
         .filter(|c| !label_control(*c))
         .take(SavedName::LIMIT)
-        .collect();
+        .collect()
+}
+
+pub(super) fn save(tx: &rusqlite::Transaction<'_>, rig: &str, text: &str) -> Result<()> {
+    // The launching bridge may outlive its window and a later edit.
+    tx.execute("DELETE FROM node_draft WHERE request=?1 AND node IN (SELECT node FROM links WHERE rig=?1 AND initial)",[rig])?;
+    let name = title(text);
     if !name.trim().is_empty() {
         save_name(tx, rig, SavedName(name.trim()))?;
     }

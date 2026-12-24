@@ -17,6 +17,8 @@ export type Result =
 export type Launch = (request: Start, check: boolean) => Promise<Result>;
 
 export type Draft = {
+	key?: string;
+	edit?: (text: string) => void;
 	uncertain?: Start;
 	text: string;
 	error?: string;
@@ -42,7 +44,7 @@ export function Starter({
 	async function send() {
 		if (busy || !text.trim()) return;
 		const request = uncertain ?? {
-			key: crypto.randomUUID(),
+			key: form.key ?? crypto.randomUUID(),
 			text,
 			node: node.id,
 			acknowledged: pending,
@@ -89,7 +91,8 @@ export function Starter({
 				readOnly={!!busy || !!uncertain}
 				value={text}
 				onChange={(e) => {
-					form.text = e.target.value;
+					if (form.edit) form.edit(e.target.value);
+					else form.text = e.target.value;
 					form.error = undefined;
 					form.pending = undefined;
 					form.changed();

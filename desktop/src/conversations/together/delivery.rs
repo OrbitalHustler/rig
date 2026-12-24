@@ -513,8 +513,17 @@ fn run(store: &CoreStore, rig: &str) -> Result<()> {
     if let Some(proof) = store.see.observing(|live| goals::proof(db, live, rig))? {
         return notice::lift(store, db, rig, proof);
     }
-    if let Some(wake) = store.see.observing(|live| eligible(db, live, rig))? {
-        notice::send(store, db, rig, wake)?;
+    if let Some(wake) = store.see.observing(|live| eligible(db, live, rig))?
+        && let Err(error) = notice::send(store, db, rig, wake)
+    {
+        if crate::conversations::beginning::waiting(db, rig)?.is_some()
+            && store
+                .see
+                .deciding(|live| Ok(live.start_failures.insert(rig.to_owned())))?
+        {
+            store.see.changed();
+        }
+        return Err(error);
     }
     Ok(())
 }

@@ -14,6 +14,7 @@ import {
 	Navigation,
 	type Tab,
 } from "./navigation";
+import { NodeDraft } from "./nodes/draft";
 import { type Change, indexTree, nameOf, type Tree } from "./tree";
 import { writing as replies } from "./writing/session";
 
@@ -39,6 +40,7 @@ type Result<T = object> =
 
 export type Provider = "claude" | "codex";
 export type Conversation = {
+	firstWords?: boolean;
 	unsent?: string;
 	beginning?: number;
 	stretches?: import("./work-links").Stretch[];
@@ -118,11 +120,21 @@ declare global {
 			talk: import("./conversation/talk").Bridge["talk"];
 			onTalk: import("./conversation/talk").Bridge["onTalk"];
 			onConnection(listener: (connected: boolean) => void): void;
+			nodeDraft(draft: {
+				node: number;
+				request: string;
+				text: string;
+			}): Promise<void>;
 			checkpoint(id: number, draft: Draft | null): Promise<boolean>;
 			onChange(listener: (sequence: number) => void): void;
 			snapshot(): Promise<Snapshot | undefined>;
 			list(): Promise<
-				(Snapshot & { layout: Layout | null; drafts: Draft[] }) | undefined
+				| (Snapshot & {
+						layout: Layout | null;
+						drafts: Draft[];
+						starts?: [number, string, string][];
+				  })
+				| undefined
 			>;
 			conversation(request: Request & { page: number | null }): Promise<Reply>;
 			remember(layout: Layout): Promise<void>;
@@ -138,7 +150,7 @@ declare global {
 
 type Paint = (mode?: "commit") => void;
 class Desktop {
-	readonly starts = new Map<number, import("./nodes/NodePage").Draft>();
+	readonly starts = new Map<number, NodeDraft>();
 	windows: Workspace[] = [];
 	pages: Page[] = [];
 	loaded = false;
@@ -167,7 +179,7 @@ export class Workspace {
 	beginning(page: number) {
 		let draft = this.data.starts.get(page);
 		if (!draft) {
-			draft = { text: "", changed: () => this.render() };
+			draft = new NodeDraft(page, () => this.render());
 			this.data.starts.set(page, draft);
 		}
 		return draft;
@@ -187,11 +199,17 @@ export class Workspace {
 			.map((row) => row.key);
 		if (!check && pending.length && pending.join() !== acknowledged.join())
 			return { pending };
+		const draft = this.beginning(page);
+		if (!(await draft.flush()))
+			return {
+				refused: "Couldn't save this draft. Your words are still here.",
+			};
 		const reply = await this.conversation(
 			page,
 			check ? { action: "list" } : { action: "write", key, text, acknowledged },
 		);
 		const row = reply?.rows?.find((r) => r.key === key);
+		if (row) draft.key = undefined;
 		if (row?.bound)
 			return {
 				started: { kind: "conversation", id: key, name: row.name ?? "Codex" },
@@ -345,12 +363,16 @@ export class Workspace {
 		const checkedIds = snapshot.checkedIds.filter((id) => ids.has(id));
 		const { ids: nodes, pilotChanges, messages } = this.scope;
 		const inside = (r: { id: string }) => ids.has(r.id);
+		const visible = (row: (typeof snapshot.rows)[number]) =>
+			inside(row) ||
+			(!!snapshot.launching?.[row.id] &&
+				row.nodes.some((path) => nodes.has(path.at(-1)?.id ?? "")));
 		return {
 			...snapshot,
 			checkedIds,
 			checked: checkedIds.length,
 			total: members.filter((r) => r.bound && r.provider === "codex").length,
-			rows: snapshot.rows.filter(inside).map((r) => ({
+			rows: snapshot.rows.filter(visible).map((r) => ({
 				...r,
 				nodes: r.nodes.filter((path) => nodes.has(path.at(-1)?.id ?? "")),
 			})),
@@ -533,7 +555,14 @@ export class Workspace {
 			() => !this.data.moving,
 		);
 
-		this.see = new See(window.pages, () => this.render());
+		this.see = new See(
+			window.pages,
+			() => this.render(),
+			(key) =>
+				Array.from(this.data.starts.values()).some(
+					(d) => d.key === key && d.busy,
+				),
+		);
 		replies.subscribe(() => this.render());
 		window.pages.onConnection((connected) => {
 			if (this.data.connected === connected) return;
@@ -567,12 +596,15 @@ export class Workspace {
 			this.render();
 			await inFlight;
 			const launched = await start;
-			const [pagesSaved, repliesSaved, settingsSaved] = await Promise.all([
-				this.drafts.flush(),
-				savedReplies,
-				this.journals.drain(),
-			]);
+			const [startsSaved, pagesSaved, repliesSaved, settingsSaved] =
+				await Promise.all([
+					Promise.all(Array.from(this.data.starts.values(), (d) => d.flush())),
+					this.drafts.flush(),
+					savedReplies,
+					this.journals.drain(),
+				]);
 			if (
+				startsSaved.every(Boolean) &&
 				(!start || (launched && "started" in launched)) &&
 				settingsSaved &&
 				repliesSaved &&
@@ -704,6 +736,8 @@ export class Workspace {
 		return this.canNavigate && !this.drafts.offline && !this.failure;
 	}
 	get failure() {
+		for (const d of this.data.starts.values())
+			if (d.failed) return "startDraft";
 		if (this.drafts.copyErrors.size) return "checkpoint";
 		return this.drafts.failed.size
 			? "save"
@@ -734,7 +768,9 @@ export class Workspace {
 		if (this.busy || !this.failure) return;
 		if (this.failure === "save" || this.failure === "checkpoint")
 			this.drafts.retry();
-		else if (this.failure === "reply") replies.retry();
+		else if (this.failure === "startDraft") {
+			for (const d of this.data.starts.values()) void d.flush();
+		} else if (this.failure === "reply") replies.retry();
 		else if (this.data.error === "refresh")
 			this.run(async () => {
 				await this.drafts.flush();
@@ -964,9 +1000,16 @@ export class Workspace {
 
 	private setRows(rows: Conversation[]) {
 		this.data.conversations = rows;
-		for (const row of rows)
+		for (const row of rows) {
 			if (row.number !== null)
 				this.conversationNumbers.set(row.key, row.number);
+			if (row.beginning === undefined) continue;
+			// A surviving bridge can finish after its window or reply is lost.
+			// Retire the matching editor as a whole, including Check launch.
+			const draft = this.data.starts.get(row.beginning);
+			if (draft && !draft.busy && draft.key === row.key)
+				this.data.starts.delete(row.beginning);
+		}
 	}
 
 	async conversation(page: number | null, request: Request) {
@@ -1026,6 +1069,8 @@ export class Workspace {
 				}, 4000);
 				return;
 			}
+			for (const [node, key, text] of result.starts ?? [])
+				Object.assign(this.beginning(node), { key, text });
 			this.drafts.restore(result.drafts);
 			this.drafts.offline = true;
 			this.accept(result);

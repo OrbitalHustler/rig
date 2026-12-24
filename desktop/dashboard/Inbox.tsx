@@ -53,6 +53,7 @@ export function Inbox({ workspace, see }: { workspace: Workspace; see: See }) {
 			(r) => r.bound && String(r.number) === target.id,
 		);
 		if (!row) {
+			if (snapshot?.launching?.[target.id]) return workspace.panel(null);
 			setNotice("Conversation unavailable. Check All conversations.");
 			return;
 		}
