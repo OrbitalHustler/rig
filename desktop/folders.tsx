@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useDialog } from "./conversation-actions";
 import { Badge } from "./dashboard/Badge";
 import { Stamp } from "./date";
@@ -22,6 +22,7 @@ export type Folder = {
 function priority({ info }: Folder) {
 	return info?.dirty ? 0 : info?.merged === false ? 1 : info?.merged ? 3 : 2;
 }
+export const openFolder = (f: Folder) => priority(f) !== 3;
 const leaf = (path: string) => path.split("/").at(-1) || path;
 export function folders(workspace: Workspace) {
 	const all = workspace.see.snapshot?.workspaces ?? [];
@@ -189,7 +190,6 @@ function FolderButtons({
 				<Icon name="folder" />
 				<span>
 					<bdi>{title}</bdi>
-					{!chips && <small>{status}</small>}
 				</span>
 				{!chips && last && (
 					<span className="folder-people">
@@ -201,7 +201,7 @@ function FolderButtons({
 								}
 							}
 						/>
-						<bdi>{names[0]}</bdi>
+
 						{uses.length > 1 && <small>+{uses.length - 1}</small>}
 					</span>
 				)}
@@ -212,7 +212,9 @@ function FolderButtons({
 	return (
 		<>
 			{chips ? (
-				<div className="folder-chips">{roots.map(row)}</div>
+				<Chips roots={roots} workspace={workspace}>
+					{roots.map(row)}
+				</Chips>
 			) : (
 				<div className="folder-list">
 					{!roots.length && <p>No known workspaces</p>}
@@ -244,12 +246,78 @@ export function FolderChips({
 	node?: number;
 	chat?: string;
 }) {
-	const roots = folders(workspace).filter((f) =>
-		f.uses.some((u) =>
-			node !== undefined ? u.nodes.includes(node) : u.id === chat,
-		),
-	);
+	const roots = folders(workspace)
+		.filter(openFolder)
+		.filter((f) =>
+			f.uses.some((u) =>
+				node !== undefined ? u.nodes.includes(node) : u.id === chat,
+			),
+		);
 	return roots.length ? (
 		<FolderButtons workspace={workspace} roots={roots} chips />
 	) : null;
+}
+function Chips({
+	roots,
+	workspace,
+	children,
+}: {
+	roots: Root[];
+	workspace: Workspace;
+	children: React.ReactNode;
+}) {
+	const bar = useRef<HTMLDivElement>(null);
+	const dialog = useRef<HTMLDialogElement>(null);
+	useLayoutEffect(() => {
+		const el = bar.current;
+		if (!el) return;
+		const buttons = Array.from(
+			el.querySelectorAll<HTMLElement>(".folder-chip"),
+		);
+		const more = el.querySelector<HTMLElement>(".folder-more");
+		if (!more) return;
+		const fit = () => {
+			for (const b of buttons) b.style.display = "";
+			more.style.display = "none";
+			if (el.scrollWidth <= el.clientWidth) return;
+			more.style.display = "";
+			for (let i = buttons.length - 1; i >= 0; i--) {
+				buttons[i].style.display = "none";
+				more.textContent = `${buttons.length - i} more`;
+				if (el.scrollWidth <= el.clientWidth) break;
+			}
+		};
+		fit();
+		const observer = new ResizeObserver(fit);
+		observer.observe(el);
+		return () => observer.disconnect();
+	});
+	return (
+		<>
+			<div className="folder-chips" ref={bar}>
+				{children}
+				<button
+					type="button"
+					className="folder-more"
+					aria-haspopup="dialog"
+					onClick={() => dialog.current?.showModal()}
+				>
+					More
+				</button>
+			</div>
+			<dialog ref={dialog} className="folder-card" aria-label="Open workspaces">
+				<header>
+					<h2>Open workspaces</h2>
+					<button
+						type="button"
+						aria-label="Close list"
+						onClick={() => dialog.current?.close()}
+					>
+						<Icon name="close" />
+					</button>
+				</header>
+				<FolderButtons roots={roots} workspace={workspace} />
+			</dialog>
+		</>
+	);
 }

@@ -337,6 +337,18 @@ export function NodeTree({
 									<Icon name="child" />
 								</button>
 								<Marks target={{ kind: "node", id: String(id), name }} />
+								<button
+									type="button"
+									className="node-more"
+									aria-label={`More actions for ${name}`}
+									disabled={!workspace.canManage}
+									onClick={(e) => {
+										const r = e.currentTarget.getBoundingClientRect();
+										openMenu(id, r.left, r.bottom);
+									}}
+								>
+									…
+								</button>
 							</div>
 							{expanded && branch(page.id, depth + 1)}
 						</li>
@@ -346,6 +358,8 @@ export function NodeTree({
 		);
 	}
 	function commands(page: Page) {
+		const held = workspace.current.choice.held;
+		const holding = held?.kind === "node" && held.id === String(page.id);
 		const existing = workspace.spaces.find(
 			({ choice: c }) =>
 				c.roots.length === 1 &&
@@ -369,6 +383,20 @@ export function NodeTree({
 					onClick={() => run(() => workspace.create(page.id))}
 				>
 					Add child
+				</button>
+				<button
+					type="button"
+					onClick={() =>
+						run(() =>
+							workspace.mark({
+								held: holding
+									? undefined
+									: { kind: "node", id: String(page.id), name: nameOf(page) },
+							}),
+						)
+					}
+				>
+					{holding ? "Release" : "Hold"}
 				</button>
 				<hr />
 				{workspace.all && (

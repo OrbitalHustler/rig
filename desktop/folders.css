@@ -9,10 +9,9 @@
 .folder-chips {
 	display: flex;
 	gap: 6px;
-	overflow-x: auto;
+	overflow: hidden;
 	padding: 6px 12px;
 	flex: none;
-	scrollbar-width: thin;
 }
 .here > .folder-chips {
 	padding-inline: 0;
@@ -32,9 +31,10 @@
 }
 .frame .folder-row {
 	display: grid;
-	grid-template-columns: 16px minmax(0, 1fr);
+	grid-template-columns: 16px minmax(0, 1fr) auto;
 	gap: 3px 7px;
-	align-items: start;
+	align-items: center;
+	padding-block: 4px;
 	width: 100%;
 }
 .frame .folder-chip {
@@ -66,7 +66,7 @@
 	flex: none;
 }
 .folder-people {
-	grid-column: 2;
+	grid-column: 3;
 	min-width: 0;
 	flex: none;
 	color: var(--muted);
@@ -175,4 +175,11 @@
 .folder-user .reference {
 	--size: 21px;
 	gap: 7px;
+}
+.frame .folder-more {
+	flex: none;
+	color: var(--muted);
+	padding: 3px 5px;
+	font-size: 12px;
+	white-space: nowrap;
 }

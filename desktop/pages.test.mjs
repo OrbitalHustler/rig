@@ -1143,7 +1143,8 @@ test("only the space below the tree accepts a root-end drop", async (t) => {
 	const nav = () => win.getByRole("navigation");
 	const root = () => win.locator("#page-1");
 	await root().hover();
-	await win.getByRole("button", { name: "Add child to Atlas" }).click();
+	await win.getByRole("button", { name: "More actions for Atlas" }).click();
+	await win.getByRole("button", { name: "Add child", exact: true }).click();
 	await expect(title()).toHaveValue("");
 	await title().fill("Child");
 	for (let i = 0; i < 10; i++) {
@@ -1549,7 +1550,8 @@ require(${JSON.stringify(resolve("desktop/main.cjs"))});
 	const alert = win.getByRole("alert");
 	await d.resize(560, 360);
 	await d.rows().first().hover();
-	await win.getByRole("button", { name: "Add child to Atlas" }).click();
+	await win.getByRole("button", { name: "More actions for Atlas" }).click();
+	await win.getByRole("button", { name: "Add child", exact: true }).click();
 	await expect(alert).toContainText("Couldn’t confirm node creation");
 	await expect(d.rows()).toHaveText(["Atlas", "Untitled"]);
 	const pages = () =>
@@ -10874,12 +10876,13 @@ for (const count of [4, 35])
 		const list = region.locator(".folder-list");
 		await expect(list).toHaveCount(0);
 		await region.getByRole("button", { name: "Show Workspaces" }).click();
-		await expect(list.locator(".folder-row").first()).toContainText(
-			"Uncommitted",
+		await expect(list.locator(".folder-row").first()).toHaveAttribute(
+			"title",
+			/Uncommitted/,
 		);
 		await expect(
 			list.locator(".folder-row").filter({ hasText: "harbour / guide" }),
-		).toContainText("Unavailable");
+		).toHaveAttribute("title", /Unavailable/);
 		await list.locator("summary").click();
 		await expect(
 			list.locator(".folder-row").filter({ hasText: "atlas / guide" }),
@@ -10896,7 +10899,11 @@ for (const count of [4, 35])
 		const chip = w
 			.locator(".here > .folder-chips .folder-chip")
 			.filter({ hasText: "routes" });
-		await expect(chip).toBeVisible();
+		const chips = w.locator(".here > .folder-chips");
+		await expect(chips.locator(".folder-chip").first()).toBeVisible();
+		await expect(chips).not.toContainText("atlas / guide");
+		const n = await chips.locator(".folder-chip").count();
+		await expect(region.locator(".rail-title small")).toHaveText(String(n));
 		for (const width of [1440, 900, 560]) {
 			await d.resize(width, width === 560 ? 640 : 880);
 			await expect(region).toBeInViewport();
@@ -10904,19 +10911,23 @@ for (const count of [4, 35])
 				.poll(() => w.evaluate(() => document.body.scrollWidth <= innerWidth))
 				.toBe(true);
 			await expect
-				.poll(() =>
-					list
-						.locator(".folder-row")
-						.first()
-						.locator("small")
-						.first()
-						.evaluate((el) => el.scrollWidth <= el.clientWidth),
-				)
+				.poll(() => chips.evaluate((el) => el.scrollWidth <= el.clientWidth))
 				.toBe(true);
+			if (width === 560) {
+				await w.locator("#page-1").hover();
+				await expect(
+					w.getByRole("button", { name: "More actions for Harbour guide" }),
+				).toBeVisible();
+			}
 			await d.shot(`folders-${count}-${width}`);
 		}
 		await d.resize(1120, 760);
-		await chip.click();
+		if (count === 35) {
+			await chips.locator(".folder-more").click();
+			const popup = w.getByRole("dialog", { name: "Open workspaces" });
+			await expect(popup.locator(".folder-row")).toHaveCount(n);
+			await popup.locator(".folder-row").filter({ hasText: "routes" }).click();
+		} else await chip.click();
 		const card = w.getByRole("dialog", { name: "routes" });
 		await expect(card.locator(".folder-user")).toHaveCount(2);
 		await expect(card).toContainText("topic/routes");
@@ -10929,8 +10940,20 @@ for (const count of [4, 35])
 		);
 		assert.equal(await copied.jsonValue(), roots[0]);
 		await w.keyboard.press("Escape");
+		if (count === 35) await w.keyboard.press("Escape");
 		await w.locator(".session-open").first().click();
-		await w.locator(".chat .folder-chip").filter({ hasText: "routes" }).click();
+		if (count === 35) {
+			await w.locator(".chat .folder-more").click();
+			await w
+				.getByRole("dialog", { name: "Open workspaces" })
+				.locator(".folder-row")
+				.filter({ hasText: "routes" })
+				.click();
+		} else
+			await w
+				.locator(".chat .folder-chip")
+				.filter({ hasText: "routes" })
+				.click();
 		await expect(card).toBeVisible();
 		await w.keyboard.press("Escape");
 		await d.close();
@@ -11033,8 +11056,8 @@ for (const catchup of [false, true])
 			await open.click();
 			const row = w.locator(".folder-row").filter({ hasText: "atlas" });
 			const other = w.locator(".folder-row").filter({ hasText: "tracks" });
-			await expect(row).toContainText("Uncommitted");
-			await expect(other).toContainText("Unavailable");
+			await expect(row).toHaveAttribute("title", /Uncommitted/);
+			await expect(other).toHaveAttribute("title", /Unavailable/);
 			await expect(w.locator(".folder-row")).toHaveCount(2);
 			assert.equal(reads(), 1);
 			await w.getByRole("button", { name: "Hide Workspaces" }).click();
@@ -11052,10 +11075,10 @@ for (const catchup of [false, true])
 			await again.getByRole("button", { name: "Show Workspaces" }).click();
 			await expect(
 				again.locator(".folder-row").filter({ hasText: "atlas" }),
-			).toContainText("Unavailable");
+			).toHaveAttribute("title", /Unavailable/);
 			await expect(
 				again.locator(".folder-row").filter({ hasText: "tracks" }),
-			).toContainText("Uncommitted");
+			).toHaveAttribute("title", /Uncommitted/);
 			assert.equal(reads(), 1);
 			assert.equal(
 				daemon.calls.filter((c) => c.method === "thread/resume").length,

@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { Badge } from "../dashboard/Badge";
 import { attention, groups, reasonText } from "../dashboard/groups";
 import { age, full, TeamGuides } from "../dashboard/TeamCard";
-import { FolderList, folders } from "../folders";
+import { FolderList, folders, openFolder } from "../folders";
 import { Icon } from "../icon";
 import { Marks } from "../marks";
 import { NodeTree, type ShowMenu } from "../node-tree";
@@ -232,7 +232,7 @@ export function Side({
 					},
 					{
 						name: "Workspaces",
-						count: roots.length,
+						count: roots.filter(openFolder).length,
 						lazy: true,
 						items: <FolderList workspace={workspace} roots={roots} />,
 					},

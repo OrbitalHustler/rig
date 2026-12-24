@@ -218,8 +218,8 @@ export function Conversations({
 		>
 			{page !== null && (
 				<>
-					<FolderChips workspace={workspace} node={page} />
 					<h2>Here now</h2>
+					<FolderChips workspace={workspace} node={page} />
 				</>
 			)}
 			{!form && !past && actionsBar}

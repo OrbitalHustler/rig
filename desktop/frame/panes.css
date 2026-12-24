@@ -408,3 +408,29 @@
 .companion-heading[data-chat="true"] .activity::before {
 	display: none;
 }
+
+.desktop .rail nav {
+	container: tree / inline-size;
+}
+.desktop .row .node-more {
+	display: none;
+}
+@container tree (max-width: 218px) {
+	.desktop .rail .row .add,
+	.desktop .rail .row .frame-marks button:nth-child(2) {
+		display: none;
+	}
+	.desktop .rail .row:is(:hover, :focus-within) .node-more {
+		display: flex;
+		width: 21px;
+		flex: none;
+		justify-content: center;
+		padding: 0;
+	}
+	.desktop .rail .row > span.frame-marks {
+		right: 22px;
+	}
+	.desktop .rail .row:is(:hover, :focus-within) .page {
+		margin-right: 19px;
+	}
+}
