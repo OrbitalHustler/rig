@@ -366,3 +366,6 @@
 .db-names > a:only-of-type {
 	border-radius: 12px;
 }
+.db .db-list:only-child {
+	grid-column: 1 / -1;
+}

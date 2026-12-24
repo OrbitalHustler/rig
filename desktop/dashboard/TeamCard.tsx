@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { peer, type ReaderProps } from "../conversation/contract";
 import { Marks } from "../marks";
 import { Badge } from "./Badge";
 import type {
@@ -110,6 +111,29 @@ export function Open({
 		</a>
 	);
 }
+export function WaitingFor({
+	row,
+	links,
+	open,
+}: Pick<ReaderProps, "links" | "open"> & { row: Conversation }) {
+	if (!row.watches.length) return null;
+	return (
+		<div className="wait-links">
+			Waiting for{" "}
+			{row.watches.map((id) => {
+				const target = peer(links, id);
+				if (!target) return <span key={id}>#{id}</span>;
+				return (
+					<Open key={id} target={target} open={open}>
+						<Badge row={target} />
+						{target.name}
+					</Open>
+				);
+			})}
+		</div>
+	);
+}
+
 function Paths({
 	paths,
 	tops,
@@ -154,7 +178,19 @@ function Paths({
 	);
 }
 
+export function TeamGuides({ ancestors }: { ancestors: string[] }) {
+	if (!ancestors.length) return null;
+	return (
+		<span aria-hidden="true" className="team-guides">
+			{ancestors.slice(0, 5).map((id) => (
+				<i key={id} />
+			))}
+		</span>
+	);
+}
+
 type Actions = Pick<DashboardProps, "now" | "open" | "pausedGoal"> & {
+	links: ReaderProps["links"];
 	act?: (click: Click) => void;
 };
 
@@ -162,6 +198,7 @@ export { reasonText } from "./groups";
 
 function ConversationLine({
 	line,
+	links,
 	tops,
 	now,
 	act,
@@ -191,6 +228,7 @@ function ConversationLine({
 			data-child={depth > 0}
 			style={{ "--depth": Math.min(depth, 5) } as React.CSSProperties}
 		>
+			<TeamGuides ancestors={line.ancestors} />
 			<div className="db-who">
 				<Badge row={row} />
 				<div className="db-meta">
@@ -228,9 +266,7 @@ function ConversationLine({
 						<span className="db-reason">{reasonText(row)}</span>
 					)}
 					{row.activity === "Asleep" && row.watches.length > 0 && (
-						<span className="db-goal">
-							Waiting for {row.watches.map((n) => `#${n}`).join(", ")}
-						</span>
+						<WaitingFor row={row} links={links} open={open} />
 					)}
 					{mail.length > 0 && (
 						<span className="db-reason">{mail.join(" · ")}</span>

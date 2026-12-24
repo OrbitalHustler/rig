@@ -212,7 +212,7 @@ try {
 			.click();
 	}
 	await scene("delegated");
-	await expect(page.locator(".db-index h2")).toHaveText("For you 0");
+	await expect(page.locator(".db-index")).toHaveCount(0);
 	await expect(row("child").locator(".db-action")).toHaveCount(0);
 	await scene("one");
 	await picture("one");

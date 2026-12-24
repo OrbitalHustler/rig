@@ -15,7 +15,8 @@ export type Click = {
 	action: Action;
 };
 export type DashboardProps = {
-	snapshot: Dashboard | null;
+	snapshot: (Dashboard & { pilotChanges?: PilotChange[] }) | null;
+	people?: Conversation[];
 	directory?: React.ReactNode;
 	checkLaunch?: () => void;
 	connected: boolean;

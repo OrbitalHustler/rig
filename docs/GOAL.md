@@ -1,6 +1,6 @@
 # Conversation foundations
 
-**Step 3. Together, release B.** Imported pilots shipped. Keep Teams on `step3b` for a look at the three-level dashboard before release.
+**Step 3. Together, release B.** Imported pilots shipped. Release Teams on the two-window frame, verify three levels in Rig and prepare Messages for review.
 
 Work autonomously under [the operating rules](../AGENTS.md#iterate-quickly-on-the-personal-beta). Ask Mathieu only about user-visible design decisions. Local Rig deployments, restarts and GitHub pushes are authorized with the backup, verification, rollback and privacy checks there. Stop and report any failed or suspect deployment or push. Never delete user data or stop, move or restart shared Codex or Herdr.
 
@@ -17,11 +17,13 @@ Work autonomously under [the operating rules](../AGENTS.md#iterate-quickly-on-th
 | 3A Together | [Wait and read](WAKE.md) survive interruption. One notice carries the stopped workers, each with its state and last words. |
 | 3B Imported pilots | Two imports sharing a folder can [wait independently](WAKE.md). |
 | 3B Teams | A stopped conversation reports to its pilot. Show the team in the dashboard. |
+| 3B Messages | Send notes to a conversation, its pilot or the user. Deliver pending messages together, with user input first. |
 | 4 Chat | Read saved and live conversation turns through the shared paged reader. |
 
 ## Ledger
 
-- 2026-12-24. Teams on `step3b`, schema 14 held locally. A stop keeps its original recipient. The [three-level probe](../experiments/codex/teams.py) exercises nested pilots across two Core kills. Upgrade tests now use the [migration registry](../desktop/src/versions.rs) to build older databases. A wait from version 13 receives the next result once across upgrade and reopen. All 192 desktop tests passed.
+- 2026-12-24. Teams review cleared on the two-window frame `d077a6e`. Checked folding, links, pilot requests and space counts in two isolated windows. Fresh completions following a revert survived nine outage trials. Verify the installed team before starting Messages.
+- 2026-12-24. Teams on `step3b` uses schema 14. A stop keeps its original recipient. The [three-level probe](../experiments/codex/teams.py) exercises nested pilots across two Core kills. Upgrade tests now use the [migration registry](../desktop/src/versions.rs) to build older databases. A wait from version 13 receives the next result once across upgrade and reopen. All 192 desktop tests passed.
 
 - 2026-12-24. Imported pilots installed and pushed at `5257782`. The new test import received one wake. Verified the backup, desktop, Core and unchanged Codex process. Built on Spaces `82af225` and the frame update `102a063`. Use Core directly with an explicit profile. A fork sharing a managed folder cannot collect its parent’s reply. Schema stays at 13.
 

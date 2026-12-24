@@ -70,10 +70,38 @@
 	justify-content: center;
 	flex: none;
 }
+.desktop .rail-chat > .team-guides {
+	left: 9px;
+	gap: 15px;
+}
+.desktop .rail .team-fold {
+	position: absolute;
+	left: calc(16px * var(--depth));
+	width: 18px;
+	height: 22px;
+	padding: 0;
+	justify-content: center;
+	color: var(--muted);
+	z-index: 1;
+}
+.desktop .team-fold svg {
+	width: 13px;
+	height: 13px;
+}
+.desktop .team-fold[aria-expanded="true"] svg {
+	transform: rotate(90deg);
+}
 .desktop .rail-chat {
+	container: rail-chat / inline-size;
+	padding-left: calc(10px + 16px * var(--depth));
 	display: flex;
 	align-items: center;
 	min-width: 0;
+}
+@container rail-chat (max-width: 141px) {
+	.rail-chat .rail-row small {
+		display: none;
+	}
 }
 .desktop .rail-chat .rail-row {
 	flex: 1;
@@ -351,6 +379,13 @@
 	top: 0;
 	z-index: 4;
 	background: var(--canvas);
+}
+.desktop .db-list .directory-link {
+	order: 0;
+	margin: 0 0 0 auto;
+	align-self: center;
+	font-weight: 400;
+	font-size: 12px;
 }
 .desktop .db-toggle-line .directory-link {
 	order: 0;

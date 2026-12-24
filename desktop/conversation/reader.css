@@ -388,27 +388,3 @@ summary.work-toggle {
 	padding: 1px 4px;
 	border-radius: 4px;
 }
-.wait-links {
-	display: flex;
-	align-items: center;
-	gap: 5px;
-	flex-wrap: wrap;
-	font-size: 13px;
-	color: var(--faint);
-	max-height: 12dvh;
-	overflow: auto;
-	--size: 18px;
-}
-.reader .wait-links a,
-.side-summary .wait-links a {
-	display: inline-flex;
-	gap: 4px;
-	align-items: center;
-	color: var(--ink);
-	text-decoration: none;
-	overflow-wrap: anywhere;
-}
-.reader .wait-links a:hover,
-.side-summary .wait-links a:hover {
-	text-decoration: underline;
-}

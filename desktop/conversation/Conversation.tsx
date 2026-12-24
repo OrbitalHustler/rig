@@ -1,6 +1,6 @@
 import { memo, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Badge } from "../dashboard/Badge";
-import { reasonText } from "../dashboard/TeamCard";
+import { reasonText, WaitingFor } from "../dashboard/TeamCard";
 import { Tip } from "../dashboard/Tip";
 import { Icon } from "../icon";
 import { Marks } from "../marks";
@@ -9,7 +9,7 @@ import { Inbox } from "../questions/Inbox";
 import { type Controls, Panel } from "../questions/Panel";
 import type { Item, ReaderProps, Step, Turn } from "./contract";
 import { peer } from "./contract";
-import { age, Message, Time, WaitingFor } from "./Message";
+import { age, Message, Time } from "./Message";
 import { Work } from "./Work";
 import "../dashboard/dashboard.css";
 import "./reader.css";

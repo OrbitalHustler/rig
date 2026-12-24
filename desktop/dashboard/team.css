@@ -118,7 +118,24 @@
 .db-row:not(:has(.db-action)) .db-what {
 	grid-column: 2 / -1;
 }
+.team-guides {
+	position: absolute;
+	inset-block: 0;
+	display: flex;
+	pointer-events: none;
+}
+.team-guides i {
+	border-left: 1px solid #ffffff16;
+}
+.db-row > .team-guides {
+	left: 14px;
+	gap: 17px;
+}
+.db-row > .team-guides i:first-child {
+	margin-right: 16px;
+}
 .db-row[data-child="true"] {
+	position: relative;
 	--size: 20px;
 	font-size: 13.5px;
 	align-items: center;
@@ -200,10 +217,50 @@
 	.db-row {
 		column-gap: 8px;
 	}
+	.db-row > .team-guides {
+		left: 7px;
+		gap: 11px;
+	}
+	.db-row > .team-guides i:first-child {
+		margin: 0;
+	}
 	.db-row[data-child="true"] .db-who {
-		padding-left: calc(var(--depth) * 8px);
+		padding-left: calc(var(--depth) * 12px);
 	}
 	.db-row[data-child="true"] .db-what {
-		padding-left: calc(30px + var(--depth) * 8px);
+		padding-left: calc(30px + var(--depth) * 12px);
 	}
+}
+.wait-links {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	flex-wrap: wrap;
+	font-size: 13px;
+	color: var(--faint);
+	max-height: 12dvh;
+	overflow: auto;
+	--size: 18px;
+}
+:is(.db, .reader, .side-summary) .wait-links a {
+	display: inline-flex;
+	gap: 4px;
+	align-items: center;
+	color: var(--ink);
+	text-decoration: none;
+	overflow-wrap: anywhere;
+}
+:is(.db, .reader, .side-summary) .wait-links a:hover {
+	text-decoration: underline;
+}
+
+.db-status .wait-links {
+	color: var(--quiet);
+	font-weight: 400;
+}
+.db .db-status .wait-links a {
+	color: #adbed7;
+}
+.db-row .db-status:has(.wait-links) {
+	flex: 0 1 auto;
 }

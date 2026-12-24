@@ -7610,6 +7610,38 @@ esac
 	return { d, win, button, log, answer, publish, initial, rows, away };
 }
 
+test("a team folds without hiding its count and wait links open the named worker", async (t) => {
+	const { d, win, button, publish, initial, rows } = await seeDesktop(t);
+	const team = rows.slice(0, 3).map((row, i) => ({
+		...row,
+		pilot: i ? String(i) : undefined,
+		section: i ? "Member" : "Asleep",
+		activity: i === 2 ? "Working" : "Asleep",
+		reason: i === 2 ? "Working" : "Asleep",
+		watches: i === 2 ? [] : [String(i + 2)],
+		action: null,
+	}));
+	await publish({ ...initial, rows: team });
+	await expect(win.locator(".db-index")).toHaveCount(0);
+	await expect(button("All conversations")).toBeVisible();
+	const chats = win.locator(".rail-chat");
+	await expect(chats).toHaveCount(3);
+	await button("Hide workers of Map the cliffs #1").click();
+	await expect(chats).toHaveCount(1);
+	await expect(button("Fill sidebar with Conversations")).toContainText("3");
+	await button("Show workers of Map the cliffs #1").click();
+	await expect(chats).toHaveCount(3);
+	const link = win.locator('.db-row[data-id="1"] .wait-links a');
+	await expect(link).toHaveText(team[1].name);
+	await expect(link.locator(".db-badge")).toHaveAttribute(
+		"data-activity",
+		"Asleep",
+	);
+	await link.click();
+	await expect(win.locator(".chat-bar")).toContainText("#2");
+	await d.close();
+});
+
 test("a double click decides only one pilot change after the next request moves up", async (t) => {
 	const { d, win, button, log, answer, publish, initial, rows } =
 		await seeDesktop(t);
@@ -7623,12 +7655,16 @@ test("a double click decides only one pilot change after the next request moves 
 			why: "Check the route.",
 		}));
 		await publish({ ...initial, pilotChanges: changes });
+		const needs = win.locator(".db-toggle");
+		await expect(needs).toHaveText("For you 6");
+		await expect(win.locator(".rail-space em")).toHaveText("● 6");
 		const action = button(accept ? "Change pilot" : "Keep pilot");
 		await expect(action).toHaveCount(2);
 		await answer("applied", { ...initial, pilotChanges: changes.slice(1) });
 		const rect = await action.first().boundingBox();
 		await win.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
 		await expect(action).toHaveCount(1);
+		await expect(needs).toHaveText("For you 5");
 		assert.deepEqual(await action.boundingBox(), rect);
 		await win.mouse.down({ clickCount: 2 });
 		await win.mouse.up({ clickCount: 2 });
@@ -7637,6 +7673,7 @@ test("a double click decides only one pilot change after the next request moves 
 		await answer("applied", initial);
 		await action.press("Enter");
 		await expect(action).toHaveCount(0);
+		await expect(needs).toHaveText("For you 4");
 		decisions.push({ request: changes[1].request, accept });
 		assert.deepEqual((await log()).clicks, decisions);
 	}

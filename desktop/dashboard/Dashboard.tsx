@@ -1,7 +1,14 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { peopleLinks } from "../conversation/contract";
 import { Icon } from "../icon";
 import { Badge } from "./Badge";
-import type { Click, DashboardProps, NodeRef, Snapshot } from "./contract";
+import type {
+	Click,
+	DashboardProps,
+	NodeRef,
+	PilotChange,
+	Snapshot,
+} from "./contract";
 import { attention, groups } from "./groups";
 import {
 	clock,
@@ -15,9 +22,9 @@ import {
 import { Tip } from "./Tip";
 import "./dashboard.css";
 
-function jump(el: HTMLElement) {
+function jump(el: HTMLElement, selector = nameTarget) {
 	el.scrollIntoView({ block: "center" });
-	el.querySelector<HTMLElement>(nameTarget)?.focus({ preventScroll: true });
+	el.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
 	el.animate(
 		[{ backgroundColor: "#97baff2e" }, { backgroundColor: "transparent" }],
 		650,
@@ -27,11 +34,13 @@ function jump(el: HTMLElement) {
 function Shortcuts({
 	directory,
 	sets,
-	complete,
+	requests,
+	count,
 }: {
 	directory: DashboardProps["directory"];
 	sets: ReturnType<typeof groups>;
-	complete: boolean;
+	requests: PilotChange[];
+	count: number;
 }) {
 	const [expanded, setExpanded] = useState(false);
 	const items = sets
@@ -47,10 +56,6 @@ function Shortcuts({
 			return { group, shown };
 		})
 		.filter((g) => g.shown.length);
-	const count = items.reduce(
-		(n, g) => n + g.shown.filter((l) => attention(l.row)).length,
-		0,
-	);
 	return (
 		<nav className="db-index" aria-label="For you" data-expanded={expanded}>
 			<h2>
@@ -69,7 +74,25 @@ function Shortcuts({
 				{directory}
 			</div>
 			<div className="db-shortcuts">
-				{!count && complete && <p>Nothing needs you</p>}
+				{requests.map(({ request, worker }) => (
+					<button
+						type="button"
+						key={request}
+						onClick={(e) => {
+							setExpanded(false);
+							const target = e.currentTarget
+								.closest(".see-dashboard")
+								?.querySelector<HTMLElement>(
+									`[data-request="${CSS.escape(request)}"]`,
+								);
+							if (target) jump(target, ".pilot-link");
+						}}
+					>
+						<Badge row={{ id: worker.id, agent: "codex" }} />
+						<span>{worker.name}</span>
+						<small>Change pilot</small>
+					</button>
+				))}
 				{items.map(({ group, shown }) => (
 					<div key={shown[0].row.id}>
 						<h3>{group.nodes.map((n) => n.name).join(" and ") || "No node"}</h3>
@@ -142,6 +165,7 @@ export function Dashboard({
 	directory,
 	hasIssues,
 	snapshot,
+	people,
 	checkLaunch,
 	connected,
 	now,
@@ -162,6 +186,10 @@ export function Dashboard({
 	const project = useRef<NodeRef | undefined>(undefined);
 	const [warning, setWarning] = useState("");
 	const sets = useMemo(() => groups(rows), [rows]);
+	const contacts = people ?? rows;
+	const links = useMemo(() => peopleLinks(contacts), [contacts]);
+	const requests = snapshot?.pilotChanges ?? [];
+	const needs = rows.filter(attention).length + requests.length;
 	const pending = useRef<HTMLElement | null>(null);
 	const list = useRef<HTMLDivElement>(null);
 	useLayoutEffect(() => {
@@ -248,16 +276,17 @@ export function Dashboard({
 					{failed.length > 0 && ` · ${failed.length} not checked`}
 				</div>
 			) : null}
-			{!sets.length && !failed.length && !terminal.length && directory}
-			{sets.length || failed.length || terminal.length ? (
+			{!needs && !sets.length && directory}
+			{sets.length || failed.length || terminal.length || needs ? (
 				<div className="db-layout">
-					<Shortcuts
-						directory={directory}
-						sets={sets}
-						complete={
-							complete && !terminal.length && !checkLaunch && !hasIssues
-						}
-					/>
+					{needs > 0 && (
+						<Shortcuts
+							directory={directory}
+							sets={sets}
+							requests={requests}
+							count={needs}
+						/>
+					)}
 					<div
 						className="db-list"
 						ref={list}
@@ -277,6 +306,7 @@ export function Dashboard({
 										{section}
 										<span>{count}</span>
 									</button>
+									{!needs && section === sets[0].section && directory}
 								</h2>
 								{blocks.map(({ nodes, teams }) => (
 									<div
@@ -343,6 +373,7 @@ export function Dashboard({
 												<TeamCard
 													key={team.root.id}
 													team={team}
+													links={links}
 													tops={nodes}
 													now={now}
 													open={open}

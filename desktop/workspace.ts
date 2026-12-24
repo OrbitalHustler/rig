@@ -275,6 +275,7 @@ export class Workspace {
 			}),
 			tree,
 			this.spaces.map((s) => s.choice),
+			this.see.snapshot?.pilotChanges,
 		);
 	}
 	get scope() {
@@ -291,7 +292,7 @@ export class Workspace {
 		const members = this.directory;
 		const ids = new Set(members.map((r) => String(r.number)));
 		const checkedIds = snapshot.checkedIds.filter((id) => ids.has(id));
-		const nodes = this.scope.ids;
+		const { ids: nodes, pilotChanges } = this.scope;
 		const inside = (r: { id: string }) => ids.has(r.id);
 		return {
 			...snapshot,
@@ -305,9 +306,7 @@ export class Workspace {
 			terminal: snapshot.terminal.filter(inside),
 			failed: snapshot.failed.filter(inside),
 			issues: snapshot.issues?.filter(inside),
-			pilotChanges: snapshot.pilotChanges?.filter((change) =>
-				inside(change.worker),
-			),
+			pilotChanges,
 		};
 	}
 	switchSpace(id: string) {

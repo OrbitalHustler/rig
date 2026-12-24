@@ -108,6 +108,7 @@ export function Inbox({ workspace, see }: { workspace: Workspace; see: See }) {
 					</button>
 				}
 				snapshot={snapshot}
+				people={see.snapshot?.rows}
 				hasIssues={!!snapshot?.issues?.length}
 				pausedGoal={(id) => {
 					const paused = snapshot?.pausedGoals?.[id];
@@ -163,7 +164,7 @@ function ChangePilot({
 		setPending(false);
 	}
 	return (
-		<div className="pilot-choice">
+		<div className="pilot-choice" data-request={change.request}>
 			<div>
 				<div>
 					Move {chat(change.worker)} from {chat(change.current)} to{" "}

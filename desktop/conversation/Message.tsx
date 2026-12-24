@@ -191,23 +191,3 @@ export function Message({
 		</div>
 	);
 }
-
-export function WaitingFor({
-	row,
-	links,
-	open,
-}: Links & { row: ReaderProps["conversation"] }) {
-	const list = row.watches.flatMap((id) => peer(links, id) ?? []);
-	if (!list.length) return null;
-	return (
-		<div className="wait-links">
-			Waiting for{" "}
-			{list.map((target) => (
-				<Open key={target.id} target={target} open={open}>
-					<Badge row={target} />
-					{target.name}
-				</Open>
-			))}
-		</div>
-	);
-}

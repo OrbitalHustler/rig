@@ -1,11 +1,11 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { peopleLinks, type ReaderProps } from "../conversation/contract";
-import { age, WaitingFor } from "../conversation/Message";
+import { age } from "../conversation/Message";
 import { Badge } from "../dashboard/Badge";
 import type { Conversation, Navigate, Target } from "../dashboard/contract";
 import { attention } from "../dashboard/groups";
-import { excerpt, Open, reasonText } from "../dashboard/TeamCard";
+import { excerpt, Open, reasonText, WaitingFor } from "../dashboard/TeamCard";
 import { Icon } from "../icon";
 import { Marks } from "../marks";
 import { inside, type NodeMiddle, page } from "../nodes/inside";

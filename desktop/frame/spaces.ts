@@ -1,4 +1,4 @@
-import type { Conversation, Target } from "../dashboard/contract";
+import type { Conversation, PilotChange, Target } from "../dashboard/contract";
 import { urgency } from "../dashboard/generated";
 import { attention, groups } from "../dashboard/groups";
 import type { Nodes } from "../nodes/generated";
@@ -25,6 +25,7 @@ export function membership<T extends Member>(
 	rows: T[],
 	tree: Nodes["tree"],
 	choices: Choice[],
+	requests: PilotChange[] = [],
 ) {
 	const full = outline(tree, new Set<string>());
 	const ordered = Array.from(full.walk());
@@ -84,6 +85,10 @@ export function membership<T extends Member>(
 			})
 			.flat();
 		const members = new Set(inside.map((r) => r.id));
+		const numbers = new Set(inside.map((r) => String(r.number)));
+		const pilotChanges = requests.filter(
+			(c) => pick.id === "All" || numbers.has(c.worker.id),
+		);
 		const branch = ordered.flatMap((id) => {
 			const n = full.byId.get(id);
 			if (!n || !ids.has(id)) return [];
@@ -99,9 +104,11 @@ export function membership<T extends Member>(
 			members,
 			tree: branch,
 			rows: inside,
-			needs: inside.filter(
-				(r) => r.section && attention({ section: r.section }),
-			).length,
+			pilotChanges,
+			needs:
+				pilotChanges.length +
+				inside.filter((r) => r.section && attention({ section: r.section }))
+					.length,
 			busy: inside.filter((r) => r.activity === "Working").length,
 		};
 	});

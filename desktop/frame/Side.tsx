@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { Badge } from "../dashboard/Badge";
 import { attention, groups, reasonText } from "../dashboard/groups";
-import { age, full } from "../dashboard/TeamCard";
+import { age, full, TeamGuides } from "../dashboard/TeamCard";
 import { Icon } from "../icon";
 import { Marks } from "../marks";
 import { NodeTree, type ShowMenu } from "../node-tree";
@@ -32,10 +32,11 @@ export function Side({
 	const close = () => edit(undefined);
 	const scope = scopes[workspace.spaces.indexOf(workspace.current)];
 	const rail = navigation.rail;
-	const rows = groups(workspace.dashboard?.rows ?? []).flatMap((s) =>
-		s.groups.flatMap((g) => g.teams.map((t) => t.root)),
+	const [folded, fold] = useState(new Set<string>());
+	const lines = groups(workspace.dashboard?.rows ?? []).flatMap((s) =>
+		s.groups.flatMap((g) => g.teams.flatMap((t) => t.lines)),
 	);
-	const needs = rows.filter(attention);
+	const needs = lines.map((l) => l.row).filter(attention);
 	const alerts = new Set(
 		needs.flatMap((r) =>
 			r.nodes.flatMap((path) => path.map((n) => Number(n.id))),
@@ -121,12 +122,38 @@ export function Side({
 					},
 					{
 						name: "Conversations",
-						count: rows.length,
-						items: rows.length
-							? rows.map((row) => {
+						count: lines.length,
+						items: lines.length
+							? lines.map(({ row, ancestors, depth }, i) => {
+									if (ancestors.some((id) => folded.has(id))) return null;
+									const closed = folded.has(row.id);
+									const parent = lines[i + 1]?.ancestors.at(-1) === row.id;
 									const key = keys.get(row.id);
 									return (
-										<div className="rail-chat" key={row.id}>
+										<div
+											className="rail-chat"
+											key={row.id}
+											style={
+												{ "--depth": Math.min(depth, 5) } as React.CSSProperties
+											}
+										>
+											<TeamGuides ancestors={ancestors} />
+											{parent && (
+												<button
+													type="button"
+													className="team-fold"
+													aria-expanded={!closed}
+													aria-label={`${closed ? "Show" : "Hide"} workers of ${row.name} #${row.id}`}
+													onClick={() => {
+														const next = new Set(folded);
+														if (closed) next.delete(row.id);
+														else next.add(row.id);
+														fold(next);
+													}}
+												>
+													<Icon name="chevron" />
+												</button>
+											)}
 											<button
 												type="button"
 												className="rail-row"
