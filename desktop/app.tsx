@@ -441,6 +441,15 @@ function App() {
 					<Icon name="rig" />
 					Rig
 				</header>
+				<button
+					type="button"
+					className="all-conversations"
+					aria-current={workspace.navigation.all || undefined}
+					disabled={!workspace.canNavigate}
+					onClick={() => workspace.showConversations()}
+				>
+					<Icon name="chat" /> All conversations
+				</button>
 				<div className="label">
 					Pages
 					<button
@@ -470,7 +479,9 @@ function App() {
 			<main>
 				<TabBar workspace={workspace} />
 				<section className="document" inert={workspace.frozen}>
-					{active ? (
+					{workspace.navigation.all ? (
+						<Conversations workspace={workspace} page={null} />
+					) : active ? (
 						<Editor key={active.id} page={active} sessions={sessions} />
 					) : (
 						<div className="empty">

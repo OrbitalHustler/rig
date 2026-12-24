@@ -378,6 +378,7 @@ export async function testLink({
 	await finished(linked, 2);
 	assert.deepEqual(identity, {
 		id: linked.id,
+		nodes: [2],
 		page: 2,
 		profile,
 		executable: rig,

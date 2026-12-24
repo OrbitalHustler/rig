@@ -1,7 +1,7 @@
 use super::{
-    Budget, Launch, Preview, Profile, Refusal, State, Store, check_schema, client_link,
+    Budget, Launch, Preview, Profile, Refusal, State, Store, check_schema,
     codex::{self, Operation, Outcome, ThreadKind},
-    managed_folder,
+    load, managed_folder,
     reads::{Bindings, Query, Snapshot},
     start, valid_uuid,
 };
@@ -14,7 +14,7 @@ use std::{
     path::Path,
 };
 
-pub const USAGE: &str = "rig conversation list|status|read|usage|turns|send|delegate [RIG_UUID] --profile DIR [--client-id UUID for send or delegate] or rig conversation range RIG_UUID --profile DIR --from FIRST --through LAST [--fingerprint SAVED] or rig conversation create --profile DIR --page ID --request-id UUID [--name NAME]";
+pub const USAGE: &str = "rig conversation list|status|read|usage|turns|send|delegate [RIG_UUID|NUMBER|rig:conversation/NUMBER] --profile DIR [--client-id UUID for send or delegate] or rig conversation range RIG_UUID|NUMBER|rig:conversation/NUMBER --profile DIR --from FIRST --through LAST [--fingerprint SAVED] or rig conversation create --profile DIR --page ID --request-id UUID [--name NAME]";
 pub const WHOAMI_USAGE: &str = "rig whoami [--profile DIR]";
 const MAX_INPUT: usize = 64 * 1024;
 
@@ -45,6 +45,7 @@ pub(super) fn unique_binding(db: &Connection, root: &str, thread: &str) -> Resul
 struct Caller {
     id: String,
     page: i64,
+    nodes: Vec<i64>,
     profile: std::path::PathBuf,
     executable: String,
 }
@@ -62,9 +63,9 @@ fn caller_profile(explicit: Option<&Path>) -> Result<std::path::PathBuf> {
     }
     Ok(env::current_dir()?
         .parent()
-        .filter(|p| p.ends_with("nodes"))
+        .filter(|p| p.ends_with("nodes") || p.ends_with("conversations"))
         .and_then(Path::parent)
-        .context("Run in the original Rig page directory or specify --profile DIR")?
+        .context("Run in the original Rig working directory or specify --profile DIR")?
         .to_owned())
 }
 
@@ -88,14 +89,14 @@ fn caller(store: &Store, worker: Option<&str>) -> Result<(Caller, Bound, Option<
     else {
         bail!("Expected caller")
     };
-    link.check(store)?;
+    link.check(store, &id)?;
     ensure!(
         link.root == root && link.thread == thread && Path::new(&link.cwd) == env::current_dir()?,
         "Invalid Codex link"
     );
     match (worker, &target) {
-        (Some(_), Some(w)) => {
-            w.check(store)?;
+        (Some(key), Some(w)) => {
+            w.check(store, key)?;
         }
         (None, None) => (),
         _ => bail!("Unexpected worker"),
@@ -104,6 +105,7 @@ fn caller(store: &Store, worker: Option<&str>) -> Result<(Caller, Bound, Option<
         Caller {
             id,
             page: link.page,
+            nodes: vec![link.page],
             profile: store.path.clone(),
             executable: codex::executable(&env::current_exe()?)?,
         },
@@ -133,6 +135,23 @@ pub fn conversation_cli(
         ["whoami", "--profile", dir] if !dir.is_empty() => return whoami(Some(Path::new(dir))),
         ["conversation", args @ ..] => args,
         _ => bail!(WHOAMI_USAGE),
+    };
+    let resolve = |dir: &str, target: &str| -> Result<String> {
+        if valid_uuid(target) {
+            return Ok(target.to_owned());
+        }
+        let n = target.strip_prefix("rig:conversation/").unwrap_or(target);
+        ensure!(
+            !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()),
+            USAGE
+        );
+        let number = n.parse::<i64>().context("Invalid conversation number")?;
+        list(Path::new(dir))?
+            .conversations
+            .into_iter()
+            .find(|row| row.number == number)
+            .map(|row| row.id)
+            .context("No bound Codex conversation with that number")
     };
     let (profile, id, op) = match args {
         [
@@ -196,7 +215,8 @@ pub fn conversation_cli(
             dir,
             "--client-id",
             client,
-        ] if valid_uuid(id) && valid_uuid(client) && !dir.is_empty() => {
+        ] if valid_uuid(client) && !dir.is_empty() => {
+            let id = resolve(dir, id)?;
             let store = Store::open(Path::new(dir))?;
             let mut text = String::new();
             io::stdin()
@@ -207,21 +227,22 @@ pub fn conversation_cli(
                 text.len() <= MAX_INPUT && !text.trim().is_empty(),
                 "Expected nonblank text up to 64 KiB"
             );
-            return dispatch(&store, id, client, text, *action == "delegate");
+            return dispatch(&store, &id, client, text, *action == "delegate");
         }
         _ => bail!(USAGE),
     };
-    ensure!(!profile.is_empty() && valid_uuid(id), USAGE);
+    ensure!(!profile.is_empty(), USAGE);
+    let id = resolve(profile, id)?;
     let store = Store::open(Path::new(profile))?;
-    let link = binding(&store, id)?;
-    codex::execute(&link.root, &link.cwd, id, &link.thread, link.kind(), op)
+    let link = binding(&store, &id)?;
+    codex::execute(&link.root, &link.cwd, &id, &link.thread, link.kind(), op)
 }
 
 fn binding(store: &Store, id: &str) -> Result<Bound> {
     let Snapshot::Binding(link) = (Query::Binding { key: id.into() }).read(store)? else {
         bail!("Expected binding")
     };
-    link.check(store)?;
+    link.check(store, id)?;
     Ok(link)
 }
 
@@ -280,7 +301,7 @@ fn dispatch(
     Ok(outcome)
 }
 
-#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Bound {
     page: i64,
     cwd: String,
@@ -289,17 +310,24 @@ pub struct Bound {
     imported: bool,
 }
 
+// Wait files retain their old page field, but moving work between nodes
+// cannot change which native thread we promised to observe.
+impl PartialEq for Bound {
+    fn eq(&self, other: &Self) -> bool {
+        self.thread == other.thread
+            && self.root == other.root
+            && self.cwd == other.cwd
+            && self.imported == other.imported
+    }
+}
+
 impl Bound {
     fn kind(&self) -> ThreadKind {
         ThreadKind::for_link(self.imported)
     }
 
-    pub(super) fn check(&self, store: &Store) -> Result<()> {
-        super::check_path(&store.path, self.page, &self.cwd, self.imported)
-    }
-
-    pub(super) fn same_page(&self, other: &Self) -> bool {
-        self.page == other.page
+    pub(super) fn check(&self, store: &Store, key: &str) -> Result<()> {
+        super::check_path(&store.path, key, &self.cwd, self.imported)
     }
 
     // Directory availability is checked outside the SQLite transaction.
@@ -336,7 +364,7 @@ impl Bindings<'_> {
 }
 
 pub(super) fn saved_bound(tx: &Connection, id: &str) -> Result<Bound> {
-    let link = client_link(tx, None, id)?;
+    let link = load(tx, id)?;
     let (Profile::Codex { root }, Some(thread)) = (link.profile, link.session) else {
         bail!(Refusal("Expected a bound Codex conversation".into()));
     };
@@ -399,6 +427,7 @@ pub struct ListItem {
     pub id: String,
     pub number: i64,
     pub page: i64,
+    nodes: Vec<i64>,
     title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<String>,
@@ -427,6 +456,7 @@ impl super::RollbackReader {
                 id: id.to_owned(),
                 number: row.get(1)?,
                 page: row.get(2)?,
+                nodes: vec![row.get(2)?],
                 title: title.to_owned(),
                 name: name.map(str::to_owned),
             });

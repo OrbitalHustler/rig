@@ -16,7 +16,8 @@ pub enum PageOperation {
         request: conversations::state::Request,
     },
     JournalLinks {
-        page: i64,
+        page: Option<i64>,
+        rig: Option<String>,
     },
     SetJournalLink(journal::links::Change),
     JournalAuto(journal::auto::Request),
@@ -130,7 +131,7 @@ impl PageOperation {
         let pages = &mut store.writer()?;
         let value = match self {
             Self::State { request } => request.apply(&mut pages.0)?,
-            Self::JournalLinks { page } => journal::links::list(&mut pages.0, page)?,
+            Self::JournalLinks { page, rig } => journal::links::list(&mut pages.0, page, rig)?,
             Self::SetJournalLink(change) => journal::links::set(&mut pages.0, change)?,
             Self::JournalAuto(request) => journal::auto::handle(&mut pages.0, request, failed)?,
             Self::Journal { rig } => journal::list(&mut pages.0, &rig)?,

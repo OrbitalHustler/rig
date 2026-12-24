@@ -58,7 +58,7 @@ function childOf(pid, name = "rig-core") {
 				existsSync(`/proc/${id}/comm`) &&
 				readFileSync(`/proc/${id}/comm`, "utf8").trim() === name &&
 				(name === "rig" ||
-					readFileSync(`/proc/${id}/cmdline`, "utf8").split("\0").at(-4) ===
+					readFileSync(`/proc/${id}/cmdline`, "utf8").split("\0")[1] ===
 						"serve"),
 		);
 }
@@ -349,6 +349,14 @@ test("local pages", { timeout: 60000 }, async (t) => {
 	await expect(win.getByRole("heading")).toHaveText("Create your first page");
 	assert.equal(await win.evaluate(() => typeof window.require), "undefined");
 	await shot("empty");
+	await win.getByRole("button", { name: "All conversations" }).click();
+	await expect(win.locator(".directory")).toContainText(
+		"No conversations yet.",
+	);
+	await close();
+	win = await launch();
+	await expect(win.locator(".directory")).toBeVisible();
+	await expect(win.getByRole("tab")).toHaveCount(0);
 	await create();
 	await expect(title()).toBeFocused();
 	await win.keyboard.type("Refresh tokens");
@@ -2924,7 +2932,9 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 		writeFileSync(join(home, "inventory.json"), JSON.stringify(conflicting));
 		await win.getByRole("button", { name: "Check" }).last().click();
 		await expect(win.getByText(/Launch still uncertain/)).toBeVisible();
-		await expect(win.getByRole("button", { name: /Claude #3/ })).toBeDisabled();
+		await expect(
+			win.getByRole("button", { name: /Claude .*Uncertain/ }),
+		).toBeDisabled();
 		assert.deepEqual(inventory(), conflicting);
 		await click("Refresh list");
 		await expect(win.getByText(/Launch still uncertain/)).toHaveCount(0);
@@ -3078,7 +3088,7 @@ esac
 		.trim()
 		.split("\n");
 	assert.equal(creations.length, 1);
-	assert.equal(JSON.parse(creations[0]).name, `Rig #2 · ${name}`);
+	assert.equal(JSON.parse(creations[0]).name, "Rig #2");
 	assert.deepEqual(JSON.parse(creations[0]).argv.slice(-2), [
 		original.rig,
 		original.nonce,
@@ -3188,7 +3198,7 @@ esac
 			);
 			const requests = readFileSync(log, "utf8").trim().split("\n");
 			assert.equal(requests.length, 1);
-			assert.equal(JSON.parse(requests[0]).name, "Rig #1 · Untitled");
+			assert.equal(JSON.parse(requests[0]).name, "Rig #1");
 			assert.deepEqual(JSON.parse(requests[0]).argv.slice(-2), [
 				pending.rig,
 				pending.nonce,
@@ -4652,12 +4662,12 @@ test("notify once for the selected Codex assignment", async (t) => {
 	}
 	const db = nameConversations(database, "Review");
 	await button("Refresh list").click();
-	const [outside, worker, recipient, other] = db
+	const [recipient, worker, , other] = db
 		.prepare("SELECT rig FROM conversations ORDER BY number")
 		.all()
 		.map((r) => r.rig);
 	db.close();
-	const [, source, target] = daemon.threads.values();
+	const [target, source] = daemon.threads.values();
 	const task = crypto.randomUUID().toUpperCase();
 	const duplicate = crypto.randomUUID();
 	const text = "Review token expiry";
@@ -4687,7 +4697,7 @@ test("notify once for the selected Codex assignment", async (t) => {
 	async function select(id = recipient) {
 		await notify.first().click();
 		await expect(confirm).toBeDisabled();
-		await expect(dialog.getByRole("option")).toHaveCount(3);
+		await expect(dialog.getByRole("option")).toHaveCount(4);
 		await dialog.getByRole("combobox").selectOption(id);
 		await expect(dialog).toContainText(task);
 		await expect(dialog).toContainText(worker);
@@ -4753,11 +4763,10 @@ test("notify once for the selected Codex assignment", async (t) => {
 	const { inspect } = await startExecutor(home, profile, worker, task);
 	const request = {
 		worker,
-		coordinator: outside,
+		coordinator: worker,
 		task,
 		turn: first.id,
 		texts: [text],
-		page: 2,
 	};
 	assert.equal(
 		await win.evaluate((req) => window.pages.notify(req), request),
@@ -5371,7 +5380,7 @@ for (const action of ["send", "delegate"]) {
 		});
 }
 
-test("explicit delegation records only confirmed same-page queue receipts", async (t) => {
+test("explicit delegation across pages records only confirmed receipts and opens peers by ID", async (t) => {
 	const { home, profile, database, launch, create, resize, shot, close } =
 		desktop(t);
 	const daemon = await sharedDaemon(t, home);
@@ -5429,7 +5438,6 @@ test("explicit delegation records only confirmed same-page queue receipts", asyn
 	await submit(1);
 	source.status.type = "active";
 	await submit(1, lead);
-	await submit(1, other);
 	await submit(1, worker, "delegate", home);
 	await submit(1, worker, "delegate", source.cwd, target.id);
 	assert.equal(adds().length, 0);
@@ -5515,6 +5523,35 @@ test("explicit delegation records only confirmed same-page queue receipts", asyn
 	await shot("delegation-narrow");
 	await links().getByRole("button", { name: "#2 · Reviewer" }).click();
 	await expect(win.locator(".chat-bar")).toContainText("Codex #2");
+	await resize(1260, 840);
+	const across = await submit(0, "rig:conversation/1");
+	assert.equal(across.delegationSaved, true);
+	assert.equal(across.coordinator, lead);
+	assert.equal(across.id, other);
+	assert.equal(
+		adds().at(-1).params.threadId,
+		[...daemon.threads.values()][0].id,
+	);
+	await links().getByRole("button", { name: "#1 · Reviewer" }).click();
+	await expect(button("All conversations")).toHaveAttribute(
+		"aria-current",
+		"true",
+	);
+	await expect(sessions()).toHaveCount(3);
+	await expect(win.locator(".chat-bar")).toContainText("Codex #1");
+	const draft = "For the first worker only.";
+	await win.locator(".composer textarea").fill(draft);
+	await shot("all-conversations");
+	await close();
+	win = await launch();
+	await expect(win.locator(".chat-bar")).toContainText("Codex #1");
+	await expect(win.locator(".composer textarea")).toHaveValue(draft);
+	await win.locator("#page-2").click();
+	await expect(win.locator(".chat-bar")).toContainText("Codex #2");
+	await expect(win.locator(".composer textarea")).toHaveValue("");
+	await button("Back").click();
+	await expect(win.locator(".composer textarea")).toHaveValue(draft);
+	assert.equal(adds().length, 8);
 	await close();
 });
 
@@ -5845,7 +5882,7 @@ test("journal links survive restart and hide deleted sources until undo", async 
 	win = await d.launch();
 	const links = () => button("Journal links · 1");
 	await links().click();
-	await expect(win.getByRole("dialog")).toContainText("Renamed");
+	await expect(win.getByRole("dialog")).toContainText("#1 Codex");
 	await expect(win.getByRole("dialog")).toContainText(
 		"Both tabs share a lock.",
 	);
@@ -6454,6 +6491,8 @@ test("page writes follow Core across interruption and lost receipts", {
 	db.exec("ROLLBACK");
 	await expect(win.getByRole("alert")).toContainText("layout");
 	await startCore();
+	// Core status precedes the window reconnect. Wait for the window before closing again.
+	await expect(win.locator("footer")).not.toContainText(/reconnecting/i);
 	await d.close();
 	// A paused owner must block the initial list, never yield a local snapshot.
 	signal("SIGSTOP");

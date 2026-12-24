@@ -106,10 +106,14 @@ pub fn create(
     b: &Budget,
     cwd: &str,
     number: i64,
-    title: &str,
+    name: Option<&str>,
     args: &[String],
 ) -> Result<Option<String>> {
-    let spec = json!({"machine":"","focus":false,"folder":cwd,"name":space_name(number, title),"argv":args});
+    let name = name.map_or_else(
+        || format!("Rig #{number}"),
+        |title| space_name(number, title),
+    );
+    let spec = json!({"machine":"","focus":false,"folder":cwd,"name":name,"argv":args});
     let mut cmd = command("herdr-app")?;
     cmd.args(["do", "space.new", &spec.to_string()]);
     let receipt = b.dispatch(cmd)?;

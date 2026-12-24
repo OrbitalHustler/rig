@@ -74,7 +74,7 @@ class Listing(unittest.TestCase):
         with self.writer as db:
             db.execute("""INSERT INTO conversations(number,rig,page,cwd,account,root,session,provider)
                          VALUES(4,?,1,'','','',?,'codex')""", (KEY, THREAD))
-        return dict(conversations=[dict(number=4, id=KEY, page=1, title="Title")])
+        return dict(conversations=[dict(number=4, id=KEY, page=1, nodes=[1], title="Title")])
 
     def listing(self, code=0):
         result = subprocess.run(self.cli, env=self.env, capture_output=True, timeout=6)
@@ -555,8 +555,9 @@ class Listing(unittest.TestCase):
             self.assertEqual([link["page"] for link in read(pair)["Pair"]], [3, 1])
             caller = dict(root="", thread=THREAD, worker=None)
             self.assertEqual(read(dict(Caller=caller))["Caller"]["id"], KEY)
-            refused = self.submit(dict(Caller=dict(caller, worker=other)), file.fileno(), route="read")
-            self.assertEqual(json.loads(refused)["result"], {"Err": "Delegate within the same page"})
+            delegated = read(dict(Caller=dict(caller, worker=other)))["Caller"]
+            self.assertEqual(delegated["id"], KEY)
+            self.assertEqual(delegated["worker"]["thread"], second)
         sibling.unlink()
         (self.root / "rig-core").symlink_to(sys.executable)
         with self.core(binary) as self.pid, self.db.open("rb") as file:

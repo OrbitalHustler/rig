@@ -19,7 +19,7 @@ pub enum Query {
         coordinator: String,
     },
     Activity {
-        page: i64,
+        page: Option<i64>,
         root: String,
     },
     Sidebar,
@@ -108,10 +108,6 @@ impl Query {
                 let (source, worker) = match worker {
                     Some(key) => {
                         let [worker, source] = Bound::saved_pair(&tx, key, &id)?;
-                        ensure!(
-                            worker.same_page(&source),
-                            Refusal("Delegate within the same page".into())
-                        );
                         (source, Some(worker))
                     }
                     None => (cli::saved_bound(&tx, &id)?, None),
@@ -149,9 +145,8 @@ impl Bindings<'_> {
         let Snapshot::Pair(pair) = result else {
             bail!("Expected pair")
         };
-        for link in &pair {
-            link.check(store)?;
-        }
+        pair[0].check(store, worker)?;
+        pair[1].check(store, coordinator)?;
         Ok(pair)
     }
 }
@@ -172,11 +167,10 @@ fn charge(budget: &mut usize, fields: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn targets(db: &Connection, page: i64, root: &str) -> Result<Vec<Target>> {
-    ensure!(visible(db, page)?, "Missing page");
+fn targets(db: &Connection, page: Option<i64>, root: &str) -> Result<Vec<Target>> {
     let imported = IMPORTED;
     let mut query = db.prepare(&format!(
-        "SELECT rig,session,cwd,{imported} FROM conversations WHERE page=? AND provider='codex'
+        "SELECT rig,session,cwd,{imported} FROM {AVAILABLE} WHERE (?1 IS NULL OR page=?1) AND provider='codex'
          AND root=? AND session IS NOT NULL ORDER BY number"
     ))?;
     let mut rows = query.query(params![page, root])?;

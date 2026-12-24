@@ -1,6 +1,6 @@
 # Conversation foundations
 
-**0.4 handoff.** Core is the sole database writer. The running editor keeps one verified connection and reconciles unconfirmed drafts after a lost connection or window. Stop before 0.5.
+**0.5.** Give conversations an identity independent of their pages. First use that identity with version 7, then migrate every membership to version 8, then allow creation with zero or more nodes. Review, deploy, verify and push each release separately. Stop before 0.6.
 
 Work autonomously under [the operating rules](../AGENTS.md#iterate-quickly-on-the-personal-beta). Ask Mathieu only about user-visible design decisions. Local Rig deployments, restarts and GitHub pushes are authorized with the backup, verification, rollback and privacy checks there. Stop and report any failed or suspect deployment or push. Never delete user data or stop, move or restart shared Codex or Herdr.
 
@@ -14,6 +14,10 @@ Work autonomously under [the operating rules](../AGENTS.md#iterate-quickly-on-th
 | 0.6 Page history | Save previous text, author and reason. Restore a chosen version. |
 
 ## Ledger
+
+- 2026-12-24. 0.5 A. All conversations, peer navigation, delegation and journal sources use Rig IDs. Keep version 7 and its visibility rule for this release. Verify the version 8 migration on a private copy before release B.
+
+- 2026-12-24. Merged the rules, projection, listener and independent previews through `10e4c38` at `3a989f5`. Checked and pushed. Accepted 0.4 runs at `d56897e`. The 0.5 design check cleared.
 
 - 2026-12-23. 0.4 implemented. The [window](../src/core/list/window.rs) multiplexes reads, saves and change notifications. [Draft recovery](../desktop/drafts.ts) protects unconfirmed edits after about a second. Checked Core loss, rapid reopen, manual first install, backup, rollback, [saved terminal restore](LAUNCHER.md#start-and-check-core) and actionable CLI failures. Schema stays at 7.
 

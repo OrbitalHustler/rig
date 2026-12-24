@@ -121,7 +121,7 @@ async function cli(...args) {
 const initial = (await cli("list")).conversations;
 const [lead] = initial;
 assert.deepEqual(initial, [
-	{ id: lead.id, number: 1, page: 1, title: "Frame budget" },
+	{ id: lead.id, number: 1, nodes: [1], page: 1, title: "Frame budget" },
 ]);
 await win.screenshot({ path: "/screens/coordinator.png" });
 
@@ -206,6 +206,7 @@ function checkList({ conversations }) {
 		[lead, ...workers].map(({ id, name }, i) => ({
 			id,
 			number: i + 1,
+			nodes: [lead.page],
 			page: lead.page,
 			title: lead.title,
 			...(name ? { name } : {}),
@@ -470,6 +471,7 @@ async function respond(input, threadId) {
 		worker.identity = JSON.parse(last.output.split("Output:\n")[1]);
 		assert.deepEqual(worker.identity, {
 			id: worker.id,
+			nodes: [lead.page],
 			page: lead.page,
 			profile,
 			executable: rig,

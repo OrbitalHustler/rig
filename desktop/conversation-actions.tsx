@@ -50,7 +50,6 @@ export function Notify({
 			.notify({
 				...assignment,
 				worker: row.key,
-				page: row.page,
 				coordinator: recipient.key,
 			})
 			.catch(() => "unknown" as const);

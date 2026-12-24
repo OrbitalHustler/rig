@@ -67,7 +67,6 @@ pub enum Request {
         key: String,
     },
     Load {
-        page: Option<i64>,
         key: String,
     },
     Rows,
@@ -195,8 +194,8 @@ impl Request {
                 }));
             }
             Self::Reserve { preview, origin } => return Ok(json!(reserve(db, preview, origin)?)),
-            Self::Load { page, key } => {
-                return Ok(json!(client_link(&*db.transaction()?, page, &key)?));
+            Self::Load { key } => {
+                return Ok(json!(load(&*db.transaction()?, &key)?));
             }
             Self::Rows => return Ok(json!(list(db)?)),
             Self::Bind {
@@ -285,12 +284,8 @@ impl Request {
 }
 
 impl Store {
-    pub(super) fn link(&self, page: Option<i64>, key: &str) -> Result<Link> {
-        Request::Load {
-            page,
-            key: key.into(),
-        }
-        .run(self)
+    pub(super) fn link(&self, key: &str) -> Result<Link> {
+        Request::Load { key: key.into() }.run(self)
     }
 
     pub(super) fn bind(&self, provider: Provider, key: &str, session: &str) -> Result<()> {
@@ -309,7 +304,7 @@ impl Store {
 
     pub(super) fn check(&self, row: &Link) -> Result<()> {
         self.visible(row.page)?;
-        check_path(&self.path, row.page, &row.cwd, row.imported)
+        check_path(&self.path, &row.key, &row.cwd, row.imported)
     }
 }
 
@@ -374,10 +369,10 @@ fn enrichment_keeps_the_claimed_process_alive_across_reopen() -> Result<()> {
     );
     drop(pages);
     let mut pages = Pages::open(&path)?;
-    assert_eq!(load(&pages.0, None, &key)?.pin, Some(original.clone()));
+    assert_eq!(load(&pages.0, &key)?.pin, Some(original.clone()));
     enrich(original, "abcd1234", None).apply(&mut pages.0)?;
     drop(pages);
-    let row = load(&Pages::open(&path)?.0, None, &key)?;
+    let row = load(&Pages::open(&path)?.0, &key)?;
     let saved: herdr::Pin = serde_json::from_str(&row.pin.unwrap())?;
     assert!(!saved.ended());
     Ok(())
@@ -442,7 +437,7 @@ fn codex_ownership_survives_hidden_pages_in_both_write_orders() -> Result<()> {
     let rows = list(&pages.0)?;
     assert_eq!(rows.len(), 2);
     assert_eq!(
-        load(&pages.0, Some(1), &rows[0].key)?.session.as_deref(),
+        load(&pages.0, &rows[0].key)?.session.as_deref(),
         Some(imported)
     );
     assert_eq!(rows[1].name.as_deref(), Some("Worker"));
@@ -464,10 +459,7 @@ fn codex_ownership_survives_hidden_pages_in_both_write_orders() -> Result<()> {
     );
     pages.change(Change::Restore { id: 2 })?.unwrap();
     assert_eq!(list(&pages.0)?.len(), 2);
-    assert_eq!(
-        load(&pages.0, Some(2), &key)?.session.as_deref(),
-        Some(launched)
-    );
+    assert_eq!(load(&pages.0, &key)?.session.as_deref(), Some(launched));
     import("root", launched.to_ascii_lowercase()).apply(&mut pages.0)?;
     assert_eq!(list(&pages.0)?.len(), 3);
     Ok(())

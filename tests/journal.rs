@@ -272,7 +272,13 @@ fn links_follow_only_live_pages_and_published_ranges() {
     let dir = tempfile::tempdir().unwrap();
     let path = &dir.path().join("pages.sqlite");
     let (_core, db) = setup(path);
-    let links = |page| send(path, json!({"id":1,"op":"journalLinks","page":page}))["value"].clone();
+    let links = |page| {
+        send(
+            path,
+            json!({"id":1,"op":"journalLinks","page":page,"rig":(page==1).then_some(RIG)}),
+        )["value"]
+            .clone()
+    };
     let set = |page, to, linked| {
         send(
             path,
@@ -304,7 +310,7 @@ fn links_follow_only_live_pages_and_published_ranges() {
         assert_eq!(set(page, 3, true)["value"], true);
         assert_eq!(
             links(page)["incoming"],
-            json!([{"rig":RIG,"source":1,"entry":journal["value"]["entries"][1]}])
+            json!([{"rig":RIG,"entry":journal["value"]["entries"][1]}])
         );
     }
     let original = links(1);
@@ -333,7 +339,7 @@ fn links_follow_only_live_pages_and_published_ranges() {
     }
     assert_eq!(
         links(2)["incoming"],
-        json!([{"rig":RIG,"source":1,"entry":journal["value"]["entries"][2]}])
+        json!([{"rig":RIG,"entry":journal["value"]["entries"][2]}])
     );
     assert_eq!(links(3)["incoming"][0]["entry"]["to"], 3);
     assert_eq!(send(path, list(RIG)), journal);
@@ -378,12 +384,18 @@ fn identical_publications_from_distinct_sources_are_independent() {
         assert_eq!(link(rig, true)["value"], true);
     }
     assert_eq!(link(RIG, false)["value"], true);
-    let snapshot = send(path, json!({"id":1,"op":"journalLinks","page":1}));
+    let snapshot = send(
+        path,
+        json!({"id":1,"op":"journalLinks","page":null,"rig":OTHER}),
+    );
     assert_eq!(
         snapshot["value"]["outgoing"],
         json!([{"page":1,"rig":OTHER,"to":1}])
     );
-    assert_eq!(snapshot["value"]["incoming"][0]["rig"], OTHER);
+    assert_eq!(snapshot["value"]["incoming"], json!([]));
+    let incoming = send(path, json!({"id":1,"op":"journalLinks","page":1}));
+    assert_eq!(incoming["value"]["incoming"][0]["rig"], OTHER);
+    assert_eq!(incoming["value"]["outgoing"], json!([]));
 }
 
 #[test]

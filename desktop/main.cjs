@@ -175,11 +175,17 @@ function openWindow(diagnostics) {
 	);
 	let probe;
 	ipcMain.handle("activity", async (event, page) => {
-		if (!trusted(event) || stopping || probe || !validPage(page)) return;
+		if (
+			!trusted(event) ||
+			stopping ||
+			probe ||
+			(page !== null && !validPage(page))
+		)
+			return;
 		try {
 			probe = boundedJob(
 				"rig-core",
-				["--activity", database, String(page)],
+				["--activity", database, page === null ? "all" : String(page)],
 				1500,
 			);
 			const { code, stdout } = await probe.closed;
@@ -302,7 +308,11 @@ function openWindow(diagnostics) {
 	handle(
 		"conversation",
 		({ page, action, key, acknowledged, provider }) => {
-			if (!validPage(page)) throw new Error("Missing page");
+			if (
+				!(page === null && ["list", "check", "open"].includes(action)) &&
+				!validPage(page)
+			)
+				throw new Error("Missing page");
 			let request;
 			const snapshot = inventory;
 			inventory = undefined;
@@ -717,13 +727,12 @@ function assignments(turns) {
 }
 
 async function submitWatch(
-	{ worker, coordinator, task, turn, texts, page },
+	{ worker, coordinator, task, turn, texts },
 	closing,
 ) {
 	if (
 		![worker, coordinator, task, turn].every(valid) ||
-		worker.toLowerCase() === coordinator.toLowerCase() ||
-		!validPage(page)
+		worker.toLowerCase() === coordinator.toLowerCase()
 	)
 		return;
 	async function cli(...args) {
@@ -745,7 +754,7 @@ async function submitWatch(
 		if (
 			closing() ||
 			![worker, coordinator].every((key) =>
-				conversations.some((c) => c.id === key && c.page === page),
+				conversations.some((c) => c.id === key),
 			)
 		)
 			return;

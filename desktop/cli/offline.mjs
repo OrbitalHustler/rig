@@ -172,9 +172,13 @@ const sendArgs = (id = crypto.randomUUID()) => [
 ];
 const send = (input, code = 0, id) => cli(sendArgs(id), input, code);
 assert.deepEqual((await list()).conversations, [
-	{ id: rig, number: 1, page: 1, title: "Rendering" },
+	{ id: rig, number: 1, nodes: [1], page: 1, title: "Rendering" },
 ]);
 assert.equal((await status()).status.type, "idle");
+assert.equal(
+	(await cli(["status", "1", "--profile", profile])).status.type,
+	"idle",
+);
 assert.deepEqual((await read()).turns, []);
 await cli(["list"], "", 1);
 await list("/fixture/absent", 1);

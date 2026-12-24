@@ -291,7 +291,7 @@ trust_level = "trusted"
         if custom and page == 2:
             # Test the stock git tail without commits or touching a real checkout.
             output("git", "init", "-b", "shader", preview["cwd"])
-        assert next(s["name"] for s in spaces() if s["id"] == original[page][0]) == f"Rig #{page} · {title}"
+        assert next(s["name"] for s in spaces() if s["id"] == original[page][0]) == f"Rig #{page}"
     codex = command("space.new", name="Godot", folder=str(game), machine="",
                     argv=["codex", "--no-daemon", "Review the renderer"])
     assert working.wait(8), output("hc", "read", codex["terminal"])
@@ -384,14 +384,14 @@ trust_level = "trusted"
 
     # A personal label and a collision must not influence selection.
     command("space.rename", id=original[1][0], name="My review")
-    command("space.rename", id=codex["space"], name=f"Rig #1 · {title}")
+    command("space.rename", id=codex["space"], name="Rig #1")
     save(1, "Frame timing", "Private note", revision=2)
     for page in (2, 1):
         assert show(page) == original[page]
     assert [s["id"] for s in spaces()] == order
     names = {s["id"]: s["name"] for s in spaces()}
     assert names[original[1][0]] == "My review"
-    assert names[codex["space"]] == f"Rig #1 · {title}"
+    assert names[codex["space"]] == "Rig #1"
     if custom:
         time.sleep(2.4)
         capture("collision")
@@ -402,7 +402,7 @@ trust_level = "trusted"
     assert terminal != original[1][1] and session == original[1][2]
     assert [s["id"] for s in spaces() if s["id"] != new] == order
     names = {s["id"]: s["name"] for s in spaces()}
-    assert names[new] == "Rig #1 · Frame timing" and names[original[1][0]] == "My review"
+    assert names[new] == "Rig #1" and names[original[1][0]] == "My review"
     assert len(read("ccam", "run", "beta", "agents", "--json")) == 2
     if custom:
         time.sleep(2.5)

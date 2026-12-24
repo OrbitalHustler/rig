@@ -10,7 +10,7 @@ contextBridge.exposeInMainWorld("pages", {
 	conversation: (request) => ipcRenderer.invoke("conversation", request),
 	notify: (request) => ipcRenderer.invoke("notify", request),
 	watches: () => ipcRenderer.invoke("watches"),
-	journalLinks: (page) => ipcRenderer.invoke("journalLinks", page),
+	journalLinks: (page, rig) => ipcRenderer.invoke("journalLinks", page, rig),
 	setJournalLink: (page, change) =>
 		ipcRenderer.invoke("journalLinks", page, change),
 	journalAuto: (id, change) => ipcRenderer.invoke("journalAuto", id, change),

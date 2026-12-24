@@ -109,15 +109,8 @@ impl Setting {
         {
             return Ok(setting);
         }
-        let link = load(db, None, rig)?;
-        let identity = serde_json::to_vec(&(
-            rig,
-            link.profile,
-            native,
-            link.page,
-            link.cwd,
-            link.imported,
-        ))?;
+        let link = load(db, rig)?;
+        let identity = serde_json::to_vec(&(rig, link.profile, native, link.cwd, link.imported))?;
         let key = URL_SAFE_NO_PAD.encode(Sha256::digest(identity));
         Ok(Self {
             binding: key.clone(),

@@ -241,7 +241,7 @@ mod tests {
         let rows = list(&pages.0)?;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].key, key);
-        assert_eq!(rows[0].page, 1);
+        assert_eq!(rows[0].nodes, [1]);
         Ok(())
     }
 

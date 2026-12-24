@@ -35,8 +35,8 @@ export type Conversation = {
 	name?: string;
 	provider: Provider;
 	key: string;
-	number: number;
-	page: number;
+	number: number | null;
+	nodes: number[];
 	cwd: string;
 	profile: string;
 	bound: boolean;
@@ -82,7 +82,10 @@ type Request =
 declare global {
 	interface Window {
 		pages: {
-			journalLinks(page: number): Promise<import("./journal-links").Links>;
+			journalLinks(
+				page: number | null,
+				rig?: string,
+			): Promise<import("./journal-links").Links>;
 			setJournalLink(
 				page: number,
 				change: import("./journal-links").Membership,
@@ -125,11 +128,10 @@ declare global {
 				warning?: string;
 			}>;
 			notify(
-				request: Assignment &
-					Pick<Watch, "worker" | "coordinator"> & { page: number },
+				request: Assignment & Pick<Watch, "worker" | "coordinator">,
 			): Promise<Watch | "unknown" | undefined>;
 			watches(): Promise<Watch[] | undefined>;
-			activity(page: number): Promise<Activity | undefined>;
+			activity(page: number | null): Promise<Activity | undefined>;
 			onConnection(listener: (connected: boolean) => void): void;
 			checkpoint(id: number, draft: Draft | null): Promise<boolean>;
 			onChange(listener: (sequence: number) => void): void;
@@ -137,7 +139,7 @@ declare global {
 			list(): Promise<
 				(Snapshot & { layout: Layout | null; drafts: Draft[] }) | undefined
 			>;
-			conversation(request: Request & { page: number }): Promise<Reply>;
+			conversation(request: Request & { page: number | null }): Promise<Reply>;
 			remember(layout: Layout): Promise<void>;
 			change(request: Change & { treeVersion: number }): Promise<Result>;
 			create(
@@ -384,15 +386,22 @@ export class Workspace {
 			treeVersion: this.treeVersion,
 		});
 	}
-	panel(page: number, key?: string, journal = false) {
+	showConversations() {
 		if (!this.canNavigate) return;
+		this.navigation.visit("all");
+		this.render("commit");
+	}
+	panel(page: number | null, key?: string, journal = false) {
+		if (!this.canNavigate) return;
+		if (page === null) this.navigation.visit("all");
 		if (key) this.navigation.panels.set(page, { key, journal });
 		else this.navigation.panels.delete(page);
 		this.render();
 	}
 	select(id: number, background = false) {
 		if (!this.canNavigate || !this.pages.some((p) => p.id === id)) return;
-		if (background && this.active) this.navigation.open(id);
+		if (background && (this.active || this.navigation.all))
+			this.navigation.open(id);
 		else this.navigation.visit(id);
 		this.render("commit");
 	}
@@ -461,7 +470,12 @@ export class Workspace {
 					this.pages[0]?.id,
 			);
 		}
-		if (this.loaded && !this.active && this.navigation.tabs.length)
+		if (
+			this.loaded &&
+			!this.active &&
+			!this.navigation.all &&
+			this.navigation.tabs.length
+		)
 			this.navigation.visit(this.navigation.tabs[0].id);
 		this.navigation.prune();
 		if (action?.kind === "restore") this.navigation.visit(action.id);
@@ -476,11 +490,17 @@ export class Workspace {
 	readonly conversationNumbers = new Map<string, number>();
 	private setRows(rows: Conversation[]) {
 		this.conversations = rows;
-		for (const row of rows) this.conversationNumbers.set(row.key, row.number);
+		for (const row of rows)
+			if (row.number !== null)
+				this.conversationNumbers.set(row.key, row.number);
 	}
 	working = false;
-	async conversation(page: number, request: Request) {
-		if (!this.canManage || this.active?.id !== page) return;
+	async conversation(page: number | null, request: Request) {
+		if (
+			!this.canManage ||
+			(this.navigation.all ? null : this.active?.id) !== page
+		)
+			return;
 		let reply: Reply | undefined;
 		this.working = true;
 		this.run(async () => {

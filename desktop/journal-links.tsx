@@ -6,7 +6,7 @@ import "./journal-links.css";
 
 type Key = { rig: string; to: number };
 export type Links = {
-	incoming: { rig: string; source: number; entry: JournalEntry }[];
+	incoming: { rig: string; entry: JournalEntry }[];
 	outgoing: (Key & { page: number })[];
 };
 export type Membership = Key & { linked: boolean };
@@ -44,7 +44,11 @@ function Dialog({
 	);
 }
 
-export function useJournalLinks(workspace: Workspace, page: number) {
+export function useJournalLinks(
+	workspace: Workspace,
+	page: number | null,
+	rig?: string,
+) {
 	const [snapshot, setData] = useState<{
 		live: string;
 		revision: number;
@@ -56,8 +60,9 @@ export function useJournalLinks(workspace: Workspace, page: number) {
 	const [uncertain, warn] = useState(false);
 	const [view, open] = useState<Key | "incoming">();
 	const picker = view === "incoming" ? undefined : view;
+	if (picker && picker.rig !== rig) open(undefined);
 	const [source, inspect] = useState<Key>();
-	const live = workspace.pages.map((p) => p.id).join(",");
+	const live = [page, rig, ...workspace.pages.map((p) => p.id)].join(",");
 	const data = snapshot?.live === live ? snapshot.links : undefined;
 	const { offline } = workspace.drafts;
 	const loading = offline || saving || snapshot?.revision !== revision || !data;
@@ -66,7 +71,7 @@ export function useJournalLinks(workspace: Workspace, page: number) {
 		inspect(undefined);
 		fail(false);
 		if (!saving && !offline)
-			window.pages.journalLinks(page).then(
+			window.pages.journalLinks(page, rig).then(
 				(result) => {
 					if (current) setData({ live, revision, links: result });
 				},
@@ -80,7 +85,7 @@ export function useJournalLinks(workspace: Workspace, page: number) {
 		return () => {
 			current = false;
 		};
-	}, [page, live, saving, revision, offline]);
+	}, [page, rig, live, saving, revision, offline]);
 	async function change(target: number, membership: Membership) {
 		save(true);
 		warn(false);
@@ -94,17 +99,10 @@ export function useJournalLinks(workspace: Workspace, page: number) {
 		}
 	}
 	const rows = new Map(workspace.conversations.map((c) => [c.key, c]));
-	const pages = new Map(workspace.pages.map((p) => [p.id, p]));
 	const incoming =
 		data?.incoming.flatMap((item) => {
 			const row = rows.get(item.rig);
-			const origin = pages.get(item.source);
-			return origin &&
-				row?.page === item.source &&
-				row.bound &&
-				row.provider === "codex"
-				? [{ ...item, row, origin }]
-				: [];
+			return row?.bound && row.provider === "codex" ? [{ ...item, row }] : [];
 		}) ?? [];
 	const selected = incoming.find(
 		(i) => i.rig === source?.rig && i.entry.to === source.to,
@@ -116,8 +114,15 @@ export function useJournalLinks(workspace: Workspace, page: number) {
 	}
 	// Keep the outcome with the initiating entry through the post-write read.
 	const pending =
-		saving || (!failed && revision > 0 && snapshot?.revision !== revision);
-	const status = offline ? null : failed ? (
+		saving ||
+		(!offline && !failed && revision > 0 && snapshot?.revision !== revision);
+	const status = offline ? (
+		<p role="alert">
+			{uncertain
+				? "Change unconfirmed. Reconnect to check saved links."
+				: "Reconnect to read journal links."}
+		</p>
+	) : failed ? (
 		<div role="alert">
 			Journal links unavailable.{" "}
 			<button type="button" onClick={() => reload((n) => n + 1)}>
@@ -191,7 +196,8 @@ export function useJournalLinks(workspace: Workspace, page: number) {
 					</div>
 				</Dialog>
 			) : (
-				view === "incoming" && (
+				view === "incoming" &&
+				page !== null && (
 					<Dialog
 						title="Linked journal entries"
 						close={close}
@@ -208,11 +214,10 @@ export function useJournalLinks(workspace: Workspace, page: number) {
 						) : (
 							<section>
 								{data && !incoming.length && <p>No linked entries.</p>}
-								{incoming.map(({ rig, entry, row, origin }) => (
+								{incoming.map(({ rig, entry, row }) => (
 									<article key={`${rig}:${entry.to}`}>
 										<strong>
-											#{origin.id} <bdi>{origin.title || "Untitled"}</bdi> · #
-											{row.number} <bdi>{row.name || "Codex"}</bdi>
+											#{row.number} <bdi>{row.name || "Codex"}</bdi>
 										</strong>
 										<p dir="auto">{entry.body}</p>
 										<button

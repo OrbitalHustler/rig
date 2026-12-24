@@ -7,7 +7,7 @@ use anyhow::Result;
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 
-pub(crate) fn activity(path: &Path, page: i64) -> Result<Value> {
+pub(crate) fn activity(path: &Path, page: Option<i64>) -> Result<Value> {
     let root = home()?;
     let store = reads::helper(path)?;
     let Snapshot::Activity(targets) = (Query::Activity {
@@ -33,7 +33,7 @@ pub(crate) fn activity(path: &Path, page: i64) -> Result<Value> {
         if b.remaining().is_zero() {
             break;
         }
-        if check_path(&store.path, page, &cwd, imported).is_err() {
+        if check_path(&store.path, &key, &cwd, imported).is_err() {
             continue;
         }
         let mut client = match connection.take() {

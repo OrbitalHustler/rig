@@ -100,9 +100,9 @@ pub fn uuid() -> Result<String> {
 
 #[derive(Serialize, Deserialize)]
 pub struct Summary {
-    number: i64,
+    number: Option<i64>,
     key: String,
-    page: i64,
+    nodes: Vec<i64>,
     cwd: String,
     profile: String,
     provider: String,
@@ -168,14 +168,29 @@ fn working_directory(db: &Connection, saved: &str, imported: bool) -> Result<Str
         .into())
 }
 
-fn check_path(root: &Path, page: i64, cwd: &str, imported: bool) -> Result<()> {
-    if imported {
-        ensure!(profile::directory(cwd), "Invalid external directory");
-    } else {
-        node_path(root, page, false)?;
+fn check_path(root: &Path, key: &str, cwd: &str, imported: bool) -> Result<()> {
+    ensure!(profile::directory(cwd), "Invalid working directory");
+    if !imported {
+        let saved = Path::new(cwd)
+            .strip_prefix(root)?
+            .to_str()
+            .context("Invalid directory")?;
+        let valid = match saved.split_once('/') {
+            Some(("nodes", id)) => id
+                .parse::<i64>()
+                .is_ok_and(|n| n > 0 && id == n.to_string()),
+            Some(("conversations", id)) => id == key,
+            _ => false,
+        };
+        ensure!(valid, "Invalid managed directory");
     }
     Ok(())
 }
+
+// v7 still makes a deleted page unavailable. Keep the temporary policy at
+// the projection boundary. Provider operations always use the Rig key.
+const AVAILABLE: &str =
+    "(SELECT * FROM conversations WHERE page IN (SELECT id FROM pages WHERE deleted IS NULL))";
 
 pub fn list(db: &Connection) -> Result<Vec<Summary>> {
     let tx = db.unchecked_transaction()?;
@@ -197,19 +212,22 @@ pub(crate) fn summaries(db: &rusqlite::Transaction<'_>) -> Result<Vec<Summary>> 
         }
     }
     let mut query = db.prepare(&format!(
-        "SELECT number,rig,page,cwd,account,session IS NOT NULL,provider,name,{imported} FROM {source} ORDER BY number"
+        "SELECT number,rig,page,cwd,account,session IS NOT NULL,provider,name,{imported}
+         FROM {source} ORDER BY number"
     ))?;
     let rows = query.query_map([], |r| {
         let key: String = r.get(1)?;
+        let provider: String = r.get(6)?;
+        let bound = r.get(5)?;
         Ok(Summary {
             delegations: outgoing.remove(&key).unwrap_or_default(),
-            number: r.get(0)?,
+            number: (bound || provider != "claude").then_some(r.get(0)?),
             key,
-            page: r.get(2)?,
+            nodes: vec![r.get(2)?],
             cwd: r.get(3)?,
             profile: r.get(4)?,
-            bound: r.get(5)?,
-            provider: r.get(6)?,
+            bound,
+            provider,
             name: r.get(7)?,
             imported: r.get(8)?,
         })
@@ -250,7 +268,7 @@ struct Link {
     key: String,
     page: i64,
     number: i64,
-    title: String,
+    name: Option<String>,
     cwd: String,
     profile: Profile,
     session: Option<String>,
@@ -269,64 +287,43 @@ fn unavailable_page(db: &Connection, page: i64) -> Result<Refusal> {
     }))
 }
 
-fn load(db: &Connection, page: Option<i64>, key: &str) -> Result<Link> {
-    find_active(db, page, key)?.context("No active conversation")
-}
-
-// Resolve the reason in the same snapshot as the missed lookup. Journal
-// operations only need the active link and keep their own failure semantics.
-fn client_link(tx: &Connection, page: Option<i64>, key: &str) -> Result<Link> {
-    if let Some(link) = find_active(tx, page, key)? {
-        return Ok(link);
-    }
-    let actual = tx
-        .query_row("SELECT page FROM conversations WHERE rig=?", [key], |r| {
-            r.get(0)
-        })
+fn load(db: &Connection, key: &str) -> Result<Link> {
+    let mut link = db
+        .query_row(
+            &format!(
+                "SELECT number,cwd,account,root,session,nonce,pin,name,provider,page,{IMPORTED}
+             FROM {NAMED_ROWS} WHERE rig=?"
+            ),
+            [key],
+            |r| {
+                Ok(Link {
+                    imported: r.get(10)?,
+                    key: key.into(),
+                    number: r.get(0)?,
+                    cwd: r.get(1)?,
+                    profile: match r.get::<_, String>(8)?.as_str() {
+                        "claude" => Profile::Claude(claude::Profile {
+                            name: r.get(2)?,
+                            root: r.get(3)?,
+                        }),
+                        "codex" => Profile::Codex { root: r.get(3)? },
+                        _ => return Err(rusqlite::Error::InvalidQuery),
+                    },
+                    page: r.get(9)?,
+                    session: r.get(4)?,
+                    nonce: r.get(5)?,
+                    pin: r.get(6)?,
+                    name: r.get(7)?,
+                })
+            },
+        )
         .optional()?
         .with_context(|| Refusal("No active conversation".into()))?;
-    ensure!(
-        page.is_none_or(|id| id == actual),
-        Refusal("Request belongs to another page".into())
-    );
-    Err(unavailable_page(tx, actual)?.into())
-}
-
-fn find_active(db: &Connection, page: Option<i64>, key: &str) -> Result<Option<Link>> {
-    let link = db.query_row(
-        &format!(
-            "SELECT number,cwd,account,root,session,nonce,pin,p.title,provider,page,{IMPORTED}
-             FROM conversations c JOIN pages p ON p.id=c.page
-             WHERE rig=?1 AND (?2 IS NULL OR page=?2) AND p.deleted IS NULL"
-        ),
-        params![key, page],
-        |r| {
-            Ok(Link {
-                imported: r.get(10)?,
-                key: key.into(),
-                number: r.get(0)?,
-                cwd: r.get(1)?,
-                profile: match r.get::<_, String>(8)?.as_str() {
-                    "claude" => Profile::Claude(claude::Profile {
-                        name: r.get(2)?,
-                        root: r.get(3)?,
-                    }),
-                    "codex" => Profile::Codex { root: r.get(3)? },
-                    _ => return Err(rusqlite::Error::InvalidQuery),
-                },
-                page: r.get(9)?,
-                session: r.get(4)?,
-                nonce: r.get(5)?,
-                pin: r.get(6)?,
-                title: r.get(7)?,
-            })
-        },
-    );
-    let Some(mut link) = link.optional()? else {
-        return Ok(None);
-    };
+    if !visible(db, link.page)? {
+        return Err(unavailable_page(db, link.page)?.into());
+    }
     link.cwd = working_directory(db, &link.cwd, link.imported)?;
-    Ok(Some(link))
+    Ok(link)
 }
 
 fn bind(db: &Connection, provider: Provider, key: &str, session: &str) -> Result<()> {
@@ -489,7 +486,11 @@ fn approved(db: &Connection, page: i64, acknowledged: &[String]) -> Result<bool>
 const HISTORY_UNVERIFIED: &str = "Codex ID saved. Rig could not verify the thread history. Keep the daemon running and choose Check before opening.";
 
 fn codex_receipt(store: &Store, b: &Budget, p: &Preview) -> Result<Launch> {
-    let link = store.link(Some(p.page), &p.key)?;
+    let link = store.link(&p.key)?;
+    ensure!(
+        link.page == p.page,
+        Refusal("Request belongs to another page".into())
+    );
     let (Profile::Codex { root }, Profile::Codex { root: expected }) = (&link.profile, &p.profile)
     else {
         anyhow::bail!("Request belongs to another provider");
@@ -551,8 +552,8 @@ impl Link {
     }
 }
 
-fn visit(store: &Store, b: &Budget, page: i64, key: &str, open: bool) -> Result<&'static str> {
-    let row = store.link(Some(page), key)?;
+fn visit(store: &Store, b: &Budget, key: &str, open: bool) -> Result<&'static str> {
+    let row = store.link(key)?;
     let session = match (&row.session, &row.profile) {
         (Some(s), _) => s.clone(),
         (None, Profile::Codex { .. }) => {
@@ -624,10 +625,7 @@ fn visit(store: &Store, b: &Budget, page: i64, key: &str, open: bool) -> Result<
     }
     if ended.is_some() {
         let changed = || {
-            ensure!(
-                store.link(Some(page), key)?.pin != row.pin,
-                "Waiting for recovery"
-            );
+            ensure!(store.link(key)?.pin != row.pin, "Waiting for recovery");
             Ok(())
         };
         if !recovering || herdr::wait(b, changed).is_err() {
@@ -665,7 +663,8 @@ fn visit(store: &Store, b: &Budget, page: i64, key: &str, open: bool) -> Result<
             let _ = cancel();
             return Err(error);
         }
-        let Ok(terminal) = herdr::create(b, &row.cwd, row.number, &row.title, &argv) else {
+        let Ok(terminal) = herdr::create(b, &row.cwd, row.number, row.name.as_deref(), &argv)
+        else {
             cancel()?;
             return Ok("Herdr could not start the terminal command. Open again to retry.");
         };
@@ -675,7 +674,7 @@ fn visit(store: &Store, b: &Budget, page: i64, key: &str, open: bool) -> Result<
     let nonce = nonce.context("Missing attempt")?;
     let args = herdr::argv(path, key, &nonce)?;
     let verify = || {
-        let current = store.link(Some(page), key)?;
+        let current = store.link(key)?;
         ensure!(current.nonce.as_ref() == Some(&nonce), "Changed attachment");
         let pin: herdr::Pin = serde_json::from_str(&current.pin.context("Awaiting terminal")?)?;
         let pane = pin.verify(b, &args, expected.as_deref(), &selector)?;
@@ -723,23 +722,28 @@ fn visit(store: &Store, b: &Budget, page: i64, key: &str, open: bool) -> Result<
     }
 }
 
-pub fn handle(store: &Store, page: i64, action: Action) -> Result<Value> {
+pub fn handle(store: &Store, page: Option<i64>, action: Action) -> Result<Value> {
+    let destination = || page.context("Missing page");
     let b = Budget::new()?;
     let message = match action {
         Action::Browse => {
-            return Ok(codex::existing::browse(store, &b, page).unwrap_or_else(|e| {
+            return Ok(codex::existing::browse(store, &b, destination()?).unwrap_or_else(|e| {
                 json!({"message":codex::message(&e, "Could not read the saved conversation list. Check the Codex home and try again.")})
             }));
         }
         Action::Link { selection } => {
-            match codex::existing::link(store, &b, page, selection) {
+            match codex::existing::link(store, &b, destination()?, selection) {
                 Ok(()) => "Conversation linked. Open it in Herdr App.".into(),
                 Err(e) => codex::message(&e, "Could not link this conversation. Check its folder, history and daemon, or refresh to see if it’s already linked.").into(),
             }
         }
         Action::List => String::new(),
         Action::Preview { provider } => {
-            let Ok(cwd) = store.visible(page).and_then(|_| node_path(&store.path, page, true)) else {
+            let page = destination()?;
+            let Ok(cwd) = store
+                .visible(page)
+                .and_then(|_| node_path(&store.path, page, true))
+            else {
                 return Ok(
                     json!({"message":format!("Cannot open nodes/{page}. Check the Rig profile’s permissions and make sure both path components are real directories.")}),
                 );
@@ -755,9 +759,14 @@ pub fn handle(store: &Store, page: i64, action: Action) -> Result<Value> {
                 },
                 Provider::Codex => {
                     let root = match codex::home()
-                        .and_then(|root| codex::Client::interactive(&b, &root).map(|_| root)) {
+                        .and_then(|root| codex::Client::interactive(&b, &root).map(|_| root))
+                    {
                         Ok(root) => root,
-                        Err(e) => return Ok(json!({"cwd":cwd,"message":codex::message(&e, "Check the local Codex installation and ~/.codex directory.")})),
+                        Err(e) => {
+                            return Ok(
+                                json!({"cwd":cwd,"message":codex::message(&e, "Check the local Codex installation and ~/.codex directory.")}),
+                            );
+                        }
                     };
                     Profile::Codex { root }
                 }
@@ -768,14 +777,7 @@ pub fn handle(store: &Store, page: i64, action: Action) -> Result<Value> {
         Action::Start {
             preview,
             acknowledged,
-        } => match start(
-            store,
-            &b,
-            &preview,
-            Origin::Desktop {
-                acknowledged,
-            },
-        )? {
+        } => match start(store, &b, &preview, Origin::Desktop { acknowledged })? {
             Launch::Bound(_) => "Conversation added. Open it in Herdr App.".into(),
             Launch::BindingUnconfirmed(session) => format!(
                 "Session {session} started. Rig could not confirm saving its ID. Check before starting another conversation."
@@ -783,8 +785,8 @@ pub fn handle(store: &Store, page: i64, action: Action) -> Result<Value> {
             Launch::Uncertain(message) => message.into(),
             Launch::Refused(message) => message,
         },
-        Action::Check { key } => visit(store, &b, page, &key, false)?.into(),
-        Action::Open { key } => visit(store, &b, page, &key, true)?.into(),
+        Action::Check { key } => visit(store, &b, &key, false)?.into(),
+        Action::Open { key } => visit(store, &b, &key, true)?.into(),
     };
     // A failed refresh cannot change the action's outcome. Omit stale rows
     // so the workspace keeps its last snapshot.
@@ -890,7 +892,7 @@ pub fn attach() -> Result<()> {
         anyhow::bail!("Invalid attachment")
     };
     let store = &reads::helper(Path::new(path))?;
-    let row = store.link(None, key)?;
+    let row = store.link(key)?;
     let session = row.session.as_deref().context("No session")?;
     store.check(&row)?;
     ensure!(
@@ -927,7 +929,7 @@ pub fn attach() -> Result<()> {
     }
     .write(store)?;
     let selector = row.lookup(store, &b, session, Lookup::Resume)?;
-    let current = store.link(None, key)?;
+    let current = store.link(key)?;
     ensure!(
         current.nonce.as_ref() == Some(nonce) && current.pin.as_ref() == Some(&original),
         "Attachment expired"
@@ -992,6 +994,17 @@ fn enrich_pin(
 mod tests {
     use super::*;
     #[test]
+    fn managed_conversation_folder_belongs_to_its_key() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().join("conversations/one");
+        fs::create_dir_all(&folder)?;
+        let path = folder.to_str().unwrap();
+        check_path(dir.path(), "one", path, false)?;
+        assert!(check_path(dir.path(), "two", path, false).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn managed_folders_follow_the_page_and_imports_keep_the_selected_path() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let before = dir.path().join("before");
@@ -1014,13 +1027,13 @@ mod tests {
         let pages = Pages::open(&after.join("pages.sqlite"))?;
         let db = &pages.0;
         for row in list(db)? {
-            let link = load(db, None, &row.key)?;
+            let link = load(db, &row.key)?;
             assert_eq!(link.cwd, row.cwd);
             if row.imported {
                 assert_eq!(row.cwd, old);
-                assert!(check_path(&after, row.page, &row.cwd, true).is_err());
+                assert!(check_path(&after, &row.key, &row.cwd, true).is_err());
             } else {
-                assert_eq!(row.cwd, node_path(&after, row.page, false)?);
+                assert_eq!(row.cwd, node_path(&after, row.nodes[0], false)?);
             }
         }
         Ok(())
@@ -1077,7 +1090,7 @@ mod tests {
             .is_err()
         );
         other.execute_batch("ROLLBACK")?;
-        assert_eq!(load(db, None, "rig")?.pin.as_deref(), Some("claim"));
+        assert_eq!(load(db, "rig")?.pin.as_deref(), Some("claim"));
         assert_eq!(
             enrich_pin(db, "rig", "old", "claim", "display", None, Duration::ZERO)?,
             0
@@ -1098,7 +1111,7 @@ mod tests {
             enrich_pin(db, "rig", "current", "claim", "late", None, Duration::ZERO)?,
             0
         );
-        assert_eq!(load(db, None, "rig")?.pin.as_deref(), Some("display"));
+        assert_eq!(load(db, "rig")?.pin.as_deref(), Some("display"));
         Ok(())
     }
     #[test]
@@ -1114,11 +1127,11 @@ mod tests {
         )?;
         assert!(release(db, "rig", "prior", None).is_err());
         assert!(release(db, "other", "current", None).is_err());
-        assert_eq!(load(db, None, "rig")?.nonce.as_deref(), Some("current"));
+        assert_eq!(load(db, "rig")?.nonce.as_deref(), Some("current"));
         db.execute("UPDATE conversations SET pin='claimed' WHERE rig='rig'", [])?;
         assert!(release(db, "rig", "current", None).is_err());
         assert!(release(db, "rig", "current", Some("previous")).is_err());
-        let link = load(db, None, "rig")?;
+        let link = load(db, "rig")?;
         assert_eq!(link.pin.as_deref(), Some("claimed"));
         assert_eq!(link.nonce.as_deref(), Some("current"));
         Ok(())
@@ -1144,9 +1157,9 @@ mod tests {
         let rows = list(db)?;
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|r| r.provider == "claude"));
-        assert_eq!((rows[0].number, rows[1].number), (7, 9));
-        assert!(load(db, Some(1), "pending")?.session.is_none());
-        let link = load(db, Some(1), "started")?;
+        assert_eq!((rows[0].number, rows[1].number), (Some(7), None));
+        assert!(load(db, "pending")?.session.is_none());
+        let link = load(db, "started")?;
         assert_eq!(link.nonce.as_deref(), Some("attempt"));
         let pin: herdr::Pin = serde_json::from_str(&link.pin.unwrap())?;
         assert!(matches!(pin.selector, Some(Selector::Claude(_))));
@@ -1177,13 +1190,13 @@ mod tests {
         }
         db.execute("UPDATE pages SET deleted=1 WHERE id=1", [])?;
         assert!(bind(db, Provider::Codex, &second, &first).is_err());
-        assert!(load(db, None, &second)?.session.is_none());
+        assert!(load(db, &second)?.session.is_none());
         bind(db, Provider::Codex, &second, &uuid()?)?;
         Ok(())
     }
 
     #[test]
-    fn scope_and_page_constrain_binding() -> Result<()> {
+    fn account_scope_constrains_binding() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let pages = Pages::open(&dir.path().join("pages.sqlite"))?;
         pages.create("a", None)?;
@@ -1200,8 +1213,7 @@ mod tests {
         assert!(discard_unbound(db, "a").is_err());
         assert!(bind(db, Provider::Claude, "b", "other").is_err());
         assert!(bind(db, Provider::Claude, "c", "same").is_err());
-        assert!(load(db, Some(2), "a").is_err());
-        assert_eq!(load(db, Some(1), "a")?.session.as_deref(), Some("same"));
+        assert_eq!(load(db, "a")?.session.as_deref(), Some("same"));
         Ok(())
     }
 }
