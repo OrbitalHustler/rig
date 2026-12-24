@@ -3,6 +3,7 @@ import { peer, type ReaderProps } from "../conversation/contract";
 import { Badge } from "../dashboard/Badge";
 import { age, full, label, Open } from "../dashboard/TeamCard";
 import { RowAction } from "../RowAction";
+import { Summary } from "../summary";
 import type { Cards, Message, Report } from "./generated";
 import "./mail.css";
 
@@ -139,9 +140,9 @@ export function Delivered({
 				<Letter key={m.id} message={m} links={links} open={open} />
 			))}
 			<details>
-				<summary>
+				<Summary>
 					{count || cards?.reason ? "What Codex received" : "Rig delivery"}
-				</summary>
+				</Summary>
 				<pre>{raw}</pre>
 			</details>
 		</div>
