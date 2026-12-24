@@ -2532,12 +2532,9 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 		"title",
 		`Open in Herdr App · ${name} · ${threads[2].cwd}`,
 	);
-	await expect(rows.locator(".activity")).toHaveText([
-		"Working",
-		"Idle",
-		"Unloaded",
-		"Idle",
-	]);
+	await expect(rows.locator(".activity")).toHaveText(
+		Array(4).fill("Unavailable"),
+	);
 	await expect(
 		rows.last().getByRole("button", { name: /Open Claude #5 personal/ }),
 	).toHaveAttribute("title", /restart Claude/);
@@ -5841,7 +5838,7 @@ test("saved watches identify assignments without contacting workers", async (t) 
 	await close();
 });
 
-test("folded chats cannot consume the activity budget", async (t) => {
+test("All and page panels never sample activity directly", async (t) => {
 	const d = desktop(t);
 	const daemon = await sharedDaemon(t, d.home);
 	const win = await d.launch();
@@ -5859,17 +5856,16 @@ test("folded chats cannot consume the activity budget", async (t) => {
 	await confirmDelete(win);
 	await click("All conversations");
 	await expect(win.locator(".session-open")).toHaveCount(1);
-	const sampled = () =>
-		daemon.calls
-			.filter((c) => c.activity && c.method === "thread/read")
-			.map((c) => c.params.threadId);
-	const before = sampled().length;
-	await expect(win.locator(".activity")).toHaveText("Working");
-	await expect.poll(() => sampled().length).toBeGreaterThan(before);
-	assert.deepEqual([...new Set(sampled().slice(before))], [ids[4]]);
+	await expect(win.locator(".activity")).toHaveText("Unavailable");
 	await win.getByRole("button", { name: /Undo deletion/ }).click();
 	await win.locator("#page-1").click();
-	await expect(win.locator(".activity")).toHaveText(Array(4).fill("Idle"));
+	await expect(win.locator(".activity")).toHaveText(
+		Array(4).fill("Unavailable"),
+	);
+	assert.equal(
+		daemon.calls.some((c) => c.activity),
+		false,
+	);
 	await d.close();
 });
 
@@ -5907,7 +5903,10 @@ test("All conversations starts and imports without creating a page", async (t) =
 	await win.getByText("Prior work", { exact: true }).click();
 	await expect(rows).toHaveCount(2);
 	await expect(rows.last()).toContainText("No node");
-	await expect(rows.locator(".activity")).toHaveText(["Idle", "Idle"]);
+	await expect(rows.locator(".activity")).toHaveText([
+		"Unavailable",
+		"Unavailable",
+	]);
 	await d.shot("no-node");
 	const db = fixtureDatabase(d.database);
 	try {

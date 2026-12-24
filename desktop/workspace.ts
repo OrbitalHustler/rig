@@ -31,7 +31,6 @@ type Result<T = object> =
 	| ({ status: "changed"; tree: Tree } & T);
 
 export type Provider = "claude" | "codex";
-export type Activity = Record<string, "Working" | "Idle" | "Unloaded">;
 export type Conversation = {
 	delegations?: Record<string, string>;
 	name?: string;
@@ -134,7 +133,6 @@ declare global {
 				request: Assignment & Pick<Watch, "worker" | "coordinator">,
 			): Promise<Watch | "unknown" | undefined>;
 			watches(): Promise<Watch[] | undefined>;
-			activity(page: number | null): Promise<Activity | undefined>;
 			onConnection(listener: (connected: boolean) => void): void;
 			checkpoint(id: number, draft: Draft | null): Promise<boolean>;
 			onChange(listener: (sequence: number) => void): void;

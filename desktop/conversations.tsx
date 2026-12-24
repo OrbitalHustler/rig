@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Chat } from "./chat";
 import { ConversationActions } from "./conversation-actions";
 import { AwayUndo } from "./dashboard/Inbox";
@@ -7,13 +7,7 @@ import { Icon } from "./icon";
 import { LinkAction } from "./journal";
 import { useJournalLinks } from "./journal-links";
 import { nameOf } from "./tree";
-import type {
-	Activity,
-	Conversation,
-	Provider,
-	Reply,
-	Workspace,
-} from "./workspace";
+import type { Conversation, Provider, Reply, Workspace } from "./workspace";
 import "./conversations.css";
 
 function label(row: Conversation) {
@@ -23,45 +17,6 @@ function label(row: Conversation) {
 
 function boundCodex(row: Conversation) {
 	return row.bound && row.provider === "codex";
-}
-
-function useActivity(page: number | null, enabled: boolean) {
-	const [states, setStates] = useState<Activity>();
-	useEffect(() => {
-		if (!enabled) {
-			setStates(undefined);
-			return;
-		}
-		let disposed = false;
-		let pending = false;
-		let expiry: number | undefined;
-		async function refresh() {
-			if (pending || document.hidden) return;
-			pending = true;
-			const started = Date.now();
-			const result = await window.pages.activity(page).catch(() => undefined);
-			pending = false;
-			if (disposed) return;
-			window.clearTimeout(expiry);
-			const age = Date.now() - started;
-			setStates(!document.hidden && age < 2000 ? result : undefined);
-			expiry = window.setTimeout(() => setStates(undefined), 4000 - age);
-		}
-		function visibility() {
-			if (document.hidden) setStates(undefined);
-			else void refresh();
-		}
-		void refresh();
-		const timer = window.setInterval(refresh, 2000);
-		document.addEventListener("visibilitychange", visibility);
-		return () => {
-			disposed = true;
-			window.clearInterval(timer);
-			window.clearTimeout(expiry);
-			document.removeEventListener("visibilitychange", visibility);
-		};
-	}, [page, enabled]);
-	return states;
 }
 
 function relative(updated: number | null) {
@@ -109,9 +64,7 @@ export function Conversations({
 	const rows =
 		page === null ? visible : visible.filter((row) => row.nodes.includes(page));
 	const see = workspace.see;
-	const sampled = useActivity(page, !see && !form && rows.some(boundCodex));
-	const activity = (row: Conversation) =>
-		see?.status(row.number) ?? sampled?.[row.key];
+	const activity = (row: Conversation) => see?.status(row.number);
 	const panel = workspace.navigation.panels.get(page);
 	const selected = panel?.key;
 	const select = (key?: string) =>
