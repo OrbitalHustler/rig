@@ -899,6 +899,10 @@ fn losing_codex_before_the_first_read_shows_the_letter_until_recovery() -> Resul
     Ok(())
 }
 
+pub(crate) fn lose_watch(see: &See, db: &mut Connection, key: &str) {
+    see.receive(db, &target(key), Update::Lost);
+}
+
 pub(crate) fn observe_turn(
     db: &mut Connection,
     live: &mut Live,
@@ -910,6 +914,7 @@ pub(crate) fn observe_turn(
     let mut update = reading(&turn.id.to_string(), turn.phase);
     update.gap = gap;
     record::observe(db, &target(key), update, at, live)?;
+    live.watches.insert(key.into(), Watch::Current);
     Ok(())
 }
 

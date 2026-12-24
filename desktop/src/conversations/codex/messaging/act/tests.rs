@@ -695,6 +695,7 @@ pub(crate) fn wake(
 }
 
 pub(crate) enum Outcome {
+    Queued,
     Entered(TurnId),
     QueueError,
     Refused,
@@ -702,6 +703,7 @@ pub(crate) enum Outcome {
 
 pub(crate) fn outcome(db: &mut Connection, see: &See, client: &str, result: Outcome) -> Result<()> {
     let proof = match result {
+        Outcome::Queued => Proof::Receipt(format!("queue-{client}")),
         Outcome::Entered(turn) => Proof::Read(turn, format!("item-{client}")),
         Outcome::Refused => Proof::Refused,
         Outcome::QueueError => Proof::Checking("Queue reply lost".into()),

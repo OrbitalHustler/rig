@@ -275,6 +275,7 @@ impl Rows {
             // to resume the conversation, even after the Undo window closes.
             _ if pending && self.held() => (Interrupted, Status::Pending, None, undo),
             _ if let Some(request) = d.personal => (YourTurn, request, None, undo),
+            State::Done { .. } if pending => (Working, Status::Pending, None, undo),
             _ if d.leads_request && undo.is_some() => (Member, Status::Done, ended, undo),
             State::Done { at, .. } if undo.is_some() && !d.put_away => {
                 (Done, Status::Done, Some(at), undo)

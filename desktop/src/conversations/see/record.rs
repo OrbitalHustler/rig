@@ -10,7 +10,7 @@ use rig_rules::{
     dashboard::{Action, Click},
     team::{Change, Id},
 };
-use rusqlite::{Connection, Row, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -218,6 +218,30 @@ pub(super) fn observe(
             .is_none_or(|t| turn_millis(t.id) <= turn_millis(turn.id))
         {
             record.rows = Rows::default();
+            if let Some(exposed) = reading.snapshot.turn {
+                // Take the last departure even if it followed Undo. Filtering
+                // for a receipt before LIMIT would revive an older Done.
+                let prior = tx
+                    .query_row(
+                        "SELECT before -> '$.phase',json_extract(before,'$.doneAt')
+                     FROM see_history WHERE rig=? AND json_extract(before,'$.turn')=?
+                     ORDER BY id DESC LIMIT 1",
+                        params![target.key, exposed.id.to_string()],
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<Time>>(1)?)),
+                    )
+                    .optional()?;
+                if let Some((phase, Some(at))) = prior {
+                    // Let Rows apply the same correction rule as a live read.
+                    record.rows.latest = Some(Snapshot {
+                        turn: Some(Turn {
+                            id: exposed.id,
+                            phase: serde_json::from_str(&phase)?,
+                        }),
+                        goal: None,
+                    });
+                    record.rows.done = Some((exposed.id, at));
+                }
+            }
         }
     }
     // A goal continuation has no new request. Never apply the current
@@ -268,7 +292,8 @@ pub(super) fn observe(
         .rows
         .observe(number, Input::Read(reading.snapshot), now);
     let withdrawn = together::delivery::settle(&tx, number, &record.rows)?;
-    let changed = reply != rig_rules::Reply::Unchanged
+    let changed = previous.turn != reading.snapshot.turn
+        || reply != rig_rules::Reply::Unchanged
         || record.line != reading.line
         || record.started != reading.started;
     if changed {
@@ -308,6 +333,13 @@ pub(super) fn observe(
         )?;
     }
     tx.commit()?;
+    // An ordinary repair read of the same idle chat keeps its start time.
+    record.rows.watch = rig_rules::Watch::Current;
+    if record.rows.delivery_block(false).is_none() {
+        live.idle_since.entry(target.key.clone()).or_insert(now);
+    } else {
+        live.idle_since.remove(&target.key);
+    }
     target
         .previous
         .set(Some(reading.snapshot.turn.map(|t| t.id)));

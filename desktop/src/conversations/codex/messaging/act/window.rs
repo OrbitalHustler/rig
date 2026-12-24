@@ -581,24 +581,43 @@ fn outgoing(
     Ok(out)
 }
 
-pub(crate) fn issues(db: &Connection, now: u64) -> anyhow::Result<Vec<DeliveryIssue>> {
+pub(crate) fn issues(
+    db: &Connection,
+    idle_since: Option<&std::collections::HashMap<String, u64>>,
+    now: u64,
+    next: &mut Option<u64>,
+) -> anyhow::Result<Vec<DeliveryIssue>> {
     let mut q = db.prepare(
-        "SELECT c.number, n.name, a.id FROM attempt a JOIN conversations c USING(rig)
-        LEFT JOIN conversation_names n USING(rig) WHERE a.removal IS NOT 'deleted'
-        AND (a.evidence IN ('unknown','refused') OR a.conflict IS NOT NULL OR a.removal='requested'
-        OR (a.evidence='pending' AND a.diagnostic IS NOT NULL)
-        OR (a.created+120<=? AND a.client IN (SELECT client FROM team_delivery)))
-        AND NOT EXISTS(SELECT 1 FROM attempt child WHERE child.retry_of=a.id) ORDER BY a.id",
+        "SELECT c.number, n.name, a.id, a.rig, a.created,
+            (a.evidence IN ('unknown','refused') OR a.conflict IS NOT NULL OR a.removal IS 'requested'
+             OR (a.evidence='pending' AND a.diagnostic IS NOT NULL)) AS immediate
+         FROM attempt a JOIN conversations c USING(rig)
+         LEFT JOIN conversation_names n USING(rig) WHERE a.removal IS NOT 'deleted'
+         AND (immediate OR a.client IN (SELECT client FROM team_delivery))
+         AND NOT EXISTS(SELECT 1 FROM attempt child WHERE child.retry_of=a.id) ORDER BY a.id",
     )?;
-    Ok(q.query_map([now], |r| {
+    let mut rows = q.query([])?;
+    let mut issues = Vec::new();
+    while let Some(r) = rows.next()? {
+        if !r.get::<_, bool>("immediate")? {
+            let rig = r.get_ref(3)?.as_str()?;
+            let Some(&since) = idle_since.and_then(|times| times.get(rig)) else {
+                continue;
+            };
+            let due = since.max(r.get(4)?) + 120;
+            if due > now {
+                *next = Some(next.map_or(due, |t| t.min(due)));
+                continue;
+            }
+        }
         let id = r.get::<_, i64>(0)?.to_string();
-        Ok(DeliveryIssue {
+        issues.push(DeliveryIssue {
             name: r
                 .get::<_, Option<String>>(1)?
                 .unwrap_or_else(|| format!("Codex #{id}")),
             id,
             attempt: r.get::<_, i64>(2)?.to_string(),
-        })
-    })?
-    .collect::<rusqlite::Result<_>>()?)
+        });
+    }
+    Ok(issues)
 }

@@ -37,6 +37,7 @@ pub(crate) struct Live {
     pub(crate) submissions: HashMap<String, Option<&'static str>>,
     refresh: HashMap<String, String>,
     pub(super) permit: HashMap<String, super::together::goals::Permission>,
+    idle_since: HashMap<String, Time>,
     deadline: Option<Time>,
 }
 
@@ -261,6 +262,9 @@ impl See {
     }
 
     fn publish(&self, live: &mut Live, key: &str, status: Watch, changed: bool) {
+        if status != Watch::Current {
+            live.idle_since.remove(key);
+        }
         if matches!(status, Watch::NotWatching { .. }) {
             live.revoke(key);
         }
@@ -288,8 +292,27 @@ impl See {
     }
 
     pub fn pause_wakes(&self, db: &Connection, paused: bool) -> Result<serde_json::Value> {
+        self.pause_at(db, paused, now)
+    }
+
+    pub(super) fn pause_at(
+        &self,
+        db: &Connection,
+        paused: bool,
+        clock: impl FnOnce() -> Time,
+    ) -> Result<serde_json::Value> {
         let mut live = self.live.lock().unwrap();
-        db.execute("UPDATE team_control SET paused=?", [paused])?;
+        if db.execute(
+            "UPDATE team_control SET paused=?1 WHERE paused!=?1",
+            [paused],
+        )? > 0
+            && !paused
+        {
+            let at = clock();
+            for since in live.idle_since.values_mut() {
+                *since = at;
+            }
+        }
         if paused {
             live.permit.clear();
         }
@@ -304,6 +327,7 @@ impl See {
 
 impl Live {
     pub(crate) fn refresh(&mut self, rig: String, thread: &str) {
+        self.idle_since.remove(&rig);
         self.watches
             .insert(rig.clone(), Update::Checking.watch(self.watch(&rig)));
         self.refresh.insert(rig, thread.to_owned());

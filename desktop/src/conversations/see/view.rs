@@ -120,16 +120,15 @@ pub(super) fn dashboard(
     let mut query = tx.prepare(&format!("{SOURCE} OR EXISTS(SELECT 1 FROM team_mail m WHERE m.request=c.rig AND m.recipient=c.number AND m.personal) ORDER BY c.number"))?;
     let mut rows = query.query([])?;
     let mut chats = Vec::new();
-    let mut next = tx.query_one(
-        "SELECT min(a.created+120) FROM attempt a JOIN team_delivery w ON w.client=a.client WHERE a.created+120>?",
-        [now], |r|r.get::<_,Option<Time>>(0))?;
+    let paused = together::delivery::paused(tx)?;
+    let mut next = None;
     let mut view = View {
         workspaces: crate::conversations::folders::list(tx)?,
-        issues: window::issues(tx, now)?,
+        issues: window::issues(tx, (!paused).then_some(&live.idle_since), now, &mut next)?,
         pilot_changes: together::team::changes(tx)?,
         messages: together::mail::for_person(tx, live)?,
         reader: super::super::summary::view(tx, now, &mut next)?,
-        wakes_paused: together::delivery::paused(tx)?,
+        wakes_paused: paused,
         ..View::default()
     };
     // Keep ancestors for the paths in All without restoring deleted pages to the outline.

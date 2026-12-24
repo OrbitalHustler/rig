@@ -28,6 +28,7 @@ enum Op {
 }
 #[derive(Debug, Clone, Copy)]
 enum Reply {
+    Queued,
     Read,
     Lost,
     Refused,
@@ -39,6 +40,7 @@ struct Life {
     db: Connection,
     // External facts survive restarting Rig.
     history: BTreeMap<Id, Vec<Turn>>,
+    done: BTreeMap<TurnId, Time>,
     late: BTreeMap<Id, String>,
     receipts: BTreeMap<String, String>,
     owners: BTreeMap<Id, Id>,
@@ -77,6 +79,7 @@ impl Life {
             core,
             db,
             history: BTreeMap::new(),
+            done: BTreeMap::new(),
             late: BTreeMap::new(),
             receipts: BTreeMap::new(),
             owners: BTreeMap::new(),
@@ -309,13 +312,16 @@ impl Life {
                         .see
                         .deciding(|live| see::click(&mut self.db, live, row, at))?;
                     ensure!(applied != expired, "incorrect dashboard action #{i} {op:?}");
-                    self.hit(if expired {
+                    let event = if expired {
                         "expired undo rejected"
                     } else if row["action"] == "Undo" {
+                        self.done.remove(&self.turn(i).id);
                         "undo"
                     } else {
+                        self.done.insert(self.turn(i).id, at);
                         "done"
-                    });
+                    };
+                    self.hit(event);
                 } else {
                     self.hit("skip")
                 }
@@ -330,7 +336,7 @@ impl Life {
             Reopen => {}
             Pause(paused) => {
                 self.hit(if paused { "pause" } else { "unpause" });
-                self.core.see.pause_wakes(&self.db, paused)?;
+                self.core.see.pause_at(&self.db, paused, || at)?;
             }
             Deliver(i, reply) => {
                 let client = uuid(at).to_string();
@@ -341,6 +347,7 @@ impl Life {
                 {
                     ensure!(!delivery::paused(&self.db)?, "automatic send during pause");
                     self.hit(match reply {
+                        Reply::Queued => "queued",
                         Reply::Read => "wake entered",
                         Reply::Lost => "queue error",
                         Reply::Crash => "pending at crash",
@@ -348,6 +355,12 @@ impl Life {
                     });
                     self.audit_send(i, &client, &text)?;
                     match reply {
+                        Reply::Queued => act::outcome(
+                            &mut self.db,
+                            &self.core.see,
+                            &client,
+                            act::Outcome::Queued,
+                        )?,
                         Reply::Read => self.enter(i, &client, at)?,
                         Reply::Refused => act::outcome(
                             &mut self.db,
@@ -521,6 +534,17 @@ impl Life {
                 );
             }
             let result = subject(db, i)?.1;
+            let turn = self.turn(i).id;
+            ensure!(
+                result.done == self.done.get(&turn).map(|&at| (turn, at)),
+                "wrong Done receipt #{i}"
+            );
+            if result.done.is_some() && row.is_some_and(|r| r["waiting"].is_number()) {
+                ensure!(
+                    row.unwrap()["section"] != "Done recently",
+                    "hidden work #{i}"
+                );
+            }
             if work.contains(&i) {
                 let state = if delivery::paused(db)? {
                     "paused with work"
@@ -616,6 +640,118 @@ fn sequence(ops: &[Op]) -> Vec<(Time, Op)> {
             Some((*at, op))
         })
         .collect()
+}
+
+#[test]
+fn visible_revert_keeps_original_done_and_undo() -> Result<()> {
+    let mut ops = vec![Finish(1), Click(1), Resume(1), Finish(1), Reopen, Revert(1)];
+    let l = run(&sequence(&ops))?;
+    ensure!(
+        subject(&l.db, 1)?.1.done == Some((uuid(1), START + 2)),
+        "lost original receipt"
+    );
+    let mut expiry = sequence(&ops);
+    expiry.push((START + 2 + rig_rules::RECENT, Timer));
+    let expired = run(&expiry)?;
+    ensure!(
+        !expired.board["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "1"),
+        "restarted Undo window"
+    );
+    ops.extend([Click(1), Resume(1), Finish(1), Revert(1)]);
+    let l = run(&sequence(&ops))?;
+    ensure!(
+        subject(&l.db, 1)?.1.done.is_none() && l.counts.get("undo") == Some(&1),
+        "Undo lost"
+    );
+    Ok(())
+}
+
+#[test]
+fn revert_to_corrected_ending_is_news() -> Result<()> {
+    let mut l = run(&sequence(&[Stop(1), Click(1), Resume(1), Finish(1)]))?;
+    let corrected = Turn {
+        id: uuid(1),
+        phase: Phase::Completed(START + 1),
+    };
+    l.core
+        .see
+        .deciding(|live| see::observe_turn(&mut l.db, live, &key(1), corrected, START + 5, true))?;
+    let rows = subject(&l.db, 1)?.1;
+    ensure!(
+        rows.done.is_none() && rows.view(START + 5).section == Some(rig_rules::Section::YourTurn),
+        "correction hidden"
+    );
+    Ok(())
+}
+
+#[test]
+fn visible_report_resurfaces_done_lead_without_starting_it() -> Result<()> {
+    let l = run(&sequence(&[
+        Add(1, 2),
+        Finish(1),
+        Click(1),
+        Finish(3),
+        Click(3),
+        Pause(true),
+        Finish(2),
+        Reopen,
+        Deliver(1, Reply::Read),
+    ]))?;
+    ensure!(
+        l.board["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "3" && r["section"] == "Done recently"),
+        "unrelated lead changed"
+    );
+    let row = l.board["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "1")
+        .unwrap();
+    ensure!(
+        row["section"] == "Working" && row["waiting"] == 1 && row["action"] == "Undo",
+        "lead in {}",
+        row["section"]
+    );
+    ensure!(l.sent.is_empty() && l.turn(1).id == uuid(1), "lead started");
+    Ok(())
+}
+
+#[test]
+fn visible_queue_warning_requires_one_unbroken_stretch() -> Result<()> {
+    let mut steps = sequence(&[Add(1, 2), Finish(1), Finish(2), Deliver(1, Reply::Queued)]);
+    steps.extend([(START + 123, Pause(true)), (START + 723, Timer)]);
+    let l = run(&steps)?;
+    ensure!(
+        l.sent.len() == 1 && l.board["issues"].is_null(),
+        "pause warned"
+    );
+    steps.extend([(START + 724, Pause(false)), (START + 843, Timer)]);
+    ensure!(run(&steps)?.board["issues"].is_null(), "pause counted");
+    steps.extend([(START + 844, Reopen), (START + 963, Timer)]);
+    let mut l = run(&steps)?;
+    ensure!(l.board["issues"].is_null(), "restart counted");
+    see::lose_watch(&l.core.see, &mut l.db, &key(1));
+    l.check(START + 969)?;
+    ensure!(l.board["issues"].is_null(), "lost watch counted");
+    let idle = START + 970;
+    l.observe(1, idle)?;
+    l.observe(1, idle + 110)?;
+    l.check(idle + 119)?;
+    ensure!(l.board["issues"].is_null(), "early warning");
+    l.check(idle + 120)?;
+    ensure!(l.board["issues"][0]["id"] == "1", "repair reset the clock");
+    l.enter(1, &uuid(START + 4).to_string(), idle + 121)?;
+    l.check(idle + 121)?;
+    ensure!(l.board["issues"].is_null(), "alert after read");
+    Ok(())
 }
 
 #[test]
@@ -853,7 +989,13 @@ fn random(seed: u64, steps: usize) -> Result<BTreeMap<&'static str, usize>> {
         let j = rng.u64(1..=COUNT);
         let k = rng.u64(1..=COUNT);
         let reply = *rng
-            .choice(&[Reply::Read, Reply::Refused, Reply::Lost, Reply::Crash])
+            .choice(&[
+                Reply::Read,
+                Reply::Refused,
+                Reply::Lost,
+                Reply::Crash,
+                Reply::Queued,
+            ])
             .unwrap();
         match rng.u8(0..16) {
             0 => ops.extend([Add(i, j), Finish(j), Add(k, j)]),
