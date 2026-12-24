@@ -58,27 +58,42 @@ def read(path):
     return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=4)
 
 
-def inspect(path, version):
+def column_names(db, table):
+    return tuple(r[0] for r in db.execute("SELECT name FROM pragma_table_info(?) ORDER BY cid", (table,)))
+
+
+def compared_columns(db, version):
+    columns = {t: column_names(db, t) for t in (
+        "pages", "page_versions", "draft", "conversations", "conversation_names",
+        "journal", "journal_pages", "workspace")}
+    columns["attempt"] = ("client", "rig", "request")
+    columns["team_request"] = ("id", "caller", "command")
+    columns["approval"] = ("key", "rig", "request")
+    if version >= 16:
+        columns["links"] = ("id", "rig", "node", "initial", "opened", "ended", "last_turn")
+        columns["boundaries"] = ("id", "first_turn")
+    if column_names(db, "team_mail"):
+        columns["team_mail"] = ("id", "sender", "recipient", "words")
+    return columns
+
+
+def inspect(path, version, baseline=None):
     with closing(read(path)) as db:
         db.execute("BEGIN")
         deploy.integrity(db)
         require(db.execute("PRAGMA user_version").fetchone() == (version,), "Wrong schema")
-        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-        queries = {t: "*" for t in ("pages", "page_versions", "draft", "conversations",
-                                     "conversation_names", "journal", "journal_pages", "workspace")}
-        queries["attempt"] = "client,rig,request"
-        queries["team_request"] = "id,caller,command"
-        queries["approval"] = "key,rig,request"
-        if version >= 16:
-            queries["links"] = "id,rig,node,initial,opened,ended,last_turn"
-            queries["boundaries"] = "id,first_turn"
-        if "team_mail" in tables:
-            queries["team_mail"] = "id,sender,recipient,words"
-        result = {}
-        for table, columns in queries.items():
-            source = ("links WHERE first_turn IS NOT NULL OR opened IS NULL OR ended IS NOT NULL"
-                      if table == "boundaries" else table)
-            rows = db.execute(f"SELECT {columns} FROM {source}")
+        # Freeze the projection before migration. New columns have no old
+        # values to compare. Missing names must fail even for empty tables.
+        projections = baseline["columns"] if baseline else compared_columns(db, version)
+        result = {"columns": projections}
+        for table, columns in projections.items():
+            source = "links" if table == "boundaries" else table
+            names = column_names(db, source)
+            require(names and set(columns) <= set(names), "Missing table or column in " + table)
+            if table == "boundaries":
+                source += " WHERE first_turn IS NOT NULL OR opened IS NULL OR ended IS NOT NULL"
+            fields = ",".join('"' + name.replace('"', '""') + '"' for name in columns)
+            rows = db.execute(f"SELECT {fields} FROM {source}")
             result[table] = {hashlib.sha256(repr(row).encode()).digest() for row in rows}
         layout = db.execute("SELECT layout FROM frame").fetchone()
         if layout:
@@ -117,7 +132,7 @@ def compare(before, after, live=False):
             require(actual == value, "Changed " + key)
 
 
-def migrate(tree, path, version):
+def migrate(tree, path, version, baseline):
     home = path.parent.parent
     env = dict(HOME=str(home), PATH="/usr/bin", TMPDIR=str(home), RIG_INSTALL_TRIAL="1")
     with subprocess.Popen([tree / deploy.CORE, "serve", "--profile", path.parent,
@@ -128,7 +143,7 @@ def migrate(tree, path, version):
             while deploy.core_pid(tree, path.parent) != child.pid:
                 require(child.poll() is None and time.monotonic() < deadline, "Migration unavailable")
                 time.sleep(.05)
-            migrated = inspect(path, version)
+            migrated = inspect(path, version, baseline)
         finally:
             if child.poll() is None:
                 child.terminate()
@@ -152,7 +167,7 @@ def rehearse(source, previous, candidate, opening=True):
             deploy.trial(previous, path, old)
             print("Previous release opened the copy", flush=True)
             deploy.trial(candidate, path, new)
-        compare(baseline, migrate(candidate, path, new))
+        compare(baseline, migrate(candidate, path, new, baseline))
         return baseline
 
 
@@ -163,7 +178,7 @@ def health(profile, tree, baseline, *, retry=False):
     session = deploy.exchange(profile, tree, time.monotonic() + 5)
     if session or not retry or deploy.desktop_locked(profile / "SingletonLock"):
         require(session and session.get("status") == "healthy", "Desktop unavailable")
-    compare(baseline, inspect(deploy.database(profile), deploy.schema(tree)), live=True)
+    compare(baseline, inspect(deploy.database(profile), deploy.schema(tree), baseline), live=True)
 
 
 SENSITIVE = re.compile(

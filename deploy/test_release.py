@@ -112,8 +112,8 @@ class Release(unittest.TestCase):
 
     def test_after_publication(self):
         inspect = self.api["inspect"]
-        def missing_draft(source, version):
-            observed = inspect(source, version)
+        def missing_draft(source, version, baseline=None):
+            observed = inspect(source, version, baseline)
             if source == self.file and self.d.selected() != self.previous.name:
                 observed["draft"] = set()
             return observed
@@ -248,6 +248,33 @@ class Release(unittest.TestCase):
             db.row_factory = sqlite3.Row
             self.assertEqual([dict(row) for row in db.execute("SELECT * FROM attempt ORDER BY id")], before)
 
+    def test_migration_compares_the_original_columns(self):
+        path = self.profile.parent / "trial.sqlite"
+        version = self.d.schema(self.previous)
+        for statement, allowed in (
+            ("ALTER TABLE draft ADD COLUMN extra TEXT DEFAULT 'new'", True),
+            ("UPDATE draft SET text='keep Me'", False),
+            ("ALTER TABLE draft DROP COLUMN reply_to", False),
+            ("ALTER TABLE draft RENAME COLUMN reply_to TO renamed", False),
+            ("DELETE FROM draft", False),
+            ("DROP TABLE draft", False),
+        ):
+            with self.subTest(statement=statement):
+                with closing(sqlite3.connect(self.file)) as src, closing(sqlite3.connect(path)) as db:
+                    src.backup(db)
+                    original = self.api["inspect"](path, version)
+                    db.execute(statement)
+                    db.commit()
+                for live in (False, True):
+                    with self.subTest(live=live):
+                        if allowed:
+                            current = self.api["inspect"](path, version, original)
+                            self.api["compare"](original, current, live=live)
+                        else:
+                            with self.assertRaisesRegex(self.api["Stop"], "draft"):
+                                current = self.api["inspect"](path, version, original)
+                                self.api["compare"](original, current, live=live)
+
     def test_migration_and_draft_loss(self):
         scratch = self.profile.parent / "rehearsal"
         scratch.mkdir()
@@ -263,12 +290,12 @@ class Release(unittest.TestCase):
             """)
         baseline = self.api["inspect"](path, 15)
         version = self.d.schema(self.previous)
-        migrated = self.api["migrate"](self.previous, path, version)
+        migrated = self.api["migrate"](self.previous, path, version, baseline)
         self.api["compare"](baseline, migrated)
         with closing(sqlite3.connect(path)) as db, db:
             db.execute("UPDATE pages SET body=CASE id WHEN 1 THEN 'two' ELSE 'one' END")
         with self.assertRaisesRegex(self.api["Stop"], "pages"):
-            self.api["compare"](baseline, self.api["inspect"](path, version))
+            self.api["compare"](baseline, self.api["inspect"](path, version, baseline))
         with patch.dict(self.api, migrate=lambda *args: dict(baseline, draft=(0, b""))):
             self.assertIn("at private rehearsal", self.run_ship())
         self.assertEqual(self.api["tip"](), self.old)

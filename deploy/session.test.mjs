@@ -318,22 +318,22 @@ exec "$0" "$@"`);
 	await expect(body()).toHaveText("First save");
 	await win.locator(".session-open").click();
 	await win.getByRole("button", { name: "Journal", exact: true }).click();
-	const status = win.locator(".journal-auto");
-	await expect(status).toContainText("Core online");
+	const status = win.locator(".journal-status");
+	await expect(status).toContainText("No turns reviewed yet");
 	assert.equal(owner(), recovered);
 	assert.equal(
 		readFileSync(join(home, "attempts"), "utf8"),
 		"started\n".repeat(3),
 	);
 	await stop();
-	await expect(status).toContainText("Refresh to check automatic status");
+	await expect(status).toContainText("Journal unavailable");
 	gateService("exit 3");
 	await assert.rejects(click(), {
 		code: 1,
 		stderr: /Core startup unconfirmed/,
 	});
 	assert.equal(owner(), null);
-	await expect(status).toContainText("Refresh to check automatic status");
+	await expect(status).toContainText("Journal unavailable");
 	await win.getByRole("button", { name: "Close conversation" }).click();
 	await body().click();
 	await win.keyboard.press("Control+End");
@@ -341,13 +341,17 @@ exec "$0" "$@"`);
 	await expect(win.getByRole("status")).toContainText("Not saved yet");
 	await win.locator(".session-open").click();
 	await win.getByRole("button", { name: "Journal", exact: true }).click();
-	await expect(status).toContainText("Refresh to check automatic status");
+	await expect(status).toContainText("Journal unavailable");
 	renameSync(`${core}.real`, core);
 	await click();
 	const replacement = owner();
 	assert.ok(replacement && replacement !== recovered);
-	await expect(status).toContainText("Core online");
-	await expect(status.getByRole("button", { name: "Enable…" })).toBeEnabled();
+	await expect(status).toContainText("No turns reviewed yet");
+	await win.getByRole("button", { name: "Journal options" }).click();
+	await expect(
+		win.getByRole("button", { name: "Generate entry…" }),
+	).toBeEnabled();
+	await win.keyboard.press("Escape");
 	mkdirSync("artifacts", { recursive: true });
 	const artifacts = mkdtempSync(resolve("artifacts/installed-"));
 	console.log(artifacts);
