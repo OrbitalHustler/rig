@@ -210,6 +210,24 @@ class Release(unittest.TestCase):
             self.assertIn("push unconfirmed", self.run_ship())
         self.assertIn("already verified", self.run_ship(0))
 
+    def test_recent_delivery_blocks_but_uncertain_receipts_survive(self):
+        with closing(sqlite3.connect(self.file)) as db, db:
+            db.execute("""INSERT INTO attempt(client,rig,binding,request,claimed_view,created,evidence)
+                       VALUES('recent','rig-seven','{}','{}','{}',unixepoch(),'pending')""")
+        self.assertIn("Delivery in progress", self.run_ship())
+        self.assertEqual(self.d.selected(), self.previous.name)
+        with closing(sqlite3.connect(self.file)) as db, db:
+            db.execute("UPDATE attempt SET confirmed=1,diagnostic='Too many history pages'")
+            db.execute("""INSERT INTO attempt(client,rig,binding,request,claimed_view,created,evidence)
+                       VALUES('old','rig-seven','{}','{}','{}',unixepoch()-60,'pending')""")
+            db.row_factory = sqlite3.Row
+            before = [dict(row, evidence="unknown") for row in db.execute("SELECT * FROM attempt ORDER BY id")]
+        self.d.stage = lambda: self.lab.prepare(self.new + "-retry", "ok").name
+        self.run_ship(0)
+        with closing(sqlite3.connect(self.file)) as db:
+            db.row_factory = sqlite3.Row
+            self.assertEqual([dict(row) for row in db.execute("SELECT * FROM attempt ORDER BY id")], before)
+
     def test_migration_and_draft_loss(self):
         scratch = self.profile.parent / "rehearsal"
         scratch.mkdir()

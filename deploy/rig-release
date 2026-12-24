@@ -90,14 +90,26 @@ def inspect(path, version):
         drafts, = db.execute("SELECT count(*) FROM draft WHERE text!=''").fetchone()
         print(f"Schema {version}, {len(result['pages'])} pages, {len(result['conversations'])} chats, "
               f"{running} running, {waits} waits, {drafts} unsent drafts", flush=True)
-        require(not db.execute("SELECT 1 FROM attempt WHERE evidence='pending'").fetchone(),
+        require(not db.execute("""SELECT 1 FROM attempt WHERE evidence='pending'
+                AND diagnostic IS NULL AND created > unixepoch()-60""").fetchone(),
                 "Delivery in progress")
+        # Core startup changes surviving pending claims to unknown. Compare
+        # everything else, including the original confirmation and diagnostic.
+        result["uncertain receipts"] = {
+            hashlib.sha256(repr(row).encode()).digest()
+            for row in db.execute("""SELECT id,client,rig,binding,request,claimed_view,created,
+                retry_of,queue,confirmed,conflict,read_turn,item,removal,diagnostic FROM attempt
+                WHERE evidence IN ('pending','unknown')""")
+        }
         result["original links"] = set(db.execute("SELECT rig,node,initial FROM links"))
         return result
 
 
 def compare(before, after, live=False):
     for key, value in before.items():
+        # Trial Core does not reconcile. Live Core can prove an old delivery.
+        if live and key == "uncertain receipts":
+            continue
         actual = after.get(key)
         if live and isinstance(value, set) and isinstance(actual, set):
             require(value <= actual, "Lost " + key)
