@@ -20,3 +20,28 @@ export type DashboardProps = {
 	open: (target: Target) => void;
 	act: (click: Click) => Promise<"applied" | "stale" | "failed" | "unknown">;
 };
+
+// The admitted window receives the generated projection plus the IDs needed
+// for quiet rows in All and page panels. Conversation IDs are decimal Rig numbers.
+export type DashboardSnapshot = Dashboard & {
+	checkedIds: string[];
+	putAwayUndo: Click[];
+};
+
+export type SeeEvent = {
+	history: string;
+	at: number; // Unix seconds
+	actor: "Rig" | "You";
+	event: "Interrupted" | "Cut" | "Resumed" | "Done" | "Undone";
+	turn: string;
+	previous?: string;
+};
+
+// window.pages. Subscribe before reading and reread after a lost reply.
+// An unavailable read resolves to undefined. Never replay a click.
+export type SeeBridge = {
+	dashboard(): Promise<DashboardSnapshot | undefined>;
+	onDashboard(dirty: () => void): () => void;
+	dashboardAction: DashboardProps["act"];
+	seeHistory(id: string): Promise<SeeEvent[] | undefined>; // newest first
+};
