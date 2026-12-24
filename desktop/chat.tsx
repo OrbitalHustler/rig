@@ -1,9 +1,9 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Conversation as Reader } from "./conversation/Conversation";
 import { project, useLog } from "./conversation/talk";
 import { Badge } from "./dashboard/Badge";
 import type { Conversation as Row } from "./dashboard/contract";
-import { SeeHistory } from "./dashboard/Inbox";
+
 import type { See } from "./dashboard/see";
 import { Icon } from "./icon";
 import { Marks } from "./marks";
@@ -61,6 +61,33 @@ export function Chat({
 		!journal && see.available,
 		writer.history,
 	);
+	// A Journal jump waits for Talk's fresh page, even if this window kept an
+	// older copy while the user read the journal.
+	const [jump, seek] = useState<{ turn: string; read: number }>();
+	const [missing, report] = useState(false);
+	const fresh = jump && log.read >= jump.read;
+	const target =
+		fresh &&
+		!log.error &&
+		log.page?.turns.some((t) => t.id === jump.turn && t.items.length)
+			? jump.turn
+			: undefined;
+	useEffect(() => {
+		if (!jump || journal || target || (!fresh && see.available)) return;
+		if (!see.available || log.error || !log.earlier) {
+			report(true);
+			seek(undefined);
+		} else if (log.page) log.earlier();
+	}, [
+		jump,
+		journal,
+		target,
+		log.error,
+		log.page,
+		log.earlier,
+		fresh,
+		see.available,
+	]);
 	const turns = useMemo(
 		() => project(log.page, log.partial),
 		[log.page, log.partial],
@@ -144,7 +171,11 @@ export function Chat({
 				<button
 					type="button"
 					aria-pressed={journal}
-					onClick={() => showJournal(true)}
+					onClick={() => {
+						seek(undefined);
+						report(false);
+						showJournal(true);
+					}}
 				>
 					<Icon name="page" />
 					Journal
@@ -161,14 +192,32 @@ export function Chat({
 				<Journal
 					id={id}
 					settings={settings}
-					events={
-						row.number !== null ? (
-							<SeeHistory id={String(row.number)} connected={see.available} />
-						) : null
-					}
+					number={row.number}
+					connected={see.available}
+					jump={(turn) => {
+						report(false);
+						seek({ turn, read: writer.editor.reader.refresh() });
+						showJournal(false);
+					}}
 				/>
 			)}
 			<div className="transcript" hidden={journal}>
+				{(missing || jump) && (
+					<div className="chat-error" role="status">
+						{missing
+							? "This turn is unavailable in the current history."
+							: "Finding this turn…"}
+						<button
+							type="button"
+							onClick={() => {
+								seek(undefined);
+								report(false);
+							}}
+						>
+							{missing ? "Dismiss" : "Cancel"}
+						</button>
+					</div>
+				)}
 				{links.length > 0 && (
 					<div className="delegations">
 						{links.map(({ peer, direction, client }) => (
@@ -212,6 +261,8 @@ export function Chat({
 					hidden: journal,
 					middle,
 					outgoing: <Outgoing panel={writer} users={log.page?.users ?? []} />,
+					turn: target,
+					found: () => seek(undefined),
 					target: writer.editor.target,
 					reached: () => {
 						writer.editor.target = undefined;

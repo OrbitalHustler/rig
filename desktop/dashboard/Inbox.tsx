@@ -1,9 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { Workspace } from "../workspace";
 import { writing } from "../writing/session";
-import type { Click, Navigate, PilotChange, SeeEvent } from "./contract";
+import type { Click, Navigate, PilotChange } from "./contract";
 import { Dashboard } from "./Dashboard";
-import { type See, watch } from "./see";
+import type { See } from "./see";
 import { label } from "./TeamCard";
 import "./inbox.css";
 
@@ -278,45 +278,6 @@ export function AwayUndo({ see, click }: { see: See; click: Click }) {
 					{message}
 				</span>
 			)}
-		</>
-	);
-}
-
-export function SeeHistory({
-	id,
-	connected,
-}: {
-	id: string;
-	connected: boolean;
-}) {
-	const [events, setEvents] = useState<SeeEvent[]>();
-	const [failed, setFailed] = useState(false);
-	useEffect(() => {
-		if (!connected) return;
-		const reader = watch(
-			window.pages.onDashboard,
-			() => window.pages.seeHistory(id),
-			(next) => {
-				if (next) setEvents(next);
-				setFailed(!next);
-			},
-		);
-		return reader.stop;
-	}, [connected, id]);
-	return (
-		<>
-			{(!connected || failed) && (
-				<p role="status">
-					Conversation history unavailable.{" "}
-					{events?.length ? "Showing earlier events." : ""}
-				</p>
-			)}
-			{events?.map((e) => (
-				<div key={`${e.history}:${e.event}`} className="see-event">
-					<strong>{e.message ?? e.event}</strong> · {e.actor} ·{" "}
-					{new Date(e.at * 1000).toLocaleString()}
-				</div>
-			))}
 		</>
 	);
 }

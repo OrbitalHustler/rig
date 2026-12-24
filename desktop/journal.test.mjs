@@ -1154,3 +1154,56 @@ test("double click follows the lower row even when unfolding scrolls it", async 
 	await expect(head).toBeInViewport({ ratio: 1 });
 	assert.deepEqual(errors, []);
 });
+
+for (const recovered of [true, false])
+	test(`Journal waits for the next Talk reply after an outage (recovered ${recovered})`, async (t) => {
+		const { page, errors } = await openRenderer(
+			t,
+			{ width: 1260, height: 725 },
+			fixture,
+		);
+		await page.evaluate(() => {
+			const read = window.pages.talk;
+			window.pages.talk = async () => undefined;
+			window.hold = () => {
+				window.pages.talk = async (_id, request) => {
+					if (request.before === "older") return read();
+					const latest = await read();
+					latest.turns = [{ id: "9", items: [] }];
+					latest.users = [];
+					latest.before = "older";
+					return new Promise((resolve) => {
+						window.release = (ok) => resolve(ok ? latest : undefined);
+					});
+				};
+			};
+			window.pages.seeHistory = async () => [
+				{
+					history: "1",
+					at: 1798000000,
+					actor: "You",
+					event: "Done",
+					turn: "8",
+				},
+			];
+		});
+		const button = (name) => page.getByRole("button", { name, exact: true });
+		await button("All conversations").click();
+		await page.locator(".session-open").first().click();
+		await expect(
+			page.getByText("History unavailable", { exact: true }),
+		).toBeVisible();
+		await button("Journal").click();
+		await page.evaluate(() => window.hold());
+		await button("Done by you").click();
+		await page.waitForFunction(() => window.release !== undefined);
+		await expect(page.getByText(/Finding this turn/)).toBeVisible();
+		await page.evaluate((ok) => window.release(ok), recovered);
+		if (recovered) {
+			await expect(page.locator(".read-entry:focus")).toContainText("Answer 8");
+			await expect(page.locator(".read-entry:focus")).toBeInViewport();
+			await expect(page.getByText(/This turn is unavailable/)).toHaveCount(0);
+		} else
+			await expect(page.getByText(/This turn is unavailable/)).toBeVisible();
+		assert.deepEqual(errors, []);
+	});

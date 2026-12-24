@@ -54,6 +54,8 @@ type Embedded = {
 	hidden: boolean;
 	middle: boolean;
 	outgoing: React.ReactNode;
+	turn?: string;
+	found: () => void;
 	target?: string;
 	reached: () => void;
 	empty: string;
@@ -103,6 +105,7 @@ const Transcript = memo(function Transcript({
 							<div
 								className="read-entry"
 								key={entry.id}
+								data-turn={turn.id}
 								data-entry={JSON.stringify([turn.id, entry.id])}
 								data-moment={entry.id}
 							>
@@ -241,6 +244,21 @@ export function Conversation({
 	}, [first, layout]);
 	useLayoutEffect(() => {
 		if (panel?.hidden) return;
+		if (panel?.turn) {
+			const entries = log.current?.querySelectorAll<HTMLElement>(
+				`[data-turn="${CSS.escape(panel.turn)}"]`,
+			);
+			const last = entries?.[entries.length - 1];
+			if (last) {
+				returning.current = undefined;
+				last.tabIndex = -1;
+				last.focus({ preventScroll: true });
+				last.scrollIntoView({ block: "center" });
+				syncPosition();
+				panel.found();
+				return;
+			}
+		}
 		const receipt =
 			panel?.target &&
 			log.current?.querySelector<HTMLElement>(

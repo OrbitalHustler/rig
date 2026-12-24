@@ -117,7 +117,7 @@ Launch reservations and bindings require Core. The CLI proves read access to `pa
 
 ## Find a conversation
 
-**All**, beside Nodes, finds conversations by name, #number, node or the latest stored reply excerpt. Last activity filters by local date, including both endpoints. Search everywhere includes other spaces without changing membership. The row menu offers Check and Open in Herdr. A row opens the same chat and journal you see on the page. Following a link to a peer on a different page opens that view. Returning to the note restores its own panel. Drafts belong to the conversation in both places.
+**All**, beside Nodes, finds conversations by name, #number, node or the latest stored reply excerpt. Last activity filters by local date, including both endpoints. Search everywhere includes other spaces without changing membership. The row menu offers Check and Open in Herdr. Journal includes recorded stops, interruptions, resumptions, Done and Undo even with automatic journaling off. Click a timed line to read that turn in Chat. A row opens the same chat and journal you see on the page. Following a link to a peer on a different page opens that view. Returning to the note restores its own panel. Drafts belong to the conversation in both places.
 
 Use a bound Codex conversation’s Rig UUID, number or address such as `rig:conversation/84` for a targeted `rig conversation` command. Rig resolves the number to a UUID before acting. Creation request IDs and saved waits still use UUIDs.
 

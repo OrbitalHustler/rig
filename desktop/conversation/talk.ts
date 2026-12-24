@@ -59,9 +59,16 @@ function merge(older: Page, newer: Page): Page {
 
 // Both documents read through the primary's bridge. Keep one cursor chain
 // and one live join until the last visible reader leaves.
-type Log = { page?: Page; error: boolean; partial?: PartialMessage };
+type Log = {
+	read: number;
+	page?: Page;
+	error: boolean;
+	partial?: PartialMessage;
+};
 export function historyReader(id: string) {
-	let value: Log = { error: false };
+	// Only the outcome of a fresh head read can answer a Journal jump.
+	let requested = 0;
+	let value: Log = { read: 0, error: false };
 	let joined: string | null = null;
 	let refresh: (() => void) | undefined, earlier: (() => void) | undefined;
 	const listeners = new Set<() => void>();
@@ -75,6 +82,7 @@ export function historyReader(id: string) {
 		// Never reuse a continuation from a previous connection. Recover
 		// to the oldest retained message before publishing on reopen.
 		let saved: Page | undefined;
+		let reading = 0;
 		let closed = false,
 			prepend = false;
 		let view = "",
@@ -134,10 +142,11 @@ export function historyReader(id: string) {
 			return next;
 		}
 		async function load(): Promise<Page> {
-			if (prepend && saved?.before) {
+			if (prepend && saved?.before && reading === requested) {
 				prepend = false;
 				return merge(await read(saved.before), saved);
 			}
+			reading = requested;
 			let latest = await read(null);
 			const old = value.page;
 			if (!old) return latest;
@@ -163,8 +172,12 @@ export function historyReader(id: string) {
 			() => () => {},
 			load,
 			(next) => {
-				if (!next) return publish({ error: true });
+				if (!next) return publish({ read: reading, error: true });
 				saved = next;
+				// A Journal jump and Load earlier can share a single refresh.
+				// After the fresh head, honour the other window's queued page.
+				if (!next.before) prepend = false;
+				if (prepend) void reader.refresh();
 				const p = value.partial;
 				const complete =
 					p &&
@@ -172,6 +185,7 @@ export function historyReader(id: string) {
 						(t) => t.id === p.turn && t.items.some((i) => i.id === p.item),
 					);
 				publish({
+					read: reading,
 					error: false,
 					page: next,
 					partial: complete ? undefined : p,
@@ -202,7 +216,7 @@ export function historyReader(id: string) {
 				if (!listeners.size) {
 					// The same chat can move between panes in one React commit.
 					// Drop its transcript, keeping the reader identity with the draft.
-					value = { error: false };
+					value = { read: 0, error: false };
 					joined = null;
 				}
 			};
@@ -216,7 +230,11 @@ export function historyReader(id: string) {
 				}
 			};
 		},
-		refresh: () => refresh?.(),
+		refresh() {
+			const request = ++requested;
+			refresh?.();
+			return request;
+		},
 		earlier: () => earlier?.(),
 	};
 }

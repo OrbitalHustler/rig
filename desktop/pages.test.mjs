@@ -7845,17 +7845,21 @@ test("See dashboard follows Core through lost replies, navigation and put-away U
 	await last.click();
 	await button("Journal").click();
 	const events = win.locator(".see-event strong");
-	await expect(events).toHaveText(["Interrupted", "Resumed", "Interrupted"]);
+	await expect(events).toHaveText([
+		"Interrupted by you",
+		"Resumed",
+		"Interrupted by you",
+	]);
 	const updated = [
 		{ history: "10", at: 1798000100, actor: "You", event: "Done", turn: "b" },
 		...initial.events,
 	];
 	await publish({ ...initial, events: updated });
 	await expect(events).toHaveText([
-		"Done",
-		"Interrupted",
+		"Done by you",
+		"Interrupted by you",
 		"Resumed",
-		"Interrupted",
+		"Interrupted by you",
 	]);
 	assert.equal((await log()).histories.at(-1), "10");
 	await button("Back").click();
@@ -7878,10 +7882,10 @@ test("See dashboard follows Core through lost replies, navigation and put-away U
 	});
 	await expect(win.locator(".db-row")).toHaveCount(20);
 	await expect(events).toHaveText([
-		"Done",
-		"Interrupted",
+		"Done by you",
+		"Interrupted by you",
 		"Resumed",
-		"Interrupted",
+		"Interrupted by you",
 	]);
 	await button("Back").click();
 	await expect(last).toBeFocused();
@@ -9519,5 +9523,117 @@ test("All distinguishes matching names by parent through deletion", async (t) =>
 	await expect(rows).toContainText("Kitchen › Lighting · Put away");
 	await rows.click();
 	await expect(w.locator(".chat-bar")).toContainText("#1");
+	await d.close();
+});
+
+test("Journal interleaves saved facts and notes, jumps across pages and reports a missing turn", async (t) => {
+	const d = desktop(t);
+	const daemon = await sharedDaemon(t, d.home);
+	const w = await d.launch();
+	const button = (name) => w.getByRole("button", { name, exact: true });
+	await d.create();
+	await d.title().fill("Island guide");
+	await button("New Codex").click();
+	await button("Start Codex").click();
+	await expect(w.locator(".session-open")).toBeVisible();
+	const [thread] = daemon.threads.values();
+	const turns = Array.from({ length: 26 }, (_, i) => ({
+		id: crypto.randomUUID().replace(/^(.{14})./, "$17"),
+		status: "completed",
+		startedAt: 10 + i * 2,
+		completedAt: 11 + i * 2,
+		items: [
+			{
+				type: "agentMessage",
+				phase: "final_answer",
+				text:
+					i === 0
+						? "The tide turns at noon."
+						: `Checkpoint ${i} along the coastal path`,
+			},
+		],
+	}));
+	thread.turns = turns;
+	const db = fixtureDatabase(d.database);
+	t.after(() => db.close());
+	const { rig } = db.prepare("SELECT rig FROM conversations").get();
+	const at = new Date(2026, 9, 1, 12).getTime() / 1000;
+	db.prepare("INSERT INTO journal VALUES(?,?,0,1,?,?,?, ?,?)").run(
+		rig,
+		thread.id,
+		turns[0].id,
+		turns[0].id,
+		"fixture",
+		(at + 2) * 1000,
+		"Take the inland road after lunch.",
+	);
+	db.prepare(
+		"INSERT INTO team_stop(subject,turn,reason,at,words) VALUES(1,?,'Finished',?,?)",
+	).run(turns[0].id, at, turns[0].items[0].text);
+	const add = (time, ...events) =>
+		db
+			.prepare(
+				"INSERT INTO see_history(rig,at,actor,cause,events) VALUES(?,?,'Rig','Observed',?)",
+			)
+			.run(rig, at + time, JSON.stringify(events));
+	add(1, { event: "Cut", turn: turns[1].id });
+	add(
+		3,
+		{ event: "Resumed", turn: turns[2].id },
+		{ event: "Interrupted", turn: turns[2].id },
+	);
+	add(4, { event: "Done", turn: turns[25].id });
+	add(5, { event: "Undone", turn: turns[25].id });
+	add(6, { event: "Cut", turn: crypto.randomUUID() });
+	await w.locator(".session-open").click();
+	await expect(
+		w.getByText("Checkpoint 25 along the coastal path"),
+	).toBeVisible();
+	await button("Journal").click();
+	const feed = w.locator(".timeline");
+	await expect(feed.locator(".see-event strong,.journal-entry p")).toHaveText([
+		"Cut off",
+		"Undone",
+		"Done by you",
+		"Interrupted by you",
+		"Resumed",
+		"Take the inland road after lunch.",
+		"Cut off",
+		"Finished",
+	]);
+	await expect(feed.locator("h3")).toHaveCount(1);
+	await d.shot("journal-facts");
+	// Two windows share a reader. A jump needs a fresh head, while
+	// the other window has already asked for the page before it.
+	await w.keyboard.press("Control+Shift+n");
+	const b = await secondWindow(d);
+	await b.getByRole("tab", { name: "Island guide" }).click();
+	daemon.hold = thread.id;
+	await b.locator(".session-open").click();
+	await expect.poll(() => typeof daemon.release).toBe("function");
+	await b.locator(".read-earlier").click();
+	await feed.getByText("Done by you").click();
+	await expect(w.getByText(/Finding this turn/)).toBeVisible();
+	daemon.hold = null;
+	daemon.release();
+	await expect(w.locator(".read-entry:focus")).toContainText("Checkpoint 25");
+	await expect(b.getByText("Checkpoint 13 along the coastal path")).toHaveCount(
+		1,
+	);
+	await button("Journal").click();
+	await feed.getByText("The tide turns at noon.").click();
+	await expect(w.getByText("The tide turns at noon.")).toBeInViewport();
+	await expect(w.locator(".read-entry:focus")).toContainText(
+		"The tide turns at noon.",
+	);
+	await button("Journal").click();
+	await feed.getByText("Cut off").first().click();
+	await expect(w.getByText(/This turn is unavailable/)).toBeVisible();
+	assert.equal(
+		daemon.calls.some((c) =>
+			["turn/start", "thread/resume"].includes(c.method),
+		),
+		false,
+	);
 	await d.close();
 });

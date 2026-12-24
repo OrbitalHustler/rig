@@ -53,9 +53,20 @@ export type SeeEvent = {
 	history: string;
 	at: number; // Unix seconds
 	actor: "Rig" | "You";
-	event: "Interrupted" | "Cut" | "Resumed" | "Done" | "Undone" | "Goal";
-	message?: string;
-	turn: string;
+	position?: number;
+	event:
+		| "Finished"
+		| "Failed"
+		| "Goal stalled"
+		| "Usage limited"
+		| "Interrupted"
+		| "Cut"
+		| "Resumed"
+		| "Done"
+		| "Undone"
+		| "Goal";
+	message?: string | null;
+	turn: string | null;
 	previous?: string;
 };
 

@@ -132,6 +132,9 @@ impl Record {
 fn event(change: &Change) -> Value {
     let (event, turn) = match change {
         Change::Interrupted(_, turn) => ("Interrupted", turn),
+        Change::Cut(_, attention) if attention.reason == rig_rules::Stop::UsageLimited => {
+            ("Usage limited", &attention.turn_id)
+        }
         Change::Cut(_, attention) => ("Cut", &attention.turn_id),
         Change::Resumed { previous, turn, .. } => {
             return json!({"event":"Resumed","turn":turn.to_string(),"previous":previous.to_string()});
@@ -296,15 +299,25 @@ pub(super) fn act(
 
 pub(super) fn history(db: &Connection, id: Id) -> Result<Value> {
     let mut stmt = db.prepare(
-        "SELECT h.id,h.at,h.actor,h.events FROM see_history h
-         JOIN conversations c USING(rig) WHERE c.number=? AND h.events!='[]' ORDER BY h.id DESC",
+        // A stop report is already durable. Done also has its own See event.
+        // Several turns can be observed in one second after a reconnect.
+        // Within a turn, Resume precedes its result, then Done and Undo.
+        "SELECT h.id,h.at,h.actor,h.events,json_extract(h.events,'$[0].turn') AS turn,
+                CASE WHEN h.cause='Observed' THEN 0 ELSE 2 END AS step
+         FROM see_history h
+         JOIN conversations c USING(rig) WHERE c.number=?1 AND h.events!='[]'
+         UNION ALL
+         SELECT -s.id,s.at,'Rig',json_array(json_object('event',s.reason,'turn',s.turn,'message',s.words)),s.turn,1
+         FROM team_stop s WHERE s.subject=?1 AND s.reason IN ('Finished','Failed','Goal stalled')
+         ORDER BY 2 DESC,5 DESC,6 DESC,1 DESC",
     )?;
     let mut rows = stmt.query([id])?;
     let mut entries = vec![];
     while let Some(row) = rows.next()? {
         let events: Vec<Value> = serde_json::from_str(row.get_ref("events")?.as_str()?)?;
-        for mut event in events.into_iter().rev() {
-            event["history"] = json!(row.get::<_, u64>(0)?.to_string());
+        for (position, mut event) in events.into_iter().enumerate().rev() {
+            event["position"] = json!(position);
+            event["history"] = json!(row.get::<_, i64>(0)?.to_string());
             event["at"] = json!(row.get::<_, Time>(1)?);
             event["actor"] = json!(row.get_ref(2)?.as_str()?);
             entries.push(event);

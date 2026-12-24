@@ -200,7 +200,9 @@ fn same_turn_resumes_and_same_second_receipts_require_new_clicks() -> Result<()>
     let events = record::history(&db, 2)?;
     assert_eq!(events[0]["actor"], "You");
     assert_eq!(events[1]["event"], "Undone");
-    assert_eq!(events[3]["event"], "Cut");
+    assert_eq!(events[2]["event"], "Done");
+    assert_eq!(events[3]["event"], "Finished");
+    assert_eq!(events[4]["event"], "Cut");
     Ok(())
 }
 
@@ -626,5 +628,44 @@ fn all_finds_put_away_closings_offline_without_turning_prompts_into_replies() ->
         see.dashboard(&mut db)?["lastTurns"]["4"],
         json!({"at":35,"reply":null})
     );
+    Ok(())
+}
+
+#[test]
+fn journal_shows_each_observed_stop_once_with_its_own_words() -> Result<()> {
+    let mut db = fixture()?;
+    bind("new").apply(&mut db)?;
+    let t = target("new");
+    let mut r = reading(FIRST, Phase::Completed(1));
+    r.line = Some(TurnLine::Reply("Kept in the first turn".into()));
+    observe(&mut db, &t, r, 2)?;
+    observe(&mut db, &t, reading(SECOND, Phase::Interrupted(3)), 4)?;
+    observe(&mut db, &t, reading(SECOND, Phase::Interrupted(3)), 5)?;
+    let events = record::history(&db, 2)?;
+    assert_eq!(events.as_array().unwrap().len(), 2);
+    assert_eq!(events[0]["event"], "Interrupted");
+    assert_eq!(events[0]["turn"], SECOND);
+    assert_eq!(events[1]["event"], "Finished");
+    assert_eq!(events[1]["turn"], FIRST);
+    assert_eq!(events[1]["message"], "Kept in the first turn");
+    assert_eq!(events[1]["at"], 2);
+    Ok(())
+}
+
+#[test]
+fn same_second_catch_up_keeps_the_resume_before_its_result() -> Result<()> {
+    let mut db = fixture()?;
+    bind("new").apply(&mut db)?;
+    let t = target("new");
+    observe(&mut db, &t, reading(FIRST, Phase::Interrupted(12)), 18)?;
+    observe(&mut db, &t, reading(SECOND, Phase::Completed(15)), 18)?;
+    let history = record::history(&db, 2)?;
+    let names = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["event"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["Finished", "Resumed", "Interrupted"]);
     Ok(())
 }

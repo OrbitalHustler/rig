@@ -16,14 +16,6 @@
 .see-dashboard .db-index {
 	padding-right: 0;
 }
-.see-event {
-	padding: 8px;
-	color: var(--muted);
-	border-bottom: 1px solid var(--line);
-}
-.see-event strong {
-	color: var(--ink);
-}
 .delivery-issues {
 	max-height: 25%;
 	overflow: auto;

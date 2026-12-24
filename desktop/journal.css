@@ -107,3 +107,35 @@ dialog.journal-recovery {
 .journal-recovery .choices {
 	flex-wrap: wrap;
 }
+.see-event {
+	display: flex;
+	align-items: baseline;
+	gap: 12px;
+	padding: 6px 0;
+	color: var(--muted);
+	font-size: 13px;
+}
+.see-event time {
+	font-size: 12px;
+	min-width: 40px;
+	font-variant-numeric: tabular-nums;
+}
+.see-event button {
+	min-width: 0;
+	height: auto;
+	padding: 4px;
+	text-align: left;
+	color: var(--ink);
+}
+.see-event button:hover {
+	color: var(--accent);
+}
+.see-event button .closing {
+	display: block;
+	color: var(--muted);
+	font-size: 13px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	margin-top: 3px;
+}
