@@ -115,15 +115,15 @@ export function Work({
 	turn: string;
 	syncPosition: () => void;
 } & Access) {
-	const [expanded, setExpanded] = useState<boolean | undefined>(
-		initial ? true : undefined,
+	const [expanded, setExpanded] = useState<boolean | "saved" | undefined>(
+		initial ? "saved" : undefined,
 	);
 	const [filter, setFilter] = useState("All");
 	const [selected, setSelected] = useState<string>();
 	const picked = useRef<string>(undefined);
 	const panel = useRef<HTMLDivElement>(null);
 	const list = useRef<HTMLDivElement>(null);
-	const restore = useRef(0);
+
 	const saved = useRef(initial);
 	const declined = steps.filter((s) => s.state === "declined").length;
 	const failed = steps.filter((s) => s.state === "failed");
@@ -141,11 +141,11 @@ export function Work({
 	const visible = matches ?? steps;
 	const index = visible.findIndex((s) => s.id === selected);
 	const active = visible[index];
-	useLayoutEffect(() => {
-		if (expanded === undefined || saved.current) return;
-		panel.current?.scrollIntoView({ block: "nearest" });
-		syncPosition();
-	}, [expanded, syncPosition]);
+	const rows = grouped(visible);
+	function remember(box: HTMLDivElement) {
+		const id = box.querySelector<HTMLElement>("[data-step]")?.dataset.step;
+		if (id) saved.current = { id, offset: -box.scrollTop };
+	}
 	useLayoutEffect(() => {
 		if (!expanded) return;
 		if (
@@ -153,25 +153,35 @@ export function Work({
 			!panel.current?.contains(document.activeElement)
 		)
 			panel.current?.querySelector("button")?.focus({ preventScroll: true });
-		else if (list.current) {
-			list.current.scrollTop = restore.current;
-			if (saved.current) {
-				const row = list.current.querySelector<HTMLElement>(
-					`[data-step="${CSS.escape(saved.current.id)}"]`,
-				);
-				if (row)
-					list.current.scrollTop +=
-						row.getBoundingClientRect().top -
-						list.current.getBoundingClientRect().top -
-						saved.current.offset;
-				restore.current = list.current.scrollTop;
-				saved.current = undefined;
-			}
+		else
 			list.current
-				.querySelector<HTMLButtonElement>('[data-picked="true"]')
+				?.querySelector<HTMLButtonElement>('[data-picked="true"]')
 				?.focus({ preventScroll: true });
-		}
 	}, [expanded, selected]);
+	useLayoutEffect(() => {
+		const box = list.current;
+		if (!box) return;
+		// A read can merge with the previous page. Resolve the containing
+		// row even when its first step changed or output replaced the list.
+		const place = saved.current;
+		if (place) {
+			const i = rows.findIndex((group) =>
+				group.some((step) => step.id === place.id),
+			);
+			const row = box.children[i];
+			if (row)
+				box.scrollTop +=
+					row.getBoundingClientRect().top -
+					box.getBoundingClientRect().top -
+					place.offset;
+		}
+		remember(box);
+	});
+	useLayoutEffect(() => {
+		if (typeof expanded !== "boolean") return;
+		panel.current?.scrollIntoView({ block: "nearest" });
+		syncPosition();
+	}, [expanded, syncPosition]);
 	return (
 		<div className="read-work">
 			<button
@@ -242,7 +252,7 @@ export function Work({
 											key={name}
 											aria-pressed={items === visible}
 											onClick={() => {
-												restore.current = 0;
+												saved.current = undefined;
 												if (list.current) list.current.scrollTop = 0;
 												setFilter(name);
 											}}
@@ -256,32 +266,14 @@ export function Work({
 								className="work-scroll"
 								ref={list}
 								data-list=""
+								data-earlier={earlier ? "" : undefined}
+								data-later={later ? "" : undefined}
 								onScroll={(e) => {
-									const el = e.currentTarget;
-									const diff = el.scrollTop - restore.current;
-									restore.current = el.scrollTop;
+									remember(e.currentTarget);
 									syncPosition();
-									if (filter !== "All") return;
-									const margin = el.clientHeight / 2;
-									if (diff < 0 && el.scrollTop < margin) earlier?.();
-									if (
-										diff > 0 &&
-										el.scrollHeight - el.scrollTop - el.clientHeight < margin
-									)
-										later?.();
-								}}
-								onWheel={(e) => {
-									const el = e.currentTarget;
-									if (filter !== "All") return;
-									if (e.deltaY < 0 && !el.scrollTop) earlier?.();
-									if (
-										e.deltaY > 0 &&
-										el.scrollHeight - el.clientHeight - el.scrollTop < 1
-									)
-										later?.();
 								}}
 							>
-								{grouped(visible).map((group) => {
+								{rows.map((group) => {
 									const step = group[0];
 									const label = group.map((s) => s.label).join(", ");
 									return (
@@ -293,7 +285,7 @@ export function Work({
 											key={step.id}
 											onClick={() => {
 												picked.current = step.id;
-												restore.current = list.current?.scrollTop ?? 0;
+												if (list.current) remember(list.current);
 												setSelected(step.id);
 											}}
 										>

@@ -19,10 +19,14 @@ type Entry =
 	| Exclude<Item, Step>
 	| { kind: "work"; id: string; steps: (Item & Step)[] };
 type Run = {
+	key: string;
 	voice: "user" | "agent" | "notice" | { id: string };
 	entries: Entry[];
 };
-function runs(turn: Turn) {
+function runs(turn: Turn, pivot: string) {
+	// Key each run and folded list by the end closest to the first
+	// displayed item, so it stays mounted as either side grows.
+	let before = turn.items.some((i) => i.id === pivot);
 	const groups: Run[] = [];
 	for (const item of turn.items) {
 		const voice =
@@ -38,12 +42,16 @@ function runs(turn: Turn) {
 			typeof voice === "string"
 				? last?.voice === voice
 				: typeof last?.voice === "object" && last.voice.id === voice.id;
-		const run: Run = same && last ? last : { voice, entries: [] };
+		const run: Run = same && last ? last : { key: item.id, voice, entries: [] };
 		if (run !== last) groups.push(run);
+		if (before) run.key = item.id;
 		const previous = run.entries.at(-1);
 		if (item.kind !== "step") run.entries.push(item);
-		else if (previous?.kind === "work") previous.steps.push(item);
-		else run.entries.push({ kind: "work", id: item.id, steps: [item] });
+		else if (previous?.kind === "work") {
+			previous.steps.push(item);
+			if (before) previous.id = item.id;
+		} else run.entries.push({ kind: "work", id: item.id, steps: [item] });
+		if (item.id === pivot) before = false;
 	}
 	return groups;
 }
@@ -54,6 +62,9 @@ export type ReadingPlace = {
 };
 type Embedded = {
 	head?: number;
+	pending?: "earlier" | "later" | "latest";
+	failed?: Partial<Record<"earlier" | "later", boolean>>;
+	seeking: boolean;
 	later?: () => void;
 	latest: () => void;
 	places: Map<string, ReadingPlace>;
@@ -90,7 +101,8 @@ const Transcript = memo(function Transcript({
 	open,
 }: Content & { turn: Turn }) {
 	const [savedTurn, saved] = place ? JSON.parse(place.entry) : [];
-	return runs(turn).map(({ voice, entries }) => {
+	const [pivot] = useState(turn.items[0]?.id);
+	return runs(turn, pivot).map(({ key: runKey, voice, entries }) => {
 		const person =
 			typeof voice === "object"
 				? peer(links, voice.id)
@@ -100,7 +112,7 @@ const Transcript = memo(function Transcript({
 		let previous = "";
 		return (
 			<div
-				key={entries[0].id}
+				key={runKey}
 				className="read-run"
 				data-speaker={typeof voice === "string" ? voice : "peer"}
 			>
@@ -299,7 +311,7 @@ export function Conversation({
 			else places.delete(id);
 		}
 	}, [places, id, later]);
-	const load = useCallback(() => earlier?.(), [earlier]);
+
 	// Changing width reflows the visible entry.
 	const layout = panel?.hidden ? null : panel?.middle ? "middle" : "panel";
 	useLayoutEffect(() => {
@@ -367,7 +379,7 @@ export function Conversation({
 					el.getBoundingClientRect().top -
 					place.offset;
 				if (target > el.scrollHeight - el.clientHeight + 1 && later) {
-					later();
+					if (!panel?.failed?.later) later();
 					return;
 				}
 				returning.current = undefined;
@@ -395,8 +407,8 @@ export function Conversation({
 		const item = log.current?.querySelector<HTMLElement>(
 			`[data-moment="${CSS.escape(target)}"]`,
 		);
-		if (!item && turns.length && earlier) {
-			load();
+		if (!item && turns.length && earlier && !panel?.failed?.earlier) {
+			earlier();
 			return;
 		}
 		if (item) {
@@ -408,7 +420,56 @@ export function Conversation({
 			syncPosition();
 			reveal(null);
 		} else reveal(null);
-	}, [target, turns, earlier, load, syncPosition]);
+	}, [target, turns, earlier, panel?.failed?.earlier, syncPosition]);
+	const blocked = !!(
+		inbox ||
+		panel?.hidden ||
+		panel?.seeking ||
+		panel?.pending ||
+		target
+	);
+	const up = !panel?.failed?.earlier ? earlier : undefined;
+	const down = !panel?.failed?.later ? later : undefined;
+	useLayoutEffect(() => {
+		const el = log.current;
+		if (!el || !turns.length || blocked || (!up && !down)) return;
+		let frame = 0;
+		function check() {
+			frame = 0;
+			if (!el?.clientHeight) return;
+			// An open list at the boundary has its own scrollable buffer.
+			const distance = (side: "earlier" | "later") => {
+				const list = el.querySelector<HTMLElement>(`[data-list][data-${side}]`);
+				const space = (box: HTMLElement) =>
+					(side === "earlier"
+						? box.scrollTop
+						: box.scrollHeight - box.clientHeight - box.scrollTop) /
+					box.clientHeight;
+				return Math.max(space(el), list ? space(list) : 0);
+			};
+			const above = up ? distance("earlier") : Infinity;
+			const below = down ? distance("later") : Infinity;
+			if (above < 2 && above <= below) up?.();
+			else if (below < 2) down?.();
+		}
+		function schedule() {
+			if (!frame) frame = requestAnimationFrame(check);
+		}
+		// A new observer reports once even if the page folded to zero extra
+		// height. Its frame runs after the first paint.
+		const observer = new ResizeObserver(schedule);
+		observer.observe(el);
+		if (el.firstElementChild) observer.observe(el.firstElementChild);
+		el.addEventListener("scroll", schedule, true);
+		// A filter changes the rows in a fixed-height command list.
+		el.addEventListener("click", schedule, true);
+		return () => {
+			observer.disconnect();
+			cancelAnimationFrame(frame);
+			el.removeEventListener("scroll", schedule, true);
+			el.removeEventListener("click", schedule, true);
+		};
+	}, [blocked, up, down, turns]);
 	function chat() {
 		const edit = cards?.inbox.find((c) => c.editing);
 		if (edit) controls.act({ kind: "cancel", id: edit.id });
@@ -470,63 +531,48 @@ export function Conversation({
 					className="read-log history"
 					aria-label="Messages"
 					ref={log}
-					onScroll={(e) => {
-						if (panel?.hidden) return;
-						const previous = anchor.current;
-						const moved = previous?.element.isConnected
-							? previous.element.getBoundingClientRect().top - previous.top
-							: undefined;
-						syncPosition();
-						const el = e.currentTarget;
-						const margin = Math.min(
-							480,
-							el.clientHeight / 2,
-							(el.scrollHeight - el.clientHeight) / 2,
-						);
-						if (
-							!follow.current &&
-							el.scrollTop < margin &&
-							(moved === undefined || moved > 0)
-						)
-							load();
-						else if (
-							(moved === undefined || moved < 0) &&
-							el.scrollHeight - el.clientHeight - el.scrollTop < margin
-						)
-							later?.();
-					}}
+					data-earlier={earlier ? "" : undefined}
+					onScroll={syncPosition}
 				>
-					{earlier && (
-						<button type="button" className="read-earlier" onClick={load}>
-							Load earlier messages
-						</button>
-					)}
-					{!turns.length && (
-						<p className="read-note">{panel?.empty ?? "No messages yet"}</p>
-					)}
-					{turns.map((turn) => (
-						<Transcript
-							earlier={turn === turns[0] ? earlier : undefined}
-							later={turn === turns.at(-1) ? later : undefined}
-							place={places?.get(id)}
-							syncPosition={syncPosition}
-							key={turn.id}
-							turn={turn}
-							writing={writing}
-							conversation={conversation}
-							now={now}
-							links={links}
-							open={open}
-							detail={detail}
-						/>
-					))}
-					{later && (
-						<button type="button" className="read-earlier" onClick={later}>
-							Load later messages
-						</button>
-					)}
-					{panel?.outgoing}
+					<div className="read-content">
+						{!turns.length && (
+							<p className="read-note">{panel?.empty ?? "No messages yet"}</p>
+						)}
+						{turns.map((turn) => (
+							<Transcript
+								earlier={turn === turns[0] ? earlier : undefined}
+								later={turn === turns.at(-1) ? later : undefined}
+								place={places?.get(id)}
+								syncPosition={syncPosition}
+								key={turn.id}
+								turn={turn}
+								writing={writing}
+								conversation={conversation}
+								now={now}
+								links={links}
+								open={open}
+								detail={detail}
+							/>
+						))}
+						{panel?.outgoing}
+					</div>
 				</section>
+				{(["earlier", "later"] as const).map((edge) => {
+					const retry = edge === "earlier" ? earlier : later;
+					if (!retry) return null;
+					return panel?.failed?.[edge] ? (
+						<div key={edge} className="read-edge" data-side={edge}>
+							Couldn’t read {edge} messages.{" "}
+							<button type="button" onClick={retry}>
+								Try again
+							</button>
+						</div>
+					) : panel?.pending === edge ? (
+						<div key={edge} className="read-edge read-loading" data-side={edge}>
+							Reading {edge} messages…
+						</div>
+					) : null;
+				})}
 				{(away || later) && (
 					<button
 						type="button"

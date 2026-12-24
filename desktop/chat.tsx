@@ -90,8 +90,9 @@ export function Chat({
 			? jump.turn
 			: undefined;
 	useEffect(() => {
-		if (!jump || journal || target || (!fresh && see.available)) return;
-		if (!see.available || log.error || !log.earlier) {
+		if (!jump || journal || target || log.pending || (!fresh && see.available))
+			return;
+		if (!see.available || log.error || log.failed?.earlier || !log.earlier) {
 			report(true);
 			seek(undefined);
 		} else if (log.page) log.earlier();
@@ -100,6 +101,8 @@ export function Chat({
 		journal,
 		target,
 		log.error,
+		log.failed?.earlier,
+		log.pending,
 		log.page,
 		log.earlier,
 		fresh,
@@ -291,6 +294,9 @@ export function Chat({
 				earlier={log.earlier}
 				panel={{
 					head: log.head,
+					pending: log.pending,
+					failed: log.failed,
+					seeking: !!jump || !see.available,
 					later: log.later,
 					latest: log.latest,
 					places,

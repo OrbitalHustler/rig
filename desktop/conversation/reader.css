@@ -213,17 +213,45 @@ body {
 	background: #1c1f25;
 	font-weight: 550;
 }
-.read-note,
-.read-earlier {
+.read-note {
 	font-size: 13px;
 	color: var(--faint);
 	padding: 10px 0;
 	border-top: 1px dashed #353942;
 }
-.read-earlier {
-	margin: auto;
-	padding: 0 12px;
-	border: none;
+.read-content {
+	display: flow-root;
+}
+.read-edge {
+	position: absolute;
+	left: 50%;
+	transform: translateX(-50%);
+	top: 2px;
+	color: var(--faint);
+	background: #131417;
+	padding: 2px 8px;
+	border-radius: 6px;
+	font-size: 13px;
+	white-space: nowrap;
+}
+.read-edge[data-side="later"] {
+	top: auto;
+	bottom: 2px;
+}
+.read-edge button {
+	text-decoration: underline;
+}
+.read-loading {
+	animation: read-delay 300ms step-end backwards;
+	pointer-events: none;
+}
+@keyframes read-delay {
+	from {
+		visibility: hidden;
+	}
+	to {
+		visibility: visible;
+	}
 }
 .read-latest {
 	position: absolute;

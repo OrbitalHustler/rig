@@ -97,7 +97,10 @@ const recent = new LRUCache<() => void, Page>({
 });
 
 type Places = Map<string, ReadingPlace>;
+type Direction = "earlier" | "later" | "latest";
 type Log = {
+	pending?: Direction;
+	failed?: Partial<Record<Direction, boolean>>;
 	head?: number;
 	read: number;
 	page?: Page;
@@ -190,12 +193,13 @@ function range(
 	}
 	let stop: (() => void) | undefined, refresh: (() => void) | undefined;
 	let viewers = 0;
-	type Direction = "earlier" | "later" | "latest";
+
 	let direction: Direction | undefined;
 	function start() {
 		let closed = false,
 			catchingUp = false,
 			reading = value.read;
+		let action: Direction | undefined;
 		async function load(): Promise<Page> {
 			const page = await readPage();
 			// Attribution can arrive after the turn is off screen. Only Core's local
@@ -225,7 +229,7 @@ function range(
 			};
 		}
 		async function readPage(): Promise<Page> {
-			const action = direction;
+			action = direction;
 			direction = undefined;
 			const old = value.page;
 			const last = old?.turns.at(-1);
@@ -266,7 +270,14 @@ function range(
 			() => () => {},
 			load,
 			(next) => {
-				if (!next) return publish({ read: reading, error: true });
+				if (!next) {
+					if (action && action !== "latest")
+						return publish({
+							pending: direction,
+							failed: { ...value.failed, [action]: true },
+						});
+					return publish({ pending: direction, read: reading, error: true });
+				}
 				const p = value.partial;
 				const complete =
 					p &&
@@ -277,6 +288,8 @@ function range(
 						));
 				publish({
 					read: reading,
+					pending: direction,
+					failed: next.reset ? undefined : value.failed,
 					head: next.reset ? (value.head ?? 0) + 1 : value.head,
 					error: false,
 					page: next.reset ? { ...next, reset: false } : next,
@@ -309,11 +322,15 @@ function range(
 			reader.stop();
 			off();
 			refresh = undefined;
+			direction = undefined;
+			if (value.pending) publish({ pending: undefined });
 		};
 	}
 	function move(action: Direction) {
+		if (!refresh || (value.pending && action !== "latest")) return;
 		direction = action;
-		refresh?.();
+		publish({ pending: action, failed: { ...value.failed, [action]: false } });
+		refresh();
 	}
 	return {
 		snapshot: () => value,

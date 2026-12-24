@@ -10472,7 +10472,9 @@ test("Journal interleaves saved facts and notes, jumps across pages and reports 
 				text:
 					i === 0
 						? "The tide turns at noon."
-						: `Checkpoint ${i} along the coastal path`,
+						: i === 24
+							? "A long line on the map.\n\n".repeat(125)
+							: `Checkpoint ${i} along the coastal path`,
 			},
 		],
 	}));
@@ -10537,9 +10539,13 @@ test("Journal interleaves saved facts and notes, jumps across pages and reports 
 	const b = await secondWindow(d);
 	await b.getByRole("tab", { name: "Island guide" }).click();
 	await b.locator(".session-open").click();
-	await b.locator(".read-earlier").waitFor();
+	await expect(
+		b.getByText("Checkpoint 25 along the coastal path"),
+	).toBeInViewport();
 	daemon.hold = thread.id;
-	await b.locator(".read-earlier").click();
+	await b.locator(".read-log").evaluate((el) => {
+		el.scrollTop = 0;
+	});
 	await expect.poll(() => typeof daemon.release).toBe("function");
 	await feed.getByText("Done by you").click();
 	await expect(w.getByText(/Finding this turn/)).toBeVisible();

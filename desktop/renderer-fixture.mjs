@@ -18,6 +18,7 @@ export async function openRenderer(t, viewport, fixture, data) {
 		build: { write: false },
 	});
 	const browser = await chromium.launch({
+		ignoreDefaultArgs: data?.large === 500 ? ["--hide-scrollbars"] : [],
 		executablePath: process.env.RIG_CHROMIUM,
 		env: { PATH: process.env.PATH },
 	});

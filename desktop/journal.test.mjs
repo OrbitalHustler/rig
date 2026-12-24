@@ -288,6 +288,7 @@ function fixture({ dashboard, extra = 0, reader, large }) {
 				w.view = r.view;
 				return true;
 			}
+			if (r.kind === "detail") return [{ kind: "text", text: "Sample output" }];
 			const pending = {
 				turn: "12",
 				item: "4000",
@@ -315,32 +316,40 @@ function fixture({ dashboard, extra = 0, reader, large }) {
 			const n = Number(r.item ?? r.before);
 			const half = large === "short" ? 11 : 24;
 			const from = r.around
-				? n - half
+				? Math.max(0, n - half)
 				: r.before
-					? n - (large === "short" ? 12 : 48)
+					? Math.max(0, n - (large === "short" ? 12 : 48))
 					: r.after
 						? n + 1
 						: w.total - 48;
 			const end = r.around
-				? n + half + 1
+				? Math.max(0, n - half) + half * 2 + 1
 				: r.before
 					? n
 					: Math.min(w.total, from + 48);
 			w.calls.push({ ...r, count: end - from });
-			if (w.hold)
+			if (w.hold || (w.holdEarlier && r.before))
 				await new Promise((resolve) => {
 					w.resume = resolve;
 				});
 			const items = Array.from({ length: end - from }, (_, i) =>
+				(typeof large === "number" && from + i >= w.total - large) ||
+				(large === "filter" && from + i < 90) ||
 				large === "steps" ||
 				(large === "mixed" &&
 					from + i !== 4000 &&
 					Math.abs(from + i - 4000) <= 30)
 					? {
 							kind: "step",
-							action: "command",
+							action:
+								large === "steps" && [7951, 7952].includes(from + i)
+									? "read"
+									: "command",
 							label: `command ${from + i}`,
-							state: "completed",
+							state:
+								large === "filter" && [4, 70].includes(from + i)
+									? "failed"
+									: "completed",
 							id: String(from + i),
 						}
 					: {
@@ -369,7 +378,7 @@ function fixture({ dashboard, extra = 0, reader, large }) {
 						? items.map((item) => ({ id: item.id, items: [item] }))
 						: [{ id: "12", items }],
 				users: large === "receipt" ? [pending] : [],
-				before: "12",
+				before: from ? "12" : null,
 				item: String(from),
 				more: end < w.total,
 				running: "12",
@@ -1040,17 +1049,18 @@ test("Chat follows one turn, preserves its anchor and ignores an old stream", as
 	await log.evaluate((el) => {
 		el.scrollTop = 0;
 	});
-	await expect(page.locator(".chat-error")).toContainText(
-		"Showing earlier history",
-	);
+	await expect(button("Try again")).toBeVisible();
 	const anchor = log.getByText(/^Station 12 /);
 	const top = async () =>
 		anchor.evaluate((el) => el.getBoundingClientRect().top);
 	await page.evaluate(() => {
 		window.delay = true;
 	});
-	await button("Load earlier messages").click();
+	await button("Try again").click();
 	await page.waitForFunction(() => !!window.release);
+	await expect(page.locator(".read-loading")).toBeHidden();
+	await expect(page.locator(".read-loading")).toBeVisible();
+	await page.waitForTimeout(1000);
 	// Release the delayed page after the browser has delivered the scroll.
 	await log.evaluate(
 		(el) =>
@@ -1089,7 +1099,9 @@ test("Chat follows one turn, preserves its anchor and ignores an old stream", as
 		window.connection(true);
 	});
 	await expect(page.locator(".chat-error")).toHaveCount(0);
-	await button("Load earlier messages").click();
+	await log.evaluate((el) => {
+		el.scrollTop = 0;
+	});
 	await expect(log.getByText(/^Station -12 /)).toHaveCount(1);
 	await button("Journal").click();
 	await expect
@@ -1497,6 +1509,89 @@ test("wide chat shares one column from its header to the message box", async (t)
 	assert.deepEqual(errors, []);
 });
 
+for (const large of [500, 200, 48])
+	test(`Automatic fill after ${large} folded commands`, async (t) => {
+		const { page } = await openRenderer(
+			t,
+			{ width: large === 200 ? 940 : 1440, height: 800 },
+			fixture,
+			{ large },
+		);
+		await page.locator("#page-1").click();
+		await page.locator(".session-open").first().click();
+		await expect(
+			page.locator(`.read-log [data-moment="${7999 - large}"]`),
+		).toHaveCount(1);
+		const log = page.locator(".read-log");
+		await expect
+			.poll(() => log.evaluate((el) => el.scrollTop / el.clientHeight))
+			.toBeGreaterThanOrEqual(2);
+		await expect(log.locator(".work-toggle")).toBeInViewport();
+		await expect(
+			page.getByRole("button", { name: /Load (earlier|later) messages/ }),
+		).toHaveCount(0);
+		mkdirSync("artifacts/reader", { recursive: true });
+		await page.screenshot({ path: `artifacts/reader/filled-${large}.png` });
+		const reads = await page.evaluate(() => window.calls.length);
+		assert.ok(reads < 18);
+		await page.evaluate(async () => {
+			for (let frame = 0; frame < 5; frame++)
+				await new Promise(requestAnimationFrame);
+		});
+		assert.equal(await page.evaluate(() => window.calls.length), reads);
+		if (large === 48) {
+			const toggle = log.locator(".work-toggle");
+			const list = log.locator("[data-list]");
+			await toggle.click();
+			for (const offset of [0, 133]) {
+				await list.evaluate((el, y) => {
+					el.scrollTop = y;
+				}, offset);
+				await expect
+					.poll(() => list.evaluate((el) => el.scrollTop))
+					.toBe(offset);
+				await toggle.click();
+				await log.evaluate(
+					(el, y) => {
+						el.scrollTop = el.scrollHeight - el.clientHeight - y;
+					},
+					offset ? 12 : 0,
+				);
+				await toggle.click();
+				await expect(list).toBeInViewport({ ratio: 0.98 });
+				assert.equal(await list.evaluate((el) => el.scrollTop), offset);
+			}
+		}
+		if (large === 500) {
+			const first = () =>
+				log.locator("[data-moment]").first().getAttribute("data-moment");
+			await log.evaluate((el) => el.focus());
+			for (const move of ["wheel", "PageUp", "drag", "Home"]) {
+				const start = await first();
+				await log.hover();
+				if (move === "wheel") await page.mouse.wheel(0, -12000);
+				else if (move === "drag") {
+					const box = await log.boundingBox();
+					const y = await log.evaluate(
+						(el) =>
+							(el.clientHeight * (el.scrollTop + el.clientHeight / 2)) /
+							el.scrollHeight,
+					);
+					await page.mouse.move(box.x + box.width - 3, box.y + y);
+					await page.mouse.down();
+					await page.mouse.move(box.x + box.width - 3, box.y, { steps: 3 });
+					await page.mouse.up();
+				} else if (move === "PageUp") {
+					for (let i = 0; i < 6; i++) await page.keyboard.down(move);
+					await page.keyboard.up(move);
+				} else await page.keyboard.press(move);
+				await expect.poll(first, { message: move }).not.toEqual(start);
+				await expect
+					.poll(() => log.evaluate((el) => el.scrollTop / el.clientHeight))
+					.toBeGreaterThanOrEqual(2);
+			}
+		}
+	});
 test("Large chat resumes by item after restart and reads only new items", async (t) => {
 	const { page, errors } = await openRenderer(
 		t,
@@ -1603,72 +1698,114 @@ test("Large chat resumes by item after restart and reads only new items", async 
 	assert.deepEqual(errors, []);
 });
 
-test("A long command group stays at the same step across a prepend and restart", async (t) => {
-	const { page, errors } = await openRenderer(
+test("A sparse command filter fills without a scroll", async (t) => {
+	const { page } = await openRenderer(
 		t,
 		{ width: 1440, height: 800 },
 		fixture,
-		{ large: "steps" },
+		{ large: "filter" },
 	);
-	await page.locator("#page-1").click();
 	await page.evaluate(() => {
-		window.hold = true;
+		localStorage.layout = JSON.stringify({
+			tabs: [1],
+			collapsed: [],
+			selected: 1,
+			reading: [
+				[
+					"1",
+					{ entry: JSON.stringify(["12", "0"]), offset: 21, stepOffset: 0 },
+				],
+			],
+		});
 	});
-	await page.locator(".session-open").first().click();
-	const log = page.locator(".read-log");
-	await expect(log).not.toContainText("Reading…");
-	await expect(log).toContainText("Reading…");
-	await page.evaluate(() => {
-		window.hold = false;
-		window.resume();
-	});
-	await log.locator(".work-toggle").click();
-	const step = log.locator('[data-step="7972"]');
-	const height = (el) =>
-		el.getBoundingClientRect().top -
-		el.closest(".work-scroll").getBoundingClientRect().top;
-	await step.evaluate((el) => {
-		el.scrollIntoView();
-		el.closest(".work-scroll").scrollTop += 4;
-	});
-	await expect(step).toBeInViewport();
-	const offset = await step.evaluate(height);
-	await step.hover();
-	// Hold the page until the wheel has landed, then check the very same
-	// row before and after prepending. No scroll correction from the test.
-	await page.evaluate(() => {
-		window.hold = true;
-		window.resume = null;
-	});
-	await page.mouse.wheel(0, -900);
-	await page.waitForFunction(() => !!window.resume);
-	const first = log.locator('[data-step="7952"]');
-	const before = await first.evaluate(height);
-	await page.evaluate(() => {
-		window.hold = false;
-		window.resume();
-	});
-	await expect(log.locator('[data-step="7904"]')).toHaveCount(1);
-	assert.ok(Math.abs((await first.evaluate(height)) - before) < 1);
-	await step.evaluate(async (el) => {
-		el.scrollIntoView();
-		el.closest(".work-scroll").scrollTop += 4;
-		await new Promise(requestAnimationFrame);
-	});
-	await expect
-		.poll(async () => Math.abs((await step.evaluate(height)) - offset))
-		.toBeLessThan(1);
-	await page.evaluate(() => window.pages.close());
 	await page.reload();
 	await page.locator("#page-1").click();
-	await expect(step).toBeInViewport();
-	assert.ok(Math.abs((await step.evaluate(height)) - offset) < 1);
-	assert.equal(await page.evaluate(() => window.calls[0].item), "7972");
-	await step.hover();
-	await page.mouse.wheel(0, 900);
-	await expect(log.locator('[data-step="7999"]')).toHaveCount(1);
-	assert.deepEqual(errors, []);
+	await page.locator(".session-open").first().click();
+	const list = page.locator("[data-list]");
+	await expect(list).toBeVisible();
+	await list.evaluate((el) => {
+		el.scrollTop = 0;
+	});
+	await expect.poll(() => list.evaluate((el) => el.scrollTop)).toEqual(0);
+	await page.getByRole("button", { name: "Failed 1", exact: true }).click();
+	await expect(list.locator('[data-step="70"]')).toBeVisible();
 });
+for (const output of [false, true])
+	test(`A long command group stays at the same step across a prepend and restart (output ${output})`, async (t) => {
+		const { page, errors } = await openRenderer(
+			t,
+			{ width: 1440, height: 800 },
+			fixture,
+			{ large: "steps" },
+		);
+		await page.locator("#page-1").click();
+		await page.evaluate(() => {
+			window.hold = true;
+		});
+		await page.locator(".session-open").first().click();
+		const log = page.locator(".read-log");
+		await expect(log).not.toContainText("Reading…");
+		await expect(log).toContainText("Reading…");
+		await page.evaluate(() => {
+			window.hold = false;
+			window.holdEarlier = true;
+			const first = window.resume;
+			window.resume = null;
+			first();
+		});
+		await log.locator(".work-toggle").click();
+		const step = log.locator('[data-step="7972"]');
+		const height = (el) =>
+			el.getBoundingClientRect().top -
+			el.closest(".work-scroll").getBoundingClientRect().top;
+		await step.evaluate((el) => {
+			el.scrollIntoView();
+			el.closest(".work-scroll").scrollTop += 4;
+		});
+		await expect(step).toBeInViewport();
+		const offset = await step.evaluate(height);
+		await step.hover();
+		// Hold the page until the wheel has landed, then check the very same
+		// row before and after prepending. No scroll correction from the test.
+		await page.waitForFunction(() => !!window.resume);
+		await page.mouse.wheel(0, -900);
+		await expect
+			.poll(() => log.locator("[data-list]").evaluate((el) => el.scrollTop))
+			.toBe(0);
+		const first = log.locator('[data-step="7953"]');
+		const before = await first.evaluate(height);
+		if (output) await first.click();
+		await page.evaluate(() => {
+			window.holdEarlier = false;
+			window.resume();
+		});
+		if (output) {
+			await expect(log.locator(".work-toggle")).toContainText(
+				/Ran (?:9[0-9]|[1-9][0-9]{2,}) commands/,
+			);
+			await log.getByText("All steps").click();
+		}
+		await expect(log.locator('[data-step="7904"]')).toHaveCount(1);
+		assert.ok(Math.abs((await first.evaluate(height)) - before) < 1);
+		await step.evaluate(async (el) => {
+			el.scrollIntoView();
+			el.closest(".work-scroll").scrollTop += 4;
+			await new Promise(requestAnimationFrame);
+		});
+		await expect
+			.poll(async () => Math.abs((await step.evaluate(height)) - offset))
+			.toBeLessThan(1);
+		await page.evaluate(() => window.pages.close());
+		await page.reload();
+		await page.locator("#page-1").click();
+		await expect(step).toBeInViewport();
+		assert.ok(Math.abs((await step.evaluate(height)) - offset) < 1);
+		assert.equal(await page.evaluate(() => window.calls[0].item), "7972");
+		await step.hover();
+		await page.mouse.wheel(0, 900);
+		await expect(log.locator('[data-step="7999"]')).toHaveCount(1);
+		assert.deepEqual(errors, []);
+	});
 
 for (const large of ["short", "receipt", "mixed"])
 	test(`A middle range keeps its position and news across visits (${large})`, async (t) => {
@@ -1718,7 +1855,12 @@ for (const large of ["short", "receipt", "mixed"])
 			});
 			await page.locator("#page-1").click();
 			await expect(item).toContainText("Letter received");
-			assert.equal(await page.evaluate(() => window.calls.length), 1);
+			assert.equal(
+				await page.evaluate(
+					() => window.calls.filter((r) => !r.before && !r.after).length,
+				),
+				1,
+			);
 		} else if (large === "short") {
 			await page.locator(".read-log").evaluate((el) => {
 				el.scrollTop = 0;

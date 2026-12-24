@@ -238,7 +238,7 @@ async function paging() {
 	const deep = await p.locator(".read-log").evaluate(async (el) => {
 		const delays = [];
 		let drift = 0;
-		while (el.querySelector(".read-earlier")) {
+		while (el.hasAttribute("data-earlier")) {
 			const before = el.querySelector(".read-entry");
 			el.scrollTop = 0;
 			const y = before.getBoundingClientRect().top;
