@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { peer, type ReaderProps } from "../conversation/contract";
+import { clock, full } from "../date";
 import { Marks } from "../marks";
 import { RowAction } from "../RowAction";
+import { Reference } from "../reference";
 import { Badge } from "./Badge";
 import type {
 	Click,
@@ -56,21 +58,6 @@ export function excerpt(line: NonNullable<Conversation["line"]>) {
 		.trim();
 }
 
-export const full = new Intl.DateTimeFormat("en-GB", {
-	weekday: "long",
-	day: "numeric",
-	month: "long",
-	year: "numeric",
-	hour: "2-digit",
-	minute: "2-digit",
-	timeZoneName: "short",
-});
-export function clock(at: number) {
-	return new Date(at * 1000).toLocaleTimeString("en-GB", {
-		hour: "2-digit",
-		minute: "2-digit",
-	});
-}
 export function age(now: number, since: number) {
 	const min = Math.max(0, Math.floor((now - since) / 60));
 	if (min < 1) return "now";
@@ -80,6 +67,7 @@ export function age(now: number, since: number) {
 	const days = Math.floor(min / 1440);
 	return `${days} day${days === 1 ? "" : "s"}`;
 }
+export { clock, full };
 export function Open({
 	target,
 	open,
@@ -88,7 +76,7 @@ export function Open({
 }: {
 	target: Target;
 	open: DashboardProps["open"];
-	children: React.ReactNode;
+	children?: React.ReactNode;
 	tip?: string;
 }) {
 	const title = `Open ${target.kind === "conversation" ? label(target) : target.name}`;
@@ -115,7 +103,7 @@ export function Open({
 				}
 			}}
 		>
-			{children}
+			{children ?? <Reference target={target} />}
 		</a>
 	);
 }
@@ -133,8 +121,7 @@ export function WaitingFor({
 				if (!target) return <span key={id}>#{id}</span>;
 				return (
 					<Open key={id} target={target} open={open}>
-						<Badge row={target} />
-						{target.name}
+						<Reference target={target} state={target} />
 					</Open>
 				);
 			})}
@@ -171,9 +158,11 @@ function Paths({
 						open={open}
 						tip={names.join(" / ")}
 					>
-						{(short.length > 3 ? [short[0], "…", last.name] : short).join(
-							" / ",
-						)}
+						<Reference target={{ kind: "node", ...last }}>
+							{(short.length > 3 ? [short[0], "…", last.name] : short).join(
+								" / ",
+							)}
+						</Reference>
 					</Open>
 				);
 			})}

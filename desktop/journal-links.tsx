@@ -1,6 +1,7 @@
 import { useLayoutEffect, useState } from "react";
 import { useDialog } from "./conversation-actions";
 import { type JournalEntry, range, Source } from "./journal";
+import { Reference } from "./reference";
 import type { Workspace } from "./workspace";
 import "./journal-links.css";
 
@@ -190,7 +191,7 @@ export function useJournalLinks(
 										change(p.id, { ...picker, linked: e.target.checked })
 									}
 								/>
-								<span>#{p.id}</span> <bdi>{p.title || "Untitled"}</bdi>
+								<Reference node={{ id: p.id, title: p.title || "Untitled" }} />
 							</label>
 						))}
 					</div>
@@ -217,7 +218,7 @@ export function useJournalLinks(
 								{incoming.map(({ rig, entry, row }) => (
 									<article key={`${rig}:${entry.to}`}>
 										<strong>
-											#{row.number} <bdi>{row.name || "Codex"}</bdi>
+											<Reference chat={{ ...row, name: row.name || "Codex" }} />
 										</strong>
 										<p dir="auto">{entry.body}</p>
 										<button

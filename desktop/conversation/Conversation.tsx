@@ -2,11 +2,11 @@ import { memo, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Badge } from "../dashboard/Badge";
 import { reasonText, WaitingFor } from "../dashboard/TeamCard";
 import { Tip } from "../dashboard/Tip";
-import { Icon } from "../icon";
 import { Marks } from "../marks";
 import type { Moment } from "../questions/contract";
 import { Inbox } from "../questions/Inbox";
 import { type Controls, Panel } from "../questions/Panel";
+import { Summary } from "../summary";
 import type { Item, ReaderProps, Step, Turn } from "./contract";
 import { peer } from "./contract";
 import { age, Message, Time } from "./Message";
@@ -121,10 +121,9 @@ const Transcript = memo(function Transcript({
 									<div className="read-note">
 										<Time at={entry.atMs} label={label} />
 										<details className="read-work">
-											<summary className="work-toggle">
-												<Icon name="chevron" />
+											<Summary className="work-toggle">
 												Asked {entry.questions.length} questions
-											</summary>
+											</Summary>
 											<ol>
 												{entry.questions.map((q) => (
 													<li

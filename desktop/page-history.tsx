@@ -6,7 +6,10 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { Stamp } from "./date";
 import type { JournalEntry } from "./journal";
+import { Reference } from "./reference";
+import { Summary } from "./summary";
 import type { Page, Workspace } from "./workspace";
 import "./page-history.css";
 
@@ -120,12 +123,7 @@ function Compare({
 	);
 }
 function stamp(entry: Entry) {
-	return entry.time === null
-		? "Before history"
-		: new Date(entry.time).toLocaleString(undefined, {
-				dateStyle: "medium",
-				timeStyle: "short",
-			});
+	return entry.time === null ? "Before history" : <Stamp at={entry.time} />;
 }
 function version(id: number, revision: number) {
 	return window.pages.pageHistory({ Version: { id, revision } });
@@ -158,7 +156,8 @@ export function PageEdit({ edit }: { edit: Entry }) {
 					setOpen(true);
 				}}
 			>
-				Edited {edit.title && `${edit.title} `}#{id} · {edit.reason}
+				Edited <Reference node={{ id, title: edit.title || "Untitled" }} /> ·{" "}
+				{edit.reason}
 				<small>
 					v{revision} · {stamp(edit)}
 				</small>
@@ -309,7 +308,7 @@ function History({
 					<div className="history-list">
 						{list.notes?.length && (
 							<details className="history-notes">
-								<summary>Journal · {list.notes.length}</summary>
+								<Summary>Journal · {list.notes.length}</Summary>
 								{list.notes.map(({ rig, name, number, entry }) => (
 									<button
 										type="button"
@@ -322,8 +321,8 @@ function History({
 										}}
 									>
 										<small>
-											{new Date(entry.timestampMs).toLocaleString()} ·{" "}
-											{name || "Codex"} #{number}
+											<Stamp at={entry.timestampMs} /> ·{" "}
+											<Reference chat={{ name, number }} />
 										</small>
 										{entry.body}
 									</button>

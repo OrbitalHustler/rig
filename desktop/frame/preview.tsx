@@ -1,5 +1,6 @@
 import { useEffect, useReducer, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { Summary } from "../summary";
 import { PinButtons } from "./Pins";
 import "../style.css";
 import { Beside } from "../beside/Beside";
@@ -354,7 +355,7 @@ function App({ lot, reset }: { lot: boolean; reset: (lot: boolean) => void }) {
 					New
 				</button>
 				<details className="try">
-					<summary>Try</summary>
+					<Summary>Try</Summary>
 					<div>
 						<small>Start fresh</small>
 						<button type="button" onClick={() => reset(true)}>

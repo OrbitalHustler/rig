@@ -6525,7 +6525,7 @@ test("journal links survive restart and deletion of the source node", async (t) 
 	await button("Journal").click();
 	await button("Link pages…").click();
 	for (const n of [2, 3]) {
-		const checkbox = win.getByRole("checkbox", { name: `#${n} Plan` });
+		const checkbox = win.getByRole("checkbox", { name: `Plan #${n}` });
 		await checkbox.click();
 		await expect(checkbox).toBeChecked();
 	}
@@ -6538,7 +6538,7 @@ test("journal links survive restart and deletion of the source node", async (t) 
 	win = await reopenTab(await d.launch(), 1);
 	const links = () => button("Journal links · 1");
 	await links().click();
-	await expect(win.getByRole("dialog")).toContainText("#1 Codex");
+	await expect(win.getByRole("dialog")).toContainText("Codex #1");
 	await expect(win.getByRole("dialog")).toContainText(
 		"Both tabs share a lock.",
 	);
@@ -8289,7 +8289,10 @@ test("Open Journal recovers an agent edit without a turn or change notice", asyn
 	await expect(view.locator("footer")).toContainText("Reconnecting");
 	trial(d.profile, d.home);
 	await expect(view.locator(".page-edit")).toHaveCount(1, { timeout: 8000 });
-	await view.getByText("Edited Sailing times #1 · Check the harbour").click();
+	await view
+		.locator(".page-edit")
+		.filter({ hasText: "Edited Sailing times #1 · Check the harbour" })
+		.click();
 	await expect(view.getByRole("dialog").locator(".addition")).toHaveText(
 		"Meet at the pier.",
 	);
@@ -10640,6 +10643,10 @@ test("Journal interleaves saved facts and notes, jumps across pages and reports 
 	await w.getByRole("tab", { name: "First island" }).click();
 	await w.locator(".earlier-work summary").click();
 	await w.locator(".earlier-work button").click();
+	await expect(w.locator("button.work-event:focus")).toContainText(
+		"First island",
+	);
+	await w.locator("button.work-event:focus").click();
 	await expect(w.locator(".read-entry:focus")).toContainText(
 		"The tide turns at noon.",
 	);
@@ -10733,23 +10740,39 @@ test("Working nodes keep overlapping stretches, return visits and a worker journ
 	).toBeVisible();
 	await click("Done");
 	await click("Journal");
-	await w.getByText(/Started Survey/).click();
+	const row = (kind) =>
+		w.locator(".work-action summary").filter({ hasText: kind });
+	await row("Started Survey").click();
 	await expect(w.getByText("The crossing takes an hour.")).toBeVisible();
-	await w.getByText(/Told Survey/).click();
+	await row("Told Survey").click();
 	await expect(w.getByText("Please check the east pier.")).toBeVisible();
-	await expect(w.getByText("Left Sea routes #1").first()).toBeVisible();
-	await expect(w.locator(".work-event small")).toHaveText([
-		"Turn unknown",
-		"Turn unknown",
-	]);
+	const unknown = w
+		.locator("div.work-event")
+		.filter({ hasText: "Left Sea routes #1" });
+	await expect(unknown).toHaveAttribute("title", /no recorded turn/);
+	await expect(unknown.locator("time")).toHaveAttribute("title", /\d{4}/);
+	await expect(unknown.locator(".reference > svg")).toBeVisible();
+	await row("Started Survey").hover();
+	await expect(
+		w.getByRole("button", { name: "Open worker journal" }),
+	).toBeVisible();
+	await expect(w.locator(".work-line:hover .action-tools")).toHaveCSS(
+		"opacity",
+		"1",
+	);
 	await d.shot("work-journal");
 	await d.resize(560, 520);
-	await expect(w.getByText("Left Sea routes #1").first()).toBeInViewport();
+	await expect(unknown).toBeInViewport();
 	await d.shot("work-narrow");
 	await d.resize(1120, 760);
-	await w.getByRole("button", { name: "Left Sea routes #1" }).first().click();
+	await w.locator("#page-1").click();
 	await expect(w.locator(".here .session-open")).toHaveCount(0);
 	await w.locator(".earlier-work summary").click();
+	await expect(w.locator(".earlier-work .db-badge")).toBeVisible();
+	await expect(w.locator(".earlier-work summary")).toHaveCSS(
+		"list-style-type",
+		"none",
+	);
 	await d.shot("work-older");
 	await click("History");
 	await w.locator(".history-notes summary").click();
@@ -10759,6 +10782,7 @@ test("Working nodes keep overlapping stretches, return visits and a worker journ
 	await d.shot("work-history");
 	await w.keyboard.press("Escape");
 	await w.locator(".earlier-work button").click();
+	await expect(unknown).toBeFocused();
 	await click("Working nodes");
 	await click("Work on Sea routes");
 	await expect(

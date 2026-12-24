@@ -4,6 +4,7 @@ import type {
 	DashboardSnapshot,
 	Conversation as State,
 } from "./dashboard/contract";
+import { group, Stamp } from "./date";
 import { nameOf, outline } from "./tree";
 import type { Conversation, Page } from "./workspace";
 import "./directory.css";
@@ -101,21 +102,6 @@ export function SearchBar({
 		</div>
 	);
 }
-const month = new Intl.DateTimeFormat("en", { month: "long", year: "numeric" });
-const time = new Intl.DateTimeFormat("en-GB", {
-	hour: "2-digit",
-	minute: "2-digit",
-});
-const weekday = new Intl.DateTimeFormat("en", { weekday: "long" });
-const short = new Intl.DateTimeFormat("en-GB", {
-	month: "short",
-	day: "numeric",
-});
-const date = new Intl.DateTimeFormat("en-GB", {
-	month: "short",
-	day: "numeric",
-	year: "numeric",
-});
 function day(d: Date) {
 	return [
 		d.getFullYear(),
@@ -174,10 +160,6 @@ export function directory(
 		[...(snapshot?.formerNodes ?? []), ...pages],
 		new Set<number>(),
 	);
-	const today = new Date();
-	today.setHours(0, 0, 0, 0);
-	const week = new Date(today);
-	week.setDate(today.getDate() - ((today.getDay() + 6) % 7));
 	const words = q.text.trim().toLowerCase().split(/\s+/).filter(Boolean);
 	return rows
 		.flatMap((row) => {
@@ -190,13 +172,7 @@ export function directory(
 				(q.through && (!key || key > q.through))
 			)
 				return [];
-			const heading = !when
-				? "Date unknown"
-				: when >= today
-					? "Today"
-					: when >= week
-						? "This week"
-						: month.format(when);
+			const heading = when ? group(when) : "Date unknown";
 			const earlier = new Set(row.stretches?.map((s) => s.node));
 			for (const id of row.nodes) earlier.delete(id);
 			const nodes =
@@ -237,7 +213,7 @@ export function PastDetail({
 	status?: string;
 	id: string;
 }) {
-	const { row, fields, when, heading } = item;
+	const { row, fields, when } = item;
 	const [name, number, nodes, reply] = fields;
 	return (
 		<>
@@ -259,18 +235,7 @@ export function PastDetail({
 					{row.provider === "claude" ? `Herdr ↗ · ${row.profile}` : reply}
 				</span>
 			</span>
-			{when && (
-				<time title={when.toLocaleString()} dateTime={when.toISOString()}>
-					{(heading === "Today"
-						? time
-						: heading === "This week"
-							? weekday
-							: when.getFullYear() === new Date().getFullYear()
-								? short
-								: date
-					).format(when)}
-				</time>
-			)}
+			{when && <Stamp at={when.getTime()} />}
 		</>
 	);
 }

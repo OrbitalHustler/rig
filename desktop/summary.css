@@ -1,0 +1,21 @@
+summary.disclosure {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	cursor: pointer;
+	list-style: none;
+}
+summary.disclosure::-webkit-details-marker {
+	display: none;
+}
+.disclosure > svg:first-child {
+	width: 14px;
+	height: 14px;
+	flex: none;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.7;
+}
+details[open] > .disclosure > svg:first-child {
+	transform: rotate(90deg);
+}

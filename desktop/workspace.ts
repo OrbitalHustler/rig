@@ -715,8 +715,8 @@ export class Workspace {
 		this.navigation.rail.width = width;
 		this.render();
 	}
-	requestedTurn?: { key: string; turn: string };
-	middle(key: string, background = false, endpoint?: string | null) {
+	departure?: { key: string; visit: number };
+	middle(key: string, background = false, visit?: number) {
 		if (
 			!this.canNavigate ||
 			!this.conversations.some(
@@ -724,11 +724,8 @@ export class Workspace {
 			)
 		)
 			return;
-		if (endpoint !== undefined) {
-			this.requestedTurn = endpoint ? { key, turn: endpoint } : undefined;
-			if (endpoint) this.navigation.journals.delete(key);
-			else this.navigation.journals.add(key);
-		}
+		this.departure = visit === undefined ? undefined : { key, visit };
+		if (visit !== undefined) this.navigation.journals.add(key);
 		if (background) this.navigation.open(`chat:${key}`);
 		else this.navigation.visit(`chat:${key}`);
 		this.render("commit");

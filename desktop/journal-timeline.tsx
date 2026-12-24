@@ -1,8 +1,11 @@
 import { type ReactNode, useEffect, useState } from "react";
 import type { SeeEvent } from "./dashboard/contract";
+import { date as day, Stamp } from "./date";
 import { Icon } from "./icon";
 import type { JournalEntry, Snapshot } from "./journal";
 import { PageEdit } from "./page-history";
+import { Reference } from "./reference";
+import { Summary } from "./summary";
 import { nameOf } from "./tree";
 import type { Workspace } from "./workspace";
 export type Action = {
@@ -16,12 +19,6 @@ export type Action = {
 	why: string;
 	words: string | null;
 };
-const day = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
-const clock = new Intl.DateTimeFormat(undefined, {
-	hour: "2-digit",
-	minute: "2-digit",
-	hourCycle: "h23",
-});
 
 function factLabel(e: SeeEvent) {
 	switch (e.event) {
@@ -67,15 +64,6 @@ function WorkerJournal({
 	}, [id, number]);
 	return (
 		<>
-			<button
-				type="button"
-				onClick={() => {
-					workspace.middle(id);
-					workspace.journal(id, true);
-				}}
-			>
-				Open worker journal
-			</button>
 			{data === null ? (
 				<p>Worker journal unavailable</p>
 			) : data ? (
@@ -96,34 +84,57 @@ function ActionLine({
 	jump?: (id: string) => void;
 }) {
 	const [expanded, set] = useState(false);
-	const name =
-		action.name || (action.number ? `Codex #${action.number}` : "you");
+	const id = action.rig;
 	return (
-		<details
-			className="work-action"
-			onToggle={(e) => set(e.currentTarget.open)}
-		>
-			<summary>
-				<time>{clock.format(action.at)}</time>
-				{action.kind} {name} · {action.why}
-			</summary>
-			{expanded && (
-				<div>
-					{action.words !== null ? (
-						<p>{action.words}</p>
-					) : (
-						action.rig && (
-							<WorkerJournal workspace={workspace} id={action.rig} />
-						)
-					)}
-					{jump && (
-						<button type="button" onClick={() => jump(action.turn)}>
-							Show in Chat
-						</button>
-					)}
-				</div>
-			)}
-		</details>
+		<div className="work-line">
+			<details
+				className="work-action"
+				onToggle={(e) => set(e.currentTarget.open)}
+			>
+				<Summary>
+					<Stamp at={action.at} mode="clock" />
+					<span className="action-name">
+						{action.kind}{" "}
+						{action.number !== null ? <Reference chat={action} /> : "you"} ·{" "}
+						{action.why}
+					</span>
+				</Summary>
+				{expanded && (
+					<div>
+						{action.words !== null ? (
+							<p>{action.words}</p>
+						) : (
+							id && <WorkerJournal workspace={workspace} id={id} />
+						)}
+					</div>
+				)}
+			</details>
+			<span className="action-tools">
+				{id && action.kind !== "Told" && (
+					<button
+						type="button"
+						title="Open worker journal"
+						aria-label="Open worker journal"
+						onClick={() => {
+							workspace.middle(id);
+							workspace.journal(id, true);
+						}}
+					>
+						<Icon name="page" />
+					</button>
+				)}
+				{jump && (
+					<button
+						type="button"
+						title="Show in Chat"
+						aria-label="Show in Chat"
+						onClick={() => jump(action.turn)}
+					>
+						<Icon name="chat" />
+					</button>
+				)}
+			</span>
+		</div>
 	);
 }
 export function Timeline({
@@ -158,27 +169,45 @@ export function Timeline({
 			["On", stretch.opened, stretch.first],
 		] as const) {
 			if (at === null) continue;
+			const go = turn && jump ? () => jump(turn) : undefined;
+			const content = (
+				<>
+					<Stamp at={at} mode="clock" />
+					{label}{" "}
+					<Reference
+						node={{
+							id: stretch.node,
+							title: node ? nameOf(node) : "deleted node",
+						}}
+					/>
+				</>
+			);
+			const departure = label === "Left" ? stretch.id : undefined;
 			timeline.push({
 				key: label + stretch.id,
 				at,
-				content: (
-					<div className="work-event">
-						<time title={new Date(at).toLocaleString()}>
-							{clock.format(at)}
-						</time>
-						<button
-							type="button"
-							disabled={!node}
-							onClick={() => workspace.select(stretch.node)}
-						>
-							{label} {node ? nameOf(node) : "deleted node"} #{stretch.node}
-						</button>
-						{!turn && <small>Turn unknown</small>}
-						{turn && jump && (
-							<button type="button" onClick={() => jump(turn)}>
-								{label === "On" ? "First turn" : "Last turn"}
-							</button>
-						)}
+				content: go ? (
+					<button
+						type="button"
+						className="work-event"
+						data-departure={departure}
+						onClick={go}
+						title="Show this turn in Chat"
+					>
+						{content}
+					</button>
+				) : (
+					<div
+						tabIndex={-1}
+						className="work-event"
+						data-departure={departure}
+						title={
+							turn
+								? "Open this conversation’s journal to see the turn"
+								: "Rig has no recorded turn for this change"
+						}
+					>
+						{content}
 					</div>
 				),
 			});
@@ -201,7 +230,7 @@ export function Timeline({
 			at,
 			content: (
 				<div className="see-event">
-					<time title={new Date(at).toLocaleString()}>{clock.format(at)}</time>
+					<Stamp at={at} mode="clock" />
 					{turn && jump ? (
 						<button
 							type="button"
@@ -230,9 +259,7 @@ export function Timeline({
 			at: entry.timestampMs,
 			content: (
 				<div className="journal-entry">
-					<time title={new Date(entry.timestampMs).toLocaleString()}>
-						{clock.format(entry.timestampMs)}
-					</time>
+					<Stamp at={entry.timestampMs} mode="clock" />
 					<span>
 						<Icon name="page" />
 					</span>
@@ -262,7 +289,7 @@ export function Timeline({
 				key: `routine/${first.key}`,
 				content: (
 					<details className="routine">
-						<summary>{end - i} routine updates</summary>
+						<Summary>{end - i} routine updates</Summary>
 						{timeline.slice(i, end).map((item) => (
 							<div key={item.key}>{item.content}</div>
 						))}
@@ -285,7 +312,9 @@ export function Timeline({
 					<div key={key}>
 						{at !== null &&
 							(previous == null || day.format(previous) !== day.format(at)) && (
-								<h3>{day.format(at)}</h3>
+								<h3>
+									<Stamp at={at} mode="day" />
+								</h3>
 							)}
 						{content}
 					</div>

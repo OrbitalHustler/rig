@@ -13,8 +13,10 @@ export function useDialog() {
 	return dialog;
 }
 
+const counts = new Intl.NumberFormat();
 function TokenDetails({ usage }: { usage: Usage }) {
-	const count = (n: number | null) => n?.toLocaleString() ?? "Unavailable";
+	const count = (n: number | null) =>
+		n === null ? "Unavailable" : counts.format(n);
 	return (
 		<>
 			<dl className="token-details">

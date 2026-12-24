@@ -71,46 +71,75 @@
 	cursor: pointer;
 	padding: 6px;
 }
-.earlier-work button {
+.conversations .earlier-work button {
 	width: 100%;
 	text-align: left;
-}
-.earlier-work span {
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-.earlier-work small {
 	color: var(--muted);
+	padding: 6px 4px;
+}
+.conversations .earlier-work button:where(:hover, :focus-visible) {
+	color: var(--ink);
+}
+.earlier-work .here-detail {
+	flex-wrap: nowrap;
+	width: 100%;
+}
+.earlier-work .here-detail > small {
 	flex: none;
+	margin-left: auto;
 }
 .chat-views .work-button {
 	margin-left: auto;
 	white-space: nowrap;
 }
-.work-event {
+
+.journal .work-event {
 	display: flex;
-	align-items: baseline;
-	gap: 8px;
-	font-size: 13px;
-}
-.work-event time,
-.work-action time {
+	align-items: center;
+	gap: 5px;
 	font-size: 12px;
 	color: var(--muted);
+	line-height: 21px;
+	padding: 0;
+	height: auto;
+	max-width: 100%;
+	text-align: left;
+}
+.work-event time {
 	min-width: 40px;
+	margin-right: 3px;
+	font-variant-numeric: tabular-nums;
 }
-.work-action time {
-	margin-right: 12px;
+.journal button.work-event:is(:hover, :focus-visible) {
+	color: var(--accent);
+	text-decoration: underline;
 }
-.work-event button:first-of-type {
-	overflow: hidden;
-	text-overflow: ellipsis;
-	min-width: 0;
-	flex: 0 1 auto;
+.work-line {
+	position: relative;
 }
-.work-event button:last-child {
-	font-size: 12px;
+.work-line .action-tools {
+	position: absolute;
+	right: 0;
+	top: 0;
+	display: flex;
+	opacity: 0;
+}
+.work-line:is(:hover, :focus-within) > .action-tools {
+	opacity: 1;
+}
+.journal .action-tools button {
+	display: grid;
+	place-items: center;
+	padding: 3px;
+	width: 23px;
+	height: 23px;
+}
+.action-tools svg {
+	width: 15px;
+	height: 15px;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.6;
 }
 .work-action,
 .routine,
@@ -126,8 +155,26 @@
 	overflow-wrap: anywhere;
 }
 .work-action summary {
+	color: var(--muted);
+	font-size: 12px;
+	line-height: 21px;
+	padding: 0 48px 0 0;
+}
+.work-action summary time {
+	flex: none;
+	font-variant-numeric: tabular-nums;
+}
+.action-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.work-action[open] > summary .action-name {
+	white-space: normal;
+}
+.work-action summary:hover {
 	color: var(--ink);
-	line-height: 1.55;
 }
 .work-action > div {
 	margin-left: 12px;

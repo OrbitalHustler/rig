@@ -5,6 +5,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { Stamp } from "./date";
 import { RowAction } from "./RowAction";
 import "./incidents.css";
 
@@ -154,7 +155,7 @@ export function Incidents({
 							<div className="incident-log">{component}.log</div>
 							<div>
 								{reason === "interrupted" && "Detected "}
-								{new Date(time).toLocaleString()}
+								<Stamp at={time} />
 							</div>
 							<div>
 								{recovered ? "Recovered" : "Recovery unconfirmed"}

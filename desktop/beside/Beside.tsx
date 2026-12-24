@@ -195,10 +195,7 @@ function Summary({
 									<Name row={row} open={open} now={now} />
 									{alone && (
 										<>
-											for{" "}
-											<Open target={chat(parent.row)} open={open}>
-												{parent.row.name}
-											</Open>
+											for <Open target={chat(parent.row)} open={open} />
 										</>
 									)}
 								</div>
@@ -579,10 +576,7 @@ export function Beside({
 										)}
 										{card.source && (
 											<div className="side-source">
-												from{" "}
-												<Open target={card.source} open={open}>
-													{card.source.name}
-												</Open>
+												from <Open target={card.source} open={open} />
 												<button
 													type="button"
 													aria-label={`Close ${card.target.name}`}

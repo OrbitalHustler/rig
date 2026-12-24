@@ -1,7 +1,8 @@
 import { marked, type Token } from "marked";
 import { Fragment, memo, type ReactNode } from "react";
-import { Badge } from "../dashboard/Badge";
 import { Open } from "../dashboard/TeamCard";
+import { full as exact } from "../date";
+import { Reference } from "../reference";
 import { Delivered } from "../writing/Mail";
 import type { Item, Part, ReaderProps, Message as Speech } from "./contract";
 import { peer } from "./contract";
@@ -88,8 +89,12 @@ const Markdown = memo(function Markdown({
 				if (!target || !t.href.startsWith("rig:")) return t.raw;
 				return (
 					<Open target={target} open={open}>
-						{target.kind === "conversation" && <Badge row={target} />}
-						{t.text === t.href ? target.name : children()}
+						<Reference
+							target={target}
+							state={target.kind === "conversation" ? target : undefined}
+						>
+							{t.text === t.href ? target.name : children()}
+						</Reference>
 					</Open>
 				);
 			}
@@ -115,15 +120,6 @@ export function Attachment({
 		<span>{part.label} · Image unavailable</span>
 	);
 }
-const exact = new Intl.DateTimeFormat("en-GB", {
-	weekday: "long",
-	day: "numeric",
-	month: "long",
-	year: "numeric",
-	hour: "2-digit",
-	minute: "2-digit",
-	timeZoneName: "short",
-});
 export function age(now: number, ms: number | null) {
 	if (ms === null) return "";
 	const minutes = Math.floor((now - ms / 1000) / 60);
@@ -181,8 +177,7 @@ export function Message({
 						target={{ kind: "conversation", id: to.id, name: to.name }}
 						open={open}
 					>
-						<Badge row={to} />
-						{to.name}
+						<Reference target={to} state={to} />
 					</Open>
 				</div>
 			)}

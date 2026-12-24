@@ -1,5 +1,8 @@
 import { useState } from "react";
 import { useDialog } from "./conversation-actions";
+import { HereDetail } from "./HereDetail";
+import { Reference } from "./reference";
+import { Summary } from "./summary";
 import { nameOf, outline } from "./tree";
 import type { Conversation, Workspace } from "./workspace";
 import "./work-links.css";
@@ -100,7 +103,7 @@ function Picker({
 		>
 			<div>
 				<strong>
-					{row.name || "Codex"} · #{row.number}
+					<Reference chat={row} />
 				</strong>
 				<button type="button" onClick={close}>
 					Done
@@ -119,7 +122,7 @@ function Picker({
 				{!visible.length && <p>No matching nodes</p>}
 				{visible.map(({ page, path, active }) => (
 					<div key={page.id}>
-						<span>{path}</span>
+						<Reference node={{ title: path, id: page.id }} />
 						<button
 							type="button"
 							disabled={busy || !workspace.canManage}
@@ -144,7 +147,7 @@ export function EarlierWork({
 }) {
 	const groups = new Map<
 		string,
-		{ row: Conversation; end: number; last: string | null }[]
+		{ row: Conversation; end: number; visit: number }[]
 	>();
 	const states = workspace.see.snapshot?.rows;
 	for (const row of workspace.conversations) {
@@ -158,7 +161,7 @@ export function EarlierWork({
 				? "Moved elsewhere"
 				: "Older";
 		const list = groups.get(group) ?? [];
-		list.push({ row, end: stretch.ended, last: stretch.last });
+		list.push({ row, end: stretch.ended, visit: stretch.id });
 		groups.set(group, list);
 	}
 	return (
@@ -168,24 +171,22 @@ export function EarlierWork({
 				return (
 					group && (
 						<details className="earlier-work" key={name}>
-							<summary>
+							<Summary>
 								{name} · {group.length}
-							</summary>
+							</Summary>
 							{group
 								.sort((a, b) => b.end - a.end)
-								.map(({ row, end, last }) => (
+								.map(({ row, end, visit }) => (
 									<button
 										type="button"
 										key={row.key}
-										onClick={() => workspace.middle(row.key, false, last)}
+										onClick={() => workspace.middle(row.key, false, visit)}
 									>
-										<span>
-											{row.name || "Codex"} · #{row.number}
-										</span>
-										<small>
-											{last ? "Last turn" : "Journal"} · Until{" "}
-											{new Date(end).toLocaleDateString()}
-										</small>
+										<HereDetail
+											row={row}
+											state={states?.find((s) => s.id === String(row.number))}
+											until={end}
+										/>
 									</button>
 								))}
 						</details>

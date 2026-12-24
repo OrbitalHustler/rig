@@ -1,6 +1,7 @@
-import { Badge } from "./dashboard/Badge";
 import type { Snapshot } from "./dashboard/contract";
 import { age, full } from "./dashboard/TeamCard";
+import { Stamp } from "./date";
+import { Reference } from "./reference";
 import type { Conversation } from "./workspace";
 export function label(row: Conversation) {
 	const provider = row.provider === "codex" ? "Codex" : "Claude";
@@ -12,37 +13,37 @@ export function HereDetail({
 	state,
 	details,
 	line,
+	until,
 }: {
 	row: Conversation;
 	state?: Snapshot["rows"][number];
 	details?: string;
 	line?: string;
+	until?: number;
 }) {
 	const identity = label(row);
 	return (
 		<span className="here-detail" id={details}>
-			<Badge
-				row={
-					state ?? {
-						id: String(row.number ?? row.key),
-						agent: row.provider,
-					}
-				}
+			<Reference
+				chat={{
+					name: row.name && row.name !== identity ? row.name : null,
+					number: row.number,
+					agent: row.provider,
+					key: row.key,
+				}}
+				state={state}
 			/>
-			<bdi>
-				{row.name && row.name !== identity
-					? row.name
-					: row.number !== null
-						? `#${row.number}`
-						: identity}
-			</bdi>
-			{row.name &&
-				row.number !== null &&
-				!row.name.endsWith(` #${row.number}`) && <small>#{row.number}</small>}
-			{state && state.since !== null && (
-				<small title={full.format(state.since * 1000)}>
-					{age(Date.now() / 1000, state.since)}
+			{until !== undefined ? (
+				<small>
+					until <Stamp at={until} mode="day" />
 				</small>
+			) : (
+				state &&
+				state.since !== null && (
+					<small title={full.format(state.since * 1000)}>
+						{age(Date.now() / 1000, state.since)}
+					</small>
+				)
 			)}
 			{line && <span className="here-line">{line}</span>}
 		</span>

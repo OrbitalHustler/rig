@@ -76,11 +76,6 @@ export function Chat({
 		},
 		[reader],
 	);
-	useEffect(() => {
-		if (!middle || workspace.requestedTurn?.key !== id) return;
-		findTurn(workspace.requestedTurn.turn);
-		workspace.requestedTurn = undefined;
-	}, [middle, workspace, id, findTurn]);
 	const fresh = jump && log.read >= jump.read;
 	const target =
 		fresh &&
@@ -214,6 +209,7 @@ export function Chat({
 			</div>
 			{journal && (
 				<Journal
+					middle={middle}
 					workspace={workspace}
 					id={id}
 					settings={settings}

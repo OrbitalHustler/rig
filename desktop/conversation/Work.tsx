@@ -74,9 +74,7 @@ function Output({
 						name: step.peer.name,
 					}}
 					open={open}
-				>
-					{step.peer.name}
-				</Open>
+				/>
 			)}
 			{!parts ? (
 				"Loading…"

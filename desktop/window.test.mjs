@@ -181,3 +181,12 @@ test("preference read errors report and leave the editor usable", (t) => {
 	win.emit("ready-to-show");
 	win.emit("closed");
 });
+
+test("desktop dates and disclosures use the shared controls", () => {
+	for (const file of fs.readdirSync("desktop", { recursive: true })) {
+		if (!/\.tsx?$/.test(file) || file.includes("node_modules/")) continue;
+		const source = fs.readFileSync(join("desktop", file), "utf8");
+		assert.doesNotMatch(source, /\.toLocale(?:Date|Time)?String\(/, file);
+		if (file !== "summary.tsx") assert.doesNotMatch(source, /<summary\b/, file);
+	}
+});

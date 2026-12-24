@@ -131,6 +131,7 @@ export const LinkAction = createContext<
 	((key: { rig: string; to: number }) => React.ReactNode) | null
 >(null);
 export function Journal({
+	middle,
 	workspace,
 	number,
 	connected,
@@ -138,6 +139,7 @@ export function Journal({
 	id,
 	settings,
 }: {
+	middle: boolean;
 	workspace: Workspace;
 
 	id: string;
@@ -169,6 +171,23 @@ export function Journal({
 	const [outcome, setOutcome] = useState<Outcome>();
 	const [source, open] = useState<JournalEntry>();
 	const options = useId();
+	const feed = useRef<HTMLDivElement | null>(null);
+	const focusFeed = useCallback((el: HTMLDivElement | null) => {
+		feed.current = el;
+		return trackFocus(el);
+	}, []);
+	useLayoutEffect(() => {
+		const target = workspace.departure;
+		if (!middle || target?.key !== id || !snapshot) return;
+		const line = feed.current?.querySelector<HTMLElement>(
+			`[data-departure="${target.visit}"]`,
+		);
+		if (line) {
+			workspace.departure = undefined;
+			line.focus();
+			line.scrollIntoView({ block: "center" });
+		}
+	}, [workspace, snapshot, middle, id]);
 	const origin = useRef<HTMLButtonElement>(null);
 	useLayoutEffect(() => {
 		if (!source && origin.current) {
@@ -300,7 +319,7 @@ export function Journal({
 					</div>
 				</div>
 				{/* Keep focused entries mounted across background publication. */}
-				<div ref={trackFocus} className="timeline">
+				<div ref={focusFeed} className="timeline">
 					{(!connected || unavailable) && (
 						<p role="status">
 							Conversation history unavailable.{" "}

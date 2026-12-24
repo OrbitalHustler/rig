@@ -1,0 +1,31 @@
+.reference {
+	display: inline-flex;
+	min-width: 0;
+	max-width: 100%;
+	align-items: center;
+	gap: 5px;
+	vertical-align: middle;
+	--size: 17px;
+}
+.reference > svg {
+	width: 14px;
+	height: 14px;
+	flex: none;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.6;
+}
+.reference bdi {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.reference small {
+	white-space: nowrap;
+	color: var(--muted);
+	font-size: 12px;
+}
+.here-detail .reference {
+	--size: 23px;
+	gap: 7px;
+}
