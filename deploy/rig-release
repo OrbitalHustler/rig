@@ -183,15 +183,28 @@ def scan(source, old, new):
                     snippets.update(phrases(line))
                     if len(line.strip()) >= 18:
                         private.setdefault(line.strip()[:18], set()).add(line.strip())
-    ids = git("rev-list", "--objects", "--no-object-names", f"{old}..{new}").decode().split()
+    def personal(line):
+        return any(line.startswith(item, i) for i in range(len(line) - 17)
+                   for item in private.get(line[i:i+18], ())) or any(
+                       phrase in snippets for phrase in phrases(line))
+
+    outgoing = f"{old}..{new}"
+    ids = git("rev-list", "--objects", "--no-object-names", outgoing).decode().split()
     for oid in ids:
+        metadata = git("cat-file", "-t", oid).strip() != b"blob"
         raw = git("cat-file", "-p", oid)
         for n, line in enumerate(raw.decode(errors="replace").splitlines(), 1):
-            if (SENSITIVE.search(line) or any(
-                    line.startswith(item, i) for i in range(len(line) - 17)
-                    for item in private.get(line[i:i+18], ()))
-                    or any(phrase in snippets for phrase in phrases(line))):
+            if SENSITIVE.search(line) or (metadata and personal(line)):
                 raise Stop(f"Review possible private content in object {oid} line {n}")
+
+    # A page can quote published documentation. Check new file text in
+    # every commit, including side branches and merge resolutions.
+    patch = git("log", "--format=", "--patch", "--root", "--diff-merges=first-parent",
+                "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv",
+                "-U0", "--text", "--output-indicator-new=>", outgoing, "--")
+    for n, line in enumerate(patch.decode(errors="replace").split("\n"), 1):
+        if line.startswith(">") and personal(line[1:]):
+            raise Stop(f"Review possible private content in outgoing patch line {n}")
     print(f"Scanned {len(ids)} outgoing objects including history", flush=True)
 
 

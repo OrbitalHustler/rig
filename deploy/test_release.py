@@ -43,7 +43,7 @@ class Release(unittest.TestCase):
             db.execute("INSERT INTO pages(id,token,body) VALUES(7,'seven',?)", (self.private,))
             db.execute("""INSERT INTO conversations(number,rig,cwd,account,root)
                 VALUES(7,'rig-seven','/work','test','/root')""")
-            db.execute("INSERT INTO draft VALUES('rig-seven','keep me')")
+            db.execute("INSERT INTO draft(rig,text) VALUES('rig-seven','keep me')")
         self.d.stage = lambda: fixture.prepare(self.api["local"]() + "-build", "ok").name
 
     def commit(self, line):
@@ -123,6 +123,31 @@ class Release(unittest.TestCase):
         self.assertEqual(self.api["tip"](), self.old)
         self.lab.owner(self.previous)
 
+    def test_unchanged_published_line(self):
+        published = self.commit(self.private + "\nheading")
+        changed = self.commit(self.private + "\nchanged")
+        self.api["scan"](self.file, published, changed)
+        added = self.commit(self.private + "\nchanged\n" + self.private)
+        with self.assertRaisesRegex(self.api["Stop"], "possible private"):
+            self.api["scan"](self.file, published, added)
+
+    def test_private_merge_resolution_and_side_history(self):
+        self.git("switch", "-qc", "side")
+        self.commit(self.private)
+        self.commit("clean again")
+        self.git("switch", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "merge", "side")
+        with self.assertRaisesRegex(self.api["Stop"], "possible private"):
+            self.api["scan"](self.file, self.new, self.api["local"]())
+        before = self.api["local"]()
+        self.git("switch", "-qc", "other")
+        self.commit("other")
+        self.git("switch", "-q", "main")
+        self.git("merge", "-q", "--no-commit", "--no-ff", "other")
+        self.commit("+++ " + self.private)
+        with self.assertRaisesRegex(self.api["Stop"], "possible private"):
+            self.api["scan"](self.file, before, self.api["local"]())
+
     def test_intermediate_private_commit(self):
         self.commit(self.private)
         self.commit("removed")
@@ -194,7 +219,8 @@ class Release(unittest.TestCase):
             db.executescript("""
                 INSERT INTO pages(id,token,body) VALUES(1,'a','one'),(2,'b','two');
                 INSERT INTO conversations(rig,cwd,account,root) VALUES('c','/work','test','/test');
-                INSERT INTO draft VALUES('c','keep');
+                INSERT INTO team_mail(request,sender,created,words) VALUES('question',1,10,'Which route?');
+                INSERT INTO draft(rig,text,reply_to) VALUES('c','keep','question');
                 INSERT INTO links(rig,node) VALUES('c',1);
             """)
         baseline = self.api["inspect"](path, 15)
@@ -237,6 +263,11 @@ class Release(unittest.TestCase):
         self.assertIn("rollback after activation", result)
         self.assertEqual(self.api["tip"](), self.old)
         self.assertEqual(self.d.selected(), self.new + "-build")
+
+    def test_private_commit_message(self):
+        self.git("commit", "--allow-empty", "-qm", self.private)
+        with self.assertRaisesRegex(self.api["Stop"], "possible private"):
+            self.api["scan"](self.file, self.old, self.api["local"]())
 
     def test_commit_message_scanned(self):
         self.git("commit", "--allow-empty", "-qm", "ghp_" + "z" * 35)
