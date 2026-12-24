@@ -197,6 +197,8 @@ export function Editor({
 					? { ...pick, started: pick.started?.filter((id) => id !== t.id) }
 					: { ...pick, [field]: toggle(picks, t.id) },
 			);
+		const below =
+			removable && node ? Array.from(all.full.walk(t.id)).length : 0;
 		const info = (
 			<>
 				{row ? (
@@ -212,6 +214,7 @@ export function Editor({
 						<small> #{row.number}</small>
 					)}
 				</span>
+				{below > 0 && <small>and {below} below it</small>}
 				{via && !own && <small>with {via}</small>}
 				{removable && (
 					<button
@@ -328,10 +331,9 @@ export function Editor({
 					<div>
 						<h3>You put in</h3>
 						{selected.map((t) => line(t, true, true))}
-						<h3>Nodes</h3>
-						{result.tree.map((n) => line(page(n), true))}
 						<h3>Conversations</h3>
-						{people.map((r) => line(chat(r), true))}
+						{people.slice(0, 8).map((r) => line(chat(r), true))}
+						{people.length > 8 && <p>{people.length - 8} more</p>}
 					</div>
 				</section>
 			</div>

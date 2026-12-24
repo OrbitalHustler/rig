@@ -8766,6 +8766,12 @@ for (const volume of ["few", "many"])
 			await expect(dialog.getByRole("button", { name: "Done" })).toBeInViewport(
 				{ ratio: 1 },
 			);
+			const summary = dialog.locator(".space-edit > section").last();
+			await expect(summary).toContainText("and 1 below it");
+			await expect(summary.locator(".pick")).toHaveCount(
+				volume === "few" ? 4 : 9,
+			);
+			if (volume === "many") await expect(summary).toContainText("2 more");
 			await d.shot(`${volume}-editor-${width}`);
 		}
 		await dialog.getByRole("button", { name: "Done" }).click();
