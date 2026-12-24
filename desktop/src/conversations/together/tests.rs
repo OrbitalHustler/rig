@@ -428,6 +428,7 @@ fn adoption_checks_the_current_graph_and_never_reassigns_on_replay() -> Result<(
     let live = Live::checked(&["a", "b", "c"]);
     let first = adopt("first", "a", "2");
     assert_eq!(apply(&mut db, &first)?["pilot"], 1);
+    assert_eq!(apply(&mut db, &adopt("same", "a", "2"))?["pilot"], 1);
     for target in ["1", "2", "4"] {
         assert!(apply(&mut db, &adopt("bad", "b", target)).is_err());
     }

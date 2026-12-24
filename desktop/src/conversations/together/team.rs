@@ -4,7 +4,7 @@ use crate::conversations::{
     Budget, Launch, Lookup, PreparedCodex, Preview, Profile, Provider, Reservation,
     bind_and_enroll, load, managed_folder, prepare_folder, profile_directory, state,
 };
-use rig_rules::team::{Chat, Refusal as Rule, Team};
+use rig_rules::team::{Party, Refusal as Rule, check_pilot};
 use rusqlite::TransactionBehavior::Immediate;
 
 pub(super) fn publish(store: &CoreStore, db: &Connection) {
@@ -112,23 +112,15 @@ fn assign(
     approved: bool,
     at: Time,
 ) -> Result<bool> {
-    let mut graph = Team::default();
-    let mut links = tx.prepare(
-        "SELECT number,pilot FROM conversations WHERE provider='codex' AND session IS NOT NULL",
-    )?;
-    for row in links.query_map([], |r| {
-        Ok((
-            r.get(0)?,
-            Chat {
-                pilot: r.get(1)?,
-                ..Chat::default()
-            },
-        ))
-    })? {
-        let (id, chat) = row?;
-        graph.chats.insert(id, chat);
-    }
-    match graph.report_to(worker, Some(pilot), approved) {
+    let parents = tx
+        .prepare(
+            "SELECT number,pilot FROM conversations WHERE provider='codex' AND session IS NOT NULL",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<BTreeMap<Id, Party>>>()?;
+    match check_pilot(worker, Some(pilot), approved, |id| {
+        parents.get(&id).copied()
+    }) {
         Err(Rule::NeedsConsent) => return Ok(false),
         Err(Rule::Cycle(_)) => {
             return Err(Refusal("That reporting link would create a cycle.".into()).into());

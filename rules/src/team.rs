@@ -81,20 +81,34 @@ pub enum Refusal {
     Wait(Reason),
 }
 
+/// Validate a reporting link against the current parents. A missing chat
+/// differs from a known chat reporting directly to the user (Some(None)).
+pub fn check_pilot(
+    who: Id,
+    pilot: Party,
+    approved: bool,
+    parent: impl Fn(Id) -> Option<Party>,
+) -> Result<(), Refusal> {
+    let mut next = pilot;
+    while let Some(id) = next {
+        if id == who {
+            return Err(Refusal::Cycle(id));
+        }
+        next = parent(id).ok_or(Refusal::Missing)?;
+    }
+    let current = parent(who).ok_or(Refusal::Missing)?;
+    if current.is_some() && current != pilot && !approved {
+        return Err(Refusal::NeedsConsent);
+    }
+    Ok(())
+}
+
 impl Team {
     pub fn report_to(&mut self, who: Id, pilot: Party, approved: bool) -> Result<(), Refusal> {
-        let mut parent = pilot;
-        while let Some(p) = parent {
-            if p == who {
-                return Err(Refusal::Cycle(p));
-            }
-            parent = self.chats.get(&p).ok_or(Refusal::Missing)?.pilot;
-        }
-        let chat = self.chats.get_mut(&who).ok_or(Refusal::Missing)?;
-        if chat.pilot.is_some() && chat.pilot != pilot && !approved {
-            return Err(Refusal::NeedsConsent);
-        }
-        chat.pilot = pilot;
+        check_pilot(who, pilot, approved, |id| {
+            self.chats.get(&id).map(|c| c.pilot)
+        })?;
+        self.chats.get_mut(&who).ok_or(Refusal::Missing)?.pilot = pilot;
         Ok(())
     }
 
