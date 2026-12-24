@@ -15,7 +15,9 @@ export type Result =
 	| null;
 export type Launch = (request: Start, check: boolean) => Promise<Result>;
 
+type Draft = { text: string; edit: (value: string) => void };
 function Starter({
+	draft,
 	node,
 	open,
 	launch,
@@ -23,8 +25,10 @@ function Starter({
 	node: Target;
 	open: Navigate;
 	launch: Launch;
+	draft?: Draft;
 }) {
-	const [text, edit] = useState("");
+	const [local, setLocal] = useState("");
+	const { text, edit } = draft ?? { text: local, edit: setLocal };
 	const [error, report] = useState("");
 	const [busy, wait] = useState(false);
 	const [uncertain, keep] = useState<Start>();
@@ -95,6 +99,7 @@ function Starter({
 	);
 }
 export function NodePage({
+	draft,
 	node,
 	open,
 	launch,
@@ -103,6 +108,7 @@ export function NodePage({
 	node: Target;
 	open: Navigate;
 	launch?: Launch;
+	draft?: Draft;
 	children: ReactNode;
 }) {
 	return (
@@ -111,7 +117,9 @@ export function NodePage({
 				<h2>{node.name}</h2>
 				{children}
 			</div>
-			{launch && <Starter node={node} open={open} launch={launch} />}
+			{launch && (
+				<Starter draft={draft} node={node} open={open} launch={launch} />
+			)}
 		</div>
 	);
 }

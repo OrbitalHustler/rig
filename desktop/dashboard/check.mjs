@@ -37,7 +37,7 @@ try {
 	});
 	const root = server.resolvedUrls.local[0];
 	const list = page.locator(".db-list");
-	const row = (id) => page.locator(`#db-${id}`);
+	const row = (id) => page.locator(`[data-id="${id}"]`);
 	const picture = (name) =>
 		page.screenshot({ path: join(proof, `${name}.png`) });
 	async function scene(name = "", width = 1440) {

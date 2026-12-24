@@ -10,3 +10,14 @@ export function revealOnResize(selector: string) {
 		return () => observer.disconnect();
 	};
 }
+
+export function revealTab(node: HTMLDivElement | null) {
+	if (!node?.parentElement) return;
+	const reveal = () =>
+		node.scrollIntoView({ block: "nearest", inline: "nearest" });
+	reveal();
+	const observer = new ResizeObserver(reveal);
+	observer.observe(node);
+	observer.observe(node.parentElement);
+	return () => observer.disconnect();
+}

@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../icon";
 import { Badge } from "./Badge";
-import type { Click, DashboardProps, Snapshot } from "./contract";
+import type { Click, DashboardProps, NodeRef, Snapshot } from "./contract";
 import { attention, groups } from "./groups";
 import { clock, Open, reasonText, TeamCard } from "./TeamCard";
 import { Tip } from "./Tip";
@@ -68,9 +68,13 @@ function Shortcuts({
 								data-ancestor={!attention(row)}
 								data-tip={`${row.name}\n${reasonText(row)}`}
 								style={{ paddingLeft: Math.min(depth, 5) * 15 }}
-								onClick={() => {
+								onClick={(e) => {
 									setExpanded(false);
-									const target = document.getElementById(`db-${row.id}`);
+									const target = e.currentTarget
+										.closest(".db")
+										?.querySelector<HTMLElement>(
+											`[data-id="${CSS.escape(row.id)}"]`,
+										);
 									if (target) jump(target);
 								}}
 							>
@@ -135,6 +139,7 @@ export function Dashboard({
 	const complete = connected && !!snapshot && checked === total;
 	const visible = new Set(rows.map((r) => r.id));
 	const missing = failed.filter((r) => !visible.has(r.id));
+	const project = useRef<NodeRef | undefined>(undefined);
 	const [warning, setWarning] = useState("");
 	const sets = useMemo(() => groups(rows), [rows]);
 	const pending = useRef<HTMLElement | null>(null);
@@ -153,7 +158,9 @@ export function Dashboard({
 		rows.every((r) => r.watch === lost);
 	const change = async (click: Click) => {
 		const { id, action } = click;
-		const current = document.getElementById(`db-${id}`);
+		const current = list.current?.querySelector<HTMLElement>(
+			`[data-id="${CSS.escape(id)}"]`,
+		);
 		const neighbours = Array.from(
 			list.current?.querySelectorAll<HTMLElement>(".db-row") ?? [],
 		);
@@ -177,7 +184,18 @@ export function Dashboard({
 		}
 	};
 	return (
-		<div className="db">
+		<div
+			className="db"
+			onClickCapture={(e) => {
+				const node = project.current;
+				project.current = undefined;
+				if (node && e.detail === 2 && !e.ctrlKey && !e.metaKey) {
+					e.stopPropagation();
+					e.preventDefault();
+					open({ ...node, kind: "node" });
+				}
+			}}
+		>
 			{warning && (
 				<div className="db-warning" role="alert">
 					{warning}{" "}
@@ -238,11 +256,24 @@ export function Dashboard({
 															<button
 																type="button"
 																className="db-top"
-																onClick={(e) =>
+																onAuxClick={(e) => {
+																	if (e.button === 1)
+																		open(
+																			{ ...node, kind: "node" },
+																			"background",
+																		);
+																}}
+																onClick={(e) => {
+																	if (e.ctrlKey || e.metaKey)
+																		return open(
+																			{ ...node, kind: "node" },
+																			"background",
+																		);
+																	project.current = node;
 																	e.currentTarget
 																		.closest(".db-group")
-																		?.scrollIntoView()
-																}
+																		?.scrollIntoView();
+																}}
 																data-tip={node.name}
 															>
 																{node.name}

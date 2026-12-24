@@ -4,6 +4,7 @@
 	font-weight: 100 900;
 }
 .db {
+	container: dashboard / inline-size;
 	--canvas: #0b0c0e;
 	--panel: #131417;
 	--edge: #24262b;
@@ -231,7 +232,7 @@
 	white-space: pre-line;
 	overflow-wrap: anywhere;
 }
-@media (max-width: 1040px) {
+@container dashboard (max-width: 1040px) or style(--in-frame: true) {
 	.db .db-layout {
 		display: flex;
 		flex-direction: column;

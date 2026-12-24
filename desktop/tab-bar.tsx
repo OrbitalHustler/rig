@@ -1,20 +1,10 @@
 import { useLayoutEffect, useState } from "react";
+import { revealTab } from "./reveal";
 import "./tab-bar.css";
 import { Finder } from "./finder";
 import { Icon } from "./icon";
 import { indexTree, nameOf } from "./tree";
 import type { Page, Workspace } from "./workspace";
-
-function revealTab(node: HTMLDivElement | null) {
-	if (!node?.parentElement) return;
-	const reveal = () =>
-		node.scrollIntoView({ block: "nearest", inline: "nearest" });
-	reveal();
-	const observer = new ResizeObserver(reveal);
-	observer.observe(node);
-	observer.observe(node.parentElement);
-	return () => observer.disconnect();
-}
 
 const pageSearch = "Search page titles or #ID";
 

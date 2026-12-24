@@ -32,7 +32,7 @@ const second: Request = {
 	networkApprovalContext: undefined,
 	additionalPermissions: { fileSystem: { write: ["/work/coastal"] } },
 };
-type State = {
+export type State = {
 	turns: Turn[];
 	cards?: Demo;
 	status: "cut" | "working" | "stopping" | "stopped" | "finished";
@@ -63,7 +63,7 @@ function start(scene: string): State {
 					: [],
 	};
 }
-function append(state: State, item: Item, newTurn = false): State {
+export function append(state: State, item: Item, newTurn = false): State {
 	const last = state.turns.at(-1);
 	return {
 		...state,
@@ -84,7 +84,7 @@ function note(state: State, text: string) {
 		atMs: now * 1000,
 	});
 }
-function attempts(state: State) {
+export function attempts(state: State) {
 	return state.turns.flatMap((t) =>
 		t.items.filter((i) => i.kind === "attempt"),
 	);
@@ -131,7 +131,7 @@ function receive(state: State, a: Attempt): State {
 		],
 	};
 }
-function tick(state: State): State {
+export function tick(state: State): State {
 	if (state.status === "stopping")
 		return note(
 			revise(
@@ -189,7 +189,10 @@ function tick(state: State): State {
 	const queued = attempts(state).find((x) => x.state === "Queued");
 	return queued ? receive(done, queued) : done;
 }
-function apply(state: State, action: Exclude<Action, { kind: "edit" }>): State {
+export function apply(
+	state: State,
+	action: Exclude<Action, { kind: "edit" }>,
+): State {
 	switch (action.kind) {
 		case "answer":
 			return note(

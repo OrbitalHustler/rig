@@ -21,12 +21,18 @@ import {
 } from "./related";
 import "./beside.css";
 
+export type Selection = { target: Target; group?: string; root?: string };
 type Props = {
+	right?: { selection?: Selection; select: (value?: Selection) => void };
 	middle: Conversation | NodeMiddle;
 	rows: Conversation[];
 	now: number;
 	cwd?: string;
-	navigate: Navigate;
+	navigate: (
+		target: Target,
+		mode?: "middle" | "background",
+		replace?: boolean,
+	) => void;
 	render: (target: Target, open: Navigate, middle?: boolean) => ReactNode;
 	writing: (id: string) => Writing | undefined;
 };
@@ -62,6 +68,15 @@ function Requests({ row, writing }: { row: Conversation; writing?: Writing }) {
 	));
 }
 
+function toMiddle(open: Navigate, target: Target) {
+	return {
+		onClick: (e: React.MouseEvent) =>
+			open(target, e.ctrlKey || e.metaKey ? "background" : "middle"),
+		onAuxClick: (e: React.MouseEvent) => {
+			if (e.button === 1) open(target, "background");
+		},
+	};
+}
 function Head({
 	card,
 	active,
@@ -122,9 +137,7 @@ function Head({
 				className="side-promote"
 				title={`Open ${target.name}`}
 				aria-label={`Open ${target.name} in middle`}
-				onClick={(e) =>
-					open(target, e.ctrlKey || e.metaKey ? "background" : "middle")
-				}
+				{...toMiddle(open, target)}
 			>
 				<svg viewBox="0 0 12 12" aria-hidden="true">
 					<path d="M3.5 8.5l5-5M4.5 3.5h4v4" />
@@ -205,6 +218,7 @@ function Summary({
 }
 
 export function Beside({
+	right,
 	middle,
 	rows,
 	now,
@@ -213,16 +227,16 @@ export function Beside({
 	writing,
 	cwd,
 }: Props) {
-	const [selection, select] = useState<{
-		target: Target;
-		group?: string;
-		root?: string;
-	}>();
+	const [local, setLocal] = useState<Selection>();
+	const { selection, select } = right ?? { selection: local, select: setLocal };
 	const selected = selection?.target;
-	const first = useRef<Target | undefined>(undefined);
+	const first = useRef<{ target: Target; before?: Selection } | undefined>(
+		undefined,
+	);
 	const [extras, remember] = useState<{ target: Target; source: Target }[]>([]);
 	const [more, expand] = useState(new Set<string>());
 	const side = useRef<HTMLDivElement>(null);
+	const positions = useRef(new Map<string, number>());
 	const center = useRef<HTMLDivElement>(null);
 	const [query, search] = useState("");
 	const node = "node" in middle ? middle : undefined;
@@ -230,7 +244,19 @@ export function Beside({
 		"node" in middle ? inside(middle, rows, now) : related(middle, rows);
 	const links = peopleLinks(rows);
 	const regular = groups.flatMap((g) => g.cards);
-	const extra = extras
+	const others =
+		selected &&
+		!regular.some((c) => contains(c, selected)) &&
+		!extras.some((e) => key(e.target) === key(selected))
+			? [
+					{
+						target: selected,
+						source: "node" in middle ? page(middle.node) : chat(middle),
+					},
+					...extras,
+				]
+			: extras;
+	const extra = others
 		.filter(({ target }) => !regular.some((c) => contains(c, target)))
 		.map(({ target, source }) => {
 			const row =
@@ -272,28 +298,29 @@ export function Beside({
 			650,
 		);
 	}
+	function promote(target: Target, replace = false) {
+		const before = side.current?.getBoundingClientRect();
+		flushSync(() => navigate(target, "middle", replace));
+		const next = document.querySelector<HTMLElement>(
+			".pair:not([hidden] *) .side-middle",
+		);
+		if (
+			before &&
+			next &&
+			!matchMedia("(prefers-reduced-motion: reduce)").matches
+		) {
+			const dx = before.left - next.getBoundingClientRect().left;
+			next.animate(
+				[{ transform: `translateX(${dx}px)` }, { transform: "none" }],
+				{ duration: 230, easing: "ease-out" },
+			);
+		}
+	}
 	function from(source: Target, group?: string, card?: Card): Navigate {
 		return (target, mode) => {
 			if (mode === "background") return navigate(target, mode);
-			if (mode === "middle") {
-				const before = side.current?.getBoundingClientRect();
-				flushSync(() => navigate(target, mode));
-				const next = document.querySelector<HTMLElement>(
-					".pair:not([hidden] *) .side-middle",
-				);
-				if (
-					before &&
-					next &&
-					!matchMedia("(prefers-reduced-motion: reduce)").matches
-				) {
-					const dx = before.left - next.getBoundingClientRect().left;
-					next.animate(
-						[{ transform: `translateX(${dx}px)` }, { transform: "none" }],
-						{ duration: 230, easing: "ease-out" },
-					);
-				}
-				return;
-			}
+			if (mode === "middle") return promote(target);
+			first.current = { target, before: selection };
 			if (key(target) === key(main)) return light(center.current);
 			if (
 				selected &&
@@ -333,6 +360,9 @@ export function Beside({
 		active
 			?.querySelector('[aria-current="true"]')
 			?.scrollIntoView({ block: "nearest" });
+		const saved = positions.current.get(key(selected));
+		const log = active?.querySelector<HTMLElement>(".read-log,.node-copy");
+		if (saved !== undefined && log) log.scrollTop = saved;
 		const mark = (
 			container: HTMLElement | null | undefined,
 			target: Pick<Target, "kind" | "id">,
@@ -364,7 +394,19 @@ export function Beside({
 	}
 	const open = from(main);
 	return (
-		<div className="pair">
+		<div
+			className="pair"
+			onClickCapture={(e) => {
+				// Folding can move another head under the second click at either scroll limit.
+				const press = first.current;
+				first.current = undefined;
+				if (e.detail === 2 && press && !e.ctrlKey && !e.metaKey && !e.altKey) {
+					e.preventDefault();
+					e.stopPropagation();
+					promote(press.target, press.before !== selection);
+				}
+			}}
+		>
 			<nav aria-label="Path" title={path.map((r) => r.name).join(" / ")}>
 				{node && (
 					<button type="button" onClick={node.index}>
@@ -372,11 +414,7 @@ export function Beside({
 					</button>
 				)}
 				{(path.length > 3 ? [path[0], main] : path).map((row, i) => (
-					<button
-						type="button"
-						key={row.id}
-						onClick={() => navigate(row, "middle")}
-					>
+					<button type="button" key={row.id} {...toMiddle(navigate, row)}>
 						{i > 0 ? (path.length > 3 ? " / … / " : " / ") : ""}
 						{row.name}
 					</button>
@@ -386,26 +424,7 @@ export function Beside({
 			<div ref={center} className="side-middle">
 				{render(main, open, true)}
 			</div>
-			<div
-				ref={side}
-				className="side-list"
-				onClickCapture={(e) => {
-					// Folding can move another head under the second click at either scroll limit.
-					const target = first.current;
-					first.current = undefined;
-					if (
-						e.detail === 2 &&
-						target &&
-						!e.ctrlKey &&
-						!e.metaKey &&
-						!e.altKey
-					) {
-						e.preventDefault();
-						e.stopPropagation();
-						open(target, "middle");
-					}
-				}}
-			>
+			<div ref={side} className="side-list">
 				{groups.map((group) => {
 					const older = group.form === "older";
 					const expanded = more.has(group.name);
@@ -498,7 +517,10 @@ export function Beside({
 											active={active}
 											open={here}
 											toggle={() => {
-												first.current = active ?? card.target;
+												first.current = {
+													target: active ?? card.target,
+													before: selection,
+												};
 												if (active) select(undefined);
 												else here(card.target);
 											}}
@@ -523,7 +545,18 @@ export function Beside({
 														))}
 													</fieldset>
 												)}
-												<div key={key(active)} className="side-reader">
+												<div
+													key={key(active)}
+													className="side-reader"
+													onScrollCapture={(e) => {
+														const el = e.target;
+														if (
+															el instanceof HTMLElement &&
+															el.matches(".read-log,.node-copy")
+														)
+															positions.current.set(key(active), el.scrollTop);
+													}}
+												>
 													{render(active, from(active, group.name, card))}
 												</div>
 											</div>

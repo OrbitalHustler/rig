@@ -33,3 +33,11 @@ Seed a first visit from the shared last view. Moving updates that default and on
 1. Preview all four screens. Replace preview tabs and page-only navigation.ts with pure transitions. Reuse Finder and tab-bar.tsx reveal. Test Back to a scrolled worker with draft intact at both widths.
 2. Replace app.tsx’s tree and tab strip around existing editing, management and saving. Pass layout through main.cjs and Core unread, replacing field picking and pages.rs’s typed layout.
 3. Before enabling more windows, register IPC once and check each sender. Main serializes actions by ID, broadcasts changes and saves one snapshot at a time. Report failure and retry latest. Test concurrent rename and scroll, close during navigation, deletion and restoring both windows after restart from the last confirmed save.
+
+## Part 1 preview
+
+Open `/app/`. In For you choose Migration tests, open Rig pilot, expand Live page sequence and choose its worker. Promote Live pages with the arrow, then go Back. Try Move pilot for ten questions, Packing for a deep team and Nodes for a new conversation. Double click a tab to name it. Use the toolbar or Alt+Left and Alt+Right to retrace visits.
+
+The browser holds one synthetic world until reload. Its starting rows and tree come from `rules/tests/many.txt` through the rules projection. Messages, approvals, replies to questions and launches only change example state. Workspaces have no records yet. The node body stands in for the editor. There is no Core or provider connection. The second part adds the space editor, search, narrow sidebar, pins, hold, close undo and remaining shortcuts.
+
+Run `RIG_CHROMIUM=/usr/sbin/chromium node desktop/frame/check.mjs` for the two widths. Regenerate the fixture with `RIG_UPDATE_DASHBOARD=1 cargo test -p rig-rules --test nodes`.

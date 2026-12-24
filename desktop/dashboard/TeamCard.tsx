@@ -161,7 +161,6 @@ function ConversationLine({
 	return (
 		<div
 			className="db-row"
-			id={`db-${id}`}
 			data-id={id}
 			data-section={row.section}
 			data-reason={reason}
