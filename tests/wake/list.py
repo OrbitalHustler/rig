@@ -152,10 +152,10 @@ class Listing(unittest.TestCase):
         for code, extra in [(1, {}), (2, {"FAIL_DIR": "1"})]:
             task = str(uuid.uuid4())
             submit = [BIN / "rig", "conversation", "wait", "--in", "20m",
-                      "--request-id", task, *self.args]
+                      "--request-id", task]
             result = subprocess.run(submit, env=dict(env, **extra), cwd=cwd,
                                     capture_output=True, timeout=5)
-            self.assertEqual((cwd / f".rig-{task}.request").exists(), code == 2, result)
+            self.assertEqual(len(list(cwd.glob(".rig-*.request"))), int(code == 2), result)
             self.assertEqual(result.returncode, code, result)
             self.assertEqual(result.stderr, b"")
             reply = json.loads(result.stdout)
@@ -164,6 +164,18 @@ class Listing(unittest.TestCase):
             if code == 2:
                 self.assertEqual(reply["requestId"], task)
                 self.assertNotIn("kept", reply)
+
+        # A fork can inherit both cwd and command. Even before Core starts,
+        # it cannot replace a pending file or collect its parent's late reply.
+        fork = str(uuid.uuid4())
+        parent, = cwd.glob(".rig-*.request")
+        self.assertEqual(json.loads(parent.read_text())["id"], task)
+        again = subprocess.run(submit, cwd=cwd, capture_output=True, timeout=5,
+                               env=dict(env, FAIL_DIR="1", CODEX_THREAD_ID=fork, CODEX_SESSION_ID=fork))
+        self.assertEqual(again.returncode, 2)
+        pending = {json.loads(f.read_text())["thread"]: f for f in cwd.glob(".rig-*.request")}
+        self.assertEqual(pending[THREAD], parent)
+        self.assertNotEqual(pending[fork].with_suffix(".reply"), parent.with_suffix(".reply"))
 
     def test_core_required_commands_explain_how_to_reconnect(self):
         commands = [

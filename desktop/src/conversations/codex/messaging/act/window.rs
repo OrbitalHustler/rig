@@ -275,7 +275,7 @@ impl ActRequest {
                 requests,
                 warning: tx.query_row("SELECT 1 FROM team_wait w JOIN conversations c ON c.number=w.caller
                      WHERE c.rig=? AND w.withdrawn AND w.client IS NOT NULL", [rig], |_| Ok(
-                       "Wake removed. Ask the pilot to run rig conversation read for the saved result.".to_owned())).optional()?,
+                       format!("Wake removed. Ask the pilot to run rig conversation read for the saved result. {}", crate::conversations::together::IMPORT_HINT))).optional()?,
             };
             Ok(serde_json::to_value(ActReply {
                 outcome,

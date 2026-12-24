@@ -1,5 +1,6 @@
 //! A sandbox may write in its own conversation folder without reaching the
 //! socket. Watch before scanning, and publish complete, numbered files only.
+use super::door::{Origin, Submission};
 use super::*;
 use crate::conversations::valid_uuid;
 use rustix::{
@@ -55,10 +56,12 @@ fn publish(file: &Path, value: &impl Serialize) -> Result<File> {
     Ok(parent)
 }
 
-pub(super) fn submit(cwd: &Path, request: &Request) -> Result<Value> {
+pub(super) fn submit(cwd: &Path, request: &Submission) -> Result<Value> {
     let fd = socket()?;
     watch(&fd, cwd)?;
-    let path = cwd.join(format!(".rig-{}.request", request.id));
+    // A native fork can inherit the folder and command. Give each invocation
+    // its own files. Only Core replays the logical request ID after binding.
+    let path = cwd.join(format!(".rig-{}.request", crate::uuid()?));
     let reply = path.with_extension("reply");
     let limit = Instant::now() + Duration::from_secs(120);
     // Once the rename succeeds Core may already be acting on the request.
@@ -72,13 +75,9 @@ pub(super) fn submit(cwd: &Path, request: &Request) -> Result<Value> {
         loop {
             match open_file(&reply) {
                 Ok(f) => {
-                    let v: Value = serde_json::from_reader(f)?;
-                    ensure!(
-                        v["command"] == serde_json::to_value(&request.command)?,
-                        "Request changed"
-                    );
+                    let answer = serde_json::from_reader(f)?;
                     fs::remove_file(&reply)?;
-                    return Ok(v["answer"].clone());
+                    return Ok(answer);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
                 Err(e) => return Err(e.into()),
@@ -176,37 +175,31 @@ fn scan(store: &CoreStore, key: &str) -> Result<()> {
     let mut batch = vec![];
     for entry in fs::read_dir(pinned(&dir))? {
         let path = entry?.path();
-        let Some(id) = path
+        if !path
             .file_name()
             .and_then(|x| x.to_str())
             .and_then(|x| x.strip_prefix(".rig-"))
             .and_then(|x| x.strip_suffix(".request"))
-            .filter(|s| valid_uuid(s))
-        else {
+            .is_some_and(valid_uuid)
+        {
             continue;
         };
         let Some(req) = open_file(&path)
             .ok()
-            .and_then(|f| serde_json::from_reader::<_, Request>(f).ok())
+            .and_then(|f| serde_json::from_reader::<_, Submission>(f).ok())
         else {
             continue;
         };
-        if req.rig == key && req.id == id {
-            batch.push((req, path));
-        }
+        batch.push((req, path));
     }
     batch.sort_by_key(|(req, _)| req.created);
     for (req, path) in batch {
-        let answer = match req.execute(store, &mut store.writer()?.0) {
+        let answer = match req.execute(store, &mut store.writer()?.0, Origin::Managed(key.into())) {
             Ok(value) => value,
             Err(e) if e.is::<Refusal>() => json!({"error":e.to_string()}),
             Err(e) => return Err(e),
         };
-        publish(
-            &path.with_extension("reply"),
-            &json!({"answer":answer,"command":req.command}),
-        )?
-        .sync_all()?;
+        publish(&path.with_extension("reply"), &answer)?.sync_all()?;
         fs::remove_file(path)?;
     }
     Ok(())

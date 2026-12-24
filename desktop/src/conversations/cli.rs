@@ -14,7 +14,22 @@ use std::{
     path::Path,
 };
 
-pub const USAGE: &str = "rig conversation wait WHO... [--in 20m] [--request-id UUID] or rig conversation read [WHO] [--request-id UUID] or rig conversation list --profile DIR [--all] or rig conversation status|read|usage|turns|send [RIG_UUID|NUMBER|rig:conversation/NUMBER] --profile DIR [--client-id UUID for send] or rig conversation range RIG_UUID|NUMBER|rig:conversation/NUMBER --profile DIR --from FIRST --through LAST [--fingerprint SAVED] or rig conversation create --profile DIR [--node ID]... --request-id UUID [--name NAME]";
+pub const USAGE: &str =
+    "rig conversation wait [WHO...] [--in 20m] [--profile DIR] [--request-id UUID]
+rig conversation read [WHO] [--profile DIR] [--request-id UUID]
+rig conversation list --profile DIR [--all]
+rig conversation status|read|usage|turns|send WHO --profile DIR [--client-id UUID for send]
+rig conversation range WHO --profile DIR --from FIRST --through LAST [--fingerprint SAVED]
+rig conversation create --profile DIR [--node ID]... --request-id UUID [--name NAME]
+
+WHO is a Rig UUID, number or rig:conversation/NUMBER.
+From your active Codex turn in its original folder, wait for one or more workers or a timer.
+Imported chat: use --profile DIR. In a Rig-created folder omit --profile for file fallback.
+Save the request UUID first. If waiting is true, end your turn. Core wakes you once.
+Use read without WHO to check your own wait. With WHO and --profile, give a request ID
+to also collect news, or omit that ID to inspect the transcript only.
+After a lost reply reuse the same request ID.";
+const WAIT_HINT: &str = "From the original folder, run rig conversation wait WHO --profile DIR --request-id UUID and end your turn if waiting is true. See rig conversation --help.";
 pub const WHOAMI_USAGE: &str = "rig whoami [--profile DIR]";
 const MAX_INPUT: usize = 64 * 1024;
 
@@ -56,7 +71,16 @@ fn whoami(explicit: Option<&Path>) -> Result<Outcome> {
     let (caller, link) = origin(&store, Access::AllowOffline)?
         .with_context(|| Refusal("Expected one matching Rig conversation".into()))?;
     verify_caller(&link)?;
-    Ok(Outcome::Success(serde_json::to_value(caller)?))
+    Ok(with_wait_hint(Outcome::Success(serde_json::to_value(
+        caller,
+    )?)))
+}
+
+fn with_wait_hint(mut outcome: Outcome) -> Outcome {
+    if let Outcome::Success(reply) = &mut outcome {
+        reply["hint"] = json!(WAIT_HINT);
+    }
+    outcome
 }
 
 pub(super) fn caller_profile(explicit: Option<&Path>) -> Result<std::path::PathBuf> {
@@ -82,13 +106,17 @@ pub(crate) fn page_author(store: &Store) -> Result<Option<(String, Bound)>> {
     Ok(Some((caller.id, link)))
 }
 
-fn origin(store: &Store, access: Access) -> Result<Option<(Caller, Bound)>> {
+pub(super) fn native_caller() -> Result<(String, String)> {
     let thread = env::var("CODEX_THREAD_ID").context("Run inside a Rig Codex thread")?;
     ensure!(
         valid_uuid(&thread) && env::var("CODEX_SESSION_ID").as_ref() == Ok(&thread),
         "Missing or conflicting Codex identity"
     );
-    let root = codex::home()?;
+    Ok((codex::home()?, thread))
+}
+
+fn origin(store: &Store, access: Access) -> Result<Option<(Caller, Bound)>> {
+    let (root, thread) = native_caller()?;
     let result = (Query::Caller {
         root: root.clone(),
         thread: thread.clone(),
@@ -246,7 +274,8 @@ pub fn conversation_cli(
                 "Expected nonblank text up to 64 KiB"
             );
             let link = binding(&store, &id)?;
-            return codex::act::command::Delivery::agent(&store, &id, client, text, link);
+            return codex::act::command::Delivery::agent(&store, &id, client, text, link)
+                .map(with_wait_hint);
         }
         _ => bail!(USAGE),
     };

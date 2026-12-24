@@ -460,7 +460,9 @@ async function respond(input, threadId) {
 		}
 		assert.match(last.output, /Process exited with code 0\n/);
 		worker.identity = JSON.parse(last.output.split("Output:\n")[1]);
+		assert.match(worker.identity.hint, /rig conversation wait/);
 		assert.deepEqual(worker.identity, {
+			hint: worker.identity.hint,
 			id: worker.id,
 			nodes: [lead.page],
 			page: lead.page,

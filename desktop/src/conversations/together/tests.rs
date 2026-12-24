@@ -22,8 +22,6 @@ fn wait(id: &str, who: &str, targets: &[&str]) -> Request {
     Request {
         id: id.into(),
         rig: who.into(),
-        root: String::new(),
-        thread: String::new(),
         created: 1000,
         command: Command::Wait {
             targets: targets.iter().map(|x| x.to_string()).collect(),

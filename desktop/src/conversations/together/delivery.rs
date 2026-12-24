@@ -41,7 +41,9 @@ pub(crate) fn freeze(tx: &Transaction<'_>, request: &str) -> Result<String> {
             words
         ));
     }
-    lines.push("Continue your work. Use rig conversation read NUMBER for details.".to_owned());
+    lines.push(format!(
+        "Continue your work. Use rig conversation read NUMBER for details. {IMPORT_HINT}"
+    ));
     tx.execute(
         "UPDATE team_wait SET notice=? WHERE caller=?",
         params![serde_json::to_string(&notice)?, caller],
