@@ -25,9 +25,11 @@ function jump(el: HTMLElement) {
 }
 
 function Shortcuts({
+	directory,
 	sets,
 	complete,
 }: {
+	directory: DashboardProps["directory"];
 	sets: ReturnType<typeof groups>;
 	complete: boolean;
 }) {
@@ -54,15 +56,18 @@ function Shortcuts({
 			<h2>
 				For you <span>{count}</span>
 			</h2>
-			<button
-				className="db-toggle"
-				type="button"
-				aria-expanded={expanded}
-				onClick={() => setExpanded(!expanded)}
-			>
-				For you <span>{count}</span>
-				<Icon name="chevron" />
-			</button>
+			<div className="db-toggle-line">
+				<button
+					className="db-toggle"
+					type="button"
+					aria-expanded={expanded}
+					onClick={() => setExpanded(!expanded)}
+				>
+					For you <span>{count}</span>
+					<Icon name="chevron" />
+				</button>
+				{directory}
+			</div>
 			<div className="db-shortcuts">
 				{!count && complete && <p>Nothing needs you</p>}
 				{items.map(({ group, shown }) => (
@@ -134,6 +139,7 @@ function Names({
 }
 
 export function Dashboard({
+	directory,
 	hasIssues,
 	snapshot,
 	checkLaunch,
@@ -242,9 +248,11 @@ export function Dashboard({
 					{failed.length > 0 && ` · ${failed.length} not checked`}
 				</div>
 			) : null}
+			{!sets.length && !failed.length && !terminal.length && directory}
 			{sets.length || failed.length || terminal.length ? (
 				<div className="db-layout">
 					<Shortcuts
+						directory={directory}
 						sets={sets}
 						complete={
 							complete && !terminal.length && !checkLaunch && !hasIssues

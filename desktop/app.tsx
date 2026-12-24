@@ -20,7 +20,7 @@ import type { Target } from "./dashboard/contract";
 import { Inbox } from "./dashboard/Inbox";
 import { CompanionChat, Companions, Neighbors } from "./frame/Companions";
 import { NodeList } from "./frame/NodeList";
-import { PinButtons, Pins } from "./frame/Pins";
+import { PinButtons } from "./frame/Pins";
 import { Side } from "./frame/Side";
 import { Icon } from "./icon";
 import { Incidents } from "./incidents";
@@ -670,7 +670,6 @@ function App() {
 					<Incidents loaded={loaded} openFailed={failure === "open"} />
 				</Side>
 				<main>
-					<Pins workspace={workspace} />
 					<div className="stage" inert={workspace.closing}>
 						{heldVisible && <div className="held">{flank(held, "held")}</div>}
 						<div className="frame-panes">
@@ -682,8 +681,7 @@ function App() {
 										see={workspace.see}
 									/>
 								)}
-								{(workspace.navigation.dashboard ||
-									workspace.navigation.selected === "all") && (
+								{workspace.navigation.selected === "all" && (
 									<button
 										type="button"
 										className="directory-link"

@@ -85,6 +85,15 @@ export function Inbox({ workspace, see }: { workspace: Workspace; see: See }) {
 				</section>
 			) : null}
 			<Dashboard
+				directory={
+					<button
+						type="button"
+						className="directory-link"
+						onClick={() => workspace.showConversations()}
+					>
+						All conversations
+					</button>
+				}
 				snapshot={snapshot}
 				hasIssues={!!snapshot?.issues?.length}
 				pausedGoal={(id) => {

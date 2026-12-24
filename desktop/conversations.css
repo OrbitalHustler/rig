@@ -320,18 +320,18 @@
 	flex-wrap: wrap;
 	--size: 23px;
 }
-.here .here-detail bdi,
+:is(.here, .companion-heading) .here-detail bdi,
 .here-line {
 	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
-.here .here-detail bdi {
+:is(.here, .companion-heading) .here-detail bdi {
 	flex: 0 1 auto;
 	font-weight: 550;
 }
-.here .here-detail small,
+:is(.here, .companion-heading) .here-detail small,
 .here-line {
 	font-size: 12px;
 	color: #9ca2ad;
@@ -340,13 +340,13 @@
 	flex-basis: 100%;
 	padding-left: 30px;
 }
-.here :is(.activity, .uncertain) {
+:is(.here, .companion-heading) :is(.activity, .uncertain) {
 	align-self: start;
 	margin-top: 1.5px;
 	font-size: 12px;
 	font-weight: 450;
 }
-.here :is(.activity, .uncertain)::before {
+:is(.here, .companion-heading) :is(.activity, .uncertain)::before {
 	display: none;
 }
 .here .session-more,

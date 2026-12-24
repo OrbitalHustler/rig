@@ -8705,8 +8705,13 @@ for (const volume of ["few", "many"])
 		await middle
 			.getByRole("textbox", { name: "Message" })
 			.fill("Find a bridge");
+		await button("Pinned").press("Enter");
+		await expect(pins).toBeVisible();
+		await d.shot(`${volume}-pin-menu`);
 		await pins.locator("div").first().hover();
 		await pins.getByRole("button", { name: "Release Map the cliffs" }).click();
+		await w.keyboard.press("Escape");
+		await expect(pins).toBeHidden();
 		const right = w.locator(".companions");
 		const node = right.getByRole("button", {
 			name: "Coastal walks",
@@ -8719,6 +8724,12 @@ for (const volume of ["few", "many"])
 			.click();
 		await expect(right).toContainText("Also open");
 		await expect(right).toContainText("from Coastal walks");
+		await expect(
+			right.locator(".companion[data-open=true] .companion-heading .db-badge"),
+		).toHaveCount(1);
+		await expect(
+			right.locator(".companion[data-open=true] .neighbors"),
+		).toHaveCount(0);
 		await expect(right.getByRole("textbox", { name: "Message" })).toHaveValue(
 			"Keep walking",
 		);

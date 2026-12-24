@@ -79,6 +79,12 @@
 	flex: 1;
 	min-width: 0;
 }
+.desktop .frame-top nav.pins > div > button {
+	max-width: 132px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
 .desktop .rail .row .frame-marks button {
 	width: 17px;
 }
@@ -277,4 +283,107 @@
 }
 .desktop .here-detail bdi {
 	max-width: calc(100% - 32px);
+}
+.desktop .rail-chat,
+.desktop .rail .row {
+	position: relative;
+}
+.desktop .rail :is(.rail-chat, .row) > span.frame-marks {
+	position: absolute;
+	right: 3px;
+	background: #111216;
+	border-radius: 5px;
+}
+.desktop
+	.rail
+	:is(.rail-chat, .row):is(:hover, :focus-within)
+	:is(.rail-row small, .page i) {
+	visibility: hidden;
+}
+.desktop .rail .row .add + .add {
+	margin-right: 35px;
+}
+.desktop .frame-top .frame-tab {
+	flex-shrink: 1;
+	min-width: 96px;
+}
+.desktop .frame-top .frame-tab > button:first-child {
+	min-width: 0;
+}
+.desktop .frame-top .pins {
+	margin-left: auto;
+	border: 0;
+	padding: 0;
+	gap: 3px;
+	overflow: visible;
+	app-region: no-drag;
+}
+.desktop .frame-top .pins + .window-controls {
+	margin-left: 0;
+}
+.desktop .frame-top .pin-menu {
+	margin-left: auto;
+	gap: 2px;
+}
+.desktop .frame-top .pins[popover]:not(:popover-open) {
+	display: none;
+}
+.desktop .frame-top .pins:popover-open {
+	position: fixed;
+	inset: 42px 10px auto auto;
+	max-height: 65vh;
+	flex-direction: column;
+	overflow: auto;
+	background: #191b20;
+	color: var(--ink);
+	padding: 6px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+}
+.desktop .pins:popover-open > div {
+	width: 100%;
+	justify-content: space-between;
+}
+.desktop .db-toggle-line {
+	display: flex;
+	align-items: center;
+	position: sticky;
+	top: 0;
+	z-index: 4;
+	background: var(--canvas);
+}
+.desktop .db-toggle-line .directory-link {
+	order: 0;
+	align-self: center;
+	margin: 0 16px 0 0;
+	white-space: nowrap;
+	font-size: 12px;
+}
+.companion-heading[data-chat="true"] {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto auto auto;
+	gap: 2px;
+}
+.desktop .companion-heading[data-chat="true"] > button:first-child {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+	grid-column: 1 / -1;
+	height: auto;
+	min-height: 28px;
+	width: 100%;
+}
+.companion-heading[data-chat="true"] .from {
+	grid-area: 2 / 1;
+	max-width: 100%;
+	padding: 0;
+	text-align: left;
+	height: 22px;
+}
+.companion-heading[data-chat="true"] .activity {
+	font-size: 12px;
+}
+.companion-heading[data-chat="true"] .activity::before {
+	display: none;
 }

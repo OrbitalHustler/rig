@@ -6,6 +6,7 @@ import { AwayUndo } from "./dashboard/Inbox";
 import { age, excerpt, full } from "./dashboard/TeamCard";
 import { Finder } from "./finder";
 import { chatTarget, Neighbors } from "./frame/Companions";
+import { HereDetail, label } from "./HereDetail";
 import { Icon } from "./icon";
 import { LinkAction } from "./journal";
 import { useJournalLinks } from "./journal-links";
@@ -13,11 +14,6 @@ import { Marks } from "./marks";
 import { nameOf } from "./tree";
 import type { Conversation, Provider, Reply, Workspace } from "./workspace";
 import "./conversations.css";
-
-function label(row: Conversation) {
-	const provider = row.provider === "codex" ? "Codex" : "Claude";
-	return row.number === null ? provider : `${provider} #${row.number}`;
-}
 
 function boundCodex(row: Conversation) {
 	return row.bound && row.provider === "codex";
@@ -424,36 +420,12 @@ export function Conversations({
 								}}
 							>
 								{local ? (
-									<span className="here-detail" id={details}>
-										<Badge
-											row={
-												state ?? {
-													id: String(row.number ?? row.key),
-													agent: row.provider,
-												}
-											}
-										/>
-										<bdi>
-											{row.name && row.name !== identity
-												? row.name
-												: row.number !== null
-													? `#${row.number}`
-													: identity}
-										</bdi>
-										{row.name &&
-											row.number !== null &&
-											!row.name.endsWith(` #${row.number}`) && (
-												<small>#{row.number}</small>
-											)}
-										{state && state.since !== null && (
-											<small title={full.format(state.since * 1000)}>
-												{age(Date.now() / 1000, state.since)}
-											</small>
-										)}
-										{line && !expanded && (
-											<span className="here-line">{line}</span>
-										)}
-									</span>
+									<HereDetail
+										row={row}
+										state={state}
+										details={details}
+										line={expanded ? undefined : line}
+									/>
 								) : (
 									<>
 										{!codex && (

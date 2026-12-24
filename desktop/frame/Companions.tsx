@@ -2,6 +2,7 @@ import { type ReactNode, useState } from "react";
 import { key } from "../beside/related";
 import { Chat } from "../chat";
 import type { Target } from "../dashboard/contract";
+import { HereDetail } from "../HereDetail";
 import { LinkAction } from "../journal";
 import { useJournalLinks } from "../journal-links";
 import { Marks } from "../marks";
@@ -32,12 +33,16 @@ export function Neighbors({
 	workspace: w,
 	from,
 	held,
+	exclude,
 }: {
 	workspace: Workspace;
 	from: Target;
 	held?: boolean;
+	exclude?: Target;
 }) {
-	const links = linked(w, from);
+	const links = linked(w, from).filter(
+		(t) => !exclude || key(t) !== key(exclude),
+	);
 	if (!links.length) return null;
 	return (
 		<div className="neighbors">
@@ -70,6 +75,13 @@ export function CompanionChat({
 	held: boolean;
 }) {
 	const links = useJournalLinks(w, null, row.key);
+	const target = chatTarget(row);
+	const origin =
+		!held && w.owner
+			? w.navigation.sides
+					.get(key(w.owner))
+					?.extra.find((x) => key(x.target) === key(target))?.source
+			: undefined;
 	return (
 		<LinkAction value={links.action}>
 			<Chat
@@ -86,7 +98,9 @@ export function CompanionChat({
 				expand={() => w.middle(row.key)}
 				openPeer={(id) => w.middle(id)}
 				close={() => (held ? w.mark({ held: undefined }) : w.beside())}
-				links={<Neighbors workspace={w} from={chatTarget(row)} held={held} />}
+				links={
+					<Neighbors workspace={w} from={target} held={held} exclude={origin} />
+				}
 			/>
 			{links.dialog}
 		</LinkAction>
@@ -114,13 +128,17 @@ export function Companions({
 	if (current && !shown.includes(current)) shown[2] = current;
 	function card(t: Target, source?: Target) {
 		const open = selected === key(t);
+		const row = t.kind === "conversation" ? w.rowFor(t) : undefined;
+		const state = row && w.see.snapshot?.rows.find((r) => r.id === t.id);
+		const status = row && w.see.status(row.number);
 		const from = source && w.resolveTarget(source);
 		return (
 			<div className="companion" key={key(t)} data-open={open}>
-				<div className="companion-heading">
+				<div className="companion-heading" data-chat={!!row}>
 					<button
 						type="button"
 						aria-expanded={open}
+						aria-label={t.name}
 						title={t.name}
 						onClick={(e) => {
 							if (e.altKey || e.detail > 1 || e.ctrlKey || e.metaKey)
@@ -128,7 +146,16 @@ export function Companions({
 							else w.beside(open ? undefined : t);
 						}}
 					>
-						{t.name}
+						{row ? (
+							<>
+								<HereDetail row={row} state={state} />
+								<small className="activity" data-state={status}>
+									{status ?? "Unavailable"}
+								</small>
+							</>
+						) : (
+							t.name
+						)}
 					</button>
 					{from && (
 						<button

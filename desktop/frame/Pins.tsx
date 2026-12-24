@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { key } from "../beside/related";
 import type { Target } from "../dashboard/contract";
 import { Icon } from "../icon";
@@ -56,24 +56,58 @@ export function PinButtons({
 }
 export function Pins({ workspace: w }: { workspace: Workspace }) {
 	const pins = w.current.choice.pins.flatMap((p) => w.resolveTarget(p) ?? []);
+	const ref = useRef<HTMLElement>(null);
+	const [compact, setCompact] = useState(false);
+	useLayoutEffect(() => {
+		const bar = ref.current?.parentElement;
+		if (!bar) return;
+		const measure = () => setCompact(bar.clientWidth < 530 + pins.length * 186);
+		const observer = new ResizeObserver(measure);
+		measure();
+		observer.observe(bar);
+		return () => observer.disconnect();
+	}, [pins.length]);
 	if (!pins.length) return null;
 	return (
-		<nav aria-label="Pinned" className="pins">
-			{pins.map((t) => (
-				<div key={key(t)}>
-					<button
-						type="button"
-						title={t.name}
-						onClick={(e) => w.openTarget(t, e.ctrlKey || e.metaKey)}
-						onAuxClick={(e) => {
-							if (e.button === 1) w.openTarget(t, true);
-						}}
-					>
-						{t.name}
-					</button>
-					<Marks target={t} where="card" />
-				</div>
-			))}
-		</nav>
+		<>
+			{compact && (
+				<button
+					type="button"
+					className="pin-menu"
+					aria-label="Pinned"
+					title="Pinned"
+					popoverTarget="pinned"
+				>
+					<Icon name="pin" />
+					{pins.length}
+				</button>
+			)}
+			<nav
+				ref={ref}
+				aria-label="Pinned"
+				id="pinned"
+				popover={compact ? "auto" : undefined}
+				className="pins"
+			>
+				{pins.map((t) => (
+					<div key={key(t)}>
+						<button
+							type="button"
+							title={t.name}
+							onClick={(e) => {
+								if (compact) ref.current?.hidePopover();
+								w.openTarget(t, e.ctrlKey || e.metaKey);
+							}}
+							onAuxClick={(e) => {
+								if (e.button === 1) w.openTarget(t, true);
+							}}
+						>
+							{t.name}
+						</button>
+						<Marks target={t} where="card" />
+					</div>
+				))}
+			</nav>
+		</>
 	);
 }

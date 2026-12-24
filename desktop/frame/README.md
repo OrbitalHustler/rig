@@ -67,7 +67,7 @@ Workspace stores the choices and each space’s navigation in the existing frame
 
 ## Desktop 6b, pins and panes
 
-Hover or focus a node or conversation for Pin and Hold. Each space keeps its own choices. Pin puts a shortcut above the work area. Hold keeps one item at the left, including beside a dashboard. Its links open in the middle. The same item has only one visible editor. Select another tab to see the held item again.
+Hover or focus a node or conversation for Pin and Hold. Each space keeps its own choices. Pin puts a shortcut at the right of the tabs. When space is tight, open the pin menu there. Hold keeps one item at the left, including beside a dashboard. Its links open in the middle. The same item has only one visible editor. Select another tab to see the held item again.
 
 Open a conversation’s node on the right, then choose another conversation on that node. It appears under Also open, with a link back to the node. Fold the card to keep that link, or use the cross to remove it. After three cards, expand the count to see the rest. Direct links appear once in their normal list. Each middle remembers its own cards.
 

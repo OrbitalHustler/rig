@@ -2,6 +2,7 @@ import { useLayoutEffect, useState } from "react";
 import { revealTab } from "./reveal";
 import "./tab-bar.css";
 import { Finder } from "./finder";
+import { Pins } from "./frame/Pins";
 import { Icon } from "./icon";
 import { indexTree, nameOf } from "./tree";
 import type { Page, Workspace } from "./workspace";
@@ -312,6 +313,7 @@ export function TabBar({
 						Undo
 					</button>
 				)}
+				<Pins workspace={workspace} />
 				<div className="window-controls">
 					<button
 						type="button"
