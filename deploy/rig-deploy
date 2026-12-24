@@ -27,6 +27,8 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 TOOL = Path(__file__).resolve()
 ROOT = TOOL.parents[2] if TOOL.name == "launcher" else TOOL.parents[1] / "opt/rig"
+if __name__ == "release_command":  # Invoked from the checkout beside this file.
+    ROOT = Path.home() / ".local/opt/rig"
 ACTIVE = ROOT / "active"
 RELEASES = ROOT / "releases"
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
@@ -692,7 +694,7 @@ def switch(rollback):
             switch_desktop(state, profile, name, "upgrade", lock, False)
 
 
-def switch_desktop(state, profile, name, operation, lock, rollback):
+def switch_desktop(state, profile, name, operation, lock, rollback, check_backup=None):
     tree = release(name)
     supported = schema(tree)
     profile.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -705,6 +707,8 @@ def switch_desktop(state, profile, name, operation, lock, rollback):
             with exclusive(profile) as owner, ExitStack() as scratch:
                 fresh = not state.active or (not state.profile and not any(profile.iterdir()))
                 version, backup = backup_profile(tree, profile, owner, fresh)
+                if check_backup:
+                    check_backup(backup)
                 prior = state.migration
                 restore = None
                 if version > supported:
@@ -949,6 +953,18 @@ def confirm_core(tree, profile, run, lock):
     return True
 
 
+@contextmanager
+def deployment_lock():
+    if RELEASES.resolve(strict=True) != RELEASES:
+        sys.exit("Expected real releases directory")
+    lock = os.open(RELEASES, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(lock)
+
+
 def deploy(args):
     if args == ["status"]:
         names = sorted(
@@ -969,11 +985,7 @@ def deploy(args):
     restore_id = len(args) == 2 and args[0] == "restore"
     if args not in ([], ["stage"], ["rollback"], ["dev", "herdr"]) and not restore_id:
         sys.exit("Usage: rig-deploy [dev herdr | stage | status | rollback | restore ID]")
-    if RELEASES.resolve(strict=True) != RELEASES:
-        sys.exit("Expected real releases directory")
-    lock = os.open(RELEASES, os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with deployment_lock():
         if args == ["dev", "herdr"]:
             try:
                 watch_sidebar()
@@ -988,8 +1000,6 @@ def deploy(args):
             print("Manual selection. Managed history cleared. Health unknown.")
         else:
             switch(args == ["rollback"])
-    finally:
-        os.close(lock)
 
 
 def publish(name):

@@ -1,0 +1,283 @@
+#!/usr/bin/python3 -I
+"""Release committed main from the checkout. The dispatcher owns every switch."""
+import hashlib
+import json
+import os
+import re
+import runpy
+import sqlite3
+import subprocess
+import sys
+import time
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+
+HERE = Path(__file__).resolve().parent
+deploy = SimpleNamespace(**runpy.run_path(str(HERE / "rig-deploy"), run_name="release_command"))
+REMOTE = "https://github.com/OrbitalHustler/rig"
+MAIN = "refs/heads/main"
+
+
+class Stop(Exception):
+    """Only messages without user content are safe to print."""
+
+
+def require(ok, reason):
+    if not ok:
+        raise Stop(reason)
+
+
+def git(*args):
+    return subprocess.check_output(
+        ["git", "--no-replace-objects", *args], stderr=subprocess.DEVNULL, timeout=90,
+        env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1"))
+
+
+def tip():
+    out = git("ls-remote", "--exit-code", REMOTE, MAIN).decode().split()
+    require(len(out) == 2 and out[1] == MAIN, "Unknown remote main")
+    return out[0]
+
+
+def local():
+    return git("rev-parse", "--verify", MAIN).decode().strip()
+
+
+def push(old, new):
+    require(local() == new, "Local main moved")
+    git("merge-base", "--is-ancestor", old, new)
+    # A normal FF alone could still publish over a different intermediate tip.
+    git("push", "--no-follow-tags", "--recurse-submodules=no",
+        f"--force-with-lease={MAIN}:{old}", REMOTE, f"{new}:{MAIN}")
+    require(tip() == new, "Remote did not confirm the checked revision")
+
+
+def read(path):
+    return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=4)
+
+
+def inspect(path, version):
+    with closing(read(path)) as db:
+        db.execute("BEGIN")
+        deploy.integrity(db)
+        require(db.execute("PRAGMA user_version").fetchone() == (version,), "Wrong schema")
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+        queries = {t: "*" for t in ("pages", "page_versions", "draft", "conversations",
+                                     "conversation_names", "journal", "journal_pages", "workspace")}
+        queries["attempt"] = "client,rig,request"
+        queries["team_request"] = "id,caller,command"
+        queries["approval"] = "key,rig,request"
+        if version >= 16:
+            queries["links"] = "id,rig,node,initial,opened,ended,last_turn"
+            queries["boundaries"] = "id,first_turn"
+        if "team_mail" in tables:
+            queries["team_mail"] = "id,sender,recipient,words"
+        result = {}
+        for table, columns in queries.items():
+            source = ("links WHERE first_turn IS NOT NULL OR opened IS NULL OR ended IS NOT NULL"
+                      if table == "boundaries" else table)
+            rows = db.execute(f"SELECT {columns} FROM {source}")
+            result[table] = {hashlib.sha256(repr(row).encode()).digest() for row in rows}
+        layout = db.execute("SELECT layout FROM frame").fetchone()
+        if layout:
+            frame = json.loads(layout[0])
+            result["frame"] = {k: frame.get(k) for k in ("tabs", "collapsed", "currentSpace")}
+            result["positions"] = (frame.get("resume") or {}).get("positions")
+        running, = db.execute("SELECT count(*) FROM see WHERE json_type(phase,'$.Running') IS NOT NULL").fetchone()
+        waits, = db.execute("SELECT count(*) FROM team_wait WHERE NOT withdrawn").fetchone()
+        drafts, = db.execute("SELECT count(*) FROM draft WHERE text!=''").fetchone()
+        print(f"Schema {version}, {len(result['pages'])} pages, {len(result['conversations'])} chats, "
+              f"{running} running, {waits} waits, {drafts} unsent drafts", flush=True)
+        require(not db.execute("SELECT 1 FROM attempt WHERE evidence='pending'").fetchone(),
+                "Delivery in progress")
+        result["original links"] = set(db.execute("SELECT rig,node,initial FROM links"))
+        return result
+
+
+def compare(before, after, live=False):
+    for key, value in before.items():
+        actual = after.get(key)
+        if live and isinstance(value, set) and isinstance(actual, set):
+            require(value <= actual, "Lost " + key)
+        else:
+            require(actual == value, "Changed " + key)
+
+
+def migrate(tree, path, version):
+    home = path.parent.parent
+    env = dict(HOME=str(home), PATH="/usr/bin", TMPDIR=str(home), RIG_INSTALL_TRIAL="1")
+    with subprocess.Popen([tree / deploy.CORE, "serve", "--profile", path.parent,
+                           "--parent", str(os.getpid()), "--trial"],
+                          env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as child:
+        try:
+            deadline = time.monotonic() + 15
+            while deploy.core_pid(tree, path.parent) != child.pid:
+                require(child.poll() is None and time.monotonic() < deadline, "Migration unavailable")
+                time.sleep(.05)
+            migrated = inspect(path, version)
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(5)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+        require(child.wait() == 0, "Private Core failed to drain")
+        return migrated
+
+
+def rehearse(source, previous, candidate, opening=True):
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp) / "profile/pages.sqlite"
+        path.parent.mkdir()
+        with closing(read(source)) as src, closing(sqlite3.connect(path)) as dst:
+            src.backup(dst)
+        old, new = deploy.schema(previous), deploy.schema(candidate)
+        baseline = inspect(path, old)
+        if opening:
+            deploy.trial(previous, path, old)
+            print("Previous release opened the copy", flush=True)
+            deploy.trial(candidate, path, new)
+        compare(baseline, migrate(candidate, path, new))
+        return baseline
+
+
+def health(profile, tree, baseline):
+    require(deploy.settled_selection().active == tree.name, "Wrong active release")
+    pid = deploy.core_pid(tree, profile)
+    require(pid and Path(f"/proc/{pid}/exe").resolve() == tree / deploy.CORE, "Wrong Core")
+    session = deploy.exchange(profile, tree, time.monotonic() + 5)
+    require(session and session.get("status") == "healthy", "Desktop unavailable")
+    compare(baseline, inspect(deploy.database(profile), deploy.schema(tree)), live=True)
+
+
+SENSITIVE = re.compile(
+    r"(?:gh[pousr]_|github_pat_|sk-(?:proj-|ant-)?|xox[baprs]-|glpat-|AIza|AKIA|ASIA|eyJ\w{6,}\.)[\w.=-]{15,}"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:ssh-ed25519|ssh-rsa) AA[A-Za-z0-9+/]{20,}"
+    r"|(?i:\b[a-z]{2,12}://[^/@\s]+:[^\s/@]+@|\b(?:bearer|basic)\s+[a-z0-9+/._=-]{16,}"
+    r"|\b(?:[a-z0-9_]+_)?(?:password|token|api[_-]?key|secret|authorization|cookie|access[_-]?key)\b[\"']?"
+    r"(?:\s*=\s*(?![\"'])\S{8,}|\s*[:=]\s*[\"'](?!sentinel[\"'])[^\s\"']{8,})"
+    r"|/(?:home|Users)/(?!(?:user|me)/)[^/\s]+/|\.local/share/rig/nodes/\d+)")
+
+
+def phrases(line):
+    words = re.findall(r"[\w/-]+", line.casefold())
+    for index in range(len(words) - 8):
+        yield " ".join(words[index:index + 9])
+
+
+def scan(source, old, new):
+    private, snippets = {}, set()
+    with closing(read(source)) as db:
+        for row in db.execute("""SELECT title,body,token FROM pages
+            UNION ALL SELECT title,body,NULL FROM page_versions
+            UNION ALL SELECT rig,session,NULL FROM conversations
+            UNION ALL SELECT text,NULL,NULL FROM draft
+            UNION ALL SELECT words,NULL,NULL FROM team_mail
+            UNION ALL SELECT body,NULL,NULL FROM journal"""):
+            for value in filter(None, row):
+                for line in value.splitlines():
+                    snippets.update(phrases(line))
+                    if len(line.strip()) >= 18:
+                        private.setdefault(line.strip()[:18], set()).add(line.strip())
+    ids = git("rev-list", "--objects", "--no-object-names", f"{old}..{new}").decode().split()
+    for oid in ids:
+        raw = git("cat-file", "-p", oid)
+        for n, line in enumerate(raw.decode(errors="replace").splitlines(), 1):
+            if (SENSITIVE.search(line) or any(
+                    line.startswith(item, i) for i in range(len(line) - 17)
+                    for item in private.get(line[i:i+18], ()))
+                    or any(phrase in snippets for phrase in phrases(line))):
+                raise Stop(f"Review possible private content in object {oid} line {n}")
+    print(f"Scanned {len(ids)} outgoing objects including history", flush=True)
+
+
+def release():
+    step, backup, publication = "lock", None, "not attempted"
+    try:
+        with deploy.deployment_lock():
+            step = "preflight"
+            state = deploy.settled_selection()
+            profile = deploy.environment_profile()
+            state.check_profile(profile)
+            previous = deploy.release(state.active)
+            require(git("remote", "get-url", "--push", "--all", "origin").decode().splitlines()
+                    == [REMOTE], "Unexpected origin")
+            new, old = local(), tip()
+            require(state.active.split("-")[0] in (old, new),
+                    "Check installed, local and remote main")
+            git("merge-base", "--is-ancestor", old, new)
+            git("diff", "--check", old, new)
+            require(not any(profile.glob(".draft-*.json")), "Recover loose drafts first")
+            print(f"Checked main {old[:10]} to {new[:10]}", flush=True)
+            if state.active.startswith(new + "-"):
+                step = "installed checks"
+                health(profile, previous, {})
+                if old == new:
+                    publication = "already verified"
+                    return 0
+                step = "outgoing scan"
+                scan(deploy.database(profile), old, new)
+                print("Retrying publication without switching releases", flush=True)
+            else:
+                step = "stage"
+                name = deploy.stage()
+                require(name.startswith(new + "-"), "Staged main moved")
+                candidate = deploy.release(name)
+                step = "private rehearsal"
+                rehearse(deploy.database(profile), previous, candidate)
+                baseline = {}
+
+                def final_copy(path):
+                    nonlocal step, backup
+                    step, backup = "final backup", path
+                    baseline.update(rehearse(path, previous, candidate, opening=False))
+                    require(not any(profile.glob(".draft-*.json")), "Recover loose drafts first")
+                    print("Final backup verified", flush=True)
+                    step = "outgoing scan"
+                    scan(path, old, new)
+                    step = "activation"
+
+                step = "drain and backup"
+                with deploy.startup_lock() as lock:
+                    require(local() == new and deploy.selection() == state, "Release changed")
+                    try:
+                        deploy.switch_desktop(state, profile, name, "upgrade", lock, False, final_copy)
+                        step = "installed checks"
+                        health(profile, candidate, baseline)
+                        print("Live Core, desktop and saved contents verified", flush=True)
+                    except (Exception, SystemExit):
+                        current = deploy.selection()
+                        if current.active == name:
+                            failed = step
+                            step = f"rollback after {failed}"
+                            prior = runpy.run_path(str(previous / "launcher"))
+                            prior["switch_desktop"](current, profile, state.active, "rollback", lock, True)
+                            health(profile, previous, baseline)
+                            step = failed
+                            print("Previous release restored and checked", flush=True)
+                        raise
+            step, publication = "push", "unconfirmed"
+            push(old, new)
+            publication = "verified"
+    except (Exception, SystemExit) as error:
+        reason = str(error) if isinstance(error, Stop) else type(error).__name__
+        print(f"Stopped at {step} ({reason})", file=sys.stderr)
+        return 1
+    finally:
+        try:
+            active = deploy.settled_selection().active
+        except (Exception, SystemExit):
+            active = "unconfirmed, check rig-deploy status"
+        print(f"Selected {active} | backup {backup or 'unconfirmed'} | push {publication} | chat trial manual", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 1:
+        sys.exit("Usage: deploy/rig-release")
+    os.umask(0o077)
+    os.chdir(HERE.parent)
+    sys.exit(release())

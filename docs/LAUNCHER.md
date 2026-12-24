@@ -127,3 +127,5 @@ After `mise run desktop-build`, run `node --test desktop/control.test.mjs` for d
 ```sh
 mise run desktop-build && node_modules/electron/dist/electron desktop/dev.cjs
 ```
+
+From the checkout, run `./deploy/rig-release` to rehearse, back up, scan, activate, verify and push committed main. A downgrade still asks before replacing data. After a refused push check both tips, then rerun the same command on unchanged main. The live chat trial remains manual in a new conversation of your own.
