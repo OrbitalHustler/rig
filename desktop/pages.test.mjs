@@ -6305,7 +6305,8 @@ test("close refuses a racing send but saves its exact editable reply", async (t)
 	const text = "  pending ✓\n";
 	await win.locator(".composer textarea").fill(text);
 	await button("When it has time").click();
-	await expect(button("Send")).toBeEnabled();
+	// A newly bound conversation can take one See repair interval (10 s).
+	await expect(button("Send")).toBeEnabled({ timeout: 15000 });
 	await win.locator(".composer textarea").focus();
 	// Main has closed admission, but the renderer hasn't received close yet.
 	await d.evaluateHandle(({ BrowserWindow }) => {
@@ -6347,7 +6348,8 @@ test("close waits for a hidden Codex refusal", async (t) => {
 	await button("When it has time").click();
 	// Let the initial read finish before gating the send's metadata request.
 	await win.locator(".composer textarea").fill("refused");
-	await expect(button("Send")).toBeEnabled();
+	// A newly bound conversation can take one See repair interval (10 s).
+	await expect(button("Send")).toBeEnabled({ timeout: 15000 });
 	let reject;
 	daemon.onMetadata = (thread, send) => {
 		if (reject) {
