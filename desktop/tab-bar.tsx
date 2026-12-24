@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect } from "react";
 import { revealTab } from "./reveal";
 import "./tab-bar.css";
 import { Finder } from "./finder";
@@ -47,6 +47,7 @@ function QuickOpen({
 			getMatches={matchingPages}
 			close={close}
 			choose={(page) => workspace.select(page.id)}
+			background={(page) => workspace.select(page.id, true)}
 			render={(page) => (
 				<>
 					<Icon name="page" />
@@ -61,10 +62,17 @@ function QuickOpen({
 	);
 }
 
-export function TabBar({ workspace }: { workspace: Workspace }) {
+export function TabBar({
+	workspace,
+	search,
+	setSearch,
+}: {
+	workspace: Workspace;
+	search: boolean;
+	setSearch: (b: boolean) => void;
+}) {
 	const { navigation, active, pages, collapsed, canNavigate } = workspace;
 	const tabs = navigation.tabs;
-	const [search, setSearch] = useState(false);
 
 	const tree = indexTree(pages, collapsed);
 	function path(page: Page) {
@@ -77,6 +85,7 @@ export function TabBar({ workspace }: { workspace: Workspace }) {
 	}
 	useLayoutEffect(() => {
 		if (!canNavigate) setSearch(false);
+
 		function key(e: KeyboardEvent) {
 			if (
 				!workspace.canNavigate ||
@@ -108,13 +117,56 @@ export function TabBar({ workspace }: { workspace: Workspace }) {
 		}
 		// Reserve navigation shortcuts before CodeMirror handles caret movement.
 		window.addEventListener("keydown", key, true);
-		return () => window.removeEventListener("keydown", key, true);
-	}, [workspace, canNavigate]);
+		return () => {
+			window.removeEventListener("keydown", key, true);
+		};
+	}, [workspace, canNavigate, setSearch]);
 	return (
 		<>
-			<div className="tabline">
+			<div className="frame-top">
+				<button
+					type="button"
+					aria-label="Back"
+					title="Back"
+					disabled={!canNavigate || !navigation.back}
+					onClick={() => workspace.travel("back")}
+				>
+					<Icon name="back" />
+				</button>
+				<button
+					type="button"
+					aria-label="Forward"
+					title="Forward"
+					disabled={!canNavigate || !navigation.forward}
+					onClick={() => workspace.travel("forward")}
+				>
+					<Icon name="forward" />
+				</button>
+
+				<button
+					type="button"
+					className="desk"
+					aria-label="Conversations"
+					aria-current={
+						navigation.dashboard || navigation.selected === "all" || undefined
+					}
+					disabled={!canNavigate}
+					onClick={() => workspace.showDashboard()}
+				>
+					Conversations
+				</button>
+				<button
+					type="button"
+					className="desk"
+					aria-label="Nodes"
+					aria-current={navigation.nodes || undefined}
+					disabled={!canNavigate}
+					onClick={() => workspace.showDashboard(true)}
+				>
+					Nodes
+				</button>
 				<div
-					className="tabs"
+					className="frame-tabs tabs"
 					role="tablist"
 					aria-label="Open pages"
 					onWheel={(e) => {
@@ -129,7 +181,7 @@ export function TabBar({ workspace }: { workspace: Workspace }) {
 							<div
 								ref={current ? revealTab : null}
 								key={page.id}
-								className={current ? "tab current" : "tab"}
+								className={current ? "frame-tab tab current" : "frame-tab tab"}
 							>
 								<button
 									type="button"
@@ -170,46 +222,29 @@ export function TabBar({ workspace }: { workspace: Workspace }) {
 				>
 					<Icon name="plus" />
 				</button>
-			</div>
-			<div className="location">
-				<button
-					type="button"
-					aria-label="Back"
-					title="Back"
-					disabled={!canNavigate || !navigation.back}
-					onClick={() => workspace.travel("back")}
-				>
-					<Icon name="back" />
-				</button>
-				<button
-					type="button"
-					aria-label="Forward"
-					title="Forward"
-					disabled={!canNavigate || !navigation.forward}
-					onClick={() => workspace.travel("forward")}
-				>
-					<Icon name="forward" />
-				</button>
-				<div className="crumb">
-					{navigation.dashboard && <b>Conversations</b>}
-					{navigation.all && <b>All conversations</b>}
-					{active && (
-						<>
-							{active.parent !== null && <span>{path(active)}　›</span>}
-							<b>{nameOf(active)}</b>
-						</>
-					)}
+				<div className="window-controls">
+					<button
+						type="button"
+						aria-label="Minimize"
+						onClick={() => window.pages.frame("minimize")}
+					>
+						−
+					</button>
+					<button
+						type="button"
+						aria-label="Maximize or restore"
+						onClick={() => window.pages.frame("maximize")}
+					>
+						□
+					</button>
+					<button
+						type="button"
+						aria-label="Close window"
+						onClick={() => window.pages.frame("close")}
+					>
+						<Icon name="close" />
+					</button>
 				</div>
-				<button
-					type="button"
-					disabled={!canNavigate}
-					aria-label="Quick open"
-					title={`${pageSearch} (Ctrl+K)`}
-					onClick={() => setSearch(true)}
-				>
-					<Icon name="search" />
-					Quick open <kbd>Ctrl K</kbd>
-				</button>
 			</div>
 			{search && canNavigate && (
 				<QuickOpen

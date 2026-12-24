@@ -47,7 +47,7 @@ export function excerpt(line: NonNullable<Conversation["line"]>) {
 		.trim();
 }
 
-const full = new Intl.DateTimeFormat("en-GB", {
+export const full = new Intl.DateTimeFormat("en-GB", {
 	weekday: "long",
 	day: "numeric",
 	month: "long",
@@ -62,7 +62,7 @@ export function clock(at: number) {
 		minute: "2-digit",
 	});
 }
-function age(now: number, since: number) {
+export function age(now: number, since: number) {
 	const min = Math.max(0, Math.floor((now - since) / 60));
 	if (min < 1) return "now";
 	if (min < 60) return `${min} min`;

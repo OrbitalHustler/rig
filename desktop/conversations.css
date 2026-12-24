@@ -9,15 +9,6 @@
 	font-size: 12px;
 	overflow-wrap: anywhere;
 }
-.all-conversations {
-	margin: 10px 6px 0;
-	padding-inline: 10px;
-	flex: none;
-}
-.all-conversations[aria-current] {
-	color: var(--accent);
-	background: #769cff26;
-}
 .conversations.directory {
 	max-height: none;
 	flex: 1;

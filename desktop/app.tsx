@@ -12,15 +12,18 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { Conversations } from "./conversations";
 import { Inbox } from "./dashboard/Inbox";
+import { Side } from "./frame/Side";
 import { Icon } from "./icon";
 import { Incidents } from "./incidents";
 import { JournalRecovery } from "./journal-auto";
+import { revealPage } from "./node-tree";
 import { PageHistory } from "./page-history";
-import { PageTree, revealPage } from "./page-tree";
 import { TabBar } from "./tab-bar";
 import { nameOf } from "./tree";
 import { type Page, Workspace } from "./workspace";
 import "./style.css";
+import "./frame/frame.css";
+import "./frame/desktop.css";
 import { writing as replies } from "./writing/session";
 
 type EditorSessions = Map<
@@ -402,6 +405,7 @@ function App() {
 		});
 	});
 
+	const [search, setSearch] = useState(false);
 	const [sessions] = useState<EditorSessions>(() => new Map());
 	useLayoutEffect(() => {
 		const id = workspace.focusRow;
@@ -428,55 +432,22 @@ function App() {
 			? "1 save needs attention"
 			: `${failed.size} saves need attention`;
 	return (
-		<div className="layout" data-pages-loaded={loaded}>
-			<aside
-				onKeyDown={(e) => {
-					if (
-						e.ctrlKey &&
-						e.key === "z" &&
-						!(e.target as Element).closest("dialog")
-					) {
-						e.preventDefault();
-						if (!e.repeat) workspace.restore();
-					}
-				}}
-			>
-				<header>
-					<Icon name="rig" />
-					Rig
-				</header>
-				<button
-					type="button"
-					className="all-conversations"
-					aria-current={workspace.navigation.dashboard || undefined}
-					disabled={!workspace.canNavigate}
-					onClick={() => workspace.showDashboard()}
-				>
-					<Icon name="rig" /> Conversations
-				</button>
-				<button
-					type="button"
-					className="all-conversations"
-					aria-current={workspace.navigation.all || undefined}
-					disabled={!workspace.canNavigate}
-					onClick={() => workspace.showConversations()}
-				>
-					<Icon name="chat" /> All conversations
-				</button>
-				<div className="label">
-					Pages
-					<button
-						type="button"
-						id="new-page"
-						aria-label="New page"
-						title="New root page"
-						disabled={!workspace.canManage}
-						onClick={() => workspace.create(null)}
-					>
-						<Icon name="plus" />
-					</button>
-				</div>
-				<PageTree workspace={workspace} />
+		<div
+			className="frame desktop"
+			style={
+				workspace.navigation.rail.width
+					? {
+							gridTemplateColumns: `min(${workspace.navigation.rail.width}px, 40vw) minmax(0,1fr)`,
+						}
+					: undefined
+			}
+			data-pages-loaded={loaded}
+		>
+			<div className="frame-brand">
+				<b>R</b> All of this computer
+			</div>
+			<TabBar workspace={workspace} search={search} setSearch={setSearch} />
+			<Side workspace={workspace} find={() => setSearch(true)}>
 				{workspace.undo !== null && (
 					<button
 						type="button"
@@ -488,12 +459,38 @@ function App() {
 					</button>
 				)}
 				<Incidents loaded={loaded} openFailed={failure === "open"} />
-			</aside>
+			</Side>
 			<main>
-				<TabBar workspace={workspace} />
 				<section className="document" inert={workspace.frozen}>
 					{loaded && <Inbox workspace={workspace} see={workspace.see} />}
-					{workspace.navigation.dashboard ? null : documentPage ? (
+					{(workspace.navigation.dashboard ||
+						workspace.navigation.selected === "all") && (
+						<button
+							type="button"
+							className="directory-link"
+							aria-current={
+								workspace.navigation.selected === "all" || undefined
+							}
+							onClick={() => workspace.showConversations()}
+						>
+							All conversations
+						</button>
+					)}
+					{workspace.navigation.dashboard ? null : workspace.navigation
+							.nodes ? (
+						<div className="empty">
+							<h1>Nodes</h1>
+							{workspace.pages.map((p) => (
+								<button
+									type="button"
+									key={p.id}
+									onClick={() => workspace.select(p.id)}
+								>
+									{nameOf(p)}
+								</button>
+							))}
+						</div>
+					) : documentPage ? (
 						<Editor
 							key={documentPage.id}
 							page={documentPage}

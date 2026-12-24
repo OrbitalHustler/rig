@@ -170,6 +170,7 @@ test("desktop incidents survive crashes, veto, acknowledgement and restart", asy
 	const db = new DatabaseSync(join(profile, "pages.sqlite"));
 	db.exec("BEGIN IMMEDIATE");
 	try {
+		await button("Hide Nodes").click();
 		await win.getByLabel("Page title").fill("new draft");
 		await requestClose();
 		await expect(win.locator("footer")).toContainText("Retry");

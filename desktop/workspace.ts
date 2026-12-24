@@ -82,6 +82,7 @@ type Request =
 declare global {
 	interface Window {
 		pages: SeeBridge & {
+			frame(action: "minimize" | "maximize" | "close"): void;
 			act: import("./writing/session").ActBridge["act"];
 			pageHistory: import("./page-history").HistoryRequests;
 			journalLinks(
@@ -362,14 +363,19 @@ export class Workspace {
 			treeVersion: this.treeVersion,
 		});
 	}
-	showDashboard() {
+	showDashboard(nodes = false) {
 		if (!this.canNavigate) return;
-		this.navigation.visit("dashboard");
+		this.navigation.visit(nodes ? "nodes" : "dashboard");
 		this.render("commit");
 	}
-	middle(key: string) {
+	resize(width?: number) {
+		this.navigation.rail.width = width;
+		this.render();
+	}
+	middle(key: string, background = false) {
 		if (!this.canNavigate) return;
-		this.navigation.visit(`chat:${key}`);
+		if (background) this.navigation.open(`chat:${key}`);
+		else this.navigation.visit(`chat:${key}`);
 		this.render("commit");
 	}
 	showConversations() {
@@ -388,7 +394,10 @@ export class Workspace {
 		if (!this.canNavigate || !this.pages.some((p) => p.id === id)) return;
 		if (
 			background &&
-			(this.active || this.navigation.all || this.navigation.dashboard)
+			(this.active ||
+				this.navigation.all ||
+				this.navigation.dashboard ||
+				this.navigation.nodes)
 		)
 			this.navigation.open(id);
 		else this.navigation.visit(id);
@@ -483,6 +492,7 @@ export class Workspace {
 			!this.active &&
 			!this.navigation.all &&
 			!this.navigation.dashboard &&
+			!this.navigation.nodes &&
 			this.navigation.tabs.length
 		)
 			this.navigation.visit(this.navigation.tabs[0].id);
@@ -507,7 +517,7 @@ export class Workspace {
 	async conversation(page: number | null, request: Request) {
 		if (
 			!this.canManage ||
-			(this.navigation.all || this.navigation.dashboard
+			(this.navigation.all || this.navigation.dashboard || this.navigation.nodes
 				? null
 				: this.active?.id) !== page
 		)

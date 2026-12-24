@@ -106,7 +106,7 @@
 	min-height: 0;
 	padding: 0 6px 6px;
 }
-.rail section {
+.rail > section {
 	position: relative;
 	display: flex;
 	flex-direction: column;
@@ -114,7 +114,7 @@
 	min-height: 65px;
 	transition: flex-grow 0.17s;
 }
-.rail section[data-folded="true"] {
+.rail > section[data-folded="true"] {
 	min-height: 34px;
 }
 .rail-label {
@@ -212,7 +212,7 @@
 .rail .rail-edge:hover {
 	background: #97baff44;
 }
-.rail:has(:active) section {
+.rail:has(:active) > section {
 	transition: none;
 }
 @media (max-width: 1050px) {
@@ -235,7 +235,7 @@
 	}
 }
 @media (prefers-reduced-motion: reduce) {
-	.rail section {
+	.rail > section {
 		transition: none;
 	}
 }
@@ -275,7 +275,7 @@
 	padding-left: var(--indent);
 }
 
-.rail section:first-child:not([data-folded="true"]) {
+.rail > section:first-child:not([data-folded="true"]) {
 	flex-basis: 40px;
 }
 

@@ -1,10 +1,4 @@
-import {
-	type CSSProperties,
-	type PointerEvent,
-	type ReactNode,
-	useRef,
-	useState,
-} from "react";
+import { type CSSProperties, type ReactNode, useState } from "react";
 import { chat, key } from "../beside/related";
 import { now } from "../conversation/examples";
 import { Badge } from "../dashboard/Badge";
@@ -14,6 +8,7 @@ import { reasonText } from "../dashboard/TeamCard";
 import { Icon } from "../icon";
 import { page } from "../nodes/inside";
 import type { Action, Layout } from "./navigation";
+import { Rail, type Sizing } from "./Rail";
 import { lists, type Space } from "./spaces";
 
 function showCurrent(item: HTMLButtonElement | null) {
@@ -34,10 +29,8 @@ export function Sidebar({
 	edit: (id?: string) => void;
 	resize: (px?: number) => void;
 }) {
-	const side = useRef<HTMLElement>(null);
-	const [folded, fold] = useState([3]);
-	const [full, fill] = useState<number>();
-	const [sizes, size] = useState<number[]>();
+	const [settings] = useState<Sizing>({ folded: [3] });
+	const { folded = [], full } = settings;
 	const scope = spaces.find((s) => s.id === current.space) ?? spaces[0];
 	const { chats, nodes, trail } = lists(scope, spaces[0], current.middle);
 	const active = current.middle && key(current.middle);
@@ -164,125 +157,28 @@ export function Sidebar({
 		],
 		["Workspaces", []],
 	] as const;
-	function drag(e: PointerEvent<HTMLButtonElement>, index?: number) {
-		const el = e.currentTarget;
-		if (!side.current || e.button !== 0) return;
-		const w = side.current.offsetWidth;
-		const heights = Array.from(
-			side.current.querySelectorAll("section"),
-			(n) => n.offsetHeight,
-		);
-		const prev =
-			index === undefined
-				? -1
-				: heights.findLastIndex((_, i) => i < index && !shut(i));
-		if (index !== undefined && (shut(index) || prev < 0)) return;
-		el.setPointerCapture(e.pointerId);
-		el.onpointermove = (move) => {
-			if (index === undefined)
-				return resize(
-					Math.min(420, Math.max(196, w + move.clientX - e.clientX)),
-				);
-			const delta = Math.min(
-				heights[index] - 65,
-				Math.max(65 - heights[prev], move.clientY - e.clientY),
-			);
-			const next = heights.slice();
-			next[prev] += delta;
-			next[index] -= delta;
-			size(next);
-		};
-		el.onlostpointercapture = () => {
-			el.onpointermove = null;
-		};
-	}
 	return (
-		<aside className="rail" ref={side} aria-label="Sidebar">
-			{controls}
-			{sections.map(([name, items], i) => (
-				<section
-					key={name}
-					aria-label={name}
-					data-folded={shut(i)}
-					style={{
-						flexGrow: shut(i)
-							? 0
-							: (sizes?.[i] ?? Math.max(3, Math.min(items.length, 10))),
-					}}
+		<Rail
+			settings={settings}
+			sections={sections.map(([name, items]) => ({
+				name,
+				items: items.length ? items : null,
+				count: items.length,
+			}))}
+			controls={controls}
+			resize={resize}
+			add={
+				<button
+					type="button"
+					className="rail-add"
+					aria-label="New space"
+					title="New space"
+					onClick={() => edit()}
 				>
-					{i > 0 && (
-						<button
-							type="button"
-							className="rail-divider"
-							aria-label={`Resize above ${name}`}
-							onDoubleClick={() => size(undefined)}
-							onPointerDown={(e) => drag(e, i)}
-						/>
-					)}
-					<div className="rail-label">
-						<button
-							type="button"
-							aria-expanded={!shut(i)}
-							aria-label={`${shut(i) ? "Show" : "Hide"} ${name}`}
-							onClick={() => {
-								fill(undefined);
-								fold(shut(i) ? folded.filter((n) => i !== n) : [...folded, i]);
-							}}
-						>
-							<Icon name="chevron" />
-						</button>
-						<button
-							type="button"
-							aria-pressed={full === i}
-							onClick={() => {
-								fill(full === i ? undefined : i);
-								fold(folded.filter((n) => i !== n));
-							}}
-						>
-							{name} <small>{items.length}</small>
-						</button>
-					</div>
-					<div
-						className="rail-items"
-						onScroll={(e) => {
-							for (const el of e.currentTarget.querySelectorAll<HTMLButtonElement>(
-								".rail-row:is(:hover,:focus-visible)",
-							))
-								reveal(el);
-						}}
-						hidden={shut(i)}
-					>
-						{items.length ? (
-							items
-						) : (
-							<p>
-								{i === 3
-									? "No active workspaces"
-									: `No ${name.toLowerCase()} yet`}
-							</p>
-						)}
-						{i === 0 && (
-							<button
-								type="button"
-								className="rail-add"
-								aria-label="New space"
-								title="New space"
-								onClick={() => edit()}
-							>
-								<Icon name="plus" />
-								<span>New space</span>
-							</button>
-						)}
-					</div>
-				</section>
-			))}
-			<button
-				type="button"
-				className="rail-edge"
-				aria-label="Resize sidebar"
-				onPointerDown={(e) => drag(e)}
-				onDoubleClick={() => resize()}
-			/>
-		</aside>
+					<Icon name="plus" />
+					<span>New space</span>
+				</button>
+			}
+		/>
 	);
 }

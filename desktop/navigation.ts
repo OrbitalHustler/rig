@@ -87,6 +87,7 @@ async function fingerprint(body: string) {
 }
 export type Layout = {
 	resume?: Resume;
+	rail?: import("./frame/Rail").Sizing;
 	tabs: Tab[];
 	selected: Destination | null;
 	collapsed: number[];
@@ -101,6 +102,7 @@ export class Navigation {
 		back: [],
 		forward: [],
 	};
+	readonly rail: import("./frame/Rail").Sizing = {};
 	readonly collapsed = new Set<number>();
 	get selected() {
 		return this.state.selected;
@@ -172,10 +174,11 @@ export class Navigation {
 				resume.positions[id] = { ...position, hash: await fingerprint(body) };
 			}
 		}
-		return { ...this.layout, resume };
+		return { ...this.layout, resume, rail: this.rail };
 	}
 	async load(layout: Layout | null) {
 		if (!layout) return;
+		Object.assign(this.rail, layout.rail);
 		this.state.tabs = [...new Set(layout.tabs)];
 		for (const id of layout.collapsed) this.collapsed.add(id);
 		const resume = layout.resume;

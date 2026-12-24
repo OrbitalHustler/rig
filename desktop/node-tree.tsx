@@ -71,7 +71,13 @@ export function revealPage(row: HTMLElement | null) {
 	row?.scrollIntoView({ block: "nearest" });
 }
 
-export function PageTree({ workspace }: { workspace: Workspace }) {
+export function NodeTree({
+	workspace,
+	alerts,
+}: {
+	workspace: Workspace;
+	alerts: Set<number>;
+}) {
 	const { pages, active, collapsed, failure, busy } = workspace;
 	const tree = indexTree(pages, collapsed);
 	const [dialog, setDialog] = useState<
@@ -207,7 +213,11 @@ export function PageTree({ workspace }: { workspace: Workspace }) {
 	}
 	function branch(parent: number | null, depth: number): React.ReactNode {
 		return (
-			<ul>
+			<ul
+				style={
+					{ "--guide": `min(${depth * 12 - 2}px,30%)` } as React.CSSProperties
+				}
+			>
 				{tree.children.get(parent)?.map((page) => {
 					const current = active?.id === page.id;
 					const name = nameOf(page);
@@ -222,7 +232,7 @@ export function PageTree({ workspace }: { workspace: Workspace }) {
 								data-drop={
 									indicator?.id === page.id ? indicator.placement : undefined
 								}
-								style={{ paddingLeft: `min(${depth * 14}px, 32%)` }}
+								style={{ paddingLeft: `min(${depth * 12}px, 32%)` }}
 							>
 								{expandable ? (
 									<button
@@ -270,6 +280,7 @@ export function PageTree({ workspace }: { workspace: Workspace }) {
 								>
 									<Icon name="page" />
 									<span>{name}</span>
+									{alerts.has(page.id) && <i title="Needs you" />}
 								</button>
 								<button
 									type="button"

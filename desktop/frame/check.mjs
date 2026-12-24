@@ -136,9 +136,9 @@ try {
 		const list = view.locator(".db-list");
 		const link = (root, name) =>
 			root.getByRole("link", { name: `Open ${name}`, exact: true });
-		await link(view, "Rig pilot").scrollIntoViewIfNeeded();
+		await link(view, "Rig pilot #1").scrollIntoViewIfNeeded();
 		const dashboardAt = await list.evaluate((el) => el.scrollTop);
-		await link(view, "Rig pilot").click();
+		await link(view, "Rig pilot #1").click();
 		const field = middle.getByRole("textbox", { name: "Message" });
 		await field.fill("Keep this here");
 		await field.press("Alt+ArrowLeft");
@@ -163,7 +163,7 @@ try {
 		await expect(field).toHaveValue("Keep this here");
 
 		await btn(side, "Live page sequence").click();
-		await link(side.locator(".side-tree"), "Migration tests").click();
+		await link(side.locator(".side-tree"), "Migration tests #3").click();
 		await expect(side.locator(".permission")).toContainText("cargo test");
 		await shot("worker");
 		await btn(side, "Open Live pages in middle").click();
@@ -190,7 +190,7 @@ try {
 		await shot("questions");
 		await btn(side, "Packing").click();
 		await page.setViewportSize({ width, height: 720 });
-		await link(side.locator(".side-tree"), "Packing the shelves").click();
+		await link(side.locator(".side-tree"), "Packing the shelves #58").click();
 		const reading = side.locator(".side-reader .read-log");
 		const at = await reading.evaluate((el) => {
 			el.scrollTop = 35;
@@ -198,7 +198,7 @@ try {
 		});
 		assert(at > 0);
 		await expect.poll(() => reading.evaluate((el) => el.scrollTop)).toBe(at);
-		await link(side.locator(".side-tree"), "Bubble wrap order").click();
+		await link(side.locator(".side-tree"), "Bubble wrap order #63").click();
 		await nav("Back");
 		await expect.poll(() => reading.evaluate((el) => el.scrollTop)).toBe(at);
 		await nav("Forward");
@@ -215,7 +215,9 @@ try {
 			"Inspect the quick open list",
 		);
 		await nav("Conversations");
-		await expect(link(view, "Inspect the quick open list")).toHaveCount(1);
+		await expect(
+			view.getByRole("link", { name: /^Open Inspect the quick open list #/ }),
+		).toHaveCount(1);
 		await nav("Nodes");
 		await expect(linkInNodes("Inspect the quick open list")).toHaveCount(1);
 		function linkInNodes(name) {
@@ -284,7 +286,7 @@ try {
 		await nav("Forward");
 		await nav("Back");
 		await head.click();
-		const member = link(side.locator(".side-tree"), "Migration tests");
+		const member = link(side.locator(".side-tree"), "Migration tests #3");
 		await member.dblclick();
 		await expect(middle.locator("h1")).toHaveText("Migration tests");
 		await nav("Back");
@@ -296,7 +298,7 @@ try {
 		await expect(selected).toHaveText("Migration tests");
 		await nav("Back");
 		await expect(selected).toHaveText("Live page sequence");
-		await link(middle, "Live page sequence").dblclick();
+		await link(middle, "Live page sequence #2").dblclick();
 		await expect(middle.locator("h1")).toHaveText("Live page sequence");
 		await nav("Back");
 		await expect(selected).toHaveText("Live page sequence");
@@ -322,7 +324,7 @@ try {
 		await btn(rail, "Live page sequence").click();
 		await btn(middle, "Stop").click();
 		await nav("Conversations");
-		await btn(view, "Done Live page sequence").click();
+		await btn(view, "Done Live page sequence #2").click();
 		await expect(view.locator('.db-list [data-id="3"]')).toContainText(
 			"Asks permission",
 		);
@@ -331,9 +333,9 @@ try {
 		await btn(middle, "Deny").click();
 		await btn(middle, "Stop").click();
 		await nav("Conversations");
-		await btn(view, "Done Migration tests").click();
-		await btn(view, "Undo Migration tests").click();
-		await expect(btn(view, "Done Migration tests")).toHaveCount(1);
+		await btn(view, "Done Migration tests #3").click();
+		await btn(view, "Undo Migration tests #3").click();
+		await expect(btn(view, "Done Migration tests #3")).toHaveCount(1);
 		const press = (k) => page.keyboard.press(k);
 		const scene = async (name) => {
 			await page.locator(".try summary").click();
@@ -395,7 +397,7 @@ try {
 		await expect(page.locator(".held")).toBeVisible();
 		await shot("pinned");
 		await press("Alt+1");
-		await link(page.locator(".held"), "Live page sequence").click();
+		await link(page.locator(".held"), "Live page sequence #2").click();
 		await expect(middle.locator("h1")).toHaveText("Live page sequence");
 		await shot("held");
 		await btn(page.locator(".pins"), "Release Rig pilot").click();

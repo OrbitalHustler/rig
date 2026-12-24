@@ -1286,7 +1286,10 @@ test("tabs, quick open and history track moved descendants across restart and un
 	await expect(button("Forward")).toBeDisabled();
 	await title().fill("Session reliability");
 	await row(2).press("Alt+ArrowLeft");
-	await expect(win.locator(".crumb")).not.toContainText("Atlas");
+	await expect(win.getByRole("tab", { selected: true })).toHaveAttribute(
+		"title",
+		/^Implementation and verification.*Session reliability · #3$/,
+	);
 	await selected(3, "Race");
 	await expect(tabs()).toHaveText([
 		"Atlas",
@@ -5637,6 +5640,7 @@ test("All and page panels never sample activity directly", async (t) => {
 	daemon.threads.get(ids[4]).status.type = "active";
 	await win.locator("#page-1").press("Delete");
 	await confirmDelete(win);
+	await click("Conversations");
 	await click("All conversations");
 	await expect(win.locator(".session-open")).toHaveCount(1);
 	await expect(win.locator(".activity")).toHaveText("Not checked");
@@ -5725,6 +5729,7 @@ test("All conversations keeps put-away rows folded and shows each live chat once
 		await expect(rows).toHaveCount(1);
 		await expect(rows.first()).toContainText("Codex #1");
 	}
+	await win.getByRole("button", { name: "Conversations", exact: true }).click();
 	await win.getByRole("button", { name: "All conversations" }).click();
 	await expect(rows).toHaveCount(2);
 	await expect(rows.first()).toContainText("Rendering · Frame budget");
@@ -7960,6 +7965,7 @@ test("See dashboard follows Core through lost replies, navigation and put-away U
 	assert.equal(await scroll(), atNode);
 	await win.locator(".db-top").first().dblclick();
 	await expect(d.title()).toHaveValue("Coastal walks");
+	await button("Conversations").click();
 	await button("All conversations").click();
 	await expect(win.locator(".activity").first()).toHaveText("Finished");
 	await win.getByRole("button", { name: /put away.*1/i }).click();
@@ -8341,6 +8347,7 @@ test("Act panel sends once, keeps drafts and exposes the exact approval and unce
 		.toBe("A");
 	assert.equal((await calls("send")).filter((r) => r.text === "AB").length, 1);
 	await button("Close conversation").click();
+	await button("Conversations").click();
 	await button("All conversations").click();
 	await button("Close conversation").click();
 	await row.click();

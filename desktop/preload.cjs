@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld("diagnostics", {
 	retry: () => ipcRenderer.invoke("diagnostics:retry"),
 });
 contextBridge.exposeInMainWorld("pages", {
+	frame: (action) => ipcRenderer.send("frame", action),
 	conversation: (request) => ipcRenderer.invoke("conversation", request),
 	watches: () => ipcRenderer.invoke("watches"),
 	journalLinks: (page, rig) => ipcRenderer.invoke("journalLinks", page, rig),

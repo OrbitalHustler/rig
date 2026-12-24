@@ -125,6 +125,7 @@ function openWindow(diagnostics) {
 	const state = windowState(directory, screen);
 	const win = new BrowserWindow({
 		title: "Rig",
+		frame: false,
 		icon: join(__dirname, "rig.png"),
 		...state.options,
 		backgroundColor: "#181b21",
@@ -150,6 +151,16 @@ function openWindow(diagnostics) {
 			event.senderFrame.url === pathToFileURL(file).href
 		);
 	}
+
+	ipcMain.on("frame", (event, action) => {
+		if (!trusted(event) || stopping) return;
+		if (action === "close") win.close();
+		if (action === "minimize") win.minimize();
+		if (action === "maximize") {
+			if (win.isMaximized()) win.unmaximize();
+			else win.maximize();
+		}
+	});
 
 	// Keep log reads and acknowledgments out of the page save queue.
 	for (const method of ["snapshot", "dismiss", "retry", "openFolder"]) {
