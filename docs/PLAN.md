@@ -47,6 +47,8 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 ### Beta follow-ups
 
+- A chat without a reader can stream one unfinished output without a visible change until Codex records it. If this produces a misleading inactivity mark in daily use, check whether a passive timestamp covers streaming. Verify with a long stream and no extra joins.
+
 - [ ] Codex 0.179.0 can still report active during a terminal interrupt. Allow about 16 ms for the race. With an active goal, Escape in a terminal near the live reader’s join or a permission lookup can start one more visible turn. Stop it again. In a private trial, interruptions deliberately placed within 25 ms of opening started 27 extra turns in 200 trials, versus zero without joining. With one live join per open turn lasting minutes and uniformly timed independent stops, we estimate roughly one in ten thousand stops or rarer. This is an estimate, not a measured incidence. Revisit when Codex offers a passive subscription. Repeat the interruption trial and require zero extra turns while showing live text.
 
 - [ ] The journal reads all stored entries in one reply. Revisit near the 8 MiB storage response cap. Verify older entries and source jumps remain reachable with paginated reads.

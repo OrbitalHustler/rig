@@ -388,6 +388,33 @@ fn removing_only_a_message_does_not_offer_a_nonexistent_wait_result() -> Result<
 }
 
 #[test]
+fn revise_only_personal_unclaimed_words_in_place() -> Result<()> {
+    let mut db = fixture()?;
+    human(&db, "first", "old")?;
+    human(&db, "second", "old")?;
+    db.execute("INSERT INTO team_mail(request,recipient,created,words,terminal_reason) VALUES('terminal',1,1,'old','why')",[])?;
+    db.execute(
+        "INSERT INTO team_mail(request,recipient,created,words,sender) VALUES('agent',1,1,'old',2)",
+        [],
+    )?;
+    for (rig, id) in [("a", "terminal"), ("a", "agent"), ("b", "first")] {
+        assert!(mail::revise(&mut db, rig, id, "old", "no").is_err());
+    }
+    let full = "z".repeat(crate::conversations::cli::MAX_INPUT);
+    mail::revise(&mut db, "a", "first", "old", &full)?;
+    assert!(mail::revise(&mut db, "a", "first", "old", "stale").is_err());
+    assert_eq!(mail::own(&db, "a", "first")?.unwrap().0, "old");
+    let tx = db.transaction()?;
+    let mail = mail::unread(&tx, 1, true)?;
+    assert_eq!(mail.len(), 1);
+    assert_eq!(mail[0].text, full);
+    tx.commit()?;
+    mail::remove(&db, "a", "second")?;
+    assert!(mail::revise(&mut db, "a", "second", "old", "no").is_err());
+    Ok(())
+}
+
+#[test]
 fn a_lost_reply_then_replay_neither_resends_removed_words_nor_erases_the_next_draft() -> Result<()>
 {
     let mut db = fixture()?;
@@ -405,6 +432,7 @@ fn a_lost_reply_then_replay_neither_resends_removed_words_nor_erases_the_next_dr
     let words = "  first\n";
     assert_eq!(window(check())?["outcome"], "missing");
     window(ActRequest::Edit {
+        revision: None,
         reply_to: None,
         text: words.into(),
     })?;
@@ -414,6 +442,7 @@ fn a_lost_reply_then_replay_neither_resends_removed_words_nor_erases_the_next_dr
     assert_eq!(ack["snapshot"]["draft"], "");
     assert_eq!(ack["snapshot"]["messages"][0]["text"], words);
     window(ActRequest::Edit {
+        revision: None,
         reply_to: None,
         text: "next".into(),
     })?;

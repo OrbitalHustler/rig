@@ -44,6 +44,7 @@ pub(crate) struct See {
     live: Mutex<Live>,
     bindings: AtomicBool,
     changed: watch::Sender<()>,
+    activity: watch::Sender<()>,
 }
 
 impl Default for See {
@@ -53,11 +54,17 @@ impl Default for See {
             live: Mutex::default(),
             bindings: AtomicBool::new(true),
             changed: watch::channel(()).0,
+            activity: watch::channel(()).0,
         }
     }
 }
 
 impl CoreStore {
+    // Activity alone repaints the window without rescheduling delivery or journals.
+    pub fn activity_changes(&self) -> watch::Receiver<()> {
+        self.see.activity.subscribe()
+    }
+
     pub fn dashboard_changes(&self) -> watch::Receiver<()> {
         self.see.changed.subscribe()
     }
@@ -225,16 +232,27 @@ impl See {
         }
         let mut changed = live.intent(&target.key, &update);
         let status = match update {
-            Update::Read(read) => match record::observe(db, target, read, now(), &mut live) {
-                Ok(saved) => {
-                    changed |= saved;
-                    Watch::Current
+            Update::Read(mut read) => {
+                if let Some(turn) = read.snapshot.turn
+                    && let Some((id, at)) = &*self.lanes.get(&target.key).stream.lock().unwrap()
+                    && *id == turn.id.to_string()
+                {
+                    read.activity = read.activity.max(Some(*at));
                 }
-                Err(error) => {
-                    eprintln!("Failed to save conversation observation: {error}");
-                    Update::Lost.watch(live.watch(&target.key))
+                match record::observe(db, target, read, now(), &mut live) {
+                    Ok(saved) => {
+                        changed |= saved.state;
+                        if saved.activity && !changed {
+                            self.activity.send_replace(());
+                        }
+                        Watch::Current
+                    }
+                    Err(error) => {
+                        eprintln!("Failed to save conversation observation: {error}");
+                        Update::Lost.watch(live.watch(&target.key))
+                    }
                 }
-            },
+            }
             _ => update.watch(live.watch(&target.key)),
         };
         self.publish(&mut live, &target.key, status, changed);

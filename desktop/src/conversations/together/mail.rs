@@ -1,4 +1,4 @@
-//! One immutable message per request. Waiting belongs to Rig. Once claimed,
+//! One position per request. Only the person's waiting words can change. Waiting belongs to Rig. Once claimed,
 //! the linked Act attempt is the only source of provider evidence.
 use super::*;
 use ts_rs::TS;
@@ -365,11 +365,35 @@ pub(crate) fn own(
 ) -> Result<Option<(String, Option<String>)>> {
     Ok(db
         .query_row(
-            "SELECT words,reply_to FROM team_mail WHERE request=? AND personal AND recipient=?",
+            "SELECT coalesce(original,words),reply_to FROM team_mail WHERE request=? AND personal AND recipient=?",
             params![request, number(db, rig)?],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?)
+}
+
+// Delivery selects the batch and claims it in a single transaction.
+pub(crate) fn revise(
+    db: &mut Connection,
+    rig: &str,
+    request: &str,
+    before: &str,
+    text: &str,
+) -> Result<()> {
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let changed = tx.execute(
+        "UPDATE team_mail SET original=coalesce(original,words), words=?
+         WHERE request=? AND recipient=? AND personal AND words=?
+           AND NOT closed AND NOT seen AND client IS NULL",
+        params![text, request, number(&tx, rig)?, before],
+    )?;
+    ensure!(
+        changed == 1,
+        "The original changed, left Rig or was removed. Your edit is still a draft."
+    );
+    tx.execute("UPDATE draft SET revision=NULL WHERE rig=?", [rig])?;
+    tx.commit()?;
+    Ok(())
 }
 
 pub(crate) fn remove(db: &Connection, rig: &str, request: &str) -> Result<()> {

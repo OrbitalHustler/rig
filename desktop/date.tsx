@@ -1,3 +1,14 @@
+import { useEffect, useState } from "react";
+
+export function useSeconds() {
+	const [now, tick] = useState(() => Math.floor(Date.now() / 1000));
+	useEffect(() => {
+		const timer = setInterval(() => tick(Math.floor(Date.now() / 1000)), 30000);
+		return () => clearInterval(timer);
+	}, []);
+	return now;
+}
+
 const month = new Intl.DateTimeFormat("en", { month: "long", year: "numeric" });
 const time = new Intl.DateTimeFormat("en-GB", {
 	hour: "2-digit",

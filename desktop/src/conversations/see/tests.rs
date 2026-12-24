@@ -41,7 +41,7 @@ fn bind(key: &str) -> Request {
     }
 }
 fn observe(db: &mut Connection, target: &Target, reading: Reading, at: Time) -> Result<bool> {
-    record::observe(db, target, reading, at, &mut Live::default())
+    record::observe(db, target, reading, at, &mut Live::default()).map(|change| change.state)
 }
 fn reading(id: &str, phase: Phase) -> Reading {
     Reading {
@@ -55,6 +55,7 @@ fn reading(id: &str, phase: Phase) -> Reading {
         line: None,
         input: None,
         started: Some(1),
+        activity: None,
         earlier: vec![],
         requests: Default::default(),
         goal_started: None,
@@ -791,5 +792,47 @@ fn summary_due_follows_the_stop_recipient_and_fifth_ending() -> Result<()> {
         )?;
         assert_eq!(due(&db, "new")?, 17);
     }
+    Ok(())
+}
+
+#[test]
+fn progress_repaints_without_decisions_and_survives_a_restart() -> Result<()> {
+    let mut db = fixture()?;
+    let t = target("old");
+    let see = See::default();
+    let progress = |at| {
+        Update::Read(Reading {
+            activity: Some(at),
+            ..reading(FIRST, Phase::Running(None))
+        })
+    };
+    see.receive(&mut db, &t, progress(20));
+    let mut paints = see.activity.subscribe();
+    let delivery = see.changed.subscribe();
+    let history = |db: &Connection| {
+        db.query_one("SELECT count(*) FROM see_history", [], |r| {
+            r.get::<_, u64>(0)
+        })
+    };
+    let count = history(&db)?;
+    assert!(!see.receive(&mut db, &t, progress(30)));
+    assert!(paints.has_changed()?);
+    paints.borrow_and_update();
+    assert!(!see.receive(&mut db, &t, progress(30)));
+    assert!(!paints.has_changed()?);
+    assert!(!delivery.has_changed()?);
+    assert_eq!(count, history(&db)?);
+    let restarted = See::default();
+    let before = restarted.dashboard(&mut db)?;
+    assert_ne!(before["rows"][0]["watch"], "current");
+    restarted.receive(&mut db, &t, progress(25));
+    let d = restarted.dashboard(&mut db)?;
+    assert_eq!(d["rows"][0]["since"], 30);
+    assert_eq!(d["lastTurns"]["1"]["at"], 30);
+    db.execute(
+        "INSERT INTO team_mail(request,recipient,created,words) VALUES('first',4,45000,'try')",
+        [],
+    )?;
+    assert_eq!(see.dashboard(&mut db)?["lastTurns"]["4"]["at"], 45);
     Ok(())
 }

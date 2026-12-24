@@ -93,6 +93,7 @@ impl Window {
                 .try_lock()
                 .map_err(|_| anyhow::anyhow!("Busy"))?;
             let feed = Feed {
+                lane: lane.clone(),
                 view,
                 turn,
                 thread: b.thread,
@@ -256,6 +257,7 @@ fn attach(db: &Connection, a: &Saved, user: &mut Value) -> Result<()> {
 }
 
 struct Feed {
+    lane: Arc<lane::Lane>,
     view: String,
     turn: String,
     thread: String,
@@ -281,6 +283,15 @@ impl Feed {
             Some("item/started" | "item/completed") => json!({"view":view,"refresh":true}),
             _ => return Ok(()),
         };
+        // Let the normal observation commit at most one activity time per
+        // sweep. Joining a running conversation is not itself progress.
+        if event["delta"].as_str().is_some_and(|s| !s.is_empty()) {
+            let mut slot = self.lane.stream.lock().unwrap();
+            let at = crate::conversations::codex::listener::now();
+            if slot.as_ref().is_none_or(|(_, last)| *last != at) {
+                *slot = Some((self.turn.clone(), at));
+            }
+        }
         self.news.try_send(event).context("Reader behind")
     }
 }

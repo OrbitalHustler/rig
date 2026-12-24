@@ -39,7 +39,7 @@ export function useWriting(id: string, name: string, connected: boolean) {
 	const canSend = connected && editor.ready;
 	const current = canSend && s?.current;
 	const controls: Writing = {
-		draft: editor.draft,
+		draft: editor.revision?.text ?? editor.draft,
 		canSend,
 		sending: !!editor.sending,
 		change: s?.change,
@@ -95,14 +95,29 @@ export function WriteBox({ panel }: { panel: Panel }) {
 				{panel.props.writing.warning && (
 					<div role="status">{panel.props.writing.warning}</div>
 				)}
-				<textarea aria-label="Message" readOnly value={panel.editor.draft} />
+				<textarea
+					aria-label="Message"
+					readOnly
+					value={panel.props.writing.draft}
+				/>
 			</div>
 		);
-	const question = editor.reply;
+	const revision = editor.revision;
+	const question = !revision && editor.reply;
 	return (
 		<Composer
 			{...panel.props}
-			loading={!editor.snapshot}
+			loading={!editor.snapshot || (!!revision && editor.busy)}
+			revision={
+				revision
+					? {
+							waiting: editor.editingWaiting,
+							keep: () => editor.finishRevision(replyFocus, true),
+							save: () => void editor.saveRevision(),
+							other: !!editor.draft,
+						}
+					: undefined
+			}
 			focus={
 				take
 					? () => {
@@ -111,6 +126,21 @@ export function WriteBox({ panel }: { panel: Panel }) {
 					: undefined
 			}
 		>
+			{revision && (
+				<div className="reply-target">
+					<div>
+						{editor.editingWaiting
+							? "Editing waiting message"
+							: "The original left the queue or changed. Your edit is still here."}
+					</div>
+					<RowAction
+						disabled={editor.busy}
+						onClick={() => editor.finishRevision(replyFocus)}
+					>
+						Cancel edit
+					</RowAction>
+				</div>
+			)}
 			{question && (
 				<div className="reply-target">
 					<div>
@@ -195,15 +225,25 @@ export function Outgoing({
 					>
 						<div>{m.text}</div>
 						<small>Goes when it has time, while Rig is open</small>
-						<RowAction
-							className="remove-queued"
-							disabled={!editor.ready}
-							onClick={() =>
-								editor.act({ kind: "unsend", request: m.requestId })
-							}
-						>
-							Remove
-						</RowAction>
+						<div className="waiting-actions">
+							<button
+								type="button"
+								className="edit-queued"
+								disabled={!editor.ready || !!editor.revision}
+								onClick={() => editor.beginRevision(m, replyFocus)}
+							>
+								Edit
+							</button>
+							<RowAction
+								className="remove-queued"
+								disabled={!editor.ready}
+								onClick={() =>
+									editor.act({ kind: "unsend", request: m.requestId })
+								}
+							>
+								Remove
+							</RowAction>
+						</div>
 					</div>
 				),
 			)}

@@ -21,6 +21,7 @@ pub struct Details {
     pub agent: Agent,
     pub line: Option<Line>,
     pub started: Option<Time>,
+    pub last_activity: Option<Time>,
     /// A timer alone also puts a conversation to sleep.
     pub waiting_for: Option<Vec<String>>,
 }
@@ -368,7 +369,7 @@ fn project(i: Id, rows: &Rows, view: View, d: Details, context: Context) -> Opti
             .chain((d.pending_mail > 0 && reason != Status::Pending).then_some(Status::Pending))
             .collect(),
         goal: view.goal,
-        since,
+        since: d.last_activity.or(since),
         watch: match view.watch {
             Watch::Current => Watching::Current,
             Watch::CatchingUp => Watching::CatchingUp,

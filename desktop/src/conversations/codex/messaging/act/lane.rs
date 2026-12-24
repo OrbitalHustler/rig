@@ -19,6 +19,7 @@ pub(crate) struct Lanes(Mutex<HashMap<String, Arc<Lane>>>);
 #[derive(Default)]
 pub(crate) struct Lane {
     pub provider: Mutex<()>,
+    pub(crate) stream: Mutex<Option<(String, u64)>>,
     pub wake_pending: std::sync::atomic::AtomicBool,
     pub(super) stopping: Mutex<Option<View>>,
 }

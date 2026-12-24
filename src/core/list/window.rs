@@ -28,6 +28,7 @@ impl Storage {
         let _session = self.window.lock().await;
         let mut changes = self.store.changes();
         let mut dashboard = self.store.dashboard_changes();
+        let mut activity = self.store.activity_changes();
         let mut observing = false;
         timeout(IO, socket.write_u8(b'W')).await??;
         let (read, write) = socket.into_split();
@@ -71,6 +72,10 @@ impl Storage {
                         continue;
                     }
                     Some(event)=news.recv()=>serde_json::to_vec(&json!({"talk":event}))?,
+                    changed = activity.changed(), if observing => {
+                        changed?;
+                        br#"{"dashboardChanged":true}"#.to_vec()
+                    }
                     changed = dashboard.changed(), if observing => {
                         changed?;
                         br#"{"dashboardChanged":true}"#.to_vec()

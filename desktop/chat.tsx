@@ -3,8 +3,9 @@ import { Conversation as Reader } from "./conversation/Conversation";
 import { project, useLog } from "./conversation/talk";
 import { Badge } from "./dashboard/Badge";
 import type { Navigate, Conversation as Row } from "./dashboard/contract";
-
 import type { See } from "./dashboard/see";
+import { quiet } from "./dashboard/TeamCard";
+import { useSeconds } from "./date";
 import { FolderChips } from "./folders";
 import { Handover } from "./handover";
 import { Icon } from "./icon";
@@ -145,6 +146,8 @@ export function Chat({
 		},
 		[id],
 	);
+	const now = useSeconds();
+	const silence = see.available && quiet(badge, now);
 	const header = (
 		<>
 			{(!inline || middle) && (
@@ -216,6 +219,7 @@ export function Chat({
 				</button>
 				<WorkNodes workspace={workspace} row={row} />
 			</div>
+			{silence && <small className="quiet-time">{silence}</small>}
 			<FolderChips workspace={workspace} chat={String(row.number)} />
 			{journal && (
 				<Journal
@@ -285,7 +289,7 @@ export function Chat({
 			data-middle={middle}
 		>
 			<Reader
-				now={Math.floor(Date.now() / 1000)}
+				now={now}
 				turns={turns}
 				links={peers}
 				open={follow}

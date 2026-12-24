@@ -132,6 +132,7 @@ fn catch_up_stops_at_previous_inclusive_and_returns_oldest_first() -> Result<()>
             goal: None,
         },
         started: Some(4),
+        activity: None,
         line: None,
         input: None,
         earlier: vec![],

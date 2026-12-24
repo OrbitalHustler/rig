@@ -42,6 +42,7 @@ pub(crate) fn now() -> Time {
 pub(crate) struct Reading {
     pub snapshot: Snapshot,
     pub started: Option<Time>,
+    pub activity: Option<Time>,
     pub line: Option<TurnLine>,
     // Only needed until See knows whether this is Rig's own envelope.
     pub input: Option<Box<(String, String)>>,
@@ -170,7 +171,7 @@ impl CatchUp {
             }
             read.gap = through.is_some();
         }
-        Ok(StageResult::Ready(read))
+        Ok(StageResult::Ready(Box::new(read)))
     }
 
     fn page(mut self: Box<Self>, result: Value) -> Result<StageResult> {
@@ -187,7 +188,7 @@ impl CatchUp {
                 .push((turn, facts::turn_line(value, &Value::Null)));
             if Some(turn.id) == self.through {
                 self.read.earlier.reverse();
-                return Ok(StageResult::Ready(self.read));
+                return Ok(StageResult::Ready(Box::new(self.read)));
             }
         }
         if let Some(next) = result["nextCursor"].as_str() {
@@ -207,13 +208,13 @@ impl CatchUp {
             self.read.gap = true;
         }
         self.read.earlier.reverse();
-        Ok(StageResult::Ready(self.read))
+        Ok(StageResult::Ready(Box::new(self.read)))
     }
 }
 
 enum StageResult {
     More(Box<CatchUp>),
-    Ready(Reading),
+    Ready(Box<Reading>),
 }
 
 struct Pending {
@@ -400,6 +401,14 @@ impl Session {
                         let started = result["data"][0]["startedAt"].as_u64();
                         let cursor = result["nextCursor"].take();
                         let head = &result["data"][0];
+                        // An idle resume can change the metadata timestamp. Only a
+                        // running turn needs it for steps omitted from the summary.
+                        let activity = if head["status"] == "inProgress" {
+                            meta["thread"]["updatedAt"].as_u64()
+                        } else {
+                            head["completedAt"].as_u64()
+                        }
+                        .max(started);
                         let user = first_user(head);
                         let request = user.is_some();
                         let input =
@@ -420,6 +429,7 @@ impl Session {
                                 Reading {
                                     snapshot,
                                     started,
+                                    activity,
                                     line,
                                     input,
                                     earlier: vec![],
@@ -440,7 +450,7 @@ impl Session {
                     _ => unreachable!(),
                 };
                 match page {
-                    Ok(StageResult::Ready(read)) => emit(target, Update::Read(read)),
+                    Ok(StageResult::Ready(read)) => emit(target, Update::Read(*read)),
                     Ok(StageResult::More(page)) => self.send(thread, Stage::Earlier(page))?,
                     Err(_) => emit(target, Update::Lost),
                 }

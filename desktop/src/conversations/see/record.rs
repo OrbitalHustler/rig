@@ -26,6 +26,7 @@ pub struct Selection {
 pub(crate) struct Record {
     pub rows: Rows,
     pub started: Option<Time>,
+    pub activity: Option<Time>,
     pub line: Option<TurnLine>,
     pub history: u64,
 }
@@ -34,7 +35,7 @@ pub(crate) struct Record {
 // A NULL see.rig distinguishes an old conversation from an enrolled empty one.
 pub(crate) const SOURCE: &str = "
     SELECT c.rig,c.number,c.provider,c.session,c.pilot,n.name,s.rig AS enrolled,
-           s.turn,s.phase,s.goal,s.baseline,s.done,s.done_at,s.started,s.line,
+           s.turn,s.phase,s.goal,s.baseline,s.done,s.done_at,s.started,s.line,s.activity,
            (SELECT max(id) FROM see_history h WHERE h.rig=c.rig) AS history
     FROM conversations c
     LEFT JOIN conversation_names n ON n.rig=c.rig
@@ -75,6 +76,7 @@ impl Record {
         Ok(Self {
             rows,
             started: r.get("started")?,
+            activity: r.get("activity")?,
             line: r
                 .get_ref("line")?
                 .as_str_or_null()?
@@ -145,13 +147,18 @@ fn event(change: &Change) -> Value {
     json!({"event":event,"turn":turn.to_string()})
 }
 
+pub(super) struct Observation {
+    pub state: bool,
+    pub activity: bool,
+}
+
 pub(super) fn observe(
     db: &mut Connection,
     target: &Target,
     mut reading: Reading,
     now: Time,
     live: &mut Live,
-) -> Result<bool> {
+) -> Result<Observation> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if let Some((client, text)) = reading.input.as_deref()
         && crate::conversations::codex::act::talk::is_delivery(&tx, &target.key, client, text)?
@@ -284,11 +291,30 @@ pub(super) fn observe(
     }
     let result = !live.permit.contains_key(&target.key)
         && together::remember(&tx, number, &record.rows, now)?;
+    let activity = reading
+        .activity
+        .max(reading.started)
+        .max(reading.snapshot.turn.and_then(|turn| match turn.phase {
+            rig_rules::Phase::Completed(at)
+            | rig_rules::Phase::Interrupted(at)
+            | rig_rules::Phase::Failed(at) => Some(at),
+            _ => None,
+        }));
+    let advanced = activity > record.activity;
+    if advanced {
+        tx.execute(
+            "UPDATE see SET activity=? WHERE rig=?",
+            params![activity, target.key],
+        )?;
+    }
     tx.commit()?;
     target
         .previous
         .set(Some(reading.snapshot.turn.map(|t| t.id)));
-    Ok(changed || result || withdrawn || unpaused)
+    Ok(Observation {
+        state: changed || result || withdrawn || unpaused,
+        activity: advanced,
+    })
 }
 
 pub(super) fn act(

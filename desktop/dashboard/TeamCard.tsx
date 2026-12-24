@@ -58,6 +58,13 @@ export function excerpt(line: NonNullable<Conversation["line"]>) {
 		.trim();
 }
 
+export function quiet(row: Conversation, now: number) {
+	if (row.watch !== "current" || row.reason !== "Working" || row.since === null)
+		return null;
+	const minutes = Math.floor((now - row.since) / 60);
+	return minutes >= 30 ? `No activity for ${minutes} min` : null;
+}
+
 export function age(now: number, since: number) {
 	const min = Math.max(0, Math.floor((now - since) / 60));
 	if (min < 1) return "now";
@@ -210,6 +217,7 @@ function ConversationLine({
 	const { row, depth } = line;
 	const { id, name, reason, watch, since, action, turn, history } = row;
 	const cards = requests?.(id);
+	const silence = act && quiet(row, now);
 	const words = !context && !personal(row) && row.line && excerpt(row.line);
 	// Question cards already appear as a count in the reason.
 	const mail = [...new Set(row.mail)].filter(
@@ -251,7 +259,7 @@ function ConversationLine({
 						)}
 						{row.agent !== "rig" && <RigNumber id={id} name={name} />}
 						<Marks target={{ kind: "conversation", id, name }} where="card" />
-						{since !== null && (
+						{since !== null && !silence && (
 							<time
 								dateTime={new Date(since * 1000).toISOString()}
 								data-tip={exact}
@@ -289,6 +297,7 @@ function ConversationLine({
 						row.goal !== reason && (
 							<span className="db-goal">Goal {row.goal.toLowerCase()}</span>
 						)}
+					{silence && <span className="quiet-time">{silence}</span>}
 					{stale && <span className="db-stale">{stale}</span>}
 				</div>
 				{pausedGoal?.(id)}

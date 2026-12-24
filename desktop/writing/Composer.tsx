@@ -153,11 +153,17 @@ export function Permission({
 export function Composer(
 	props: Props & {
 		loading?: boolean;
+		revision?: {
+			waiting: boolean;
+			other: boolean;
+			save: () => void;
+			keep: () => void;
+		};
 		children?: ReactNode;
 		focus?: () => void;
 	},
 ) {
-	const { conversation, writing } = props;
+	const { conversation, writing, revision } = props;
 	const { work, draft, requests } = writing;
 	const [mode, setMode] = useState<Mode>("Now");
 	const field = useRef<HTMLTextAreaElement>(null);
@@ -179,6 +185,10 @@ export function Composer(
 		!draft.trim();
 	function send() {
 		if (sendDisabled) return;
+		if (revision) {
+			if (revision.waiting) revision.save();
+			return;
+		}
 		act({ kind: "send", turn, text: draft, mode });
 		setMode("Now");
 		field.current?.focus();
@@ -205,7 +215,7 @@ export function Composer(
 					after your next message, or Resume.
 				</div>
 			)}
-			{mode === "When it has time" && (
+			{!revision && mode === "When it has time" && (
 				<div className="waiting">Goes when it has time, while Rig is open</div>
 			)}
 			{tooLong && <div role="status">Message exceeds 64 KiB</div>}
@@ -232,19 +242,20 @@ export function Composer(
 				}}
 			/>
 			<div className="write-actions">
-				{(["Now", "When it has time"] as const).map((label) => (
-					<button
-						type="button"
-						key={label}
-						aria-pressed={mode === label}
-						onClick={() => {
-							setMode(label);
-							field.current?.focus();
-						}}
-					>
-						{label}
-					</button>
-				))}
+				{!revision &&
+					(["Now", "When it has time"] as const).map((label) => (
+						<button
+							type="button"
+							key={label}
+							aria-pressed={mode === label}
+							onClick={() => {
+								setMode(label);
+								field.current?.focus();
+							}}
+						>
+							{label}
+						</button>
+					))}
 				<div className="write-end">
 					{work && (
 						<button
@@ -265,15 +276,20 @@ export function Composer(
 									: "Stop"}
 						</button>
 					)}
-					<button
-						type="button"
+					<RowAction
 						className="write-send"
-						key={JSON.stringify([mode, draft])}
+						key={JSON.stringify([mode, draft, revision?.waiting])}
 						disabled={sendDisabled}
-						onClick={send}
+						onClick={revision && !revision.waiting ? revision.keep : send}
 					>
-						Send
-					</button>
+						{!revision
+							? "Send"
+							: revision.waiting
+								? "Save changes"
+								: revision.other
+									? "Append to draft"
+									: "Keep as draft"}
+					</RowAction>
 				</div>
 			</div>
 		</div>

@@ -6,6 +6,7 @@ import type {
 	ActSnapshot,
 	Message,
 	Permission,
+	Revision,
 } from "./generated";
 
 export type ActBridge = {
@@ -81,11 +82,69 @@ export class Writer {
 	warning = "";
 	draft = "";
 	private saved = "";
+	revision?: Revision;
+	private savedRevision?: Revision;
+	get editingWaiting() {
+		const r = this.revision;
+		return (
+			!!r &&
+			!!this.snapshot?.messages?.some(
+				(m) => m.requestId === r.request && m.text === r.before,
+			)
+		);
+	}
+	beginRevision(m: Message, focus: symbol) {
+		if (!this.ready || this.revision || m.sender !== null) return;
+		this.revision = { request: m.requestId, before: m.text, text: m.text };
+		this.warning = "";
+		this.focus = focus;
+		this.schedule();
+		publish();
+	}
+	finishRevision(focus: symbol, keep = false) {
+		if (!this.revision || this.busy || frozen) return;
+		if (keep)
+			this.draft = [this.draft, this.revision.text]
+				.filter(Boolean)
+				.join("\n\n");
+		this.revision = undefined;
+		this.focus = focus;
+		this.warning = "";
+		this.schedule();
+		publish();
+	}
+	async saveRevision() {
+		const revision = this.revision;
+		if (!this.ready || !revision || !this.editingWaiting) return;
+		this.busy = true;
+		this.warning = "";
+		publish();
+		// Save the recovery copy before competing with automatic delivery.
+		await this.flush();
+		if (!this.failed && !frozen)
+			await this.enqueue(async () => {
+				const reply = await this.call({ kind: "revise", revision });
+				const result =
+					reply?.outcome === "applied" || reply?.outcome === "rejected"
+						? reply
+						: await this.call({ kind: "read", client: null });
+				if (result && !result.snapshot.revision) {
+					this.revision = this.savedRevision = undefined;
+				} else {
+					this.warning =
+						result?.message ??
+						"Edit unconfirmed. Check the waiting words before trying again.";
+				}
+				this.accept(result);
+			});
+		this.busy = false;
+		publish();
+	}
 	private savedTarget?: string;
 	reply?: Message;
 	focus?: symbol;
 	selectReply(question?: Message, focus?: symbol) {
-		if (this.pending || frozen) return false;
+		if (this.pending || frozen || this.revision) return false;
 		if (
 			question &&
 			this.draft &&
@@ -160,12 +219,15 @@ export class Writer {
 		return (
 			this.failed ||
 			this.draft !== this.saved ||
+			this.revision !== this.savedRevision ||
 			this.draftTarget !== this.savedTarget ||
 			!!this.pending
 		);
 	}
 	get words() {
-		return [this.pending?.text, this.draft].filter(Boolean).join("\n\n");
+		return [this.pending?.text, this.draft, this.revision?.text]
+			.filter(Boolean)
+			.join("\n\n");
 	}
 	get ready() {
 		return (
@@ -197,6 +259,8 @@ export class Writer {
 			// Only the first read initializes the editor. News never edits it.
 			if (!this.snapshot) {
 				this.draft = this.saved = reply.snapshot.draft;
+				this.revision = this.savedRevision =
+					reply.snapshot.revision ?? undefined;
 				this.reply = reply.snapshot.replyTo ?? undefined;
 				this.savedTarget = this.reply?.requestId;
 			}
@@ -243,17 +307,22 @@ export class Writer {
 			if (!this.dirty) return;
 			const text = this.draft;
 			const target = this.draftTarget;
+			const revision = this.revision;
 			const saved = await this.call({
 				kind: "edit",
+				revision: revision ?? null,
 				text,
 				replyTo: target ?? null,
 			});
 			const reply = saved ?? (await this.call({ kind: "read", client: null }));
 			if (
 				reply?.snapshot.draft === text &&
+				reply.snapshot.revision?.request === revision?.request &&
+				reply.snapshot.revision?.text === revision?.text &&
 				reply.snapshot.replyTo?.requestId === target
 			) {
 				this.saved = text;
+				this.savedRevision = revision;
 				this.savedTarget = target;
 				// Saving the draft resolves a save error, never a rejected action.
 				if (this.failed) this.warning = "";
@@ -273,7 +342,10 @@ export class Writer {
 	act(action: Action | { kind: "unsend"; request: string }, shown?: string) {
 		if (frozen) return;
 		if (action.kind === "edit") {
-			this.draft = action.text;
+			if (this.revision) {
+				if (this.busy) return;
+				this.revision = { ...this.revision, text: action.text };
+			} else this.draft = action.text;
 			this.schedule();
 			publish();
 			return;
@@ -289,6 +361,7 @@ export class Writer {
 		let request: ActRequest;
 		switch (action.kind) {
 			case "send": {
+				if (this.revision) return;
 				clearTimeout(this.timer);
 				const client = crypto.randomUUID();
 				if (action.text !== this.draft) return;

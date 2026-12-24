@@ -5192,6 +5192,146 @@ test("one double click closes one personal message, and both windows show the ot
 	await d.close();
 });
 
+test("One activity sweep still takes three observer reads per chat at 100 chats", async (t) => {
+	const d = desktop(t),
+		daemon = await sharedDaemon(t, d.home);
+	const db = seedTree(t, d.profile, d.database, []);
+	await stopTrial(d.profile, "SIGKILL");
+	const root = join(d.home, ".codex");
+	const insert = db.prepare(
+		"INSERT INTO conversations(rig,cwd,provider,root,session,account) VALUES(?,?,'codex',?,?,'Local')",
+	);
+	for (let i = 0; i < 100; i++) {
+		const id = crypto.randomUUID(),
+			rig = crypto.randomUUID(),
+			cwd = join(d.profile, "conversations", rig);
+		mkdirSync(cwd, { recursive: true });
+		const path = join(
+			root,
+			"sessions",
+			`rollout-2026-01-02T03-04-05-${id}.jsonl`,
+		);
+		writeFileSync(path, "{}");
+		daemon.threads.set(id, {
+			id,
+			sessionId: id,
+			cwd,
+			path,
+			ephemeral: false,
+			status: { type: "idle" },
+			turns: [assignmentTurn(crypto.randomUUID(), "Done")],
+		});
+		insert.run(rig, `conversations/${rig}`, root, id);
+	}
+	fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
+	await d.launch();
+	await expect
+		.poll(
+			() =>
+				db.prepare("SELECT count(*) AS n FROM see WHERE activity=15").get().n,
+		)
+		.toBe(100);
+	const reads = daemon.calls.filter(
+		(c) => c.observer && c.method.startsWith("thread/"),
+	);
+	assert.equal(reads.length, 300);
+	for (const id of daemon.threads.keys()) {
+		assert.deepEqual(
+			reads.filter((c) => c.params.threadId === id).map((c) => c.method),
+			["thread/read", "thread/goal/get", "thread/turns/list"],
+		);
+	}
+	await d.close();
+});
+
+test("A quiet working chat stays put and clears its mark on activity within the same turn", async (t) => {
+	const { win, daemon, d } = await busyConversation(t);
+	const [thread] = daemon.threads.values();
+	const now = Math.floor(Date.now() / 1000);
+	thread.turns[0].startedAt = now - 7200;
+	thread.updatedAt = now - 2050;
+	daemon.changed(thread);
+	await expect(win.locator(".chat .quiet-time")).toHaveText(
+		"No activity for 34 min",
+	);
+	await win.getByRole("button", { name: "Conversations", exact: true }).click();
+	const row = win.locator(".db-row[data-id='1']");
+	await expect(row).toHaveAttribute("data-section", "Working");
+	await expect(row).toContainText("No activity for 34 min");
+	await d.shot("quiet");
+	await d.resize(560, 360);
+	await d.shot("quiet-small");
+	thread.updatedAt = now;
+	daemon.changed(thread);
+	await expect(row.locator(".quiet-time")).toHaveCount(0);
+	await expect(row).toHaveAttribute("data-section", "Working");
+	await d.close();
+});
+
+test("Edit takes the composer in the initiating window", async (t) => {
+	const { d, win, later, field } = await busyConversation(t);
+	await later("Original");
+	await field.fill("Parked");
+	await win.keyboard.press("Control+Shift+n");
+	const other = await secondWindow(d);
+	await other.locator("#page-1").click();
+	await other.locator(".session-open").click();
+	const button = (name) => other.getByRole("button", { name, exact: true });
+	const input = other.getByRole("textbox", { name: "Message" });
+	for (const action of ["Cancel edit", "Save changes"]) {
+		await button("Edit").click();
+		await expect(input).toBeFocused();
+		await expect(input).toBeEditable();
+		await input.fill("Revised");
+		await button(action).click();
+		await expect(input).toHaveValue("Parked");
+		await expect(input).toBeEditable();
+		await expect(win.locator(".outgoing")).toContainText(
+			action === "Cancel edit" ? "Original" : "Revised",
+		);
+	}
+	await d.close();
+});
+
+test("Edit keeps waiting order and preserves a draft when delivery wins", async (t) => {
+	const { d, win, later, field, daemon, end } = await busyConversation(t);
+	const button = (name) => win.getByRole("button", { name, exact: true });
+	await later("Check the dock");
+	await later("Confirm the route");
+	await field.fill("My next message");
+	await button("Edit").first().click();
+	await expect(field).toHaveValue("Check the dock");
+	await field.fill("Check the north dock");
+	await d.shot("editing");
+	await d.resize(560, 480);
+	await d.shot("editing-small");
+	await button("Save changes").click();
+	await expect(field).toHaveValue("My next message");
+	await expect(win.locator(".outgoing").first()).toContainText(
+		"Check the north dock",
+	);
+	await button("Edit").last().click();
+	await field.fill("Keep this revision");
+	daemon.add = (p, reply) =>
+		reply({ queuedSubmission: { ...p, id: "waiting" } });
+	end({ completedAt: Math.floor(Date.now() / 1000) });
+	await expect(button("Append to draft")).toBeVisible();
+	await expect(field).toHaveValue("Keep this revision");
+	await d.shot("claimed-small");
+	await field.press("Enter");
+	const append = button("Append to draft");
+	const box = await append.boundingBox();
+	await append.dblclick({ position: { x: box.width - 8, y: box.height / 2 } });
+	await expect(field).toHaveValue("My next message\n\nKeep this revision");
+	const sends = daemon.calls.filter((c) => c.method === "thread/queue/add");
+	assert.equal(sends.length, 1);
+	assert.match(
+		sends[0].params.input[0].text,
+		/Check the north dock[\s\S]*Confirm the route/,
+	);
+	await d.close();
+});
+
 test("Remove speaks in both windows and a second click cannot remove the next message", async (t) => {
 	const { d, win, later, field, daemon } = await busyConversation(t);
 	await later("First note");
@@ -6668,8 +6808,9 @@ function coreFixture(t, d) {
 
 	async function cut(kind, action, committed) {
 		await holdReceipt(kind, action);
-		assert.equal(committed(), true);
+		// A frozen background writer can still hold the database lock.
 		await stopCore();
+		assert.equal(committed(), true);
 	}
 	async function buffered(kind, action, receiver, whileStopped) {
 		await holdReceipt(kind, action);

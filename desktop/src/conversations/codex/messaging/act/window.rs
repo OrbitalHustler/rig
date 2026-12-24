@@ -11,6 +11,13 @@ pub enum SendMode {
 }
 
 #[derive(Deserialize, Serialize, TS)]
+pub struct Revision {
+    pub request: String,
+    pub before: String,
+    pub text: String,
+}
+
+#[derive(Deserialize, Serialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ActRequest {
     // With a client ID, check that submission even after it left the queue.
@@ -20,7 +27,11 @@ pub enum ActRequest {
     Inspect {
         change: String,
     },
+    Revise {
+        revision: Revision,
+    },
     Edit {
+        revision: Option<Revision>,
         text: String,
         #[serde(rename = "replyTo")]
         reply_to: Option<String>,
@@ -136,6 +147,7 @@ enum Work {
 struct ActSnapshot {
     change: String,
     draft: String,
+    revision: Option<Revision>,
     reply_to: Option<mail::Message>,
     receipts: u32,
     current: bool,
@@ -179,6 +191,7 @@ fn generated_act_contract() {
     for decl in [
         SendMode::decl(),
         super::approval::Choice::decl(),
+        Revision::decl(),
         ActRequest::decl(),
         Network::decl(),
         Permission::decl(),
@@ -218,6 +231,7 @@ impl ActRequest {
                 | Self::Edit { .. }
                 | Self::Receive { .. }
                 | Self::Unsend { .. }
+                | Self::Revise { .. }
         );
         let _guard = (!local).then(|| lane.provider.lock().unwrap());
         // Compare the displayed state once, before opening any provider
@@ -230,6 +244,7 @@ impl ActRequest {
                 | Self::Edit { .. }
                 | Self::Send { .. }
                 | Self::Unsend { .. }
+                | Self::Revise { .. }
                 | Self::Receive { .. }
         );
         let notify = !matches!(
@@ -281,7 +296,7 @@ impl ActRequest {
             let stopping = lane.stopping.lock().unwrap().as_ref() == Some(&c.view);
             let attempts = outgoing(&tx,live,rig, c.view.turn.as_deref())?;
             let who=together::number(&tx,rig)?;
-            let question:Option<String>=tx.query_row("SELECT reply_to FROM draft WHERE rig=?", [rig],|r|r.get(0)).optional()?.flatten();
+            let (question,revision):(Option<String>,Option<String>)=tx.query_row("SELECT reply_to,revision FROM draft WHERE rig=?", [rig],|r|Ok((r.get(0)?,r.get(1)?))).optional()?.unwrap_or_default();
             let work = c.view.turn.and_then(|turn| {
                 if c.running {
                     Some(if stopping {
@@ -298,6 +313,7 @@ impl ActRequest {
             let snapshot = ActSnapshot {
                 change: c.view.change.to_string(),
                 draft: draft(&tx, rig)?,
+                revision:revision.as_deref().map(serde_json::from_str).transpose()?,
                 reply_to:match question {
                     Some(id)=>mail::question(&tx,who,&id)?,
                     None=>None,
@@ -367,10 +383,20 @@ impl ActRequest {
                     return Ok(Outcome::Missing);
                 }
             }
-            Self::Edit { text, reply_to } => {
+            Self::Revise { revision: r } => mail::revise(db, rig, &r.request, &r.before, &r.text)?,
+            Self::Edit {
+                text,
+                reply_to,
+                revision,
+            } => {
                 db.execute(
-                    "INSERT OR REPLACE INTO draft(rig,text,reply_to) VALUES(?,?,?)",
-                    params![rig, text, reply_to],
+                    "INSERT OR REPLACE INTO draft(rig,text,reply_to,revision) VALUES(?,?,?,?)",
+                    params![
+                        rig,
+                        text,
+                        reply_to,
+                        revision.as_ref().map(serde_json::to_string).transpose()?
+                    ],
                 )?;
             }
             Self::Send {

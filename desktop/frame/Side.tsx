@@ -1,7 +1,8 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { Badge } from "../dashboard/Badge";
 import { attention, groups, reasonText } from "../dashboard/groups";
 import { age, full, TeamGuides } from "../dashboard/TeamCard";
+import { useSeconds } from "../date";
 import { FolderList, folders, openFolder } from "../folders";
 import { Icon } from "../icon";
 import { Marks } from "../marks";
@@ -24,11 +25,7 @@ export function Side({
 	find: () => void;
 }) {
 	const { navigation, canNavigate, canManage, scopes } = workspace;
-	const [now, tick] = useState(() => Date.now() / 1000);
-	useEffect(() => {
-		const timer = setInterval(() => tick(Date.now() / 1000), 30000);
-		return () => clearInterval(timer);
-	}, []);
+	const now = useSeconds();
 	const [editing, edit] = useState<Choice>();
 	const close = () => edit(undefined);
 	const scope = scopes[workspace.spaces.indexOf(workspace.current)];

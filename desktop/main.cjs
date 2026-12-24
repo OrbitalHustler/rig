@@ -717,23 +717,31 @@ function openWindow(diagnostics) {
 }
 
 function validAction(r) {
-	const text = typeof r?.text === "string" && r.text.isWellFormed();
+	const words = (s) => typeof s === "string" && s.isWellFormed();
+	const sendable = (s) =>
+		words(s) && !!s.trim() && Buffer.byteLength(s) <= 65536;
+	const revision = (v) =>
+		valid(v?.request) && sendable(v.before) && words(v.text);
 	const number = (v) => typeof v === "string" && /^\d+$/.test(v);
 	const token = (v) => typeof v === "string" && !!v;
 	switch (r?.kind) {
 		case "read":
 			return r.client === null || valid(r.client);
 		case "edit":
-			return text && (r.replyTo == null || valid(r.replyTo));
+			return (
+				words(r.text) &&
+				(r.replyTo == null || valid(r.replyTo)) &&
+				(r.revision == null || revision(r.revision))
+			);
+		case "revise":
+			return revision(r.revision) && sendable(r.revision.text);
 		case "inspect":
 			return number(r.change);
 		case "send":
 			return (
 				valid(r.client) &&
 				(r.replyTo == null || valid(r.replyTo)) &&
-				text &&
-				r.text.trim() &&
-				Buffer.byteLength(r.text) <= 65536 &&
+				sendable(r.text) &&
 				["Now", "Later"].includes(r.mode)
 			);
 		case "receive":

@@ -119,6 +119,8 @@ pub(super) fn dashboard(
     })? {
         view.former_nodes.push(node?);
     }
+    let mut mail_times =
+        tx.prepare("SELECT max(created)/1000 FROM team_mail WHERE recipient=?1 OR sender=?1")?;
     while let Some(r) = rows.next()? {
         let key = r.get_ref("rig")?.as_str()?;
         let places = links.remove(key);
@@ -137,18 +139,24 @@ pub(super) fn dashboard(
         }
         let mut record = Record::read(r)?;
         let rows = &mut record.rows;
+        let mut activity = record
+            .activity
+            .max(mail_times.query_one([number], |r| r.get::<_, Option<Time>>(0))?);
         if let Some(turn) = rows.latest().turn {
             use rig_rules::Phase;
             let at = match turn.phase {
                 Phase::Completed(t) | Phase::Interrupted(t) | Phase::Failed(t) => Some(t),
                 _ => record.started,
             };
+            activity = activity.max(at);
+        }
+        if activity.is_some() || rows.latest().turn.is_some() {
             let reply = match &record.line {
                 Some(TurnLine::Reply(text)) => Some(text),
                 _ => None,
             };
             view.last_turns
-                .insert(id.clone(), serde_json::json!({"at":at,"reply":reply}));
+                .insert(id.clone(), serde_json::json!({"at":activity,"reply":reply}));
         }
         rows.watch = live.watch(key);
         if let Some(at) = rows.next_change(now) {
@@ -225,6 +233,7 @@ pub(super) fn dashboard(
             nodes: indices.into_iter().map(path).collect(),
             line: record.line.map(Into::into),
             started: record.started,
+            last_activity: activity,
             ..Details::default()
         };
         chats.push((number, record.rows, details));

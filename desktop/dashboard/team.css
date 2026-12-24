@@ -264,3 +264,11 @@
 .db-row .db-status:has(.wait-links) {
 	flex: 0 1 auto;
 }
+.quiet-time {
+	color: var(--muted);
+	font-size: 12px;
+	font-weight: 400;
+}
+.chat .quiet-time {
+	padding: 4px 12px;
+}
