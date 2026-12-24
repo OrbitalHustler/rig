@@ -182,7 +182,7 @@ pub(crate) fn send(
             live,
             db,
             send,
-            command::now_ms()?,
+            now_ms()?,
             |tx, _, live| {
                 ensure!(
                     delivery::eligible(tx, live, rig)?.as_ref() == Some(&wake),

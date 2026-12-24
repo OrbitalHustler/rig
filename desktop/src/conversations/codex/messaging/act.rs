@@ -1,4 +1,4 @@
-//! Window, command and wake share one lane and claim per delivery.
+//! Window and inbox share one lane and claim per delivery.
 use super::super::valid_uuid;
 use super::{Budget, Client, Purpose, ThreadKind, receipt};
 use crate::conversations::{
@@ -11,9 +11,16 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior::Immediate, pa
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+fn now_ms() -> Result<i64> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_millis()
+        .try_into()?)
+}
+
 mod adapter;
 mod approval;
-pub(crate) mod command;
 mod lane;
 pub(crate) mod legacy;
 pub mod talk;
@@ -59,6 +66,7 @@ enum Source {
     Resume {
         view: View,
     },
+    // Existing provider queue entries keep their attribution.
     Agent {},
     // Receipts from the previous delivery system still label the Chat history.
     Wake {
@@ -205,9 +213,6 @@ impl Saved {
             _ => Ok(None),
         }
     }
-    fn receipt(self) -> Option<String> {
-        self.queue.filter(|_| self.confirmed)
-    }
     fn retryable(&self) -> bool {
         self.removal.is_none()
             && self.diagnostic.is_none()
@@ -217,10 +222,6 @@ impl Saved {
     }
 }
 
-enum Claim {
-    Replay(Saved),
-    New(Permit),
-}
 // Deliberately not Clone, persisted or reconstructed by recovery.
 struct Permit {
     request: Send,
@@ -236,12 +237,12 @@ fn claim(
     now: i64,
     authority: impl FnOnce(&Connection, &Send, &Live) -> Result<()>,
     current: impl FnOnce(&Connection) -> Result<Current>,
-) -> Result<Claim> {
+) -> Result<Option<Permit>> {
     let tx = db.transaction_with_behavior(Immediate)?;
     authority(&tx, &request, live)?;
     if let Some(saved) = lookup(&tx, &request.client)? {
         ensure!(saved.request == request, "Conflicting submission");
-        return Ok(Claim::Replay(saved));
+        return Ok(None);
     }
     let mut batch = None;
     // The lane validates user input before connecting. A wake is generated
@@ -291,12 +292,7 @@ fn claim(
             }
             batch = Some((id, selected));
         }
-        Source::Agent { .. } => {
-            ensure!(
-                request.mode == Mode::Later && !state.held,
-                "Held conversation"
-            );
-        }
+        Source::Agent { .. } => bail!("Existing command deliveries cannot be submitted again"),
     }
     tx.execute(
         "INSERT INTO attempt(client,rig,binding,request,claimed_view,created,retry_of,evidence)
@@ -325,7 +321,7 @@ fn claim(
     }
     tx.commit()?;
     live.submissions.insert(request.client.clone(), None);
-    Ok(Claim::New(Permit {
+    Ok(Some(Permit {
         request,
         current: state,
     }))

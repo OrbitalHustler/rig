@@ -36,7 +36,7 @@ pub enum PageOperation {
         request: conversations::together::door::Submission,
         from: conversations::together::door::Origin,
     },
-    Deliver(Box<conversations::codex::act::command::Delivery>),
+    Deliver(Box<conversations::together::mail::Terminal>),
     Act {
         rig: String,
         request: conversations::codex::act::window::ActRequest,

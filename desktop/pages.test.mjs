@@ -5518,7 +5518,8 @@ test("lost binding receipt stops dispatch, buffered binding survives Core exit",
 	const worker = await d.create();
 	const core = coreFixture(t, d);
 	await core.startCore();
-	const calls = d.daemon.calls.length;
+	const sent = () =>
+		d.daemon.calls.some((c) => c.method === "thread/queue/add");
 	let result;
 	await core.cut(
 		"binding",
@@ -5532,10 +5533,14 @@ test("lost binding receipt stops dispatch, buffered binding survives Core exit",
 				crypto.randomUUID(),
 			]);
 		},
-		() => d.daemon.calls.length === calls,
+		() => !sent(),
 	);
 	assert.equal((await result).code, 1);
-	assert.equal(d.daemon.calls.length, calls);
+	assert.equal(sent(), false);
+	assert.equal(
+		core.db.prepare("SELECT count(*) AS n FROM team_mail").get().n,
+		0,
+	);
 	await core.startCore();
 	await core.buffered(
 		"binding",
@@ -5625,50 +5630,43 @@ test("CLI checks creation input before preparing or replaying a launch", async (
 	);
 });
 
-for (const phase of ["before", "after"])
-	test(`imported workspace removed ${phase} send`, async (t) => {
-		const d = await dispatchFixture(t);
-		const { daemon, profile, inspect } = d;
-		const worker = await d.create();
-		const target = daemon.threads.get(worker.threadId);
-		target.cwd = join(d.home, "external");
-		mkdirSync(target.cwd);
-		inspect((db) => {
-			db.exec("CREATE TABLE IF NOT EXISTS codex_imports(rig TEXT PRIMARY KEY)");
-			db.prepare("INSERT INTO codex_imports VALUES(?)").run(worker.id);
-			db.prepare("UPDATE conversations SET cwd=? WHERE rig=?").run(
-				target.cwd,
-				worker.id,
-			);
-		});
-		const core = coreFixture(t, d);
-		await core.startCore();
-		const remove = () => rmSync(target.cwd, { recursive: true });
-		daemon.onMetadata = (thread) => {
-			if (phase === "before" && thread.id === target.id) remove();
-			return false;
-		};
-		daemon.add = (params, reply) => {
-			if (phase === "after") remove();
-			reply({ queuedSubmission: { ...params, id: "accepted" } });
-		};
-		const client = crypto.randomUUID();
-		const result = await d.invoke([
+test("a missing imported workspace allows receipt replay but refuses new terminal mail", async (t) => {
+	const d = await dispatchFixture(t);
+	const worker = await d.create();
+	const cwd = join(d.home, "external");
+	mkdirSync(cwd);
+	d.inspect((db) => {
+		db.prepare("INSERT INTO codex_imports VALUES(?)").run(worker.id);
+		db.prepare("UPDATE conversations SET cwd=? WHERE rig=?").run(
+			cwd,
+			worker.id,
+		);
+		db.exec("UPDATE team_control SET paused=1");
+	});
+	const send = (client) =>
+		d.invoke([
 			"send",
 			worker.id,
 			"--profile",
-			profile,
+			d.profile,
 			"--client-id",
 			client,
 		]);
-		assert.equal(existsSync(target.cwd), false);
-		assert.equal(
-			daemon.calls.filter((c) => c.method === "thread/queue/add").length,
-			phase === "before" ? 0 : 1,
-		);
-		assert.equal(result.code, phase === "before" ? 1 : 0);
-		if (phase === "after") assert.equal(result.delivery, "queued");
-	});
+	const key = crypto.randomUUID();
+	const receipt = await send(key);
+	assert.equal(receipt.accepted, true, JSON.stringify(receipt));
+	renameSync(cwd, join(d.home, "archived"));
+	assert.deepEqual(await send(key), receipt);
+	const refused = await send(crypto.randomUUID());
+	assert.equal(refused.code, 1);
+	assert.match(refused.error, /working directory/i);
+	assert.equal(
+		d.inspect(
+			(db) => db.prepare("SELECT count(*) AS n FROM team_mail").get().n,
+		),
+		1,
+	);
+});
 
 async function activePair(t, { idle = false } = {}) {
 	const d = await dispatchFixture(t);
@@ -5974,150 +5972,156 @@ test("an attributed send needs a live caller and a reason, then replays the orig
 	assert.ok(!d.daemon.calls.some((c) => c.method === "thread/queue/add"));
 });
 
-test("CLI dispatch serializes matching IDs and rejects a changed target", async (t) => {
+test("terminal mail replays the original receipt and refuses a changed target, reason or body", async (t) => {
 	const d = await dispatchFixture(t);
 	const a = await d.create(),
 		b = await d.create();
 	const client = crypto.randomUUID();
-	const send = (id) =>
-		d.invoke(["send", id, "--profile", d.profile, "--client-id", client]);
-	let calls = 0;
-	d.daemon.add = (params, reply) => {
-		calls++;
-		reply({ queuedSubmission: { ...params, id: "first" } });
-	};
-	const [first, second] = await Promise.all([send(a.id), send(a.id)]);
-	assert.equal(first.queueId, "first");
-	assert.deepEqual(second, first);
-	d.daemon.threads.get(a.threadId).status = { type: "notLoaded" };
-	assert.deepEqual(await send(a.id), first);
-	assert.equal((await send(b.id)).code, 1);
-	assert.equal(calls, 1);
-});
-
-for (const [scenario, code] of [
-	["accepted", 0],
-	["online", 0],
-	["read-only", 1],
-	["online read-only", 1],
-	["not accepted", 2],
-	["dropped", 2],
-	["mismatch", 2],
-	["unavailable", 1],
-	["cut off", 1],
-	["denied", 1],
-	["deleted", 0],
-	["deleted after queue", 0],
-])
-	test(`CLI dispatch send / ${scenario}`, async (t) => {
-		const d = await dispatchFixture(t);
-		const { daemon, profile, database, inspect } = d;
-		const lead = await d.create(),
-			worker = await d.create();
-		assert.equal(lead.code, 0);
-		assert.equal(worker.code, 0);
-		const source = daemon.threads.get(lead.threadId);
-		source.status.type = "active";
-		const client = crypto.randomUUID();
-		const accepted = [];
-		const online =
-			scenario === "online" ||
-			scenario === "online read-only" ||
-			scenario === "deleted after queue";
-		const core = online ? coreFixture(t, d) : undefined;
-		if (core) await core.startCore();
-		const start = daemon.calls.length;
-		const edit = (sql) => inspect((db) => db.exec(sql));
-		if (scenario.endsWith("read-only")) chmodSync(database, 0o400);
-		if (scenario === "denied") chmodSync(database, 0);
-		if (scenario === "cut off")
-			daemon.threads.get(worker.threadId).turns = [
-				{
-					id: "01951395-4217-7000-8000-0123456789ab",
-					status: "interrupted",
-					completedAt: null,
-					items: [],
-				},
-			];
-		let checkpoint = false;
-		daemon.onMetadata = (thread) => {
-			if (scenario === "accepted") edit("UPDATE pages SET title=title||'x'");
-			if (thread.id === source.id) return false;
-			checkpoint = true;
-			switch (scenario) {
-				case "deleted":
-					edit("UPDATE pages SET deleted=1");
-					break;
-				case "unavailable":
-					thread.status = { type: "notLoaded" };
-					break;
-			}
-			return false;
-		};
-		daemon.add = (params, reply, drop) => {
-			if (scenario === "not accepted") return drop();
-			accepted.push(params);
-			if (scenario === "dropped") return drop();
-			if (scenario === "deleted after queue")
-				edit("UPDATE pages SET deleted=1");
-			if (scenario === "accepted") edit("UPDATE pages SET title=title||'y'");
-			reply({
-				queuedSubmission: {
-					...params,
-					id: "confirmed",
-					clientUserMessageId:
-						scenario === "mismatch" ? crypto.randomUUID() : client,
-				},
-			});
-		};
-		const result = await d.invoke([
+	const send = (id, ...extra) =>
+		d.invoke([
 			"send",
-			worker.id,
+			id,
 			"--profile",
-			profile,
+			d.profile,
 			"--client-id",
 			client,
+			...extra,
 		]);
-		assert.equal(result.code, code, JSON.stringify(result));
-		if (scenario === "cut off")
-			assert.match(result.error, /cut off, Mathieu can resume it in Rig/);
-		if (!scenario.endsWith("read-only"))
-			assert.equal(checkpoint, scenario !== "denied");
-		assert.equal(
-			daemon.calls.slice(start).filter((c) => c.method === "thread/queue/add")
-				.length,
-			code === 1 ? 0 : 1,
+	const adds = [];
+	d.daemon.add = (params, reply) => {
+		adds.push(params);
+		reply({ queuedSubmission: { ...params, id: "first" } });
+	};
+	await coreFixture(t, d).startCore();
+	const [first, second] = await Promise.all([send(a.id), send(a.id, "hello")]);
+	assert.equal(first.delivery, "waiting", JSON.stringify(first));
+	assert.equal(first.accepted, true);
+	assert.equal(first.clientId, client);
+	assert.deepEqual(second, first);
+	await expect.poll(() => adds.length).toBe(1);
+	assert.match(adds[0].input[0].text, /^From Terminal · .+Z\nhello\nRig · /);
+	assert.deepEqual(await send("rig:conversation/1"), first);
+	assert.equal((await send(b.id)).code, 1);
+	assert.equal((await send("1", "other")).code, 1);
+	assert.equal((await send("1", "--why", "other")).code, 1);
+	assert.equal((await send("1", "--request-id", crypto.randomUUID())).code, 1);
+	assert.equal(adds.length, 1);
+	assert.equal(
+		d.inspect(
+			(db) => db.prepare("SELECT count(*) AS n FROM team_mail").get().n,
+		),
+		1,
+	);
+});
+
+test("a lost terminal acceptance can be checked and replayed after a Core kill", async (t) => {
+	const { d, actor, core } = await activePair(t);
+	const clientId = crypto.randomUUID();
+	const args = ["send", "1", "--client-id", clientId, "--profile", d.profile];
+	let receipt;
+	await core.cut(
+		"deliver",
+		() => {
+			receipt = d.invoke(args);
+		},
+		() =>
+			!!core.db
+				.prepare("SELECT 1 FROM mail_waiting WHERE request=?")
+				.get(clientId),
+	);
+	const lost = await receipt;
+	assert.equal(lost.code, 2, JSON.stringify(lost));
+	assert.equal(lost.clientId, clientId);
+	await core.startCore();
+	const status = () => d.invoke(["status", "1", "--profile", d.profile]);
+	assert.deepEqual((await status()).terminalMessages, [
+		{ clientId, delivery: "waiting" },
+	]);
+	const original = await d.invoke(args);
+	assert.equal(original.reason, "busy");
+	const additions = [];
+	d.daemon.add = (params, reply) => {
+		additions.push(params);
+		reply({ queuedSubmission: { ...params, id: "saved" } });
+		actor.turns.push(
+			assignmentTurn(params.clientUserMessageId, params.input[0].text),
 		);
-		assert.deepEqual(
-			accepted,
-			code === 1 || scenario === "not accepted"
-				? []
-				: [
-						{
-							threadId: worker.threadId,
-							clientUserMessageId: client,
-							input: [{ type: "text", text: "hello" }],
-						},
-					],
-		);
-		if (code === 1) assert.ok(result.error);
-		else {
-			assert.equal(result.id, worker.id);
-			assert.equal(result.threadId, worker.threadId);
-			assert.equal(result.clientId, client);
-			assert.equal(result.delivery, code === 0 ? "queued" : "uncertain");
-			assert.equal(result.queueId, code === 0 ? "confirmed" : undefined);
-			assert.equal(result.delegationSaved, undefined);
+		d.daemon.changed(actor);
+	};
+	actor.status = { type: "idle" };
+	actor.turns[0].status = "completed";
+	actor.turns[0].completedAt = 12;
+	d.daemon.changed(actor);
+	await expect
+		.poll(async () => (await status()).terminalMessages)
+		.toEqual([{ clientId, delivery: "read" }]);
+	assert.deepEqual(await d.invoke(args), original);
+	assert.equal(additions.length, 1);
+});
+
+for (const rights of [0, 0o400])
+	test(`terminal mail requires write access (${rights})`, async (t) => {
+		const d = await dispatchFixture(t);
+		const worker = await d.create();
+		chmodSync(d.database, rights);
+		try {
+			const result = await d.invoke([
+				"send",
+				worker.id,
+				"--profile",
+				d.profile,
+				"--client-id",
+				crypto.randomUUID(),
+			]);
+			assert.equal(result.code, 1, JSON.stringify(result));
+		} finally {
+			chmodSync(d.database, 0o600);
 		}
-		if (core) await core.stopCore();
-		if (scenario === "deleted after queue")
-			edit("UPDATE pages SET deleted=NULL");
-		chmodSync(database, 0o600);
-		assert.deepEqual(
-			inspect((db) => db.prepare("SELECT * FROM delegations").all()),
-			[],
+		assert.equal(
+			d.inspect(
+				(db) => db.prepare("SELECT count(*) AS n FROM team_mail").get().n,
+			),
+			0,
 		);
 	});
+
+test("Terminal appears in the chat and obeys Pause wakes alongside personal words", async (t) => {
+	const { d, win, daemon, later, end } = await busyConversation(t);
+	const { stdout } = await promisify(execFile)(
+		resolve("target/debug/rig"),
+		[
+			"conversation",
+			"send",
+			"1",
+			"--profile",
+			d.profile,
+			"--client-id",
+			crypto.randomUUID(),
+			"Look at the time range",
+			"--why",
+			"Check the trace",
+		],
+		{ env: { HOME: d.home }, timeout: 5000 },
+	);
+	assert.equal(JSON.parse(stdout).reason, "wakes are paused");
+	const note = win
+		.locator(".read-message")
+		.filter({ hasText: "Look at the time range" });
+	await expect(note.locator(".read-by")).toHaveText("Terminal");
+	await expect(note.locator("strong")).toHaveText("Check the trace");
+	await expect(note.locator("button")).toHaveCount(0);
+	await later("My own message");
+	await d.shot("terminal-waiting");
+	const submitted = [];
+	daemon.add = (p, reply) => {
+		submitted.push(p.input[0].text);
+		reply({ queuedSubmission: { ...p, id: "personal" } });
+	};
+	end();
+	await expect.poll(() => submitted).toEqual(["My own message"]);
+	await expect(note).toBeVisible();
+	await d.close();
+});
 
 test("historical delegations still open the right conversation and keep its draft", async (t) => {
 	const { home, database, launch, create, resize, shot, close } = desktop(t);

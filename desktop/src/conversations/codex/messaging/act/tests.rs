@@ -54,7 +54,7 @@ fn send() -> Send {
     }
 }
 
-fn attempt(db: &mut Connection, r: Send) -> Result<Claim> {
+fn attempt(db: &mut Connection, r: Send) -> Result<Option<Permit>> {
     claim(
         &mut Live::default(),
         db,
@@ -87,15 +87,12 @@ fn a_reply_tracks_its_own_attempt_across_restart_retry_and_late_proof() -> Resul
         |_, _, _| Ok(()),
         |_| Ok(current()),
     )?;
-    assert!(matches!(claim, Claim::New(_)));
+    assert!(claim.is_some());
     assert!(mail::for_person(&db, &live)?.is_empty());
     let restarted = Live::default();
     let open = mail::for_person(&db, &restarted)?;
     assert!(open[0].issue.as_ref().unwrap().contains("uncertain"));
-    assert!(matches!(
-        attempt(&mut db, answer.clone())?,
-        Claim::Replay(_)
-    ));
+    assert!(attempt(&mut db, answer.clone())?.is_none());
     record(&mut db, ID, &binding(), Proof::Accepted)?;
     assert!(mail::for_person(&db, &restarted)?.is_empty());
     save(&db, RIG, "next draft")?;
@@ -157,7 +154,7 @@ fn a_report_batch_can_exceed_the_input_limit_without_losing_stops() -> Result<()
             params![n.to_string(), words],
         )?;
     }
-    let Claim::New(batch) = attempt(
+    let Some(batch) = attempt(
         &mut db,
         Send {
             source: Source::Wake {
@@ -228,10 +225,10 @@ fn claim_clears_draft_atomically_and_replay_preserves_new_words() -> Result<()> 
     db.execute_batch("DROP TRIGGER fail")?;
     let mut r = send();
     r.text.push_str("not autosaved");
-    assert!(matches!(attempt(&mut db, r.clone())?, Claim::New(_)));
+    assert!(attempt(&mut db, r.clone())?.is_some());
     assert_eq!(draft(&db, RIG)?, "");
     save(&db, RIG, "new")?;
-    assert!(matches!(
+    assert!(
         claim(
             &mut Live::default(),
             &mut db,
@@ -239,9 +236,9 @@ fn claim_clears_draft_atomically_and_replay_preserves_new_words() -> Result<()> 
             11,
             |_, _, _| Ok(()),
             |_| panic!()
-        )?,
-        Claim::Replay(_)
-    ));
+        )?
+        .is_none()
+    );
     assert!(
         claim(
             &mut Live::default(),
@@ -308,9 +305,8 @@ fn receipt_and_read_are_independent() -> Result<()> {
     ] {
         record(&mut db, ID, &binding(), p)?;
     }
-    let Claim::Replay(a) = attempt(&mut db, send())? else {
-        panic!()
-    };
+    assert!(attempt(&mut db, send())?.is_none());
+    let a = lookup(&db, ID)?.unwrap();
     assert_eq!(a.evidence, Evidence::Read(read));
     assert_eq!(a.item.as_deref(), Some("i"));
     assert_eq!(a.queue.as_deref(), Some("q"));
@@ -334,7 +330,10 @@ fn one_retry_and_no_automatic_resume() -> Result<()> {
     attempt(&mut db, r.clone())?;
     r.client = crate::conversations::uuid()?;
     assert!(attempt(&mut db, r.clone()).is_err());
-    r.source = Source::Agent {};
+    r.source = Source::Wake {
+        request: None,
+        news: None,
+    };
     assert!(
         claim(
             &mut Live::default(),
@@ -448,7 +447,7 @@ fn private_act() -> Result<()> {
                 |_, _, _| Ok(()),
                 |_| Ok(c),
             )?;
-            if let Claim::New(permit) = result {
+            if let Some(permit) = result {
                 stage("after-claim");
                 let proof = s.submit(permit);
                 if op == "later" {
@@ -481,7 +480,7 @@ fn concurrent_clients_receive_only_one_permit() -> Result<()> {
         let run = || {
             let mut db = Connection::open(f.path()).unwrap();
             start.wait();
-            usize::from(matches!(attempt(&mut db, send()).unwrap(), Claim::New(_)))
+            usize::from(attempt(&mut db, send()).unwrap().is_some())
         };
         let other = scope.spawn(run);
         run() + other.join().unwrap()
@@ -498,9 +497,8 @@ fn failed_receipt_save_preserves_words_and_cannot_rearm() -> Result<()> {
     db.execute_batch("PRAGMA query_only=on")?;
     assert!(record(&mut db, ID, &binding(), Proof::Queue("q".into())).is_err());
     db.execute_batch("PRAGMA query_only=off")?;
-    let Claim::Replay(saved) = attempt(&mut db, send())? else {
-        panic!()
-    };
+    assert!(attempt(&mut db, send())?.is_none());
+    let saved = lookup(&db, ID)?.unwrap();
     assert_eq!(saved.request.text, WORDS);
     assert_eq!(saved.evidence, Evidence::Pending);
     assert_eq!(saved.queue, None);
@@ -515,7 +513,7 @@ fn fresh_typing_follows_the_current_turn() -> Result<()> {
     fresh.view.change += 1;
     fresh.view.turn = Some(ID.into());
     fresh.running = true;
-    let Claim::New(p) = claim(
+    let Some(p) = claim(
         &mut Live::default(),
         &mut db,
         Send {
@@ -609,64 +607,28 @@ fn only_fresh_queue_evidence_reopens_an_interrupted_removal() -> Result<()> {
 }
 
 #[test]
-fn replay_of_a_command_has_its_own_receipt_and_keeps_the_window_draft() -> Result<()> {
-    let mut db = Connection::open_in_memory()?;
-    init(&mut db, &binding())?;
-    let mut r = send();
-    r.source = Source::Agent {};
-    attempt(&mut db, r.clone())?;
-    let newer = crate::conversations::uuid()?;
-    r.client = newer.clone();
-    attempt(&mut db, r.clone())?;
-    record(&mut db, ID, &binding(), Proof::Miss)?;
-    record(&mut db, &newer, &binding(), Proof::Queue("new".into()))?;
-    assert!(lookup(&db, &newer)?.unwrap().receipt().is_none());
-    record(
-        &mut db,
-        ID,
-        &binding(),
-        Proof::Read(ID.parse()?, "late".into()),
-    )?;
-    record(
-        &mut db,
-        &newer,
-        &binding(),
-        Proof::Read(RIG.parse()?, "next".into()),
-    )?;
-    let Claim::Replay(saved) = attempt(&mut db, r)? else {
-        panic!()
-    };
-    assert!(saved.receipt().is_none());
-    assert_eq!(draft(&db, RIG)?, WORDS);
-    Ok(())
-}
-
-#[test]
 fn same_words_only_the_exact_read_item_has_a_sender() -> Result<()> {
     let mut db = Connection::open_in_memory()?;
     init(&mut db, &binding())?;
-    for (source, expected) in [
-        (Source::Window, "Window"),
-        (Source::Agent {}, "Command"),
-        (Source::Agent {}, "Wake"),
-    ] {
+    for expected in ["Window", "Command", "Wake"] {
         let client = crate::conversations::uuid()?;
         attempt(
             &mut db,
             Send {
                 client: client.clone(),
-                source,
                 ..send()
             },
         )?;
-        if expected == "Wake" {
-            // An existing receipt must still identify its sender after the switch.
+        // Existing provider entries retain their original attribution.
+        if expected != "Window" {
+            let source = if expected == "Command" {
+                json!({"Agent":{}})
+            } else {
+                json!({"Wake":{"coordinator":RIG,"deadline":1000}})
+            };
             db.execute(
                 "UPDATE attempt SET request=json_set(request,'$.source',json(?)) WHERE client=?",
-                params![
-                    json!({"Wake":{"coordinator":RIG,"deadline":1000}}).to_string(),
-                    client
-                ],
+                params![source.to_string(), client],
             )?;
         }
         let user = json!({"turn":ID,"client":client,"item":"a","texts":[WORDS]});

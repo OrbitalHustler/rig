@@ -154,12 +154,6 @@ function checkLink(result, link) {
 	assert.equal(result.id, link.id);
 	assert.equal(result.threadId, link.threadId);
 }
-function queued(result, link, job) {
-	checkLink(result, link);
-	assert.equal(result.delivery, "queued");
-	assert.equal(result.clientId, job.key);
-	assert.ok(result.queueId);
-}
 function accepted(result, link, job) {
 	assert.equal(result.requestId, job.key);
 	assert.equal(result.recipient, workers.indexOf(link) + 2);
@@ -521,7 +515,11 @@ async function respond(input, threadId) {
 	if (!call) {
 		assert.equal(last.role, "user");
 		if (prompt.startsWith("Rig wake · ")) wakes++;
-		else assert.equal(prompt, kickoff.prompt);
+		else {
+			assert.match(prompt, /^From Terminal · /);
+			assert.equal(prompt.split("\n")[1], kickoff.prompt);
+			kickoff.submitted = prompt;
+		}
 		result = prompt;
 	} else {
 		assert.equal(last.type, "function_call_output");
@@ -556,7 +554,9 @@ const start = JSON.parse(
 );
 assert.ok(start.threadId);
 lead.threadId = start.threadId;
-queued(start, lead, kickoff);
+checkLink(start, lead);
+assert.equal(start.delivery, "waiting");
+assert.equal(start.clientId, kickoff.key);
 await follow.started.promise;
 await finished(lead, 1);
 function checkIdle(result, link) {
@@ -578,7 +578,15 @@ assert.ok(![kickoff, draw, texture, follow].some((job) => job.key === key));
 assert.ok(user.texts[0].includes(turn));
 for (const link of [lead, ...workers])
 	checkIdle(await cli("status", link.id), link);
-history(await cli("read", lead.id), lead, kickoff, {
+const leadHistory = await cli("read", lead.id);
+assert.deepEqual(leadHistory.terminalMessages, [
+	{ clientId: kickoff.key, delivery: "read" },
+]);
+kickoff.receipt = {
+	clientId: leadHistory.turns[0].messages[0].clientId,
+	turn: leadHistory.turns[0].id,
+};
+history(leadHistory, lead, kickoff, {
 	key,
 	prompt: user.texts[0],
 	answer: ack,

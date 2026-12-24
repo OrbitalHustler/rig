@@ -90,21 +90,16 @@ pub(super) fn session(b: &Binding) -> Result<Session> {
     Session::open(b.clone())
 }
 
-pub(super) fn submit(see: &See, state: Current, db: &mut Connection, request: Send) -> Result<()> {
-    deliver(see, state, db, request, |_| Ok(())).map(drop)
-}
-pub(super) fn deliver(
+pub(super) fn submit(
     see: &See,
     mut state: Current,
     db: &mut Connection,
     request: Send,
-    authority: impl Fn(&Connection) -> Result<()>,
-) -> Result<Option<String>> {
-    authority(db)?;
+) -> Result<()> {
     let rig = request.rig.clone();
     if let Some(a) = lookup(db, &request.client)? {
         ensure!(a.request == request, "Conflicting submission");
-        return Ok(a.receipt());
+        return Ok(());
     }
     request.validate()?;
     if let Source::Resume { view } = &request.source {
@@ -128,8 +123,8 @@ pub(super) fn deliver(
             live,
             db,
             request,
-            command::now_ms()?,
-            |tx, _, _| authority(tx),
+            now_ms()?,
+            |_, _, _| Ok(()),
             |tx| {
                 ensure!(binding(tx, &rig)? == s.binding, "Binding changed");
                 Ok(state)
@@ -143,38 +138,30 @@ pub(super) fn submit_claim(
     see: &See,
     db: &mut Connection,
     s: &mut Session,
-    claim: Claim,
-) -> Result<Option<String>> {
-    match claim {
-        Claim::Replay(a) => Ok(a.receipt()),
-        Claim::New(permit) => {
-            let client = permit.request.client.clone();
-            // The committed claim is visible even while the provider is slow.
-            see.changed();
-            let proof = s.submit(permit);
-            let receipt = match &proof {
-                Proof::Receipt(q) => Some(q.clone()),
-                _ => None,
-            };
-            // A committed claim remains applied even when recording its receipt
-            // fails. The passive sweep will look for evidence, never resubmit.
-            let unsaved = if proof == Proof::Refused {
-                "Reply refused. Rig couldn't save the refusal."
-            } else {
-                "Delivery uncertain. Rig couldn't save the receipt."
-            };
-            see.deciding(|live| {
-                if let Err(e) = record(db, &client, &s.binding, proof) {
-                    eprintln!("Act receipt not saved: {e}");
-                    live.submissions.insert(client, Some(unsaved));
-                } else {
-                    live.submissions.remove(&client);
-                }
-                Ok(())
-            })?;
-            Ok(receipt)
+    permit: Option<Permit>,
+) -> Result<()> {
+    let Some(permit) = permit else { return Ok(()) };
+    let client = permit.request.client.clone();
+    // The committed claim is visible even while the provider is slow.
+    see.changed();
+    let proof = s.submit(permit);
+    // A committed claim remains applied even when recording its receipt
+    // fails. The passive sweep will look for evidence, never resubmit.
+    let unsaved = if proof == Proof::Refused {
+        "Reply refused. Rig couldn't save the refusal."
+    } else {
+        "Delivery uncertain. Rig couldn't save the receipt."
+    };
+    see.deciding(|live| {
+        if let Err(e) = record(db, &client, &s.binding, proof) {
+            eprintln!("Act receipt not saved: {e}");
+            live.submissions.insert(client, Some(unsaved));
+        } else {
+            live.submissions.remove(&client);
         }
-    }
+        Ok(())
+    })?;
+    Ok(())
 }
 
 pub(super) fn by_id(db: &Connection, rig: &str, id: i64) -> Result<Saved> {

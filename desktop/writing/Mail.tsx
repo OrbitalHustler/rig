@@ -95,7 +95,9 @@ export function Letter({
 		>
 			{m.sender && (
 				<div className="read-by">
-					{from ? (
+					{m.sender === "terminal" ? (
+						"Terminal"
+					) : from ? (
 						<Open
 							target={{ kind: "conversation", id: from.id, name: from.name }}
 							open={open}

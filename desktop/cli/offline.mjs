@@ -118,6 +118,7 @@ const { rig, session } = db
 	.prepare("SELECT rig,session FROM conversations")
 	.get();
 assert.ok(session);
+let fault = "";
 function launch(args, code = 0) {
 	let child;
 	const done = new Promise((resolve, reject) => {
@@ -130,7 +131,7 @@ function launch(args, code = 0) {
 					assert.equal(
 						error?.code ?? 0,
 						code,
-						JSON.stringify({ args, stdout, stderr, error }),
+						JSON.stringify({ args, stdout, stderr, error, fault }),
 					);
 					assert.equal(stderr, "");
 					const reply = JSON.parse(stdout);
@@ -199,6 +200,12 @@ for (const bad of ["  ", Buffer.from([255]), "x".repeat(65537)])
 	await send(bad, 1);
 await cli(sendArgs("invalid"), "RIGinvalid", 1);
 await cli(["status", session, "--profile", profile], "", 1);
+// Keep the intentional lock separate from Core recording the first reply.
+db.exec("BEGIN EXCLUSIVE");
+await send("RIGlocked", 1);
+db.exec("ROLLBACK; BEGIN IMMEDIATE; UPDATE pages SET title='editing'");
+assert.equal((await list()).conversations[0].title, "Rendering");
+db.exec("ROLLBACK");
 // Linux syscall numbers for read(2) on the standalone Codex targets.
 const readNumber = { x64: "0", arm64: "63" }[process.arch];
 assert.ok(readNumber, `Unknown read syscall for ${process.arch}`);
@@ -228,8 +235,8 @@ const deleted = pageCommand(
 slow.child.stdin.end();
 const idle = await slow.done;
 assert.deepEqual((await list()).conversations, []);
-assert.equal(idle.delivery, "queued");
-assert.ok(idle.queueId);
+assert.equal(idle.delivery, "waiting");
+assert.equal(idle.accepted, true);
 assert.equal(idle.threadId, session);
 pageCommand(
 	"restore",
@@ -238,24 +245,32 @@ pageCommand(
 	String(deleted.treeVersion),
 );
 await win.locator("#page-1").click();
-db.exec("BEGIN EXCLUSIVE");
-await send("RIGlocked", 1);
-db.exec("ROLLBACK; BEGIN IMMEDIATE; UPDATE pages SET title='editing'");
-assert.equal((await list()).conversations[0].title, "Rendering");
-db.exec("ROLLBACK");
-const answered = async (count) =>
-	expect
-		.poll(async () => (await read()).turns.filter((t) => t.answered).length, {
-			timeout: 10000,
-		})
-		.toBe(count);
+// Wait for both the saved receipt and the idle provider before reading a
+// multi-request history page. Its revision can change while the model writes.
+async function answered(count, id = rig) {
+	const inspect = (verb) => cli([verb, id, "--profile", profile]);
+	await expect
+		.poll(
+			async () => {
+				const { status, terminalMessages } = await inspect("status");
+				return (
+					status.type === "idle" &&
+					terminalMessages.every((m) => m.delivery === "read")
+				);
+			},
+			{ timeout: 10000 },
+		)
+		.toBe(true);
+	assert.equal(
+		(await inspect("read")).turns.filter((t) => t.answered).length,
+		count,
+	);
+}
 await answered(1);
 const [first] = (await read()).turns;
-assert.deepEqual(first.messages[0], {
-	role: "user",
-	texts: [input],
-	clientId: idle.clientId,
-});
+assert.equal(first.messages[0].role, "user");
+assert.match(first.messages[0].texts[0], /^From Terminal · /);
+assert.ok(first.messages[0].texts[0].includes(input));
 assert.equal(first.messages.at(-1).text, "answer-RIGidle");
 console.log("PASS idle and contention");
 
@@ -267,29 +282,22 @@ renameSync(socket, `${socket}.real`);
 const http = createServer();
 const server = new Server({ server: http });
 const calls = [];
-const queues = [];
-let fault = "";
 const held = Promise.withResolvers();
 const release = Promise.withResolvers();
 let pause;
 const nativeNames = new Map();
 server.on("connection", (client) => {
 	const methods = new Map();
-	const pages = [];
-	queues.push(pages);
 	const upstream = new Socket(`ws+unix://${socket}.real:/`);
-	client.on("close", () => upstream.terminate());
+	const connected = once(upstream, "open");
+	client.on("close", () => connected.then(() => upstream.terminate()));
 	client.on("message", async (bytes) => {
 		const request = JSON.parse(bytes);
 		if (request.method === "thread/name/set")
 			nativeNames.set(request.params.threadId, request.params.name);
 		calls.push(request.method);
 		if (request.id) methods.set(request.id, request.method);
-		if (request.method === "thread/queue/list") {
-			request.params.limit = 1;
-			pages.push(request.params.cursor);
-		}
-		if (upstream.readyState === Socket.CONNECTING) await once(upstream, "open");
+		await connected;
 		upstream.send(JSON.stringify(request));
 	});
 	upstream.on("message", async (bytes) => {
@@ -312,19 +320,10 @@ server.on("connection", (client) => {
 			if (fault === "wrong") thread.sessionId = crypto.randomUUID();
 			if (fault === "fork") thread.forkedFromId = crypto.randomUUID();
 			if (fault === "cwd") thread.cwd = "/wrong";
-			if (fault === "redirect" && thread.turns.length)
-				thread.id = crypto.randomUUID();
+			if (fault === "redirect") thread.id = crypto.randomUUID();
 			if (fault === "missing")
 				thread.path = `${root}/sessions/rollout-2026-01-02T03-04-05-${session}.jsonl`;
-			if (fault === "large" && thread.turns.length)
-				thread.preview = "x".repeat(4 * 1024 * 1024);
-		}
-		const receipt = reply.result?.queuedSubmission;
-		if (receipt) {
-			if (fault === "drop") return client.terminate();
-			if (fault === "timeout") return;
-			if (fault === "mismatch")
-				receipt.clientUserMessageId = crypto.randomUUID();
+			if (fault === "large") thread.preview = "x".repeat(4 * 1024 * 1024);
 		}
 		client.send(JSON.stringify(reply));
 	});
@@ -342,58 +341,50 @@ await expect
 	.toBe("Committed");
 release.resolve();
 await pending;
-for (fault of ["wrong", "missing", "cwd", "fork"]) await send("RIGwrong", 1);
+for (fault of ["wrong", "missing", "cwd", "fork"]) await read(1);
 assert.ok(!calls.includes("thread/queue/add"));
 for (fault of ["redirect", "large"]) await read(1);
 fault = "";
 const busy = await send("RIGhold");
-assert.equal(busy.delivery, "queued");
-await expect.poll(() => seen).toEqual(["RIGidle", "RIGhold"]);
+assert.equal(busy.delivery, "waiting");
+// Fault injection above can force the observer's ten-second repair pass.
+await expect
+	.poll(() => seen, { timeout: 15000 })
+	.toEqual(["RIGidle", "RIGhold"]);
 const keys = [];
-for (fault of ["drop", "timeout", "mismatch"]) {
-	const clientId = crypto.randomUUID();
-	keys.push(clientId);
-	const result = await send("RIGnext", 2, clientId);
-	assert.deepEqual(result, {
-		id: rig,
-		threadId: session,
-		clientId,
-		delivery: "uncertain",
-		error:
-			"Could not confirm delivery. Check the queue and history before retrying.",
-		outcome: "unknown",
-	});
+for (const text of ["RIGnext", "Second task", "Third task"]) {
+	const id = crypto.randomUUID();
+	keys.push(id);
+	const reply = await send(text, 0, id);
+	assert.equal(reply.delivery, "waiting");
+	assert.deepEqual(await send(text, 0, id), reply);
 }
-fault = "";
 const active = await status();
 assert.equal(active.status.type, "active");
+assert.deepEqual(active.queue, []);
 assert.deepEqual(
-	active.queue.map((q) => q.clientId),
+	active.terminalMessages
+		.filter((m) => m.delivery === "waiting")
+		.map((m) => m.clientId)
+		.reverse(),
 	keys,
 );
-// Core also scans the queue for lost receipts on independent connections.
-assert.ok(
-	queues.some(
-		(pages) =>
-			pages.length === keys.length && new Set(pages).size === keys.length,
-	),
-);
-assert.equal(calls.filter((m) => m === "thread/queue/add").length, 4);
 const inFlight = (await read()).turns;
 assert.equal(inFlight.length, 2);
 assert.equal(inFlight.at(-1).status, "inProgress");
 assert.equal(inFlight.at(-1).answered, false);
 gate.resolve();
-await answered(5);
+await answered(3);
+await expect
+	.poll(async () => (await status()).terminalMessages.map((m) => m.delivery))
+	.toEqual(Array(5).fill("read"));
 const history = (await read()).turns;
-assert.deepEqual(
-	history.map((t) => t.messages[0].clientId),
-	[idle.clientId, busy.clientId, ...keys],
+assert.match(
+	history[2].messages[0].texts[0],
+	/RIGnext.*Second task.*Third task/s,
 );
-assert.deepEqual(seen, ["RIGidle", "RIGhold", "RIGnext", "RIGnext", "RIGnext"]);
-console.log(
-	"PASS desktop save, busy, lost receipts, pagination and ordered replies",
-);
+assert.deepEqual(seen, ["RIGidle", "RIGhold", "RIGnext"]);
+console.log("PASS desktop save, busy terminal replay and ordered delivery");
 const starts = () => calls.filter((m) => m === "thread/start").length;
 const createArgs = (key, page = 1, dir = profile) => [
 	"create",
@@ -406,7 +397,8 @@ const createArgs = (key, page = 1, dir = profile) => [
 ];
 const create = (key, code = 0, page = 1) =>
 	cli(createArgs(key, page), "", code);
-const row = (n) => win.getByText(`Codex #${n}`, { exact: true });
+const sessionRow = (n, page = win) =>
+	page.getByRole("group", { name: `Codex #${n}`, exact: true });
 const saved = (id) =>
 	db
 		.prepare(
@@ -462,11 +454,7 @@ assert.deepEqual(firstCreated, {
 	page: 1,
 	threadId: saved(a).session,
 });
-await expect(row(2)).toBeVisible();
-const sessionRow = (n, page = win) =>
-	page
-		.locator(".session")
-		.filter({ has: page.getByText(`Codex #${n}`, { exact: true }) });
+await expect(sessionRow(2)).toBeVisible();
 const state = (n, page) => sessionRow(n, page).locator(".activity");
 await expect(sessionRow(2)).toContainText("Web UI");
 await expect(body).toBeFocused();
@@ -491,7 +479,7 @@ closeSync(full);
 assert.deepEqual(await once(lost, "exit"), [2, null]);
 assert.ok(saved(b).session);
 const secondCreated = await create(b);
-await expect(row(3)).toBeVisible();
+await expect(sessionRow(3)).toBeVisible();
 assert.deepEqual(await cli(named(b, "Renamed")), secondCreated);
 assert.deepEqual(
 	(await list()).conversations.map(({ id, name }) => [id, name]),
@@ -506,7 +494,7 @@ for (const { id, threadId } of [firstCreated, secondCreated])
 	assert.equal(nativeNames.get(threadId), `rig-${id}`);
 assert.equal(starts(), 2);
 assert.notEqual(firstCreated.threadId, secondCreated.threadId);
-assert.deepEqual(seen, ["RIGidle", "RIGhold", "RIGnext", "RIGnext", "RIGnext"]);
+assert.deepEqual(seen, ["RIGidle", "RIGhold", "RIGnext"]);
 for (const [{ id, threadId }, marker] of [
 	[firstCreated, "RIGone"],
 	[secondCreated, "RIGtwo"],
@@ -519,7 +507,7 @@ for (const [{ id, threadId }, marker] of [
 		["send", id, "--profile", profile, "--client-id", crypto.randomUUID()],
 		marker,
 	);
-	assert.equal(receipt.delivery, "queued");
+	assert.equal(receipt.delivery, "waiting");
 	if (id === a) {
 		await expect(state(2)).toHaveText("Working");
 		await expect(state(3)).toHaveText("Idle");
@@ -531,7 +519,11 @@ for (const [{ id, threadId }, marker] of [
 		await resize(1120, 760);
 		await body.press("End");
 		await win.keyboard.insertText(" saved");
-		await sessionRow(2).getByText("Check").click();
+		await sessionRow(2).locator(".session-more").click();
+		await win
+			.getByRole("dialog")
+			.getByRole("button", { name: "Check", exact: true })
+			.click();
 		await expect(win.getByText(/#2 · Codex thread found/)).toBeVisible();
 		assert.equal(
 			db.prepare("SELECT body FROM pages").get().body,
@@ -541,11 +533,10 @@ for (const [{ id, threadId }, marker] of [
 		worker.resolve();
 		await expect(state(2)).toHaveText("Finished");
 	}
-	await expect
-		.poll(async () => (await inspect("read")).turns.map((t) => t.answered))
-		.toEqual([true]);
+	await answered(1, id);
 	const [{ messages }] = (await inspect("read")).turns;
-	assert.equal(messages[0].clientId, receipt.clientId);
+	assert.match(messages[0].texts[0], /^From Terminal · /);
+	assert.ok(messages[0].texts[0].includes(marker));
 	assert.equal(messages.at(-1).text, `answer-${marker}`);
 }
 console.log(
@@ -558,6 +549,12 @@ const composer = win.getByRole("textbox", { name: "Message" });
 await composer.fill("RIGwindow");
 await composer.press("Enter");
 await expect(composer).toHaveValue("");
+await expect(
+	win
+		.getByText("answer-RIGwindow", { exact: true })
+		.filter({ visible: true })
+		.first(),
+).toBeVisible();
 await expect
 	.poll(async () => {
 		const result = await cli(["read", firstCreated.id, "--profile", profile]);
@@ -596,7 +593,7 @@ await expect(checkbox).not.toBeChecked();
 await expect(button("Start Codex")).toBeDisabled();
 await checkbox.check();
 await button("Start Codex").click();
-await expect(row(6)).toBeVisible();
+await expect(sessionRow(6)).toBeVisible();
 next.release();
 await next.done;
 await expect(win.getByRole("button", { name: /Codex #5/ })).toBeEnabled();
@@ -621,9 +618,9 @@ assert.equal(winner.threadId, saved(deletedKey).session);
 assert.deepEqual(await create(deletedKey, 0, 2), winner);
 await create(saved(deletedKey).session, 1);
 await create(crypto.randomUUID(), 1, 2);
-await expect(row(7)).toHaveCount(0);
+await expect(sessionRow(7)).toHaveCount(0);
 await win.getByRole("button", { name: /Undo deletion/ }).click();
-await expect(row(7)).toBeVisible();
+await expect(sessionRow(7)).toBeVisible();
 await expect(sessionRow(7)).toContainText("Web UI");
 await expect(win.locator(".session")).toHaveCount(1);
 await expect(state(7)).toHaveText("Idle");
@@ -667,6 +664,8 @@ assert.equal(
 console.log(
 	"PASS competing creates, scoped confirmation, deleted page and dropped daemon reply",
 );
+// Core keeps a passive WebSocket open even while every chat is idle.
+for (const client of server.clients) client.terminate();
 await new Promise((resolve) => http.close(resolve));
 renameSync(`${socket}.real`, socket);
 const peer = connect(socket);
@@ -675,7 +674,8 @@ const closed = new Promise((resolve) => peer.on("close", resolve));
 peer.on("error", () => {});
 process.kill(pid, "SIGKILL");
 await closed;
-await send("RIGoffline", 1);
+const deferred = await send("RIGoffline");
+assert.equal(deferred.delivery, "waiting");
 await expect(state(7)).toHaveText("Not checked");
 assert.equal(
 	(await list()).conversations.find((c) => c.id === a).name,
@@ -714,17 +714,23 @@ assert.equal(
 	(await cli(["status", a, "--profile", profile])).status.type,
 	"notLoaded",
 );
-assert.equal((await status()).status.type, "notLoaded");
-assert.equal((await send("RIGcold", 1)).error, "notLoaded");
+assert.ok(
+	(await status()).terminalMessages.some(
+		(m) => m.clientId === deferred.clientId,
+	),
+);
+await answered(4);
 assert.deepEqual(
-	(await read()).turns.map((t) => t.id),
+	(await read()).turns.slice(0, 3).map((t) => t.id),
 	history.map((t) => t.id),
 );
+assert.equal(seen.filter((m) => m === "RIGoffline").length, 1);
+assert.equal((await send("RIGcold")).delivery, "waiting");
+await answered(5);
 const cold = await status();
-assert.equal(cold.status.type, "notLoaded");
 assert.deepEqual(cold.queue, []);
 assert.equal(cold.threadId, session);
-assert.equal(seen.length, 8);
+assert.equal(seen.filter((m) => m === "RIGcold").length, 1);
 assert.deepEqual(await create(a), firstCreated);
 assert.equal(db.prepare("SELECT count(*) AS n FROM conversations").get().n, 9);
 db.close();

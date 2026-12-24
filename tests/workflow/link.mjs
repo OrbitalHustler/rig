@@ -52,7 +52,8 @@ export async function intercept(socket) {
 	const log = { calls: [], fault: "" };
 	server.on("connection", (client) => {
 		const upstream = new Socket(`ws+unix://${socket}.real:/`);
-		client.on("close", () => upstream.terminate());
+		const connected = once(upstream, "open");
+		client.on("close", () => connected.then(() => upstream.terminate()));
 		client.on("message", async (bytes) => {
 			const req = JSON.parse(bytes);
 			log.calls.push(req);
@@ -75,8 +76,7 @@ export async function intercept(socket) {
 				if (log.fault === "list" && req.params.cursor)
 					return client.terminate();
 			}
-			if (upstream.readyState === Socket.CONNECTING)
-				await once(upstream, "open");
+			await connected;
 			upstream.send(JSON.stringify(req));
 		});
 		upstream.on("message", (bytes) => {
@@ -407,8 +407,8 @@ export async function testLink({
 	send.child.stdin.end("Review the desktop schedule");
 	const sent = JSON.parse((await send).stdout);
 	assert.equal(sent.threadId, id);
-	assert.equal(sent.delivery, "queued");
-	assert.match(sent.hint, /rig conversation wait/);
+	assert.equal(sent.delivery, "waiting");
+	assert.equal(sent.clientId, clientId);
 	await finished(linked, 3);
 	// A revision change during the bounded page read invalidates that page.
 	assert.ok(existsSync(coordinator.original));
@@ -430,7 +430,13 @@ export async function testLink({
 	assert.deepEqual(history.turns[1].messages[0].texts, [
 		"Coordinate desktop releases",
 	]);
-	assert.equal(history.turns[2].messages[0].clientId, clientId);
+	assert.match(
+		history.turns[2].messages[0].texts[0],
+		/^From Terminal · .+Z\nReview the desktop schedule\n/,
+	);
+	await expect
+		.poll(async () => (await cli("status", linked.id)).terminalMessages)
+		.toEqual([{ clientId, delivery: "read" }]);
 	assert.deepEqual(
 		log.calls
 			.filter((c) => c.method === "thread/queue/add")

@@ -113,6 +113,7 @@ pub(crate) fn freeze(tx: &Transaction<'_>, rig: &str, request: Option<&str>) -> 
     for m in &mail {
         let from = match &m.sender {
             None => "Mathieu".to_owned(),
+            Some(id) if id == "terminal" => "Terminal".to_owned(),
             Some(id) => format!(
                 "rig:conversation/{id} · {}",
                 name.query_one([id], |r| r.get::<_, String>(0))?
@@ -170,33 +171,54 @@ pub(crate) fn paused(db: &Connection) -> Result<bool> {
     Ok(db.query_one("SELECT paused FROM team_control", [], |r| r.get(0))?)
 }
 
-pub(crate) fn eligible(db: &Connection, live: &Live, rig: &str) -> Result<Option<Wake>> {
-    if live.watch(rig) != Watch::Current {
-        return Ok(None);
-    }
-    let caller = number(db, rig)?;
-    let (_, rows) = subject(db, caller)?;
+// Both the first receipt and every claim use this same observation.
+// Pausing wakes holds team mail, while the person's own words may proceed.
+pub(super) fn blocked(
+    db: &Connection,
+    live: &Live,
+    rig: &str,
+    rows: &Rows,
+    personal: bool,
+) -> Result<Option<&'static str>> {
     let snapshot = rows.latest();
-    if rows.held()
-        || matches!(
-            snapshot.turn,
-            Some(Turn {
-                phase: Phase::Running(_),
-                ..
-            })
-        )
-    {
-        return Ok(None);
-    }
-    if snapshot
+    Ok(if !personal && paused(db)? {
+        Some("wakes are paused")
+    } else if live.watch(rig) != Watch::Current {
+        Some("checking the conversation")
+    } else if rows.held() {
+        Some(match snapshot.turn.map(|t| t.phase) {
+            Some(Phase::Interrupted(_)) => "stopped by the user",
+            Some(Phase::UsageLimited) => "usage limited",
+            _ => "conversation cut off",
+        })
+    } else if snapshot
         .goal
         .is_some_and(|g| g.status == rig_rules::Goal::Active)
     {
+        Some("its goal is active")
+    } else if matches!(
+        snapshot.turn,
+        Some(Turn {
+            phase: Phase::Running(_),
+            ..
+        })
+    ) {
+        Some("busy")
+    } else {
+        None
+    })
+}
+
+pub(crate) fn eligible(db: &Connection, live: &Live, rig: &str) -> Result<Option<Wake>> {
+    let caller = number(db, rig)?;
+    let (_, rows) = subject(db, caller)?;
+    let personal = paused(db)? && mail::human_waiting(db, caller)?;
+    if blocked(db, live, rig, &rows, personal)?.is_some() {
         return Ok(None);
     }
-    let turn = snapshot.turn.map(|t| t.id.to_string());
-    if paused(db)? {
-        return Ok(mail::human_waiting(db, caller)?.then_some(Wake {
+    let turn = rows.latest().turn.map(|t| t.id.to_string());
+    if personal {
+        return Ok(Some(Wake {
             turn,
             request: None,
         }));

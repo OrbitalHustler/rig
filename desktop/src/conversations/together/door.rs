@@ -50,7 +50,10 @@ fn duration(v: &str) -> Result<Time> {
         .context("Use --in with a positive duration such as 20m")
 }
 
-pub(crate) fn agent(args: &[&str]) -> Result<Option<Outcome>> {
+pub(crate) fn command(
+    args: &[&str],
+    resolve: impl Fn(&str, &str) -> Result<String>,
+) -> Result<Option<Outcome>> {
     let [verb @ ("wait" | "read" | "add" | "send"), tail @ ..] = args else {
         return Ok(None);
     };
@@ -60,9 +63,7 @@ pub(crate) fn agent(args: &[&str]) -> Result<Option<Outcome>> {
         .as_millis()
         .try_into()?;
     let cwd = env::current_dir()?;
-    if matches!(args, ["send", _, "--profile", _, "--client-id", _]) {
-        return Ok(None);
-    }
+    let mut client = None;
     let mut inline = None;
     let mut after = None;
     let mut name = None;
@@ -95,6 +96,12 @@ pub(crate) fn agent(args: &[&str]) -> Result<Option<Outcome>> {
                 after = Some(duration(duration_text)?);
                 rest = next;
             }
+            "--client-id" if *verb == "send" && client.is_none() => {
+                let (s, next) = more.split_first().context("Expected a client UUID")?;
+                ensure!(valid_uuid(s), "Expected a client UUID");
+                client = Some(s.to_string());
+                rest = next;
+            }
             "--request-id" if id.is_none() => {
                 let (s, next) = more.split_first().context("Expected a request UUID")?;
                 ensure!(valid_uuid(s), "Expected a request UUID");
@@ -125,6 +132,17 @@ pub(crate) fn agent(args: &[&str]) -> Result<Option<Outcome>> {
                 targets.push(word.to_string());
             }
         }
+    }
+    if let Some(client) = client {
+        ensure!(id.is_none(), "Use either --client-id or --request-id");
+        let dir = path
+            .filter(|p| !p.as_os_str().is_empty())
+            .context("Supply --profile DIR with --client-id")?;
+        let [target] = targets.as_slice() else {
+            anyhow::bail!("Supply one conversation with --client-id");
+        };
+        let rig = resolve(dir.to_str().context("Invalid profile path")?, target)?;
+        return super::super::cli::terminal(dir, rig, client, why, inline, created).map(Some);
     }
     // An ordinary read never changes another conversation's last look.
     if *verb == "read" && targets.len() == 1 && id.is_none() && path.is_some() {

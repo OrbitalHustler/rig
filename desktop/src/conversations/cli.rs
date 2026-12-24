@@ -21,7 +21,7 @@ rig conversation wait [WHO...] [--in 20m] [--profile DIR] [--request-id UUID]
 rig conversation read [WHO] [--profile DIR] [--request-id UUID]
 rig conversation list --profile DIR [--all]
 rig conversation status|read|usage|turns WHO --profile DIR
-rig conversation send WHO --profile DIR --client-id UUID (shell scripts outside a Rig chat)
+rig conversation send WHO [TEXT] --profile DIR --client-id UUID [--why TEXT] (outside a Rig chat)
 rig conversation range WHO --profile DIR --from FIRST --through LAST [--fingerprint SAVED]
 rig conversation create --profile DIR [--node ID]... --request-id UUID [--name NAME]
 
@@ -29,7 +29,8 @@ WHO is a Rig UUID, number or rig:conversation/NUMBER.
 From your active Codex turn in its original folder, add a new worker by name or take on WHO.
 Add assigns future stops to you. Replacing another pilot needs confirmation in Rig.
 Send reads stdin if TEXT is omitted. Up reaches your pilot or the user. User reaches the user now.
-Accepted means saved in Rig. Read without WHO to see delivery. Never repeat with a new ID.
+Accepted means saved in Rig. Agents read without WHO to see delivery. Never repeat with a new ID.
+Shell messages appear as Terminal. Check status WHO for terminalMessages by clientId.
 Wait for one or more workers or a timer. Waiting alone does not change their pilot.
 Imported chat: use --profile DIR. In a Rig-created folder omit --profile for file fallback.
 Save the request UUID first. If waiting is true, end your turn. Core wakes you once.
@@ -161,7 +162,7 @@ fn origin(store: &Store, access: Access) -> Result<Option<(Caller, Bound)>> {
     else {
         bail!("Expected caller")
     };
-    link.check(store, &id)?;
+    link.check(&store.path, &id)?;
     ensure!(
         link.root == root && link.thread == thread && Path::new(&link.cwd) == env::current_dir()?,
         "Invalid Codex link"
@@ -203,9 +204,6 @@ pub fn conversation_cli(
         ["conversation", args @ ..] => args,
         _ => bail!(WHOAMI_USAGE),
     };
-    if let Some(reply) = super::together::door::agent(args)? {
-        return Ok(reply);
-    }
     let resolve = |dir: &str, target: &str| -> Result<String> {
         if valid_uuid(target) {
             return Ok(target.to_owned());
@@ -223,6 +221,9 @@ pub fn conversation_cli(
             .map(|row| row.id)
             .context("No bound Codex conversation with that number")
     };
+    if let Some(reply) = super::together::door::command(args, resolve)? {
+        return Ok(reply);
+    }
     let (profile, id, op) = match args {
         ["create", "--profile", dir, tail @ ..] => {
             let mut rest = tail;
@@ -287,37 +288,77 @@ pub fn conversation_cli(
         }
         ["usage", id, "--profile", dir] => (dir, id, Operation::Usage),
         ["read", id, "--profile", dir] => (dir, id, Operation::Read),
-        ["send", id, "--profile", dir, "--client-id", client]
-            if valid_uuid(client) && !dir.is_empty() =>
-        {
-            let id = resolve(dir, id)?;
-            let store = Store::open(Path::new(dir))?;
-            if env::var_os("CODEX_THREAD_ID").is_some() {
-                ensure!(
-                    origin(&store, Access::CoreRequired)?.is_none(),
-                    "From a Rig conversation use send WHO --why TEXT --request-id UUID"
-                );
-            }
-            let text = message(None)?;
-            let link = binding(&store, &id)?;
-            return codex::act::command::Delivery::agent(&store, &id, client, text, link)
-                .map(with_wait_hint);
-        }
         _ => bail!(USAGE),
     };
     ensure!(!profile.is_empty(), USAGE);
     let id = resolve(profile, id)?;
     let store = Store::open(Path::new(profile))?;
-    let link = binding(&store, &id)?;
-    codex::execute(&link.root, &link.cwd, &id, &link.thread, link.kind(), op)
+    let (link, messages) = binding(
+        &store,
+        &id,
+        matches!(op, Operation::Status | Operation::Read),
+    )?;
+    link.check(&store.path, &id)?;
+    let mut outcome = codex::execute(&link.root, &link.cwd, &id, &link.thread, link.kind(), op)?;
+    if !messages.is_empty()
+        && let Outcome::Success(reply) = &mut outcome
+    {
+        reply["terminalMessages"] = messages.into();
+    }
+    Ok(outcome)
 }
 
-fn binding(store: &Store, id: &str) -> Result<Bound> {
-    let Snapshot::Binding(link) = (Query::Binding { key: id.into() }).read(store)? else {
+fn binding(store: &Store, id: &str, receipts: bool) -> Result<(Bound, Vec<serde_json::Value>)> {
+    let Snapshot::Binding { link, messages } = (Query::Binding {
+        key: id.into(),
+        receipts,
+    })
+    .read(store)?
+    else {
         bail!("Expected binding")
     };
-    link.check(store, id)?;
-    Ok(link)
+    Ok((link, messages))
+}
+
+pub(super) fn terminal(
+    profile: &Path,
+    rig: String,
+    client: String,
+    why: Option<String>,
+    inline: Option<&str>,
+    created: u64,
+) -> Result<Outcome> {
+    use super::together::mail::Terminal;
+    use crate::{
+        storage::{self, PageOperation},
+        transport::Failure,
+    };
+    let store = Store::open(profile)?;
+    if env::var_os("CODEX_THREAD_ID").is_some() {
+        ensure!(
+            origin(&store, Access::CoreRequired)?.is_none(),
+            "From a Rig conversation use send WHO --why TEXT --request-id UUID"
+        );
+    }
+    let text = message(inline)?;
+    let (target, _) = binding(&store, &rig, false)?;
+    let op = Terminal {
+        rig,
+        client: client.clone(),
+        target,
+        why,
+        text,
+        created,
+    };
+    match storage::request(&store, PageOperation::Deliver(Box::new(op))) {
+        Ok(reply) => Ok(Outcome::Success(reply)),
+        Err((_, e)) if e.is::<Refusal>() => Err(e),
+        Err((Failure::Unknown, _)) => Ok(Outcome::Uncertain(json!({
+            "clientId":client,"delivery":"uncertain",
+            "message":"Acceptance unconfirmed. Check status or repeat with the same client ID, recipient, reason and words."
+        }))),
+        Err((_, e)) => Err(e),
+    }
 }
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -333,8 +374,8 @@ impl Bound {
         ThreadKind::for_link(self.imported)
     }
 
-    pub(super) fn check(&self, store: &Store, key: &str) -> Result<()> {
-        super::check_path(&store.path, key, &self.cwd, self.imported)
+    pub(super) fn check(&self, profile: &Path, key: &str) -> Result<()> {
+        super::check_path(profile, key, &self.cwd, self.imported)
     }
 }
 

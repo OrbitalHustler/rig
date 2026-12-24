@@ -80,12 +80,6 @@ impl Session {
             self.call("thread/resume", json!({"excludeTurns":true}))?;
         }
         let metadata = self.metadata()?;
-        let agent = matches!(request.source, Source::Agent { .. });
-        if agent {
-            (current.view.turn, current.running) = self.latest(true)?;
-            current.held = false;
-            ensure!(metadata["status"]["type"] != "notLoaded", "notLoaded");
-        }
         let loaded = matches!(metadata["status"]["type"].as_str(), Some("idle" | "active"));
         ensure!(
             loaded
@@ -100,7 +94,7 @@ impl Session {
         );
         if matches!(request.source, Source::Window) {
             (current.view.turn, current.running) = self.latest(false)?;
-        } else if !agent {
+        } else {
             self.check(current)?;
         }
         Ok(())

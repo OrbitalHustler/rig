@@ -6,15 +6,27 @@ use anyhow::bail;
 
 #[derive(Serialize, Deserialize)]
 pub enum Query {
-    Binding { key: String },
-    Caller { root: String, thread: String },
+    Binding {
+        key: String,
+        #[serde(default)]
+        receipts: bool,
+    },
+    Caller {
+        root: String,
+        thread: String,
+    },
     Sidebar,
 }
 
 #[derive(Serialize, Deserialize)]
 pub enum Snapshot {
     Unbound,
-    Binding(Bound),
+    Binding {
+        #[serde(flatten)]
+        link: Bound,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        messages: Vec<serde_json::Value>,
+    },
     Caller {
         id: String,
         nodes: Vec<i64>,
@@ -85,7 +97,14 @@ impl Query {
         let tx = db.transaction()?;
         check_schema(&tx)?;
         Ok(match self {
-            Self::Binding { key } => Snapshot::Binding(cli::saved_bound(&tx, key)?),
+            Self::Binding { key, receipts } => Snapshot::Binding {
+                link: cli::saved_bound(&tx, key)?,
+                messages: if *receipts {
+                    together::mail::terminal_receipts(&tx, key)?
+                } else {
+                    vec![]
+                },
+            },
             Self::Caller { root, thread } => {
                 let Some(id) = cli::unique_binding(&tx, root, thread)? else {
                     return Ok(Snapshot::Unbound);

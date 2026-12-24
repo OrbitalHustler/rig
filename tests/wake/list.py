@@ -65,7 +65,7 @@ class Listing(unittest.TestCase):
         self.seed()
 
     def seed(self):
-        self.writer = sqlite3.connect(self.db, timeout=0)
+        self.writer = sqlite3.connect(self.db)
         self.addCleanup(self.writer.close)
         self.writer.executescript("""
             INSERT INTO pages(id,token,title,body,deleted)
@@ -912,7 +912,7 @@ class Listing(unittest.TestCase):
             self.assertFalse(bind(KEY, str(uuid.uuid4())))
         self.assertEqual([r["id"] for r in self.listing()["conversations"]], [KEY])
 
-        # Only the CLI sibling reaches delivery preparation.
+        # Only the CLI sibling may put a terminal message in the inbox.
         worker, session, client = (str(uuid.uuid4()) for _ in range(3))
         cwd = self.root / "nodes/1"
         cwd.mkdir(parents=True)
@@ -920,20 +920,23 @@ class Listing(unittest.TestCase):
             writer.execute("""INSERT INTO conversations(rig,cwd,account,root,session,provider)
                               VALUES(?,'nodes/1','Local','synthetic',?,'codex')""", (worker, session))
         target = dict(cwd=str(cwd), root="synthetic", thread=session, imported=False)
-        payload = dict(op="deliver", rig=worker, target=target, client=client, text="sample")
+        payload = dict(op="deliver", rig=worker, target=target, client=client, text="sample", created=1000)
         (self.root / "rig").unlink()
         (self.root / "rig-core").symlink_to(sys.executable)
         with self.core(binary) as self.pid, self.db.open("rb") as db:
             self.assertFalse(self.submit(reserve, db.fileno()))
             self.assertFalse(self.submit(payload, db.fileno()))
             self.assertTrue(self.submit(dict(op="state", request="Rows"), db.fileno()))
-        self.assertIsNone(self.writer.execute(
-            "SELECT client FROM attempt").fetchone())
+        self.assertIsNone(self.writer.execute("SELECT request FROM team_mail").fetchone())
+        self.assertIsNone(self.writer.execute("SELECT client FROM attempt").fetchone())
         (self.root / "rig-core").unlink()
         (self.root / "rig").symlink_to(sys.executable)
         with self.core(binary) as self.pid, self.db.open("rb") as db:
             result = json.loads(self.submit(payload, db.fileno()))["result"]
-            self.assertEqual(result["Err"], "Missing Codex home")
+            self.assertTrue(result["Ok"]["accepted"])
+            self.assertEqual(result["Ok"]["delivery"], "waiting")
+            self.assertEqual(result["Ok"]["clientId"], client)
+            self.assertEqual(self.writer.execute("SELECT request FROM mail_waiting").fetchall(), [(client,)])
             self.assertFalse(self.submit(dict(op="act", rig=worker, request=dict(kind="read")), db.fileno()))
         self.assertFalse(self.writer.execute("SELECT client FROM attempt").fetchall())
 

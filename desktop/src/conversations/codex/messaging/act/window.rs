@@ -486,7 +486,7 @@ fn defer(db: &mut Connection, live: &Live, request: Send) -> anyhow::Result<()> 
         );
         return Ok(());
     }
-    accept_words(&tx, live, &request, command::now_ms()?)?;
+    accept_words(&tx, live, &request, now_ms()?)?;
     save(&tx, &request.rig, "")?;
     tx.commit()?;
     Ok(())

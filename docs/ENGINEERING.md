@@ -72,7 +72,7 @@ Apply these checks to every active milestone. Report unavailable checks honestly
 
 - After each coherent edit batch, format the files you touched and inspect the diff for unrelated changes. Preserve other people's edits. Run focused tests while iterating.
 - Self-check doc-only and mechanical changes. For code, run the full local check and relevant end-to-end tests before committing. Check that the intended commit includes the tested changes. If partial staging changes behavior, verify the staged snapshot in isolation.
-- Keep the commit hook fast and read-only. Check the staged contents directly. Never implicitly stage fixes. Repeat full verification in continuous integration from a clean checkout.
+- Keep the commit hook fast and read-only. Check the staged contents directly. Never implicitly stage fixes. Before every release run `mise run check` and `mise run desktop-e2e` locally on the release candidate.
 
 ## Grow the tooling with the product
 

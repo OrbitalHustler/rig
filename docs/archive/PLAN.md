@@ -23,7 +23,6 @@ Set up mechanical checks alongside the first source files.
 - [x] Pin formatters and provide one command for changed files. Support format on save and document the equivalent agent command.
 - [x] Add a fast, read-only pre-commit hook for staged formatting, whitespace and lint checks. Install it through documented project setup. Test a bad staged file with a clean working copy and the reverse. Confirm the index and working copy remain unchanged.
 - [x] Implement `mise run check` for formatting, Rust compilation and Clippy, frontend type checking and linting, deterministic tests and documentation links. Include new files and check the entire project.
-- [ ] Run the same checks plus isolated Playwright tests in continuous integration on pushes and pull requests. Verify a deliberately failing fixture fails the check even when local hooks are bypassed. Keep live providers opt-in.
 
 Verify the first chat end to end.
 
@@ -33,7 +32,7 @@ Verify the first chat end to end.
 - [x] Display tool activity, handle permission requests without blocking other events, and support cancellation. Offer only modes advertised by the session, including Auto when available.
 - [x] Verify a complete turn, approval, denial, cancellation, and clean process shutdown.
 
-The [workflow](../../.github/workflows/check.yml) runs local checks and browser tests. A fresh clone of a disposable commit made with hooks bypassed rejected a new TypeScript file containing a debugger statement. Hosted execution remains unverified. The [browser suite](../../tests/chat.spec.ts) verifies the conversation scenarios with the simulator. Rust SDK 0.10.2 uses ACP v1. The installed Claude adapter reports 0.117.1. Its [live smoke test](../../tests/live.spec.ts) remains opt-in and unrun.
+A fresh clone of a disposable commit made with hooks bypassed rejected a new TypeScript file containing a debugger statement. The [browser suite](../../tests/chat.spec.ts) verifies the conversation scenarios with the simulator. Rust SDK 0.10.2 uses ACP v1. The installed Claude adapter reports 0.117.1. Its [live smoke test](../../tests/live.spec.ts) remains opt-in and unrun.
 
 ### 2. Concurrent chats and resource inspector
 
@@ -88,7 +87,7 @@ The implementer records [missed failures](../REVIEW.md#detect-what-reviews-miss)
 
 ### Follow-up review of the first chat
 
-A blind specialist review of `0f84b9b..6cd8215` found issues after the initial cumulative review. The corrective change based on `3eb39c0` passed independent behavior, architecture and verification review with the simulator. Live Claude and hosted CI verification remain open.
+A blind specialist review of `0f84b9b..6cd8215` found issues after the initial cumulative review. The corrective change based on `3eb39c0` passed independent behavior, architecture and verification review with the simulator. Live Claude verification remains open.
 
 - **Mode and submission**. In two tabs a delayed tab showed Default while a prompt ran in Auto. Concurrent submissions also cleared both drafts although only one was accepted. The [server](../../src/chat.rs) now checks turn and advertised mode and acknowledges admission on the submitting connection. The [composer](../../web/main.tsx) retains rejected and uncertain drafts. Delayed-tab and disconnect tests verify both outcomes.
 - **Interrupted history**. Behavior and verification reviewers found that cancelling a permission left the earlier tool pending after reload and another turn. The [test](../../tests/chat.spec.ts) checked button removal. Terminal transitions now record the turn outcome and interrupt unfinished tools. Cancellation and crash tests check the transcript after reload.
@@ -101,4 +100,4 @@ Reviewed `75524d7..6cd8215` against the original tooling and conversation guaran
 
 A clean local clone at `6cd8215` passed setup, full checks and six headless Chromium scenarios. In that disposable clone the installed hook rejected a staged `debugger;` with a clean working file and passed the reverse. Git tree and working file hashes stayed unchanged across both checks. After committing the failing fixture with `--no-verify`, `mise run check` rejected the clean checkout with Biome's `noDebugger` diagnostic. This bypass experiment was manual. [Automated fixtures](../../scripts/files.test.mjs) cover staged checks.
 
-**Open verification**. Confirm the [workflow](../../.github/workflows/check.yml) on a hosted run and verify a real Claude conversation with explicit provider opt-in. The local review covers the simulator and adapter version only.
+**Open verification**. Verify a real Claude conversation with explicit provider opt-in. The local review covers the simulator and adapter version only.

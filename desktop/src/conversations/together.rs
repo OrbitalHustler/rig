@@ -469,7 +469,7 @@ impl Request {
                 team::add(&tx, live, caller, number(&tx, target)?, &self.id, at)?
             }
             Command::Send { target, why, text } => {
-                mail::post(&tx, caller, &self.id, target, why, text, at)?
+                mail::post(&tx, caller, self, target, why, text, at)?
             }
             Command::Wait { targets, after } => {
                 self.declare(&tx, live, caller, targets, *after, at)?

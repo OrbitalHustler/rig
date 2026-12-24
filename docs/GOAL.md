@@ -22,6 +22,8 @@ Work autonomously under [the operating rules](../AGENTS.md#iterate-quickly-on-th
 
 ## Ledger
 
+- 2026-12-24. Terminal messages use the shared inbox in schema 19. The [private delivery probe](../experiments/codex/terminal_send.py) covers idle, unloaded, busy, interrupted, paused and goal-driven chats, plus a Core kill after acceptance. Release checks run locally.
+
 - 2026-12-24. Messages on 5a `3a9a501`, schema 15. In two Electron windows an accepted answer clears its question immediately. A removal, refusal or uncertain result brings it back unless another copy is on its way. Verified delayed receipts, grouped retries and the transcript after reopening. In private Codex a new assignment, two replies and one report survived a Core restart. Existing provider queues stay in Codex.
 - 2026-12-24. Teams installed and pushed at `a571a79` on the two-window frame `d077a6e`. Verified the backup and all original tables. Three new chats produced one report per level and only the lead needed Done. All 201 desktop cases passed. Nine private outage trials covered reverts.
 - 2026-12-24. Teams on `step3b` uses schema 14. A stop keeps its original recipient. The [three-level probe](../experiments/codex/teams.py) exercises nested pilots across two Core kills. Upgrade tests now use the [migration registry](../desktop/src/versions.rs) to build older databases. A wait from version 13 receives the next result once across upgrade and reopen. All 192 desktop tests passed.

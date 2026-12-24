@@ -21,7 +21,7 @@ pub(crate) struct Message {
 pub(super) fn post(
     tx: &Transaction<'_>,
     caller: Id,
-    request: &str,
+    request: &Request,
     target: &str,
     why: &str,
     text: &str,
@@ -40,26 +40,140 @@ pub(super) fn post(
         to != Some(caller),
         Refusal("You can’t send a message to yourself.".into())
     );
-    tx.execute(
-        "INSERT INTO team_mail(request,sender,recipient,created,why,words)
-         SELECT id,caller,?,created,?,? FROM team_request WHERE id=?",
-        params![to, why, text, request],
-    )?;
-    if let Some(recipient) = to {
-        tx.execute(
-            "UPDATE team_wait SET notice=json_object('reason',CASE WHEN deadline<=?1
-             THEN 'Deadline' ELSE 'New message' END),ready=?1 WHERE caller=?2 AND notice IS NULL",
-            params![at, recipient],
-        )?;
+    Letter {
+        request: &request.id,
+        created: request.created,
+        why: Some(why),
+        text,
     }
+    .enqueue(tx, Some(caller), to, None, at)?;
     Ok(
         json!({"accepted":true,"delivery":"waiting","recipient":to.map_or(json!("user"), |id| json!(id))}),
     )
 }
 
+struct Letter<'a> {
+    request: &'a str,
+    created: u64,
+    why: Option<&'a str>,
+    text: &'a str,
+}
+
+impl Letter<'_> {
+    fn enqueue(
+        &self,
+        tx: &Transaction<'_>,
+        sender: Option<Id>,
+        to: Option<Id>,
+        terminal_reason: Option<&str>,
+        at: Time,
+    ) -> Result<()> {
+        tx.execute(
+            "INSERT INTO team_mail(request,sender,recipient,created,why,words,terminal_reason)
+         VALUES(?,?,?,?,?,?,?)",
+            params![
+                self.request,
+                sender,
+                to,
+                self.created,
+                self.why,
+                self.text,
+                terminal_reason
+            ],
+        )?;
+        if let Some(recipient) = to {
+            tx.execute(
+                "UPDATE team_wait SET notice=json_object('reason',CASE WHEN deadline<=?1
+             THEN 'Deadline' ELSE 'New message' END),ready=?1 WHERE caller=?2 AND notice IS NULL",
+                params![at, recipient],
+            )?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Terminal {
+    pub(crate) rig: String,
+    pub(crate) target: crate::Bound,
+    pub(crate) client: String,
+    pub(crate) created: u64,
+    pub(crate) why: Option<String>,
+    pub(crate) text: String,
+}
+
+impl Terminal {
+    pub(crate) fn execute(self, store: &CoreStore, db: &mut Connection) -> Result<Value> {
+        let receipt = store.see.observing(|live| {
+            let tx = db
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| Refusal(format!("Could not start saving the message: {e}")))?;
+            ensure!(
+                super::super::cli::saved_bound(&tx, &self.rig)? == self.target,
+                Refusal("Conversation changed".into())
+            );
+            let recipient = number(&tx, &self.rig)?;
+            let reason = self
+                .accept(&tx, live, recipient)
+                .map_err(|e| Refusal(e.to_string()))?;
+            tx.commit()?;
+            Ok(
+                json!({"accepted":true, "id":self.rig, "threadId":self.target.thread,
+                    "clientId":self.client,"delivery":"waiting","reason":reason}),
+            )
+        })?;
+        store.see.changed();
+        Ok(receipt)
+    }
+
+    fn accept(&self, tx: &Transaction<'_>, live: &Live, recipient: Id) -> Result<String> {
+        if let Some(reason) = tx
+            .query_row(
+                "SELECT terminal_reason FROM team_mail WHERE request=? AND recipient=?
+                AND terminal_reason IS NOT NULL AND words=? AND why IS ?",
+                params![self.client, recipient, self.text, self.why],
+                |row| row.get(0),
+            )
+            .optional()?
+        {
+            return Ok(reason);
+        }
+        // An imported worktree can go away after the original acceptance.
+        self.target
+            .check(super::super::profile_directory(tx)?, &self.rig)?;
+        // IDs previously submitted straight to Codex still belong to those attempts.
+        ensure!(!tx.prepare_cached(
+            "SELECT 1 FROM team_mail WHERE request=?1 UNION ALL SELECT 1 FROM attempt WHERE client=?1
+             UNION ALL SELECT 1 FROM team_request WHERE id=?1"
+        )?.exists([&self.client])?, Refusal("That client ID has already been used. Check the original message.".into()));
+        let (_, rows) = subject(tx, recipient)?;
+        let reason =
+            delivery::blocked(tx, live, &self.rig, &rows, false)?.unwrap_or("ready to send");
+        Letter {
+            request: &self.client,
+            created: self.created,
+            why: self.why.as_deref(),
+            text: &self.text,
+        }
+        .enqueue(tx, None, Some(recipient), Some(reason), now())?;
+        Ok(reason.to_owned())
+    }
+}
+
+pub(crate) fn terminal_receipts(tx: &Transaction<'_>, rig: &str) -> Result<Vec<Value>> {
+    let mut q = tx.prepare_cached(
+        "SELECT request,delivery FROM mail_status WHERE recipient=(SELECT number FROM conversations WHERE rig=?)
+         AND terminal_reason IS NOT NULL ORDER BY id DESC"
+    )?;
+    Ok(q.query_map([rig], |row| {
+        Ok(json!({"clientId":row.get::<_,String>(0)?,"delivery":row.get::<_,String>(1)?}))
+    })?
+    .collect::<rusqlite::Result<_>>()?)
+}
+
 pub(crate) fn human_waiting(db: &Connection, caller: Id) -> Result<bool> {
     Ok(db
-        .prepare_cached("SELECT 1 FROM mail_waiting WHERE recipient=? AND sender IS NULL")?
+        .prepare_cached("SELECT 1 FROM mail_waiting WHERE recipient=? AND personal")?
         .exists([caller])?)
 }
 
@@ -77,13 +191,14 @@ pub(super) fn in_flight(db: &Connection, who: Id) -> Result<bool> {
 fn messages(db: &Connection, filter: &str, args: impl rusqlite::Params) -> Result<Vec<Message>> {
     let mut stmt = db
         .prepare_cached(&format!(
-        "SELECT request,sender,recipient,strftime('%Y-%m-%dT%H:%M:%fZ',created/1000.0,'unixepoch'),
+        "SELECT request, CASE WHEN terminal_reason IS NOT NULL THEN 'terminal' ELSE CAST(sender AS TEXT) END,
+                recipient,strftime('%Y-%m-%dT%H:%M:%fZ',created/1000.0,'unixepoch'),
                 why,words,delivery,closed FROM mail_status WHERE {filter}"))?;
     Ok(stmt
         .query_map(args, |r| {
             Ok(Message {
                 request_id: r.get(0)?,
-                sender: r.get::<_, Option<Id>>(1)?.map(|n| n.to_string()),
+                sender: r.get(1)?,
                 recipient: r.get::<_, Option<Id>>(2)?.map(|n| n.to_string()),
                 at: r.get(3)?,
                 why: r.get(4)?,
@@ -157,13 +272,13 @@ pub(crate) fn answering(db: &Connection, live: &Live, who: Id, request: &str) ->
 }
 
 pub(super) fn claimed(db: &Connection, client: &str) -> Result<Vec<Message>> {
-    messages(db, "client=? ORDER BY sender IS NOT NULL,id", [client])
+    messages(db, "client=? ORDER BY NOT personal,id", [client])
 }
 
 pub(crate) fn in_chat(db: &Connection, who: Id) -> Result<Vec<Message>> {
     messages(
         db,
-        "recipient=?1 AND delivery='waiting' ORDER BY sender IS NOT NULL,id",
+        "recipient=?1 AND delivery='waiting' ORDER BY NOT personal,id",
         [who],
     )
 }
@@ -199,9 +314,9 @@ pub(super) fn unread(tx: &Transaction<'_>, caller: Id, automatic: bool) -> Resul
     let mut rows = messages(
         tx,
         "recipient=?1 AND NOT seen AND NOT closed AND
-        CASE WHEN ?2 THEN client IS NULL AND (sender IS NULL OR NOT ?3)
-             ELSE sender IS NOT NULL AND delivery!='removed' END
-         ORDER BY sender IS NOT NULL,id LIMIT 64",
+        CASE WHEN ?2 THEN client IS NULL AND (personal OR NOT ?3)
+             ELSE NOT personal AND delivery!='removed' END
+         ORDER BY NOT personal,id LIMIT 64",
         params![caller, automatic, delivery::paused(tx)?],
     )?;
     let mut bytes = 0;
@@ -250,9 +365,9 @@ pub(crate) fn own(
 ) -> Result<Option<(String, Option<String>)>> {
     Ok(db
         .query_row(
-            "SELECT words,reply_to FROM team_mail WHERE request=? AND sender IS NULL AND recipient=?",
+            "SELECT words,reply_to FROM team_mail WHERE request=? AND personal AND recipient=?",
             params![request, number(db, rig)?],
-            |r| Ok((r.get(0)?,r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?)
 }
@@ -260,7 +375,7 @@ pub(crate) fn own(
 pub(crate) fn remove(db: &Connection, rig: &str, request: &str) -> Result<()> {
     let changed = db.execute(
         "UPDATE team_mail SET closed=1 WHERE request=? AND recipient=?
-         AND sender IS NULL AND NOT closed AND client IS NULL",
+         AND personal AND NOT closed AND client IS NULL",
         params![request, number(db, rig)?],
     )?;
     ensure!(

@@ -19,7 +19,7 @@ Each new result goes to the pilot once it can accept a turn. The pilot can also 
 
 ## Deliver waiting messages
 
-Core gathers work when the recipient is idle. Your **When it has time** messages go first, then agent messages in arrival order, alongside any ready notice and team results. Even an idle conversation needs Rig running for this delivery. Closing the window leaves Core running. Quitting Core leaves pending items on disk until the next start. Codex keeps any entries already in its queue.
+Core gathers work when the recipient is idle. Your **When it has time** messages go first, then agent and terminal messages in arrival order, alongside any ready notice and team results. Even an idle conversation needs Rig running for this delivery. Closing the window leaves Core running. Quitting Core leaves pending items on disk until the next start. Codex keeps any entries already in its queue.
 
 **Pause wakes** holds automatic work while your own words can still go out. **Stop** holds the conversation itself. Resume it to accept new work. Marking an interruption Done never resumes the conversation. An agent can read its own news while working without pulling your deferred text into the current turn.
 
