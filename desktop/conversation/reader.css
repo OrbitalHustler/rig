@@ -258,6 +258,19 @@ body {
 .work-toggle > svg {
 	margin-inline: -3px;
 }
+summary.work-toggle {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	cursor: pointer;
+	width: fit-content;
+}
+.read-work ol {
+	margin: 8px 0 0;
+	padding-left: 28px;
+}
+.question-fold[aria-expanded="true"] > svg,
+[open] > .work-toggle > svg,
 .work-toggle[aria-expanded="true"] > svg {
 	transform: rotate(90deg);
 }

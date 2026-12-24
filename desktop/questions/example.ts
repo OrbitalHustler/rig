@@ -125,9 +125,25 @@ export function example(scene: string, turn: Turn): Demo | undefined {
 				})),
 				ownWords: true,
 				draft: saved?.answers[JSON.stringify([key, id])] ?? { words: "" },
-				moment: moment(id, text, (now - 145 + i * 13) * 1000),
+				moment: id,
 			};
 		});
+	function asked(batch: Question[], atMs: number) {
+		if (batch.length === 1) {
+			moment(batch[0].moment, batch[0].text, atMs);
+			return;
+		}
+		turn.items.push({
+			kind: "asked",
+			id: `asked-${batch[0].moment}`,
+			atMs,
+			questions: batch.map(({ moment, text }) => ({ moment, text })),
+		});
+	}
+	if (scene === "withdrawn") {
+		asked(questions.slice(0, 1), (now - 145) * 1000);
+		asked(questions.slice(1), (now - 132) * 1000);
+	} else asked(questions, (now - 145) * 1000);
 	turn.items.push({
 		kind: "message",
 		from: "agent",

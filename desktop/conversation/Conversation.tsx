@@ -1,6 +1,7 @@
 import { memo, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Badge } from "../dashboard/Badge";
 import { Tip } from "../dashboard/Tip";
+import { Icon } from "../icon";
 import type { Moment } from "../questions/contract";
 import { Inbox } from "../questions/Inbox";
 import { type Controls, Panel } from "../questions/Panel";
@@ -26,7 +27,7 @@ function runs(turn: Turn) {
 				? "user"
 				: item.kind === "message"
 					? item.from
-					: item.kind === "notice"
+					: item.kind === "notice" || item.kind === "asked"
 						? "notice"
 						: "agent";
 		const last = groups.at(-1);
@@ -99,6 +100,27 @@ const Transcript = memo(function Transcript({
 										detail={detail}
 										open={open}
 									/>
+								) : entry.kind === "asked" ? (
+									<div className="read-note">
+										<Time at={entry.atMs} label={label} />
+										<details className="read-work">
+											<summary className="work-toggle">
+												<Icon name="chevron" />
+												Asked {entry.questions.length} questions
+											</summary>
+											<ol>
+												{entry.questions.map((q) => (
+													<li
+														key={q.moment}
+														className="read-entry"
+														data-moment={q.moment}
+													>
+														{q.text}
+													</li>
+												))}
+											</ol>
+										</details>
+									</div>
 								) : entry.kind === "attempt" ? (
 									writing ? (
 										<Delivery
@@ -201,6 +223,8 @@ export function Conversation({
 			return;
 		}
 		if (item) {
+			const batch = item.closest("details");
+			if (batch) batch.open = true;
 			item.tabIndex = -1;
 			item.focus({ preventScroll: true });
 			item.scrollIntoView({ block: "center" });

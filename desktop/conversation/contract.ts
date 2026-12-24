@@ -38,6 +38,7 @@ export type Item =
 	| ({ id: string; atMs: number | null } & (
 			| Message
 			| Step
+			| { kind: "asked"; questions: { moment: string; text: string }[] }
 			| { kind: "notice"; text: string; error?: boolean }
 	  ));
 

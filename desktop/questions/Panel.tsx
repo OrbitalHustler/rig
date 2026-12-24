@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Icon } from "../icon";
 import type { Action, Group, Moment, Question } from "./contract";
 import { words } from "./contract";
 import "./cards.css";
@@ -139,11 +140,12 @@ function Sheet({ group, act, show, disabled }: Controls & { group: Group }) {
 				)}
 				<button
 					className="question-fold"
+					aria-expanded={!folded}
 					type="button"
 					aria-label={folded ? "Expand questions" : "Collapse questions"}
 					onClick={toggle}
 				>
-					{folded ? "⌃" : "⌄"}
+					<Icon name="chevron" />
 				</button>
 			</div>
 			{!folded && native && (

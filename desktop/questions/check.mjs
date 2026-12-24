@@ -18,6 +18,13 @@ export async function questions(visit, proof, width) {
 		p.screenshot({ path: join(proof, `questions-${name}-${width}.png`) });
 	await expect(panel.locator(".question-marks button")).toHaveCount(10);
 	await shot("one");
+	const batch = p.locator("details.read-work");
+	await expect(batch.locator("summary")).toHaveText("Asked 10 questions");
+	await expect(batch).not.toHaveAttribute("open", "");
+	await batch.locator("summary").click();
+	await expect(batch.locator("li")).toHaveCount(10);
+	await batch.locator("summary").click();
+	await expect(panel.locator(".question-fold svg")).toBeVisible();
 	await button(panel, /^Question 10:/).click();
 	await expect(panel.locator("h2")).toContainText("back cover");
 	await button(panel, /^Question 1:/).click();
@@ -49,7 +56,9 @@ export async function questions(visit, proof, width) {
 	await button(panel, /^Question 2:/).click();
 	await expect(field).toHaveValue("Add the office phone number");
 	await button(panel, "Show where it asked").click();
-	await expect(p.locator(".read-entry:focus")).toContainText("tide table");
+	await expect(batch.locator("li:focus")).toContainText("tide table");
+	await expect(batch.locator("li:focus")).toBeVisible();
+	await shot("asked");
 	await expect(p.locator(".read-entry:focus")).toBeInViewport();
 	await button(panel, "Send 2 answers").click();
 	await expect(p.locator(".question-count")).toHaveText("8 questions");
@@ -190,6 +199,11 @@ export async function questions(visit, proof, width) {
 	await expect(link.locator(".read-entry:focus")).toContainText("old map");
 	await link.close();
 	const r = await visit("withdrawn", width);
+	await button(r, "Show where it asked").click();
+	await expect(r.locator(".read-entry:focus")).toHaveText(/Which walk/);
+	await expect(r.locator("summary.work-toggle")).toContainText(
+		"Asked 9 questions",
+	);
 	if (width === 760) await heldNote(r);
 	await button(r, "Dune path").click();
 	await button(r, "Link only").click();
