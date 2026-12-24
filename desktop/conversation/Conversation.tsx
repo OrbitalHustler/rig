@@ -449,8 +449,11 @@ export function Conversation({
 			};
 			const above = up ? distance("earlier") : Infinity;
 			const below = down ? distance("later") : Infinity;
-			if (above < 2 && above <= below) up?.();
-			else if (below < 2) down?.();
+			if (above < 2 && above <= below) {
+				// Home can reach the edge again before its scroll event fires.
+				if (!returning.current) syncPosition();
+				up?.();
+			} else if (below < 2) down?.();
 		}
 		function schedule() {
 			if (!frame) frame = requestAnimationFrame(check);
@@ -469,7 +472,7 @@ export function Conversation({
 			el.removeEventListener("scroll", schedule, true);
 			el.removeEventListener("click", schedule, true);
 		};
-	}, [blocked, up, down, turns]);
+	}, [blocked, up, down, turns, syncPosition]);
 	function chat() {
 		const edit = cards?.inbox.find((c) => c.editing);
 		if (edit) controls.act({ kind: "cancel", id: edit.id });

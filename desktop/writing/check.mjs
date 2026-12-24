@@ -110,14 +110,14 @@ export async function writing(visit, proof, width) {
 	await expect(pending.locator("small")).toHaveText(
 		"This may not have arrived",
 	);
-	const original = await pending.locator("..").getAttribute("data-entry");
+	const original = await pending.locator("..").getAttribute("data-moment");
 	await button(p, "Resume").click();
 	await expect(button(p, "Stop")).toBeEnabled();
 	await field.fill("After resuming");
 	await field.press("Enter");
 	await expect(pending).toHaveCount(1);
 	await expect(p.locator(".read-entry").last()).toContainText("After resuming");
-	await expect(pending.locator("..")).toHaveAttribute("data-entry", original);
+	await expect(pending.locator("..")).toHaveAttribute("data-moment", original);
 	await p.evaluate(() => {
 		location.hash = "confirmed";
 	});
@@ -126,7 +126,7 @@ export async function writing(visit, proof, width) {
 		.locator(".read-entry")
 		.filter({ hasText: "Interrupted while sending" });
 	await expect(old).toHaveCount(1);
-	await expect(old).toHaveAttribute("data-entry", original);
+	await expect(old).toHaveAttribute("data-moment", original);
 	await expect(p.locator(".read-entry").last()).toContainText("After resuming");
 	await p.close();
 
