@@ -7,7 +7,6 @@ import select
 import shutil
 import signal
 import socket
-import sqlite3
 import subprocess
 import tempfile
 import time
@@ -196,31 +195,18 @@ class Tray(unittest.TestCase):
                               stdout=subprocess.PIPE)
 
     def test_quit(self):
-        # Keep one real journal job in flight until the window drains.
-        seed = self.start()
-        seed.terminate()
-        self.assertEqual(seed.wait(timeout=5), 0)
-        with sqlite3.connect(self.db) as db:
-            db.executescript("""
-                INSERT INTO conversations(rig,cwd,account,root,session,provider)
-                    VALUES('task','nodes/42','Local','/fixture','thread','codex');
-                INSERT INTO journal_auto(rig,binding,version,enabled) VALUES('task','binding','v',1);
-            """)
-        db.close()
+        # Hold the real desktop drain until the ownership checks finish.
         self.stage_editor()
-        (self.tree / "desktop/journal-review.cjs").write_text("""
-            require('node:fs').readFileSync(process.argv[2] + '/test-gate')
-            console.log(JSON.stringify({outcome: 'quiet'}))
-        """)
-        mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGIO})
-        self.addCleanup(signal.pthread_sigmask, signal.SIG_SETMASK, mask)
-        gate = (self.profile / "test-gate").open("wb")
-        fcntl.fcntl(gate, fcntl.F_SETLEASE, fcntl.F_WRLCK)
-        try:
-            core = self.start()
-        finally:
-            self.addCleanup(gate.close)
-        self.assertIsNotNone(signal.sigtimedwait({signal.SIGIO}, 5))
+        main = self.tree / "desktop/main.cjs"
+        point = 'contents.send("close");'
+        code = main.read_text()
+        self.assertEqual(code.count(point), 1)
+        main.write_text(code.replace(point, """
+            fs.writeFileSync(join(directory,"draining"), "");
+            while (!fs.existsSync(join(directory,"allow-drain")))
+                Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);
+        """ + point))
+        core = self.start()
         # The initial attempt must fail before the watcher appears.
         self.assertIn("tray unavailable", self.line(core, stderr=True))
         self.bus.request_name(WATCHER)
@@ -239,8 +225,7 @@ class Tray(unittest.TestCase):
         profile = dict(path=str(self.profile), directory=identity(self.profile),
                        database=identity(self.db))
         self.click(key)
-        until(lambda: (self.profile / ".core-quit").exists())
-        self.assertEqual(editor.wait(timeout=6), 0)
+        until(lambda: (self.profile / "draining").exists())
         self.click(self.action("Stopping Rig Core…", False))
         self.assertIn("Stopping", self.item.Get(ITEM, "ToolTip")[3])
         self.assertNotEqual(self.icons(), running)
@@ -262,7 +247,9 @@ class Tray(unittest.TestCase):
             queued.sendall(frame(request(conversation_list_v1=profile)))
             queued.settimeout(5)
             self.assertEqual(receive(queued)["pid"], self.pid)
-            gate.close()
+            (self.profile / "allow-drain").touch()
+            self.assertEqual(editor.wait(timeout=6), 0)
+            self.assertTrue((self.profile / ".core-quit").exists())
             self.assertEqual(core.wait(timeout=6), 0)
             self.assertEqual(stalled.recv(1), b"")
             self.assertEqual(queued.recv(1), b"")

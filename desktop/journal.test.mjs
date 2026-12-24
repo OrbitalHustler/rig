@@ -5,7 +5,17 @@ import test from "node:test";
 import { expect } from "@playwright/test";
 import { openRenderer } from "./renderer-fixture.mjs";
 
-function fixture({ dashboard, extra = 0 }) {
+function fixture({ dashboard, extra = 0, reader }) {
+	if (reader)
+		dashboard.reader = {
+			enabled: true,
+			calls: 0,
+			unknown: 0,
+			input: 0,
+			output: 0,
+			cached: 0,
+			lines: {},
+		};
 	const rows = [
 		"a",
 		"b",
@@ -14,7 +24,9 @@ function fixture({ dashboard, extra = 0 }) {
 		key,
 		nodes: [1],
 		number: i + 1,
-		name: "Two-tab refresh",
+		name: reader
+			? ["Prototype assembly", "Measure the frame"][i]
+			: "Two-tab refresh",
 		provider: "codex",
 		cwd: "/example",
 		bound: true,
@@ -23,8 +35,10 @@ function fixture({ dashboard, extra = 0 }) {
 		{
 			id: 1,
 			parent: null,
-			title: "Authentication",
-			body: "Check token rotation.",
+			title: reader ? "Cabinet workshop" : "Authentication",
+			body: reader
+				? "Check the hinges before painting."
+				: "Check token rotation.",
 		},
 	];
 	function turn(n) {
@@ -119,7 +133,18 @@ function fixture({ dashboard, extra = 0 }) {
 			layout: null,
 		}),
 		dashboard: async () => dashboard,
-		onDashboard: () => () => {},
+		onDashboard: (listener) => {
+			window.publish = () => {
+				listener();
+			};
+			window.board = dashboard;
+			return () => {};
+		},
+		summaries: async (enabled) => {
+			dashboard.reader.enabled = enabled;
+			window.publish();
+			return "applied";
+		},
 		seeHistory: async () => [],
 		onChange() {},
 		onConnection(listener) {
@@ -144,6 +169,44 @@ function fixture({ dashboard, extra = 0 }) {
 		onTalk: () => () => {},
 		talk: async () => ({
 			turns: [
+				...(reader
+					? [
+							{
+								id: "7",
+								items: [
+									{
+										id: "paint",
+										kind: "message",
+										from: "agent",
+										atMs: null,
+										parts: [
+											{ kind: "text", text: "Please send the paint code." },
+										],
+									},
+								],
+							},
+							{
+								id: "between",
+								items: [
+									{
+										id: "tasks",
+										kind: "message",
+										from: "agent",
+										atMs: null,
+										parts: [
+											{
+												kind: "text",
+												text: Array.from(
+													{ length: 32 },
+													(_, i) => `Panel ${i + 1} checked.`,
+												).join("\n\n"),
+											},
+										],
+									},
+								],
+							},
+						]
+					: []),
 				{
 					id: "8",
 					items: [
@@ -152,14 +215,26 @@ function fixture({ dashboard, extra = 0 }) {
 							kind: "message",
 							from: "user",
 							atMs: null,
-							parts: [{ kind: "text", text: "Question 8" }],
+							parts: [
+								{
+									kind: "text",
+									text: reader ? "What can we finish today?" : "Question 8",
+								},
+							],
 						},
 						{
 							id: "a",
 							kind: "message",
 							from: "agent",
 							atMs: null,
-							parts: [{ kind: "text", text: "Answer 8" }],
+							parts: [
+								{
+									kind: "text",
+									text: reader
+										? "The hinges are in. I’ll wait for the colour."
+										: "Answer 8",
+								},
+							],
 						},
 					],
 				},
@@ -222,7 +297,7 @@ test("a lost journal link reply still lets me leave All and work offline", async
 	await expect(page.locator("#page-2")).toHaveAttribute("aria-current", "page");
 });
 
-test("two interrupted Pauses and a hidden draft each veto close independently", async (t) => {
+test("two interrupted journal resolutions and a hidden draft each veto close independently", async (t) => {
 	const { page, errors } = await openRenderer(
 		t,
 		{ width: 1260, height: 840 },
@@ -230,11 +305,12 @@ test("two interrupted Pauses and a hidden draft each veto close independently", 
 	);
 	await page.locator("#page-1").click();
 	await page.evaluate(() => {
+		window.confirm = () => true;
 		window.blocked = {};
 		window.writes = [];
 		window.settings = {
-			a: { enabled: true, version: "a1" },
-			b: { enabled: true, version: "b1" },
+			a: { held: true, attempt: "1", version: "a1" },
+			b: { held: true, attempt: "2", version: "b1" },
 		};
 		window.failReply = true;
 		window.pages.journalAuto = async (id, change) => {
@@ -263,7 +339,7 @@ test("two interrupted Pauses and a hidden draft each veto close independently", 
 			.click();
 		await click("Journal");
 		await click("Journal options");
-		await click("Pause");
+		await click("Resolve…");
 	}
 	await click("Chat");
 	await page
@@ -276,24 +352,24 @@ test("two interrupted Pauses and a hidden draft each veto close independently", 
 		window.blocked.a(Error());
 	});
 	await expect(dialog).toContainText("Codex #2");
-	await expect(dialog).toContainText(/may still run and use Codex/);
+	await expect(dialog).toContainText(/Could not check/);
 	assert.equal(await close(), false);
 	await expect(dialog).toContainText("Codex #2");
 	await page.evaluate(() => {
 		window.unreadable = false;
-		window.settings.b.version = "b2";
+
 		window.retry = true;
 	});
 	await click("Check again");
-	await click("Retry pause");
+	await click("Retry resolve");
 	await expect(dialog).toContainText("Codex #1");
 	assert.equal(await close(), false);
-	await click("Keep enabled");
+	await click("Leave unconfirmed");
 	await expect(dialog).toHaveCount(0);
 	assert.deepEqual(await page.evaluate(() => window.writes), [
-		["a", "pause", "a1"],
-		["b", "pause", "b1"],
-		["b", "pause", "b2"],
+		["a", "resolve", "a1"],
+		["b", "resolve", "b1"],
+		["b", "resolve", "b1"],
 	]);
 	assert.equal(await close(), false);
 	await click("Review replies");
@@ -332,9 +408,7 @@ test("journal recovery preserves consent and does not resolve a replacement revi
 	await page.locator(".session-open").first().click();
 	await click("Journal");
 	await click("Journal options");
-	await click("Enable…");
-	await click("Retry enable");
-	await expect(dialog).toContainText("Automatic journaling is off");
+	await expect(page.getByRole("button", { name: "Enable…" })).toHaveCount(0);
 	await page.evaluate(() => {
 		window.auto = {
 			version: "v1",
@@ -345,14 +419,12 @@ test("journal recovery preserves consent and does not resolve a replacement revi
 		};
 		window.approved = true;
 	});
-	await click("Keep off");
-	await click("Journal options");
+
 	await click("Resolve…");
-	await expect(dialog).toContainText("previous review is still unconfirmed");
+	await expect(dialog).toContainText("review is still unconfirmed");
 	await expect(dialog.getByRole("button", { name: /Retry/ })).toHaveCount(0);
-	await click("Keep paused");
+	await click("Leave unconfirmed");
 	assert.deepEqual(await page.evaluate(() => window.calls), [
-		["a", "enable", undefined],
 		["a", "resolve", "original"],
 	]);
 	assert.deepEqual(errors, []);
@@ -399,55 +471,7 @@ test("journal in the desktop renderer", async (t) => {
 		else await prompt.dismiss();
 		await action;
 	}
-	await confirmAuto("Enable…", /catches up.*128 KiB.*usage.*Pause/, false);
-	await expect(button("Enable…")).toBeVisible();
-	await confirmAuto(
-		"Enable…",
-		/desktop closed.*5 new completed turns or 5 minutes idle.*read-only/,
-	);
-	await expect(button("Pause")).toBeVisible();
-	await expect(
-		panel.getByText(/Automatic on · Core unavailable/),
-	).toBeVisible();
-	await shot("automatic");
-	await button("Pause").focus();
-	await page.evaluate(() => {
-		window.auto.online = true;
-		window.auto.running = true;
-		window.auto.held = true;
-	});
-	await expect(panel.getByText(/Core online · Reviewing/)).toBeVisible();
-	await expect(button("Pause")).toBeFocused();
-	await expect(button("Resolve…")).toHaveCount(0);
-	await page.evaluate(() => {
-		const read = window.pages.journalAuto;
-		window.pages.journalAuto = async (...args) => {
-			window.pages.journalAuto = read;
-			const earlier = await read(...args);
-			await new Promise((resolve) => {
-				window.completeSample = resolve;
-			});
-			return earlier;
-		};
-	});
-	await page.waitForFunction(() => !!window.completeSample);
-	await click("Pause");
-	await expect(panel.getByText(/Automatic paused.*Reviewing/)).toBeVisible();
-	await page.evaluate(async () => {
-		window.completeSample();
-		await new Promise(requestAnimationFrame);
-	});
-	await expect(panel.getByText(/Automatic paused.*Reviewing/)).toBeVisible();
-	await page.evaluate(() => {
-		window.auto.running = false;
-		window.auto.held = true;
-	});
-	await expect(button("Resolve…")).toBeVisible();
-	await expect(button("Generate entry…")).toBeDisabled();
-	await confirmAuto("Resolve…", /paused.*charged/);
-	await expect(button("Resume…")).toBeVisible();
-
-	await confirmAuto("Resume…", /5 new completed turns/);
+	await expect(button("Enable…")).toHaveCount(0);
 	await page.evaluate(() => {
 		const original = window.pages.journalNow;
 		window.pages.journalNow = () =>
@@ -462,12 +486,11 @@ test("journal in the desktop renderer", async (t) => {
 	});
 	await confirmAuto("Generate entry…", /Codex/);
 	await expect(button("Generating…")).toBeDisabled();
-	await click("Pause");
-	await expect(panel.getByText(/Automatic paused.*Reviewing/)).toBeVisible();
+
 	await expect(button("Resolve…")).toHaveCount(0);
 	await page.evaluate(() => window.finishReview());
 	await expect(panel.getByText("Reviewed without a new entry.")).toBeVisible();
-	await expect(button("Resume…")).toBeVisible();
+	await expect(button("Generate entry…")).toBeVisible();
 
 	await click("Turns 2–4");
 	await expect(panel.locator(".turn:visible small")).toHaveText([
@@ -709,7 +732,7 @@ test("journal in the desktop renderer", async (t) => {
 	await entry.getByText("Link pages…").click();
 	const dialog = page.getByRole("dialog");
 	await page.screenshot({ path: `${dir}/picker.png` });
-	const check = (n) => dialog.getByRole("checkbox", { name: `#${n} Overview` });
+	const check = (n) => dialog.getByRole("checkbox", { name: `Overview #${n}` });
 	// A refusal before commit must stay attached to this entry until the
 	// authoritative read settles, even if the user tries to leave twice.
 	await page.evaluate(() => {
@@ -764,7 +787,7 @@ test("journal in the desktop renderer", async (t) => {
 	await expect(entry.getByText("Pages · 2")).toBeVisible();
 	await page.locator("#page-2").click();
 	await click("Journal links · 1");
-	await expect(dialog).toContainText("#1 Two-tab refresh");
+	await expect(dialog).toContainText("Two-tab refresh #1");
 	await expect(dialog).toContainText("Both tabs submitted");
 	await page.setViewportSize({ width: 560, height: 360 });
 	await page.screenshot({ path: `${dir}/linked.png` });
@@ -1212,5 +1235,100 @@ for (const recovered of [true, false])
 			await expect(page.getByText(/This turn is unavailable/)).toHaveCount(0);
 		} else
 			await expect(page.getByText(/This turn is unavailable/)).toBeVisible();
+		assert.deepEqual(errors, []);
+	});
+
+for (const width of [1440, 900])
+	test(`summary arrives without moving the chat at ${width}`, async (t) => {
+		const { page, errors } = await openRenderer(
+			t,
+			{ width, height: 850 },
+			fixture,
+			{ reader: true },
+		);
+		await page.locator("#page-1").click();
+		await page.locator(".session-open").first().click();
+		const box = page.getByRole("textbox", { name: "Message" });
+		const end = page
+			.getByText("The hinges are in. I’ll wait for the colour.", {
+				exact: true,
+			})
+			.first();
+		await expect(end).toBeVisible();
+		await box.fill("Please keep the original sketch.");
+		await page.evaluate(() => document.fonts.ready);
+		const place = await end.boundingBox();
+		for (const [pending, incomplete, label] of [
+			[["1"], [], "Waiting to summarize"],
+			[[], ["1"], "No summary available yet"],
+		]) {
+			await page.evaluate(
+				([pending, incomplete]) => {
+					Object.assign(window.board.reader, { pending, incomplete });
+					window.publish();
+				},
+				[pending, incomplete],
+			);
+			await expect(page.getByText(label)).toBeVisible();
+			assert.deepEqual(await end.boundingBox(), place);
+		}
+		await page.evaluate(() => {
+			const line = (text) => ({ text, turn: "8", at: 1798095600 });
+			window.board.lastTurns = {
+				1: {
+					at: 1798095600,
+					reply: "The hinges are in. I’ll wait for the colour.",
+				},
+				2: { at: 1798093000, reply: "The frame is 40 cm wide." },
+			};
+			const r = window.board.reader;
+			r.lines[1] = {
+				outcome: line("The hinges are fitted."),
+				needs: { ...line("Send the paint code."), turn: "7" },
+				next: line("Paint the frame."),
+			};
+			Object.assign(r, {
+				incomplete: [],
+				calls: 12,
+				input: 16464,
+				cached: 0,
+				output: 1576,
+			});
+			window.publish();
+		});
+		const link = page.getByRole("button", { name: /Needs you.*paint code/ });
+		await expect(link).toBeVisible();
+		await expect(box).toBeFocused();
+		await expect(box).toHaveValue("Please keep the original sketch.");
+		assert.deepEqual(await end.boundingBox(), place);
+		mkdirSync("artifacts/reader", { recursive: true });
+		await page.screenshot({ path: `artifacts/reader/chat-${width}.png` });
+		const source = page.getByText("Please send the paint code.", {
+			exact: true,
+		});
+		await expect(source).not.toBeInViewport();
+		await link.click();
+		await expect(source).toBeInViewport();
+		await page.getByRole("button", { name: "Rig windows" }).click();
+		const toggle = page.getByRole("switch", { name: /Summaries/ });
+		await expect(toggle).toHaveAttribute("aria-checked", "true");
+		await page.screenshot({ path: `artifacts/reader/usage-${width}.png` });
+		await toggle.click();
+		await expect(toggle).toHaveAttribute("aria-checked", "false");
+		await page.evaluate(() => {
+			window.confirm = () => false;
+		});
+		await toggle.click();
+		await expect(toggle).toHaveAttribute("aria-checked", "false");
+		await page.keyboard.press("Escape");
+		await page.getByRole("button", { name: "All conversations" }).click();
+		await expect(page.locator(".past-words").first()).toContainText(
+			"Send the paint code.",
+		);
+		await page.screenshot({ path: `artifacts/reader/all-${width}.png` });
+		await page.getByPlaceholder("Name, #, node or last words").fill("colour");
+		await expect(page.locator(".past-words").first()).toContainText(
+			"wait for the colour",
+		);
 		assert.deepEqual(errors, []);
 	});

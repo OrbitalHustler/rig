@@ -148,7 +148,7 @@ The desktop can close or restart without ending accepted work. Keep intent and p
 5. [x] #68 Verify the combined lifecycle and storage changes including #59. Check interruption and recovery with CLI and desktop together.
 6. [x] #60 Move remaining storage callers to the verified owner. Keep caller permissions and document local access.
 7. [x] #61 Retire the separate page executable. A fresh two-binary install passed concurrent desktop and CLI use, sidebar lookup, owner restart and [interrupted activation recovery](../deploy/test_activation.py).
-8. [x] #58 Consolidate validation and storage ownership. [Caller checks](../tests/wake/list.py), interrupted saves, [journal drain](../desktop/journal-core.mjs) and [wake recovery](../experiments/codex/together.py) passed after full review and focused verification.
+8. [x] #58 Consolidate validation and storage ownership. [Caller checks](../tests/wake/list.py), interrupted saves, journal drain and [wake recovery](../experiments/codex/together.py) passed after full review and focused verification.
 
 ### Further experiments
 

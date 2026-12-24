@@ -198,12 +198,12 @@ class Release(unittest.TestCase):
                 INSERT INTO links(rig,node) VALUES('c',1);
             """)
         baseline = self.api["inspect"](path, 15)
-        migrated = self.api["migrate"](self.previous, path, 17)
+        migrated = self.api["migrate"](self.previous, path, 18)
         self.api["compare"](baseline, migrated)
         with closing(sqlite3.connect(path)) as db, db:
             db.execute("UPDATE pages SET body=CASE id WHEN 1 THEN 'two' ELSE 'one' END")
         with self.assertRaisesRegex(self.api["Stop"], "pages"):
-            self.api["compare"](baseline, self.api["inspect"](path, 17))
+            self.api["compare"](baseline, self.api["inspect"](path, 18))
         with patch.dict(self.api, migrate=lambda *args: dict(baseline, draft=(0, b""))):
             self.assertIn("at private rehearsal", self.run_ship())
         self.assertEqual(self.api["tip"](), self.old)

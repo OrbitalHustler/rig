@@ -2,7 +2,7 @@
 
 Rig is a desktop workspace for notes and coding agents. Start with a page, launch a conversation, then bring in an investigator, reviewer or journal keeper when the work calls for one.
 
-The Linux app stores Markdown pages locally and opens Claude Code and Codex conversations. In Rig you can [delegate between Codex conversations](docs/CLI.md#delegate-to-another-conversation), [request a completion notice](docs/WAKE.md) and keep a [journal](#keep-a-codex-journal-with-the-window-closed). `mise run dev` runs the earlier [ACP chat prototype](docs/archive/RUN.md).
+The Linux app stores Markdown pages locally and opens Claude Code and Codex conversations. In Rig you can [delegate between Codex conversations](docs/CLI.md#delegate-to-another-conversation), [request a completion notice](docs/WAKE.md) and keep a [journal](#codex-summaries-and-journals). `mise run dev` runs the earlier [ACP chat prototype](docs/archive/RUN.md).
 
 ## Try the desktop
 
@@ -78,25 +78,17 @@ Exit a stale client before reattaching, even if it reconnected on its own. If th
 
 For offline verification, run `python3 desktop/native-smoke.py --codex` after building. This uses the sidebar prerequisites below. It mounts the installed standalone package read-only, starts a disposable shared daemon inside the fixture and uses a loopback simulated model. Inspect `codex-empty.png`, `codex-mixed.png`, `codex-recovered.png` and `codex-switched.png` in the printed directory. Use `--codex-drift` instead to exercise standalone 0.177.3 with the installed 0.157.1 Linux x86_64 managed daemon package mounted read-only. Both modes check the reported CLI and daemon versions and retry Open with a missing rollout before restoring it.
 
-### Keep a Codex journal with the window closed
+### Codex summaries and journals
 
-Open a bound Codex conversation and choose **Journal**. **Generate entry…** works on demand, including while paused. **Enable…** saves consent for that conversation. Rig Core checks for 5 new completed turns or 5 minutes idle with new work. The isolated keeper sends Codex an excerpt since the last published entry. Reviews can consume usage even when the keeper stays quiet. Settings from the earlier desktop-only prototype require fresh consent.
+**R → Summaries for all chats** starts off. Turning it on lets Core send excerpts of Codex conversations to Codex after new activity, including while the desktop is closed. The menu shows measured input, cached and output tokens today. Calls without a usage report can still cost tokens. Turning it off stops new calls. History already sent cannot be recalled.
 
-The [installed app](docs/LAUNCHER.md#start-and-check-core) starts Core for the session. Closing the window leaves Core running for automatic journals and [waits](docs/WAKE.md). Use **Quit Rig Core** in the tray to close both.
+The original reply stays available immediately. A summary can miss details. Select a dated line to read its source. Rig names an unnamed chat once. All searches the closing reply as well as the summary.
 
-When running from a checkout, start Core separately after `mise run desktop-build`. Keep the build in place and use the same profile, Linux user, HOME and network namespace as the desktop. In another terminal run
+Use **Journal → … → Generate entry** for a manual journal review. Old entries and unconfirmed attempts remain. Inspect the journal before choosing **Resolve**. Generating again can repeat a charge.
 
-```sh
-./target/debug/rig-core serve --profile "$profile"
-```
+The [installed app](docs/LAUNCHER.md#start-and-check-core) starts Core for the session. Use **Quit Rig Core** in the tray to close both. From a checkout, run `mise run desktop-build`, then `./target/debug/rig-core serve --profile "$profile"` with the same user, HOME and network namespace. Use Ctrl+C to drain before replacing a build.
 
-Check the checkout’s Core with `./target/debug/rig core status --profile "$profile"`. The Journal panel shows the saved setting separately from Core availability. An unavailable Core can catch up when restarted. History requires the existing Codex daemon.
-
-**Pause** blocks new automatic reviews. Work already admitted can finish. If a setting change goes unconfirmed, the window stays open and checks the saved value. Choose **Retry pause** to stop future reviews if they’re still enabled. **Keep enabled** accepts the current setting. If the check fails, choose **Check again** or **Leave unconfirmed**. Automatic reviews may continue until a pause is confirmed.
-
-Ctrl+C in Core's terminal requests a drain. Wait for exit before replacing the build. After a crash a surviving worker can still publish. If a review remains unconfirmed after the worker exits, inspect the journal before using **Resolve…**. This clears that attempt and leaves automation paused. Resuming or generating again may repeat a charge.
-
-See the [isolated tests](tests/keeper/review.md#offline-verification) for scenarios without a live model.
+See [reader checks](tests/keeper/review.md#offline-verification).
 
 ### Develop the Rig sidebar
 

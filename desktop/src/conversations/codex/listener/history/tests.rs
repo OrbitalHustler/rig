@@ -166,3 +166,28 @@ fn command_detail_distinguishes_missing_from_empty() {
     reply["data"][0]["outputDeferred"] = json!(false);
     assert!(read(&reply).is_ok());
 }
+
+#[test]
+fn summary_marks_missing_turns_and_numbers_only_supplied_sources() -> Result<()> {
+    let huge = json!({"messages":[{"user":"Cabinet plans"},{"agent":"本".repeat(50000)}]});
+    let last = (
+        ("latest".to_string(), 2),
+        json!({"messages":[{"user":"Continue."},{"agent":"Done"}]}),
+    );
+    let (input, sources) = bounded(
+        json!({}),
+        vec![(("earlier".into(), 1), huge.clone()), last],
+        false,
+        true,
+    )?;
+    assert_eq!(input["partial"], true);
+    assert_eq!(input["topicOnly"], "Cabinet plans");
+    assert_eq!(input["turns"][0]["turn"], 1);
+    assert_eq!(sources, vec![("latest".to_string(), 2)]);
+    let (input, _) = bounded(json!({}), vec![(("big".into(), 1), huge)], false, true)?;
+    assert_eq!(input["partial"], true);
+    assert_eq!(input["topicOnly"], "Cabinet plans");
+    assert!(input.to_string().len() < 128 * 1024);
+    assert!(messages(vec![line()]).is_empty());
+    Ok(())
+}

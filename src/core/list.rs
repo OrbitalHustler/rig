@@ -10,8 +10,6 @@ pub(super) async fn listen(
     listener: UnixListener,
     owner: &Owner,
     store: &Arc<CoreStore>,
-    checks: &Arc<journal::Checks>,
-    background_stop: &CancellationToken,
     storage_stop: &CancellationToken,
 ) -> Result<()> {
     let server = Arc::new(Storage {
@@ -20,8 +18,6 @@ pub(super) async fn listen(
         grant: admission::grant(&owner.profile.path)
             .inspect_err(|error| eprintln!("Cannot prepare Core write access: {error}"))
             .ok(),
-        checks: Arc::clone(checks),
-        background_stop: background_stop.clone(),
         stop: storage_stop.clone(),
         window: tokio::sync::Mutex::new(()),
     });
@@ -45,21 +41,15 @@ struct Storage {
     owner: Owner,
     store: Arc<CoreStore>,
     grant: Option<admission::Identity>,
-    checks: Arc<journal::Checks>,
-    background_stop: CancellationToken,
     stop: CancellationToken,
     window: tokio::sync::Mutex<()>,
 }
 
 impl Storage {
     fn execute(&self, op: rig_pages::PageOperation, role: transport::StoragePeer) -> Result<Value> {
-        let failed = |rig: &str, version: &str| self.checks.failed(rig, version);
-        op.execute(
-            &self.store,
-            role,
-            (!self.background_stop.is_cancelled()).then_some(&failed),
-            &|sequence, page| self.store.publish(sequence, page),
-        )
+        op.execute(&self.store, role, &|sequence, page| {
+            self.store.publish(sequence, page)
+        })
     }
 
     async fn serve(self: Arc<Self>, mut socket: UnixStream) -> Result<()> {

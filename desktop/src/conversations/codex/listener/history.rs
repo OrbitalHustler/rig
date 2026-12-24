@@ -68,11 +68,12 @@ pub(in crate::conversations::codex) fn visit(
     call: impl FnMut(&str, Value) -> Result<Value>,
     project: impl FnMut(&Value, Vec<Value>, bool) -> Result<()>,
 ) -> Result<(Value, Option<Earlier>)> {
-    filtered(thread, earlier, call, |_| true, project)
+    filtered(thread, earlier, false, call, |_| true, project)
 }
 fn filtered(
     thread: &str,
     earlier: Option<&Earlier>,
+    first: bool,
     mut call: impl FnMut(&str, Value) -> Result<Value>,
     include: impl Fn(&str) -> bool,
     mut project: impl FnMut(&Value, Vec<Value>, bool) -> Result<()>,
@@ -80,7 +81,7 @@ fn filtered(
     if let Some(old) = earlier {
         ensure!(old.thread == thread, "Wrong conversation")
     }
-    let params = json!({"threadId":thread,"itemsView":"notLoaded","sortDirection":"desc","limit":12,"cursor":earlier.map(|x|&x.cursor)});
+    let params = json!({"threadId":thread,"itemsView":"notLoaded","sortDirection":if first{"asc"}else{"desc"},"limit":if first{1}else{12},"cursor":earlier.map(|x|&x.cursor)});
     let headers = call("thread/turns/list", params.clone())?;
     let revision = &headers["itemsRevision"];
     ensure!(
@@ -321,6 +322,7 @@ impl Reader<'_> {
         let (_, next) = filtered(
             self.thread,
             earlier,
+            false,
             |method, p| b.wait(c.call(method, p)),
             include,
             |h, items, _| {
@@ -332,4 +334,138 @@ impl Reader<'_> {
         )?;
         Ok((uses, next))
     }
+}
+
+pub(crate) type Excerpt = (Value, Vec<(String, u64)>);
+
+pub(crate) fn excerpt(
+    root: &str,
+    cwd: &str,
+    thread: &str,
+    imported: bool,
+    end: &str,
+    phase: &str,
+    unnamed: bool,
+) -> Result<Excerpt> {
+    let b = Budget::new()?;
+    let mut c = Client::open(&b, root, super::Purpose::Messaging)?;
+    c.metadata(&b, root, cwd, thread, super::ThreadKind::for_link(imported))?;
+    let mut call = |method: &str, p| b.wait(c.call(method, p));
+    let mut rows = Vec::new();
+    let (revision, older) = visit(thread, None, &mut call, |h, items, latest| {
+        let t = facts::turn(h, None)?;
+        if latest {
+            ensure!(
+                id(h)? == end && serde_json::to_string(&t.phase)? == phase,
+                "Ending changed"
+            )
+        }
+        let at = h["completedAt"]
+            .as_u64()
+            .unwrap_or(super::super::turn_millis(t.id) / 1000);
+        let status = if t.phase == Phase::Abandoned {
+            "cut off"
+        } else {
+            field_status(h)?
+        };
+        rows.push((
+            (id(h)?.to_string(), at),
+            json!({"status":status,"messages":messages(items)}),
+        ));
+        Ok(())
+    })?;
+    ensure!(!rows.is_empty());
+    let mut input = json!({});
+    if older.is_some() && unnamed {
+        let (first_revision, _) = filtered(
+            thread,
+            None,
+            true,
+            &mut call,
+            |_| true,
+            |_, items, _| {
+                if let Some(text) = messages(items).iter().find_map(|m| m["user"].as_str()) {
+                    input["topicOnly"] = json!(text.chars().take(320).collect::<String>());
+                }
+                Ok(())
+            },
+        )?;
+        ensure!(first_revision == revision);
+    }
+    bounded(input, rows, older.is_some(), unnamed)
+}
+
+fn field_status(h: &Value) -> Result<&str> {
+    h["status"].as_str().context("Missing turn status")
+}
+
+fn messages(items: Vec<Value>) -> Vec<Value> {
+    items
+        .iter()
+        .filter_map(|entry| {
+            let item = &entry["item"];
+            match item["type"].as_str()? {
+                "userMessage" => Some(json!({"user":item["content"].as_array()?.iter()
+                .filter_map(|p|p["text"].as_str()).collect::<Vec<_>>().join("\n")})),
+                "agentMessage" => Some(json!({"agent":item["text"].as_str()?})),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+fn bounded(
+    mut input: Value,
+    mut rows: Vec<((String, u64), Value)>,
+    mut partial: bool,
+    unnamed: bool,
+) -> Result<Excerpt> {
+    let mut room = 120 * 1024usize;
+    let mut keep = 0;
+    for (_, row) in rows.iter().rev() {
+        let Some(left) = room.checked_sub(serde_json::to_vec(row)?.len()) else {
+            break;
+        };
+        room = left;
+        keep += 1;
+    }
+    if unnamed
+        && keep < rows.len()
+        && !partial
+        && let Some(topic) = rows[0].1["messages"]
+            .as_array()
+            .and_then(|m| m.iter().find_map(|v| v["user"].as_str()))
+    {
+        input["topicOnly"] = json!(topic.chars().take(320).collect::<String>());
+    }
+    if keep == 0 {
+        // Retain the ending of an oversized reply, never imply complete coverage.
+        let last = &mut rows.last_mut().context("No ending")?.1;
+        let messages = last["messages"]
+            .as_array_mut()
+            .context("Missing messages")?;
+        let message = messages.pop().context("Missing message")?;
+        let (role, text) = message
+            .as_object()
+            .and_then(|m| m.iter().next())
+            .context("Missing text")?;
+        let text = text.as_str().context("Not text")?;
+        messages.clear();
+        messages.push(
+            json!({(role):&text[text.ceil_char_boundary(text.len().saturating_sub(16000))..]}),
+        );
+        keep = 1;
+        partial = true;
+    }
+    partial |= rows.len() > keep;
+    rows.drain(..rows.len() - keep);
+    if partial {
+        input["partial"] = json!(true)
+    }
+    for (i, (_, row)) in rows.iter_mut().enumerate() {
+        row["turn"] = json!(i + 1)
+    }
+    let (sources, turns): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+    input["turns"] = Value::Array(turns);
+    Ok((input, sources))
 }

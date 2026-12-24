@@ -441,8 +441,6 @@ except sqlite3.OperationalError as exc:
     };
     db.execute_batch("BEGIN; SELECT * FROM pages;").unwrap();
     assert_eq!(writer(), 2);
-    assert_eq!(discovery.next("").unwrap(), None);
-    assert_eq!(writer(), 2);
     discovery.conversation_list(1024).unwrap();
     assert_eq!(writer(), 2);
     db.execute_batch("ROLLBACK").unwrap();

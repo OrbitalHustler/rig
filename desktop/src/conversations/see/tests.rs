@@ -456,6 +456,7 @@ fn catch_up_retains_the_first_result_through_new_work_and_restart() -> Result<()
 fn no_stop_is_inferred_from_goal_continuation_or_from_a_pilot_going_to_sleep() -> Result<()> {
     let mut db = fixture()?;
     bind("new").apply(&mut db)?;
+    db.execute_batch("UPDATE reader SET enabled=1; INSERT INTO see(rig) VALUES('old');")?;
     let t = target("new");
     let mut r = reading(SECOND, Phase::Completed(10));
     r.earlier.push((
@@ -481,6 +482,7 @@ fn no_stop_is_inferred_from_goal_continuation_or_from_a_pilot_going_to_sleep() -
     });
     observe(&mut db, &t, r, 10 + GOAL_GAP)?;
     assert_eq!(count(&db)?, 1);
+    assert_eq!(due(&db, "new")?, 10 + GOAL_GAP);
     db.execute(
         "INSERT INTO team_request VALUES('wait',1,?,1,'{}',json_object('waiting',json('true')))",
         [FIRST],
@@ -493,6 +495,7 @@ fn no_stop_is_inferred_from_goal_continuation_or_from_a_pilot_going_to_sleep() -
         12,
     )?;
     assert_eq!(count(&db)?, 1);
+    assert_eq!(due(&db, "old")?, 312);
     Ok(())
 }
 
@@ -719,5 +722,74 @@ fn pending_mail_brings_a_held_chat_back_after_done_without_resuming_it() -> Resu
     assert_eq!(row["waiting"], 1);
     assert!(row["action"].is_null());
     assert!(crate::conversations::together::delivery::eligible(&db, &live, "new")?.is_none());
+    Ok(())
+}
+
+#[test]
+fn summaries_wait_for_consent_and_skip_initial_history() -> Result<()> {
+    let mut db = fixture()?;
+    let old = target("old");
+    observe(&mut db, &old, reading(FIRST, Phase::Completed(1)), 2)?;
+    db.execute("UPDATE reader SET enabled=1", [])?;
+    observe(
+        &mut db,
+        &target("hidden"),
+        reading(FIRST, Phase::Completed(1)),
+        2,
+    )?;
+    assert!(!db.prepare("SELECT 1 FROM summary")?.exists([])?);
+    observe(&mut db, &old, reading(SECOND, Phase::Interrupted(4)), 5)?;
+    assert_eq!(
+        db.query_one("SELECT due FROM summary", [], |r| r.get::<_, u64>(0))?,
+        5
+    );
+    Ok(())
+}
+
+fn due(db: &Connection, key: &str) -> Result<Time> {
+    Ok(db.query_one(
+        "SELECT due FROM summary WHERE rig=? ORDER BY id DESC LIMIT 1",
+        [key],
+        |r| r.get(0),
+    )?)
+}
+#[test]
+fn summary_due_follows_the_stop_recipient_and_fifth_ending() -> Result<()> {
+    for delegated in [true, false] {
+        let mut db = fixture()?;
+        bind("new").apply(&mut db)?;
+        db.execute("UPDATE reader SET enabled=1", [])?;
+        if delegated {
+            db.execute("UPDATE conversations SET pilot=1 WHERE rig='new'", [])?;
+        }
+        let t = target("new");
+        for n in 1..=5 {
+            let at = 10 + n;
+            observe(
+                &mut db,
+                &t,
+                reading(
+                    &format!("019abc00-0000-7000-8000-{n:012}"),
+                    Phase::Completed(at - 1),
+                ),
+                at,
+            )?;
+            assert_eq!(
+                due(&db, "new")?,
+                if delegated && n < 5 { at + 300 } else { at }
+            );
+        }
+        db.execute("DELETE FROM summary", [])?;
+        observe(
+            &mut db,
+            &t,
+            reading(
+                "019abc00-0000-7000-8000-000000000006",
+                Phase::Interrupted(16),
+            ),
+            17,
+        )?;
+        assert_eq!(due(&db, "new")?, 17);
+    }
     Ok(())
 }

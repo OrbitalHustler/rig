@@ -115,6 +115,14 @@ pub(super) fn record(
     if inserted == 0 {
         return Ok(false);
     }
+    if matches!(reason, "Finished" | "Failed" | "Goal stalled") {
+        tx.execute(
+            "UPDATE summary SET due=? WHERE claimed IS NULL AND turn=? AND rig IN
+            (SELECT c.rig FROM team_stop t JOIN conversations c ON c.number=t.subject
+             WHERE t.subject=? AND t.turn=? AND t.pilot IS NULL)",
+            params![at, turn, subject, turn],
+        )?;
+    }
     let result = ResultAt::latest(tx, subject)?.unwrap();
     tx.execute(
         "UPDATE team_wait SET notice=CASE WHEN deadline<=?1 THEN json_object('reason','Deadline')

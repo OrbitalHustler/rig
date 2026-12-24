@@ -176,13 +176,11 @@ async fn run_executor(
     store: &Arc<CoreStore>,
     trial: bool,
 ) -> Result<()> {
-    let reader = &store.reader;
     let listener = UnixListener::bind(owner.profile.address())?;
     let reads = UnixListener::bind(transport::address(&owner.profile))?;
     use tokio::signal::unix::{SignalKind, signal};
     let mut term = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    let checks = Arc::new(journal::Checks::default());
     let stop = CancellationToken::new();
     if let Some(session) = session {
         tray::start(&owner, &stop, session);
@@ -212,7 +210,7 @@ async fn run_executor(
         if trial {
             return Ok(());
         }
-        run(&stop, checks.poll(&owner.profile, reader, &stop)).await
+        run(&stop, journal::poll(store, &stop)).await
     };
     // This thread keeps the profile lock until process exit. It watches even
     // the last admitted click and never delays shutdown for a provider reply.
@@ -226,10 +224,7 @@ async fn run_executor(
     };
     let (((), accepted, polled), listed) = tokio::join!(
         background,
-        run(
-            &stop,
-            list::listen(reads, &owner, store, &checks, &stop, &storage_stop)
-        ),
+        run(&stop, list::listen(reads, &owner, store, &storage_stop)),
     );
     accepted.and(listed).and(polled).context(crate::Unconfirmed(
         "Core stopped after startup. Check pending work before retrying",

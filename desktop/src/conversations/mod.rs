@@ -9,6 +9,7 @@ mod herdr;
 pub(crate) mod journal;
 pub(crate) mod see;
 pub(crate) mod state;
+pub(crate) mod summary;
 pub(crate) mod together;
 pub(crate) mod work;
 use crate::{

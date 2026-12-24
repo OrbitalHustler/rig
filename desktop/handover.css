@@ -1,0 +1,65 @@
+.reader-setting {
+	border-top: 1px solid var(--line);
+	margin-top: 4px;
+	padding-top: 4px;
+}
+.reader-setting button[aria-checked="true"] span {
+	color: #a1d9ba;
+}
+.reader-setting p {
+	margin: 0 12px 6px;
+	font-size: 12px;
+	line-height: 1.55;
+	color: #a9b2c3;
+}
+.handover {
+	flex: none;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	height: 84px;
+	padding: 2px 12px;
+	border-bottom: 1px solid var(--line);
+	font-size: 12px;
+	color: var(--muted);
+}
+.chat .handover button {
+	display: grid;
+	grid-template-columns: 100px minmax(0, 1fr) auto;
+	gap: 8px;
+	align-items: baseline;
+	text-align: left;
+	padding: 2px 4px;
+	line-height: 18px;
+	font-size: 12px;
+	height: auto;
+	color: inherit;
+}
+.handover bdi {
+	font-size: 13px;
+	color: #e0e4ed;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	overflow: hidden;
+}
+.chat .handover button.needs span {
+	color: #ffb875;
+}
+.handover time {
+	color: #a4bddd;
+}
+.handover button:hover time {
+	text-decoration: underline;
+}
+.handover small {
+	padding-left: 4px;
+	font-size: 11px;
+}
+@media (max-width: 950px) and (min-height: 621px) {
+	.node-work:has(.handover) {
+		grid-template-rows: 32px minmax(0, 1fr) minmax(0, 1.7fr);
+	}
+	.here .conversation-item[data-open="true"]:has(.handover) {
+		height: calc(100% - 34px);
+	}
+}

@@ -238,11 +238,13 @@ pub(super) fn observe(
             turn: Some(turn),
             goal,
         };
+        let prior = record.rows.latest().turn;
         let (reply, changes) = record.rows.observe(number, Input::Read(snapshot), now);
         if reply != rig_rules::Reply::Unchanged {
             record.line = line;
             record.started = None;
             record.save(&tx, &target.key, now, "Observed", &changes)?;
+            super::super::summary::observe(&tx, &target.key, &record.rows, prior, now)?;
         }
         // A paused completion can be either the sleeping turn or a wake
         // awaiting continuation. Only the former asked to sleep.
@@ -254,6 +256,7 @@ pub(super) fn observe(
             together::remember(&tx, number, &record.rows, now)?;
         }
     }
+    let prior = record.rows.latest().turn;
     let (reply, changes) = record
         .rows
         .observe(number, Input::Read(reading.snapshot), now);
@@ -265,6 +268,7 @@ pub(super) fn observe(
         record.line = reading.line;
         record.started = reading.started;
         record.save(&tx, &target.key, now, "Observed", &changes)?;
+        super::super::summary::observe(&tx, &target.key, &record.rows, prior, now)?;
     }
     let goal = reading.snapshot.goal;
     let unpaused = if !goal.is_some_and(|g| g.status == rig_rules::Goal::Paused) {

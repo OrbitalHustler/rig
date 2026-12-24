@@ -296,6 +296,10 @@ function openWindow(diagnostics) {
 			return "failed";
 		return changeDashboard({ op: "pilotChange", request, accept });
 	});
+	ipcMain.handle("summaries", (event, enabled) => {
+		if (!trusted(event) || typeof enabled !== "boolean") return "failed";
+		return changeDashboard({ op: "summaries", enabled });
+	});
 	ipcMain.handle("pauseWakes", (event, paused) => {
 		if (!trusted(event) || typeof paused !== "boolean") return "failed";
 		return changeDashboard({ op: "pauseWakes", paused });

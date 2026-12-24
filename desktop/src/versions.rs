@@ -75,6 +75,9 @@ const MIGRATIONS: &[(usize, Migration)] = &[
     (17, |db, _| {
         db.execute_batch(include_str!("migrations/17.sql"))
     }),
+    (18, |db, _| {
+        db.execute_batch(include_str!("migrations/18.sql"))
+    }),
 ];
 
 fn track(db: &Connection, table: &str) -> rusqlite::Result<()> {

@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { ReaderSetting } from "../handover";
 import type { Workspace } from "../workspace";
 
 declare global {
@@ -147,6 +148,7 @@ export function Windows({ workspace: w }: { workspace: Workspace }) {
 						Use one window
 					</button>
 				)}
+				<ReaderSetting see={w.see} />
 			</div>
 		</>
 	);

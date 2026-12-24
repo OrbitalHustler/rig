@@ -1,6 +1,5 @@
 const { randomUUID } = require("node:crypto");
 const { createServer } = require("node:net");
-const { statSync } = require("node:fs");
 const { join } = require("node:path");
 const { generate, ExcerptTooLarge } = require("./journal-keeper.cjs");
 
@@ -15,10 +14,6 @@ function text(value) {
 const valid = (id) =>
 	typeof id === "string" &&
 	/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);
-
-// Only the explicit desktop action carries this authority. Missing discovery
-// data must never turn an automatic request into a manual one.
-const manualAction = Symbol("manual");
 
 // Linux releases an abstract address even on SIGKILL. No messages or
 // credentials pass over these sockets. A surviving worker keeps its own lock.
@@ -40,27 +35,14 @@ async function owned(name, work) {
 	}
 }
 
-const automaticTurns = 5;
-const idleMs = 5 * 60 * 1000;
-
-function reviewWindow(turns, observed, manual, nowMs) {
+function reviewWindow(turns, observed) {
 	let to = observed;
 	while (turns[to]?.status === "completed") to++;
 	const active = to < turns.length;
 	if (active && (to !== turns.length - 1 || turns[to].status !== "inProgress"))
 		return { outcome: "incomplete" };
 	if (to === observed) return { outcome: "current" };
-	if (manual || to - observed >= automaticTurns) return { to };
-
-	const seconds = turns[to - 1].completedAt;
-	if (
-		!active &&
-		Number.isSafeInteger(seconds) &&
-		seconds > 0 &&
-		seconds * 1000 <= nowMs - idleMs
-	)
-		return { to };
-	return { outcome: "deferred" };
+	return { to };
 }
 
 function pipeline({ profile, run, closing = () => false, execute, signal }) {
@@ -146,23 +128,17 @@ function pipeline({ profile, run, closing = () => false, execute, signal }) {
 	function snapshot(rig) {
 		return store({ op: "journal", rig });
 	}
-	function review(rig, version) {
+	function review(rig) {
 		const attempt = randomUUID();
-		return owned(attempt, () => reviewOnce(rig, version, attempt));
+		return owned(attempt, () => reviewOnce(rig, attempt));
 	}
-	async function reviewOnce(rig, version, attempt) {
-		const manual = version === manualAction;
+	async function reviewOnce(rig, attempt) {
 		const saved = await snapshot(rig);
 		const state = await store({ op: "journalAuto", action: "status", rig });
 		if (state.held) return { outcome: "held" };
-		if (
-			!manual &&
-			(!text(version) || !state.enabled || state.version !== version)
-		)
-			return { outcome: "refused" };
 		const turns = await index(saved);
 		const { observed, published: from } = saved;
-		const window = reviewWindow(turns, observed, manual, Date.now());
+		const window = reviewWindow(turns, observed);
 		if (window.outcome) return window;
 		const { to } = window;
 		// Quiet observations suppress repeated requests but remain evidence
@@ -181,7 +157,7 @@ function pipeline({ profile, run, closing = () => false, execute, signal }) {
 				rig,
 				version: state.version,
 				expected: observed,
-				manual,
+				manual: true,
 				attempt,
 			});
 			check(claim.attempt === attempt);
@@ -240,7 +216,7 @@ module.exports = function createJournal({ profile, run, closing, execute }) {
 	async function control(rig, change) {
 		if (change) {
 			const { mode, version, attempt } = change;
-			check(["enable", "pause", "resolve"].includes(mode) && text(version));
+			check(mode === "resolve" && text(version));
 			return store({
 				op: "journalAuto",
 				action: "set",
@@ -255,7 +231,7 @@ module.exports = function createJournal({ profile, run, closing, execute }) {
 	async function perform(action, rig, to) {
 		if (action === "journalAuto") return control(rig, to);
 		if (action === "journalNow") {
-			const result = await review(rig, to);
+			const result = await review(rig);
 			check(result.outcome !== "held" && result.outcome !== "refused");
 			return result;
 		}
@@ -324,7 +300,7 @@ module.exports = function createJournal({ profile, run, closing, execute }) {
 		journalAuto: (rig, change) => dispatch("journalAuto", rig, change),
 		journal: (rig) => dispatch("journal", rig),
 		journalSource: (rig, to) => dispatch("journalSource", rig, to),
-		journalNow: (rig) => dispatch("journalNow", rig, manualAction),
+		journalNow: (rig) => dispatch("journalNow", rig),
 		stop() {
 			controller.abort();
 			return Promise.allSettled([...active]);
@@ -333,10 +309,3 @@ module.exports = function createJournal({ profile, run, closing, execute }) {
 };
 
 module.exports.validUUID = valid;
-
-module.exports.reviewAutomatic = (options, rig, version) => {
-	const { dev, ino } = statSync(options.profile, { bigint: true });
-	return owned(`auto-${dev}-${ino}`, () =>
-		pipeline(options).review(rig, version),
-	);
-};

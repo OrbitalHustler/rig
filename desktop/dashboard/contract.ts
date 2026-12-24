@@ -39,11 +39,30 @@ export type PilotChange = {
 	proposed: Pick<Conversation, "id" | "name">;
 	why: string;
 };
+export type SummaryLine = { turn: string; at: number; text: string };
+export type Handover = {
+	partial: boolean;
+	outcome: SummaryLine;
+	needs?: SummaryLine;
+	next: SummaryLine;
+};
+export type ReaderStatus = {
+	enabled: boolean;
+	calls: number;
+	input: number;
+	cached: number;
+	output: number;
+	unknown: number;
+	pending?: string[];
+	incomplete?: string[];
+	lines: Record<string, Handover>;
+};
 export type DashboardSnapshot = Dashboard & {
 	workspaces?: import("../folders").Folder[];
 	pilotChanges?: PilotChange[];
 	messages?: Message[];
 	checkedIds: string[];
+	reader?: ReaderStatus;
 	lastTurns?: Record<string, { at: number | null; reply: string | null }>;
 	formerNodes?: { id: number; title: string; parent: number | null }[];
 	wakesPaused: boolean;
@@ -86,6 +105,7 @@ export type SeeBridge = {
 		request: string,
 		accept: boolean,
 	): Promise<"applied" | "stale" | "unknown" | "failed" | { error: string }>;
+	summaries(enabled: boolean): Promise<"applied" | "unknown" | "failed">;
 	pauseWakes(paused: boolean): Promise<"applied" | "failed" | "unknown">;
 	seeHistory(id: string): Promise<SeeEvent[] | undefined>; // newest first
 };

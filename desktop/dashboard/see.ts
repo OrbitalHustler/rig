@@ -78,6 +78,15 @@ export class See {
 			void this.reader?.refresh();
 		}
 	}
+	async summaries(enabled: boolean) {
+		try {
+			return await this.bridge.summaries(enabled);
+		} catch {
+			return "unknown" as const;
+		} finally {
+			await this.reader?.refresh();
+		}
+	}
 	async pauseWakes(paused: boolean) {
 		try {
 			return await this.bridge.pauseWakes(paused);

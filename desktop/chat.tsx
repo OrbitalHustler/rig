@@ -6,6 +6,7 @@ import type { Navigate, Conversation as Row } from "./dashboard/contract";
 
 import type { See } from "./dashboard/see";
 import { FolderChips } from "./folders";
+import { Handover } from "./handover";
 import { Icon } from "./icon";
 import { Marks } from "./marks";
 import { WorkNodes } from "./work-links";
@@ -221,6 +222,13 @@ export function Chat({
 						findTurn(turn);
 						showJournal(false);
 					}}
+				/>
+			)}
+			{!journal && (
+				<Handover
+					reader={see.snapshot?.reader}
+					number={number}
+					jump={findTurn}
 				/>
 			)}
 			<div className="transcript" hidden={journal}>

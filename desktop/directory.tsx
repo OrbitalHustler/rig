@@ -189,15 +189,27 @@ export function directory(
 						return live.has(id) ? path : `${path} · Put away`;
 					})
 					.join(" · ") || "No node";
+			const summary = snapshot?.reader?.lines[String(row.number)];
 			const fields = match(
 				[
 					row.name || (row.provider === "codex" ? "Codex" : "Claude"),
 					row.number === null ? "" : `#${row.number}`,
 					nodes,
 					last?.reply?.replace(/\s+/g, " ") ?? "",
+					summary
+						? [summary.outcome.text, summary.needs?.text, summary.next.text]
+								.filter(Boolean)
+								.join(" · ")
+						: "",
 				],
 				words,
 			);
+			if (
+				fields &&
+				summary &&
+				(!words.length || !fields[3].some((part) => typeof part !== "string"))
+			)
+				fields[3] = fields[4];
 			return fields ? [{ row, when, at: at ?? 0, heading, fields }] : [];
 		})
 		.sort((a, b) => b.at - a.at);

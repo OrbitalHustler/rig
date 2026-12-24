@@ -1,5 +1,5 @@
 use super::{load, positions, thread};
-use crate::conversations::RollbackReader;
+
 use crate::uuid;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -18,9 +18,6 @@ use std::{
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
 pub enum Request {
-    Next {
-        after: String,
-    },
     Status {
         rig: String,
     },
@@ -42,8 +39,6 @@ pub enum Request {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
-    Enable,
-    Pause,
     Resolve,
 }
 
@@ -57,29 +52,6 @@ fn running(attempt: &str) -> Result<bool> {
         Err(e) => Err(e.into()),
     }
 }
-
-fn next(db: &Connection, after: &str) -> Result<Option<(String, String)>> {
-    Ok(db
-        .query_row(
-            "SELECT a.rig,version FROM journal_auto a
-        WHERE enabled=1 AND attempt IS NULL
-        AND a.rig>? ORDER BY a.rig LIMIT 1",
-            [after],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?)
-}
-
-impl RollbackReader {
-    pub fn next(&self, after: &str) -> Result<Option<(String, String)>> {
-        let mut db = self.connection()?;
-        let tx = db.transaction()?;
-        crate::conversations::check_schema(&tx)?;
-        next(&tx, after)
-    }
-}
-
-pub(crate) type FailureCheck<'a> = Option<&'a dyn Fn(&str, &str) -> bool>;
 
 struct Setting {
     binding: String,
@@ -129,7 +101,7 @@ impl Setting {
         Ok(())
     }
 
-    fn status(&self, db: &Connection, rig: &str, failed: FailureCheck) -> Result<Value> {
+    fn status(&self, db: &Connection, rig: &str) -> Result<Value> {
         let active = self
             .attempt
             .as_deref()
@@ -139,7 +111,6 @@ impl Setting {
         Ok(json!({
             "version":self.version,"enabled":self.enabled, "off":self.version == self.binding,
             "held":self.attempt.is_some(), "attempt":self.attempt, "running":active,
-            "online":failed.is_some(), "failed":failed.is_some_and(|check| check(rig,&self.version)),
             "observed":observed(db,rig)?
         }))
     }
@@ -149,20 +120,16 @@ fn observed(db: &Connection, rig: &str) -> Result<i64> {
     Ok(positions(db, rig)?.0)
 }
 
-pub(crate) fn handle(db: &mut Connection, request: Request, failed: FailureCheck) -> Result<Value> {
+pub(crate) fn handle(db: &mut Connection, request: Request) -> Result<Value> {
     use Request::*;
-    let read = matches!(request, Next { .. } | Status { .. });
+    let read = matches!(request, Status { .. });
     let tx = db.transaction_with_behavior(if read {
         TransactionBehavior::Deferred
     } else {
         TransactionBehavior::Immediate
     })?;
     let value = match request {
-        Next { after } => match next(&tx, &after)? {
-            Some((rig, version)) => json!({"rig":rig,"version":version}),
-            None => json!({}),
-        },
-        Status { rig } => Setting::load(&tx, &rig)?.status(&tx, &rig, failed)?,
+        Status { rig } => Setting::load(&tx, &rig)?.status(&tx, &rig)?,
         Set {
             rig,
             version,
@@ -172,11 +139,6 @@ pub(crate) fn handle(db: &mut Connection, request: Request, failed: FailureCheck
             let mut current = Setting::load(&tx, &rig)?;
             ensure!(current.version == version, "Stale journal setting");
             current.enabled = match mode {
-                Mode::Enable => {
-                    ensure!(current.attempt.is_none(), "Resolve previous attempt");
-                    true
-                }
-                Mode::Pause => false,
                 Mode::Resolve => {
                     let id = attempt.as_deref().context("Missing attempt")?;
                     ensure!(
@@ -189,7 +151,7 @@ pub(crate) fn handle(db: &mut Connection, request: Request, failed: FailureCheck
             };
             current.version = uuid()?;
             current.save(&tx, &rig)?;
-            current.status(&tx, &rig, failed)?
+            current.status(&tx, &rig)?
         }
         Claim {
             rig,
@@ -200,9 +162,7 @@ pub(crate) fn handle(db: &mut Connection, request: Request, failed: FailureCheck
         } => {
             let mut current = Setting::load(&tx, &rig)?;
             ensure!(
-                current.version == version
-                    && (manual || current.enabled)
-                    && current.attempt.is_none(),
+                current.version == version && manual && current.attempt.is_none(),
                 "Not authorized"
             );
             ensure!(observed(&tx, &rig)? == expected, "Journal advanced");
@@ -217,7 +177,6 @@ pub(crate) fn handle(db: &mut Connection, request: Request, failed: FailureCheck
 }
 
 pub(super) fn finish(tx: &rusqlite::Transaction<'_>, rig: &str, attempt: &str) -> Result<()> {
-    // Pause changes the setting version but leaves the admitted attempt intact.
     ensure!(
         tx.execute(
             "UPDATE journal_auto SET attempt=NULL WHERE rig=? AND attempt=?",

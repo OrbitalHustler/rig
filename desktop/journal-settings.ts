@@ -4,30 +4,21 @@ export type Setting = {
 	off?: boolean;
 	held: boolean;
 	running: boolean;
-	online: boolean;
 	observed: number;
 	attempt?: string;
-	failed: boolean;
 };
 
 export type Change = {
-	mode: "enable" | "pause" | "resolve";
+	mode: "resolve";
 	version: string;
 	attempt?: string;
 };
 
-const consent =
-	"Enable automatic journaling for this conversation? Rig Core runs even with the desktop closed. It checks for 5 new completed turns or 5 minutes idle with new work. It sends Codex read-only text from completed turns since the last published entry, including earlier and quiet turns. It catches up when you enable or resume it, or when Core restarts. Checks may combine turns or miss unavailable history. Incomplete history or large excerpts (128 KiB limit) can block review. Each review can count toward your Codex usage even when no entry appears. Pause stops future reviews. Admitted work may finish.";
-
-function confirmChange(mode: Change["mode"]) {
-	if (mode === "enable") return window.confirm(consent);
-	if (mode === "resolve")
-		return window.confirm(
-			"Clear the uncertain review and leave automation paused? Codex may already have charged for it. A retry can count toward your usage again.",
-		);
-	return true;
+function confirmChange() {
+	return window.confirm(
+		"Clear the uncertain review? Codex may already have charged for it. A retry can count toward your usage again.",
+	);
 }
-
 // A setting belongs to the window until confirmed or acknowledged, even
 // when its journal panel has gone away. Only storage owns the saved value.
 export class JournalSettings {
@@ -49,7 +40,7 @@ export class JournalSettings {
 		return this.pending.has(id) || this.failures.has(id);
 	}
 	save(id: string, mode: Change["mode"], saved: Setting) {
-		if (this.closing() || this.pending.has(id) || !confirmChange(mode))
+		if (this.closing() || this.pending.has(id) || !confirmChange())
 			return false;
 		const change = { mode, version: saved.version, attempt: saved.attempt };
 		this.failures.delete(id);

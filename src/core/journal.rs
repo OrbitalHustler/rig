@@ -1,74 +1,53 @@
-use super::{Arc, Profile, RollbackReader};
+use super::{Arc, CoreStore, Value};
 use anyhow::{Context, Result, ensure};
 use nix::{
     sys::signal::{Signal, kill, killpg},
     unistd::Pid,
 };
-use serde::Deserialize;
-use std::{collections::HashMap, env, path::PathBuf, process::Stdio, sync::Mutex, time::Duration};
+
+use std::{env, path::PathBuf, process::Stdio, time::Duration};
 use tokio::{
-    io::AsyncReadExt,
+    io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
     time::{Instant, sleep, timeout_at},
 };
 use tokio_util::sync::CancellationToken;
 
-// Only a hint for the open panel. SQLite owns eligibility and recovery.
-#[derive(Default)]
-pub(super) struct Checks(Mutex<HashMap<String, String>>);
-
-impl Checks {
-    pub(super) fn failed(&self, rig: &str, version: &str) -> bool {
-        self.0
-            .lock()
-            .unwrap()
-            .get(rig)
-            .is_some_and(|v| v == version)
-    }
-
-    pub(super) async fn poll(
-        &self,
-        profile: &Profile,
-        reader: &Arc<RollbackReader>,
-        stop: &CancellationToken,
-    ) -> Result<()> {
-        let mut after = String::new();
-        loop {
-            let cursor = after.clone();
-            let reader = Arc::clone(reader);
-            let candidate = tokio::task::spawn_blocking(move || reader.next(&cursor)).await?;
-            if stop.is_cancelled() {
-                return Ok(());
-            }
-            let delay = match candidate {
-                Ok(Some((rig, version))) => {
-                    after.clone_from(&rig);
-                    // Drain an admitted review on orderly shutdown.
-                    if review(profile, &rig, &version).await.is_err() {
-                        eprintln!("Journal check failed");
-                        self.0.lock().unwrap().insert(rig, version);
-                    } else {
-                        self.0.lock().unwrap().remove(&rig);
-                    }
-                    1
+// Admission and publication are short SQLite transactions owned by Core.
+// A killed worker cannot write to the profile or retry a charged call.
+pub(super) async fn poll(store: &Arc<CoreStore>, stop: &CancellationToken) -> Result<()> {
+    let mut changes = store.dashboard_changes();
+    loop {
+        if stop.is_cancelled() {
+            return Ok(());
+        }
+        let db = store.clone();
+        match tokio::task::spawn_blocking(move || db.next_summary()).await? {
+            Ok(Some(job)) => {
+                let reply = review(serde_json::to_vec(&job.input)?)
+                    .await
+                    .unwrap_or(Value::Null);
+                let db = store.clone();
+                if tokio::task::spawn_blocking(move || db.finish_summary(job, reply))
+                    .await?
+                    .is_err()
+                {
+                    eprintln!("Could not save summary")
                 }
-                end => {
-                    if end.is_err() {
-                        eprintln!("Cannot discover journals");
-                    }
-                    after.clear();
-                    30
-                }
-            };
-            tokio::select! {
-                _ = stop.cancelled() => return Ok(()),
-                _ = sleep(Duration::from_secs(delay)) => (),
+                continue;
             }
+            Err(_) => eprintln!("Could not read summary source"),
+            Ok(None) => (),
+        }
+        tokio::select! {
+            _=stop.cancelled()=>return Ok(()),
+            _=sleep(Duration::from_secs(10))=>(),
+            _=changes.changed()=>()
         }
     }
 }
 
-async fn review(profile: &Profile, rig: &str, version: &str) -> Result<()> {
+async fn review(input: Vec<u8>) -> Result<Value> {
     let exe = env::current_exe()?;
     let release = exe.ancestors().nth(3).context("Missing release")?;
     let home = PathBuf::from(env::var_os("HOME").context("Missing home")?);
@@ -79,30 +58,27 @@ async fn review(profile: &Profile, rig: &str, version: &str) -> Result<()> {
         .env_clear()
         .env("HOME", home)
         .env("ELECTRON_RUN_AS_NODE", "1")
-        .arg(release.join("desktop/journal-review.cjs"))
-        .arg(&profile.path)
-        .arg(rig)
-        .arg(version);
+        .arg(release.join("desktop/summary.cjs"));
     run(
         &mut command,
-        Duration::from_secs(140),
-        Duration::from_secs(10),
+        input,
+        Duration::from_secs(75),
+        Duration::from_secs(3),
     )
     .await
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Receipt {
-    outcome: String,
-}
-
-async fn run(command: &mut Command, budget: Duration, grace: Duration) -> Result<()> {
+async fn run(
+    command: &mut Command,
+    input: Vec<u8>,
+    budget: Duration,
+    grace: Duration,
+) -> Result<Value> {
     let deadline = Instant::now() + budget;
     let mut child = command
         .process_group(0)
         .kill_on_drop(true)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
@@ -111,20 +87,25 @@ async fn run(command: &mut Command, budget: Duration, grace: Duration) -> Result
         .stdout
         .take()
         .context("Missing receipt pipe")?
-        .take(1025);
+        .take(8193);
     let mut bytes = Vec::new();
     // Drain the pipe before reaping so the group ID cannot be reused on timeout.
     {
         let completion = async {
+            if !input.is_empty() {
+                child
+                    .stdin
+                    .take()
+                    .context("Missing input")?
+                    .write_all(&input)
+                    .await?;
+            }
             let read = stdout.read_to_end(&mut bytes).await;
             let exit = child.wait().await?;
-            ensure!(exit.success() && read? <= 1024);
-            let receipt: Receipt = serde_json::from_slice(&bytes)?;
-            ensure!(matches!(
-                receipt.outcome.as_str(),
-                "published" | "quiet" | "current" | "held" | "refused" | "deferred"
-            ));
-            Ok(())
+            ensure!(exit.success() && read? <= 8192);
+            let receipt: Value = serde_json::from_slice(&bytes)?;
+            ensure!(receipt.is_object());
+            Ok(receipt)
         };
         tokio::pin!(completion);
         if let Ok(result) = timeout_at(deadline, &mut completion).await {
@@ -154,6 +135,7 @@ mod tests {
         ] {
             let result = run(
                 Command::new("/bin/sh").env_clear().args(["-c", script]),
+                vec![],
                 Duration::from_secs(2),
                 Duration::from_secs(1),
             )
@@ -171,7 +153,12 @@ mod tests {
         cmd.env_clear().current_dir(dir.path()).args(["-c", script]);
         let result = tokio::time::timeout(
             Duration::from_secs(5),
-            run(&mut cmd, Duration::from_secs(1), Duration::from_millis(100)),
+            run(
+                &mut cmd,
+                vec![],
+                Duration::from_secs(1),
+                Duration::from_millis(100),
+            ),
         )
         .await?;
         assert!(result.is_err());

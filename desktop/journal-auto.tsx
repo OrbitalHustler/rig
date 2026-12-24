@@ -24,105 +24,48 @@ export function Automatic({
 		return (
 			<div className="journal-auto">Refresh to check automatic status.</div>
 		);
-	const uncertain = state.held && !state.running;
-	function set(mode: Change["mode"]) {
-		if (state && settings.save(id, mode, state)) refresh();
-	}
+	if (!state.held) return null;
 	return (
 		<div className="journal-auto">
-			<span aria-live="polite">
-				{state.off
-					? "Automatic off"
-					: state.enabled
-						? "Automatic on"
-						: "Automatic paused"}
-				{state.online ? " · Core online" : " · Core unavailable"}
-				{state.running ? " · Reviewing…" : ""}
-			</span>
-			{state.enabled && (
-				<button type="button" onClick={() => set("pause")}>
-					Pause
-				</button>
-			)}
-			{uncertain ? (
+			{state.running ? (
+				"Reviewing…"
+			) : (
 				<>
-					<span>
-						Review unconfirmed. Automatic retries blocked. Codex usage may
-						apply.
-					</span>
-					<button type="button" onClick={() => set("resolve")}>
+					Review unconfirmed.{" "}
+					<button
+						type="button"
+						onClick={() => {
+							if (settings.save(id, "resolve", state)) refresh();
+						}}
+					>
 						Resolve…
 					</button>
 				</>
-			) : (
-				!state.enabled &&
-				!state.running && (
-					<button type="button" onClick={() => set("enable")}>
-						{state.off ? "Enable…" : "Resume…"}
-					</button>
-				)
-			)}
-			{state.enabled && !uncertain && (
-				<span>
-					{state.online
-						? "Uses Codex."
-						: "Saved. Checks resume when Core connects."}{" "}
-					Started reviews may finish.
-				</span>
-			)}
-			{state.failed && state.enabled && !state.held && (
-				<span>
-					Check failed. History may be unavailable, incomplete or over the
-					limit.
-				</span>
 			)}
 		</div>
 	);
 }
-
-const actions = { pause: "Pause", enable: "Enable", resolve: "Resolve" };
-
 function describe(saved: Setting | null | undefined) {
-	if (saved === undefined) return { message: "Checking the saved setting…" };
+	if (saved === undefined) return { message: "Checking the review…" };
 	if (!saved)
 		return {
-			message:
-				"Couldn’t read the setting. Automatic reviews may still run and use Codex after you close Rig.",
+			message: "Could not check the review.",
 			accept: "Leave unconfirmed",
 		};
-	if (saved.off)
-		return { message: "Automatic journaling is off.", accept: "Keep off" };
-	return saved.enabled
+	return saved.held
 		? {
-				message:
-					"Automatic journaling is on. Reviews can use Codex even after you close the window.",
-				accept: "Keep enabled",
+				message: "The review is still unconfirmed.",
+				accept: "Leave unconfirmed",
 			}
-		: {
-				message:
-					"Automatic journaling is paused. A review already in progress can finish.",
-				accept: "Keep paused",
-			};
+		: { message: "The previous review is cleared.", accept: "Done" };
 }
-
 function recovery(change: Change, saved: Setting) {
-	switch (change.mode) {
-		case "pause":
-			return saved.enabled ? "retry" : "confirmed";
-		case "enable":
-			if (saved.enabled) return "confirmed";
-			return saved.version === change.version && !saved.held
-				? "retry"
-				: "changed";
-		case "resolve":
-			if (!saved.held && !saved.enabled) return "confirmed";
-			return saved.held &&
-				!saved.running &&
-				saved.attempt === change.attempt &&
-				saved.version === change.version
-				? "retry"
-				: "changed";
-	}
+	if (!saved.held) return "confirmed";
+	return !saved.running &&
+		saved.attempt === change.attempt &&
+		saved.version === change.version
+		? "retry"
+		: "changed";
 }
 
 export function JournalRecovery({
@@ -163,16 +106,11 @@ export function JournalRecovery({
 			onCancel={(event) => event.preventDefault()}
 		>
 			<h1 id="journal-problem">
-				{outcome === "confirmed"
-					? "Journal setting confirmed"
-					: `${actions[change.mode]} unconfirmed`}
+				{outcome === "confirmed" ? "Review cleared" : `Resolve unconfirmed`}
 			</h1>
-			<strong>Codex #{number ?? id} · Automatic journal</strong>
+			<strong>Codex #{number ?? id} · Journal</strong>
 			<p id="journal-result" aria-live="polite">
 				{message}
-				{saved?.held &&
-					!saved.running &&
-					" A previous review is still unconfirmed."}
 			</p>
 			<div className="choices">
 				<button type="button" disabled={saved === undefined} onClick={check}>

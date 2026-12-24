@@ -116,12 +116,7 @@ An implementer mentions that two tabs can refresh the same token. Right-click th
 
 ### Journal recovery
 
-For the first automatic journal, a timer tells Core when to check. The saved setting, the last reviewed position and the source history determine whether work is due. Recheck on startup, even if no new event arrives. Manual generation remains available on demand.
-
-- Review five new completed turns together, or review a smaller batch once the conversation has been idle for five minutes. An active turn prevents the idle trigger. If the completion time is unknown, wait for the count threshold or a manual request.
-- A quiet result advances the review position. The next published entry still covers everything since the previous publication. For example, a quiet review of turns 6 and 7 followed by five more turns produces a candidate covering turns 6 through 12.
-- Freeze the source identity and range for the attempt. Reserve the attempt before external work. The keeper can only propose an entry or a quiet result. Rig verifies the source again and commits the outcome, positions and attempt completion together.
-- During an ordinary upgrade, drain admitted work. After a crash, respect a surviving worker and read committed results before considering a retry. A missing receipt is insufficient evidence that no model call happened. Keep genuinely uncertain work visible and require explicit resolution before another paid attempt.
+Automatic summaries are separate from manual journal generation. See [the current reader](ARCHITECTURE.md#optional-summaries). Journal entries and quiet observations still cover the original completed turns. Manual requests reserve a review before generation and check the source again before publishing. After a crash an unresolved claim blocks another charge until explicitly cleared.
 
 **Codex 0.179.0 experiment (#48).** A private daemon with simulated responses finished a persistent fork after its client was killed. The completed answer survived a subsequent daemon restart. Repeating a client message ID produced two model calls. Persistent forks advertised tools even when the caller requested isolation. A fresh persistent thread rejected explicit tool isolation. The fresh ephemeral excerpt keeper had no tools. Use that keeper for automatic journals. Its draft can be lost before publication. A future fork implementation needs equivalent isolation and recoverable execution identity.
 

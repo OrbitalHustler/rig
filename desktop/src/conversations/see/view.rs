@@ -27,6 +27,7 @@ struct View {
     former_nodes: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     workspaces: Vec<Value>,
+    reader: Value,
     wakes_paused: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pilot_changes: Vec<together::team::Change>,
@@ -102,6 +103,7 @@ pub(super) fn dashboard(
         issues: window::issues(tx, now)?,
         pilot_changes: together::team::changes(tx)?,
         messages: together::mail::for_person(tx, live)?,
+        reader: super::super::summary::view(tx, now, &mut next)?,
         wakes_paused: together::delivery::paused(tx)?,
         ..View::default()
     };

@@ -45,6 +45,9 @@ pub enum PageOperation {
         request: String,
         accept: bool,
     },
+    Summaries {
+        enabled: bool,
+    },
     PauseWakes {
         paused: bool,
     },
@@ -90,7 +93,6 @@ impl PageOperation {
             Self::JournalLinks { .. } => "journalLinks",
             Self::WorkLink(_) => "workLink",
             Self::SetJournalLink(_) => "setJournalLink",
-            Self::JournalAuto(Next { .. }) => "next",
             Self::JournalAuto(Status { .. }) => "status",
             Self::JournalAuto(Set { .. }) => "set",
             Self::JournalAuto(Claim { .. }) => "claim",
@@ -100,6 +102,7 @@ impl PageOperation {
             Self::Dashboard => "dashboard",
             Self::Workspaces { .. } => "workspaces",
             Self::PilotChange { .. } => "pilotChange",
+            Self::Summaries { .. } => "summaries",
             Self::PauseWakes { .. } => "pauseWakes",
             Self::Team { .. } => "team",
             Self::Deliver(_) => "deliver",
@@ -156,7 +159,6 @@ impl PageOperation {
         self,
         store: &CoreStore,
         role: transport::StoragePeer,
-        failed: journal::auto::FailureCheck,
         publish: &impl Fn(i64, Option<i64>),
     ) -> Result<Value> {
         use transport::StoragePeer;
@@ -179,6 +181,7 @@ impl PageOperation {
                 | Self::Workspaces { .. }
                 | Self::Act { .. }
                 | Self::PilotChange { .. }
+                | Self::Summaries { .. }
                 | Self::PauseWakes { .. }
                 | Self::DashboardAction { .. }
                 | Self::WorkLink(_)
@@ -227,6 +230,7 @@ impl PageOperation {
                     accept,
                 );
             }
+            Self::Summaries { enabled } => return store.set_summaries(&mut pages.0, enabled),
             Self::PauseWakes { paused } => return store.see.pause_wakes(&pages.0, paused),
             Self::DashboardAction { click } => return store.see.act(&mut pages.0, click),
             Self::SeeHistory { number } => return store.see.history(&pages.0, number),
@@ -248,7 +252,7 @@ impl PageOperation {
                 result
             }
             Self::SetJournalLink(change) => journal::links::set(&mut pages.0, change)?,
-            Self::JournalAuto(request) => journal::auto::handle(&mut pages.0, request, failed)?,
+            Self::JournalAuto(request) => journal::auto::handle(&mut pages.0, request)?,
             Self::Journal { rig } => journal::list(&mut pages.0, &rig)?,
             Self::JournalCommit(commit) => journal::append(&mut pages.0, commit)?,
             Self::Change {
