@@ -11022,6 +11022,14 @@ test("Chat opens a 96,000 item history and restores a line on restart", async (t
 	});
 	const read = [];
 	daemon.beforeItems = (p) => {
+		// Folder indexing also runs at startup. Its complete-turn scan
+		// reads 64 items ascending and never uses an item anchor.
+		if (
+			p.limit === 64 &&
+			p.sortDirection === "asc" &&
+			p.cursor?.type !== "item"
+		)
+			return;
 		if (p.turnId && p.deferOutput) read.push(p);
 	};
 	const paint = async (selector, id) =>
@@ -11062,7 +11070,16 @@ test("Chat opens a 96,000 item history and restores a line on restart", async (t
 	await win.getByRole("tab").first().waitFor();
 	const restart = await paint('[role="tab"]', 7976);
 	assert.ok(Math.abs((await line().evaluate(y)) + 7) < 1);
-	assert.equal(read[0].cursor.itemId, "7976");
+	assert.deepEqual(
+		read
+			.slice(0, 3)
+			.map((p) => [p.sortDirection, p.limit, p.cursor?.itemId ?? p.itemIds]),
+		[
+			["desc", 24, "7976"],
+			["asc", 24, "7976"],
+			[undefined, undefined, ["7976"]],
+		],
+	);
 	console.log("96k items, ms", { first, back, restart });
 	await d.close();
 });
