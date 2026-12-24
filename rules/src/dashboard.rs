@@ -408,3 +408,98 @@ impl Team {
         out
     }
 }
+
+/// Team order, also used when several conversations share a node.
+pub const URGENCY: [Placement; 5] = [
+    Placement::YourTurn,
+    Placement::Interrupted,
+    Placement::Working,
+    Placement::Asleep,
+    Placement::Done,
+];
+pub const ATTENTION: [Placement; 2] = [Placement::YourTurn, Placement::Interrupted];
+
+#[derive(Serialize, TS)]
+pub struct Node {
+    pub id: String,
+    pub name: String,
+    pub parent: Option<String>,
+    pub tasks: usize,
+}
+
+#[derive(Serialize, TS)]
+pub struct Person {
+    pub id: String,
+    pub name: String,
+    pub agent: Agent,
+    pub section: Placement,
+    pub reason: Status,
+    pub questions: usize,
+    pub nodes: Vec<String>,
+}
+
+#[derive(Serialize, TS)]
+pub struct Nodes {
+    pub tree: Vec<Node>,
+    pub people: Vec<Person>,
+}
+
+impl Team {
+    pub fn nodes(
+        &self,
+        tree: Vec<Node>,
+        now: Time,
+        mut details: impl FnMut(Id) -> Details,
+    ) -> Nodes {
+        // Even a pilot absent from the dashboard can locate an urgent worker.
+        let mut links = BTreeMap::new();
+        let rows = self.dashboard(now, |i| {
+            let d = details(i);
+            let ids: Vec<_> = d
+                .nodes
+                .iter()
+                .filter_map(|p| p.last().map(|n| n.id.clone()))
+                .collect();
+            if !ids.is_empty() {
+                links.insert(i, ids);
+            }
+            d
+        });
+        let mut counts = BTreeMap::new();
+        for (_, card) in self.inbox(None) {
+            if matches!(card.content, Content::Question(_)) {
+                *counts.entry(card.from).or_default() += 1usize;
+            }
+        }
+        let mut people = Vec::new();
+        for row in rows {
+            if matches!(row.section, Placement::Done | Placement::Member)
+                || matches!(row.agent, Agent::Rig)
+            {
+                continue;
+            }
+            let id: Id = row.id.parse().unwrap();
+            let mut owner = id;
+            while !links.contains_key(&owner) {
+                let Some(pilot) = self.chats[&owner].pilot else {
+                    break;
+                };
+                owner = pilot;
+            }
+            if owner != id && !ATTENTION.contains(&row.section) {
+                continue;
+            }
+            people.push(Person {
+                id: row.id,
+                name: row.name,
+                agent: row.agent,
+                section: row.section,
+                reason: row.reason,
+                questions: counts.get(&Some(id)).copied().unwrap_or_default(),
+                nodes: links.get(&owner).cloned().unwrap_or_default(),
+            });
+        }
+        people.sort_by_key(|p| URGENCY.iter().position(|s| *s == p.section));
+        Nodes { tree, people }
+    }
+}

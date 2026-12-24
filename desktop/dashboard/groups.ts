@@ -1,14 +1,8 @@
 import type { Conversation, NodeRef, Section } from "./contract";
 
-const sections: Section[] = [
-	"Your turn",
-	"Interrupted",
-	"Working",
-	"Asleep",
-	"Done recently",
-];
-export const attention = (row: Conversation) =>
-	row.section === "Your turn" || row.section === "Interrupted";
+import { urgency as sections, attention as urgent } from "./generated";
+export const attention = (row: Pick<Conversation, "section">) =>
+	urgent.includes(row.section);
 export type Line = {
 	paths: NodeRef[][];
 	row: Conversation;

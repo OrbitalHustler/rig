@@ -11,6 +11,8 @@ export type Goal = "Active" | "Complete" | "Blocked" | "Paused" | "Budget limite
 export type Conversation = { id: string, name: string, turn: string | null, pilot?: string, nodes: Array<Array<NodeRef>>, agent: Agent, line?: Line, section: Placement, reason: Status, mail: Array<Status>, goal?: Goal, since: number | null, watch: Watching, action: Action | null, history?: string, };
 export type Named = { id: string, name: string, };
 export type Dashboard = { rows: Array<Conversation>, checked: number, total: number, failed: Array<Named>, terminal: Array<Named>, };
+export const urgency = ["Your turn","Interrupted","Working","Asleep","Done recently"] as const;
+export const attention: Placement[] = ["Your turn","Interrupted"];
 export const projectedNow = 1798000000;
 export const projected: Conversation[] = [
   {

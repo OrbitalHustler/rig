@@ -1,0 +1,155 @@
+0|0|Rig development
+0|0|New kitchen
+2|2|Layout
+3|2|Appliances
+4|0|Oven
+3|0|Lighting
+2|2|Budget
+1|0|Live pages
+1|3|Bug fixes
+9|0|Japanese input
+1|0|Improvements
+0|0|Journal
+0|0|Personal
+2|2|Builder
+14|0|Work days
+13|0|Savings
+16|1|Big purchases
+17|0|Warranties
+13|0|Calendar
+19|0|Holidays
+0|20|House move
+21|0|Old flat
+22|0|Rooms
+23|0|Living room
+24|0|Shelves
+25|0|Top shelf
+26|0|Boxes
+27|0|Box 12
+28|0|Glasses
+29|0|Wine glasses
+25|0|Books
+31|0|Novels
+31|0|Cookbooks
+25|0|Records
+27|0|Box 13
+27|0|Box 14
+36|0|Plates
+37|0|Soup plates
+29|0|Beer glasses
+21|0|Movers
+21|0|Keys
+21|0|Insurance
+21|0|Electricity
+21|0|Internet
+21|0|Water
+21|0|Post
+21|0|School
+21|0|Doctor
+21|0|Neighbours
+21|0|Cleaning
+21|0|Painting
+21|0|Furniture to sell before the end of the month because it does not fit
+21|0|Party
+0|0|Garden
+0|0|Car
+0|0|Bike trip
+0|0|Book club
+0|0|Photo archive
+0|0|Language course
+0|0|Birthday
+0|0|Health
+0|0|Music
+0|0|Family tree
+
+0|working|0|1,8|Rig pilot
+1|working|0|8|Live page sequence
+2|approval|0||Migration tests
+1|working|0|8|Live editor and drafts
+0|waiting|2|1|Guide pilot
+5|working|0||Chapter on pages
+6|working|0||Screenshots
+7|working|0||Image shrinker
+5|working|0||Chapter on goals
+5|working|0||Chapter on the journal
+5|waiting|0||Plain words
+5|waiting|0||Fact check
+0|yours|0|1|Advisor
+13|returned|0||Conversation view mockups
+0|yours|0|9|Quick open resize fix
+0|yours|0|11|Token usage panel
+0|waiting|0|9|Editor polish
+17|working|0||Bug check
+17|working|0|10|IME input spike
+0|waiting|0|11|Search pilot
+20|working|0||Index builder
+0|waiting|0|1|Deploy monitor
+0|waiting|0|12|Evening digest
+0|waiting|0|12|Journal keeper
+0|working|0|8|Simplify check
+0|waiting|0||Goal check
+0|yours|0|1|Storage format notes
+0|done|0|13|Trip planning
+0|done|0|9|Sidebar resize
+0|waiting|0|4|Appliance pilot
+30|waiting|0|5|Oven comparison
+31|approval|0||Delivery dates
+30|working|0||Fridge search
+0|working|0|6|Light plan
+0|yours|0|7,16|Quote comparison
+0|working|0|4,17|Payment pilot
+36|approval|0|18|Warranty check
+36|working|0|5|Price watch
+0|waiting|0|2,20|Planning pilot
+39|approval|0|15|Builder dates
+0|yours|0|16|Tax return
+0|working|10|21|Move pilot
+42|working|0||Movers search
+42|working|0||Key handover
+42|working|0||Insurance check
+42|waiting|0||Electricity contract
+42|working|0||Internet contract
+42|working|0||Water contract
+42|working|0||Post forwarding
+42|waiting|0||School papers
+42|working|0||Doctor papers
+42|working|0||Cleaning quotes
+42|working|0||Paint colours
+42|waiting|0||Furniture sale
+42|working|0||Party plan
+42|waiting|0|23|Packing
+56|waiting|0|24|Packing the living room
+57|waiting|0|25|Packing the shelves
+58|waiting|0|26|Packing the top shelf
+59|waiting|0|27|Packing the boxes
+60|waiting|0|28|Packing box 12
+61|waiting|0|29|Packing the glasses
+62|approval|0|30|Bubble wrap order
+58|working|0||Book sorting
+64|waiting|0||Library offer
+58|working|0||Record sleeves
+60|working|0||Box labels
+60|waiting|0||Box count
+0|waiting|0||Cost watcher
+0|waiting|0||Date watcher
+0|waiting|0||Noise watcher
+0|waiting|0||Weather watcher
+0|waiting|0||Damage watcher
+0|waiting|0||Promise watcher
+0|waiting|0||Paper watcher
+0|waiting|0||Stress watcher
+0|waiting|0||Goal watcher
+0|yours|0|30|Wine glasses
+0|yours|0|52|Compare every moving company within fifty kilometers and ask each one for a price
+0|yours|0|54|Garden helper
+0|working|0|55|Car helper
+0|yours|0|56|Bike trip helper
+0|working|0|57|Book club helper
+0|yours|0|58|Photo archive helper
+0|working|0|59|Language course helper
+0|yours|0|60|Birthday helper
+0|working|0|61|Health helper
+0|yours|0|62|Music helper
+0|working|0|63|Family tree helper
+0|yours|0|54,55,56,58,30,61|Year planner
+0|working|0|46,47,48,45,43,44|Address change

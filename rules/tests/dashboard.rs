@@ -93,6 +93,11 @@ fn generated_dashboard() {
     ] {
         file += &format!("export {declaration}\n");
     }
+    file += &format!(
+        "export const urgency = {} as const;\nexport const attention: Placement[] = {};\n",
+        serde_json::to_string(&URGENCY).unwrap(),
+        serde_json::to_string(&ATTENTION).unwrap()
+    );
     let now = 1_798_000_000;
     file += &format!(
         "export const projectedNow = {now};\nexport const projected: Conversation[] = {};\n",
