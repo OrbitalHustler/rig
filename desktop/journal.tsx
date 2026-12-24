@@ -3,6 +3,7 @@ import {
 	useCallback,
 	useContext,
 	useEffect,
+	useId,
 	useLayoutEffect,
 	useRef,
 	useState,
@@ -181,6 +182,7 @@ export function Journal({
 	const [failed, setFailed] = useState(false);
 	const [outcome, setOutcome] = useState<Outcome>();
 	const [source, open] = useState<JournalEntry>();
+	const options = useId();
 	const origin = useRef<HTMLButtonElement>(null);
 	useLayoutEffect(() => {
 		if (!source && origin.current) {
@@ -361,18 +363,32 @@ export function Journal({
 					</button>
 					<button
 						type="button"
-						disabled={loading || failed || state?.held || state?.running}
-						onClick={request}
+						aria-label="Journal options"
+						popoverTarget={options}
 					>
-						{loading && runs.has(id) ? "Generating…" : "Generate entry…"}
+						•••
 					</button>
+					<div
+						className="quiet-menu journal-options"
+						popover="auto"
+						id={options}
+					>
+						<button
+							type="button"
+							disabled={loading || failed || state?.held || state?.running}
+							onClick={request}
+						>
+							{loading && runs.has(id) ? "Generating…" : "Generate entry…"}
+						</button>
+
+						<Automatic
+							id={id}
+							state={state}
+							settings={settings}
+							refresh={refresh}
+						/>
+					</div>
 				</div>
-				<Automatic
-					id={id}
-					state={state}
-					settings={settings}
-					refresh={refresh}
-				/>
 				{/* Keep focused entries mounted across background publication. */}
 				<div ref={trackFocus} className="timeline">
 					{(!connected || unavailable) && (

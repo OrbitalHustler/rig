@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useId } from "react";
 import { Badge } from "./dashboard/Badge";
 import type {
 	DashboardSnapshot,
@@ -21,12 +21,27 @@ export function SearchBar({
 	change,
 	space,
 	count,
+	actions,
+	newId,
 }: {
 	query: Search;
 	change: (q: Search) => void;
 	space?: string;
 	count: number;
+	actions: ReactNode;
+	newId: string;
 }) {
+	const dateId = useId();
+	const range =
+		query.from && query.through
+			? query.from === query.through
+				? query.from
+				: `${query.from} – ${query.through}`
+			: query.from
+				? `From ${query.from}`
+				: query.through
+					? `Through ${query.through}`
+					: "Any date";
 	return (
 		<div className="past-find">
 			<input
@@ -36,10 +51,10 @@ export function SearchBar({
 				value={query.text}
 				onChange={(e) => change({ ...query, text: e.target.value })}
 			/>
-			<details>
-				<summary>
-					Last activity{(query.from || query.through) && " · filtered"}
-				</summary>
+			<button type="button" popoverTarget={dateId}>
+				{range}
+			</button>
+			<div id={dateId} className="quiet-menu date-menu" popover="auto">
 				<label>
 					From{" "}
 					<input
@@ -58,7 +73,19 @@ export function SearchBar({
 						onChange={(e) => change({ ...query, through: e.target.value })}
 					/>
 				</label>
-			</details>
+				<button
+					type="button"
+					onClick={() => change({ ...query, from: "", through: "" })}
+				>
+					Clear dates
+				</button>
+			</div>
+			<button type="button" popoverTarget={newId}>
+				+ New
+			</button>
+			<div id={newId} popover="auto" className="quiet-menu new-menu">
+				{actions}
+			</div>
 			{space && (
 				<button
 					type="button"
@@ -75,7 +102,16 @@ export function SearchBar({
 	);
 }
 const month = new Intl.DateTimeFormat("en", { month: "long", year: "numeric" });
-const date = new Intl.DateTimeFormat("en", {
+const time = new Intl.DateTimeFormat("en-GB", {
+	hour: "2-digit",
+	minute: "2-digit",
+});
+const weekday = new Intl.DateTimeFormat("en", { weekday: "long" });
+const short = new Intl.DateTimeFormat("en-GB", {
+	month: "short",
+	day: "numeric",
+});
+const date = new Intl.DateTimeFormat("en-GB", {
 	month: "short",
 	day: "numeric",
 	year: "numeric",
@@ -191,20 +227,24 @@ export function PastDetail({
 	item,
 	state,
 	id,
+	status,
 }: {
 	item: ReturnType<typeof directory>[number];
 	state?: State;
+	status?: string;
 	id: string;
 }) {
-	const { row, fields, when } = item;
+	const { row, fields, when, heading } = item;
 	const [name, number, nodes, reply] = fields;
 	return (
 		<>
-			<Badge
-				row={
-					state ?? { id: String(row.number ?? row.key), agent: row.provider }
-				}
-			/>
+			<span className="past-badge" title={status}>
+				<Badge
+					row={
+						state ?? { id: String(row.number ?? row.key), agent: row.provider }
+					}
+				/>
+			</span>
 			<span className="past-copy" id={id}>
 				<span className="past-title">
 					<bdi>{name}</bdi>
@@ -218,7 +258,14 @@ export function PastDetail({
 			</span>
 			{when && (
 				<time title={when.toLocaleString()} dateTime={when.toISOString()}>
-					{date.format(when)}
+					{(heading === "Today"
+						? time
+						: heading === "This week"
+							? weekday
+							: when.getFullYear() === new Date().getFullYear()
+								? short
+								: date
+					).format(when)}
 				</time>
 			)}
 		</>

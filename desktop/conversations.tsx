@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { Chat } from "./chat";
 import { ConversationActions } from "./conversation-actions";
 import { AwayUndo } from "./dashboard/Inbox";
@@ -168,6 +168,33 @@ export function Conversations({
 		</LinkAction>
 	);
 	const first = useRef<string | undefined>(undefined);
+	const newId = useId();
+	const actionsBar = (
+		<div className="new-conversation">
+			{(["claude", "codex"] as const).map((provider) => (
+				<button
+					type="button"
+					popoverTarget={past ? newId : undefined}
+					popoverTargetAction="hide"
+					key={provider}
+					disabled={!workspace.canManage}
+					onClick={() => preview(provider)}
+				>
+					<Icon name="plus" /> New {provider === "claude" ? "Claude" : "Codex"}
+				</button>
+			))}
+			<button
+				type="button"
+				popoverTarget={past ? newId : undefined}
+				popoverTargetAction="hide"
+				disabled={!workspace.canManage}
+				onClick={browse}
+			>
+				<Icon name="link" /> Link existing Codex
+			</button>
+			{links.button}
+		</div>
+	);
 	const list = (
 		<div
 			onClickCapture={(e) => {
@@ -185,29 +212,7 @@ export function Conversations({
 			}
 		>
 			{page !== null && <h2>Here now</h2>}
-			{!form && (
-				<div className="new-conversation">
-					{(["claude", "codex"] as const).map((provider) => (
-						<button
-							type="button"
-							key={provider}
-							disabled={!workspace.canManage}
-							onClick={() => preview(provider)}
-						>
-							<Icon name="plus" /> New{" "}
-							{provider === "claude" ? "Claude" : "Codex"}
-						</button>
-					))}
-					<button
-						type="button"
-						disabled={!workspace.canManage}
-						onClick={browse}
-					>
-						<Icon name="link" /> Link existing Codex
-					</button>
-					{links.button}
-				</div>
-			)}
+			{!form && !past && actionsBar}
 			{picker && (
 				<Finder
 					key={picker.message ?? "inventory"}
@@ -334,6 +339,8 @@ export function Conversations({
 			)}
 			{past && !form && (
 				<SearchBar
+					newId={newId}
+					actions={actionsBar}
 					query={query}
 					change={change}
 					count={past.length}
@@ -344,6 +351,7 @@ export function Conversations({
 				const item = past?.[index];
 				const identity = label(row);
 				const state = states.get(String(row.number));
+				const status = activity(row);
 				const codex = row.provider === "codex";
 				const local = page !== null;
 				const expanded = local && chat?.key === row.key;
@@ -428,14 +436,29 @@ export function Conversations({
 										line={expanded ? undefined : line}
 									/>
 								) : (
-									item && <PastDetail item={item} state={state} id={details} />
+									item && (
+										<PastDetail
+											status={status}
+											item={item}
+											state={state}
+											id={details}
+										/>
+									)
 								)}
 								{!row.bound ? (
 									<span className="uncertain">Uncertain</span>
 								) : (
-									row.provider === "codex" && (
-										<small className="activity" data-state={activity(row)}>
-											{activity(row) ?? "Unavailable"}
+									codex &&
+									(local ||
+										(status &&
+											[
+												"Working",
+												"Asleep",
+												"Asks permission",
+												"Checking",
+											].includes(status))) && (
+										<small className="activity" data-state={status}>
+											{status ?? "Unavailable"}
 										</small>
 									)
 								)}

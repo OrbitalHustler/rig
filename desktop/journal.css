@@ -3,16 +3,8 @@
 	align-items: center;
 	justify-content: space-between;
 	font-size: 12px;
-	padding: 10px 10px 6px;
+	padding: 4px 10px;
 	flex-wrap: wrap;
-}
-.journal-tools strong {
-	padding-right: 8px;
-	color: var(--ink);
-}
-.journal-tools :where(button + button) {
-	background: #97baff18;
-	font-weight: 600;
 }
 .journal-status {
 	padding: 4px 8px;
@@ -94,8 +86,9 @@
 	align-items: center;
 	gap: 2px 8px;
 	font-size: 12px;
-	padding: 0 18px 6px;
-	border-bottom: 1px solid var(--line);
+	padding: 8px;
+	margin-top: 5px;
+	border-top: 1px solid var(--line);
 }
 .journal-auto button {
 	padding: 4px;
@@ -107,35 +100,43 @@ dialog.journal-recovery {
 .journal-recovery .choices {
 	flex-wrap: wrap;
 }
+.journal .journal-tools > button {
+	color: var(--muted);
+}
 .see-event {
 	display: flex;
 	align-items: baseline;
-	gap: 12px;
-	padding: 6px 0;
+	gap: 8px;
+	font-size: 12px;
 	color: var(--muted);
-	font-size: 13px;
+	line-height: 21px;
 }
 .see-event time {
-	font-size: 12px;
 	min-width: 40px;
 	font-variant-numeric: tabular-nums;
 }
-.see-event button {
+.journal .see-event button {
+	display: block;
 	min-width: 0;
 	height: auto;
-	padding: 4px;
+	font: inherit;
+	padding: 0;
+	color: inherit;
 	text-align: left;
-	color: var(--ink);
-}
-.see-event button:hover {
-	color: var(--accent);
-}
-.see-event button .closing {
-	display: block;
-	color: var(--muted);
-	font-size: 13px;
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
-	margin-top: 3px;
+}
+.see-event strong {
+	font-weight: 400;
+}
+.see-event .closing::before {
+	content: " · ";
+}
+.journal .see-event button:is(:hover, :focus-visible) {
+	color: var(--accent);
+	text-decoration: underline;
+}
+.see-event + .journal-entry {
+	margin-top: 10px;
 }

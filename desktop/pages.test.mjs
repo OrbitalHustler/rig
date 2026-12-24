@@ -363,6 +363,7 @@ test("local pages", { timeout: 60000 }, async (t) => {
 	await shot("empty");
 	await win.getByRole("button", { name: "All conversations" }).click();
 	const directory = win.locator(".directory");
+	await directory.getByRole("button", { name: "+ New", exact: true }).click();
 	for (const name of ["New Claude", "New Codex", "Link existing Codex"])
 		await expect(
 			directory.getByRole("button", { name, exact: true }),
@@ -5380,9 +5381,8 @@ test("All and page panels never sample activity directly", async (t) => {
 	await click("Conversations");
 	await click("All conversations");
 	await expect(win.locator(".session-open")).toHaveCount(5);
-	await expect(win.locator(".activity")).toHaveText(
-		Array(5).fill("Not checked"),
-	);
+	await expect(win.locator(".activity")).toHaveCount(0);
+	await expect(win.locator('.past-badge[title="Not checked"]')).toHaveCount(5);
 	await win.getByRole("button", { name: /Undo deletion/ }).click();
 	await win.locator("#page-1").click();
 	await expect(win.locator(".activity")).toHaveText(
@@ -5399,10 +5399,12 @@ test("All conversations starts and imports without creating a page", async (t) =
 	const click = (name) =>
 		win.getByRole("button", { name, exact: true }).click();
 	await click("All conversations");
+	await click("+ New");
 	await click("New Codex");
 	const cancelled = await plannedFolder(win, d.profile);
 	await click("Cancel");
 	assert.ok(!existsSync(cancelled));
+	await click("+ New");
 	await click("New Codex");
 	const cwd = await plannedFolder(win, d.profile);
 	await click("Start Codex");
@@ -5422,14 +5424,12 @@ test("All conversations starts and imports without creating a page", async (t) =
 		cwd: d.home,
 		name: "Prior work",
 	});
+	await click("+ New");
 	await click("Link existing Codex");
 	await win.getByText("Prior work", { exact: true }).click();
 	await expect(rows).toHaveCount(2);
 	await expect(rows.last()).toContainText("No node");
-	await expect(rows.locator(".activity")).toHaveText([
-		"Not checked",
-		"Not checked",
-	]);
+	await expect(rows.locator(".activity")).toHaveCount(0);
 	await d.shot("no-node");
 	const db = fixtureDatabase(d.database);
 	try {
@@ -5605,6 +5605,7 @@ async function automaticJournal(t) {
 		await d.rows().first().click();
 		await win.locator(".session-open").click();
 		await win.getByRole("button", { name: "Journal", exact: true }).click();
+		await win.getByRole("button", { name: "Journal options" }).click();
 		return win;
 	}
 	const win = await journal();
@@ -5629,10 +5630,10 @@ test("journal controls reconnect to Core and reopen paused", async (t) => {
 	await pause();
 	await d.close();
 	await stopCore("SIGTERM");
+	const reopened = await reopenTab(await d.launch());
+	await reopened.getByRole("button", { name: "Journal options" }).click();
 	await expect(
-		(await reopenTab(await d.launch())).getByText(
-			"Automatic paused · Core online",
-		),
+		reopened.getByText("Automatic paused · Core online"),
 	).toBeVisible();
 	await d.close();
 });
@@ -5695,6 +5696,8 @@ test("a lost Pause receipt confirms the committed setting without replay", async
 	await expect(dialog.getByRole("button", { name: /Retry/ })).toHaveCount(0);
 	await d.shot("pause-confirmed");
 	await dialog.getByRole("button", { name: "Done" }).click();
+	if (!(await win.locator(".journal-auto").isVisible()))
+		await win.getByRole("button", { name: "Journal options" }).click();
 	await expect(win.getByText("Automatic paused · Core online")).toBeVisible();
 	await d.close();
 	await reopenTab(await d.launch());
@@ -7916,7 +7919,13 @@ test("See dashboard follows Core through lost replies, navigation and put-away U
 	await expect(d.title()).toHaveValue("Coastal walks");
 	await button("Conversations").click();
 	await button("All conversations").click();
-	await expect(win.locator(".activity").first()).toHaveText("Finished");
+	await expect(win.locator(".past-badge").first()).toHaveAttribute(
+		"title",
+		"Finished",
+	);
+	await expect(win.locator(".directory .activity")).not.toHaveText([
+		"Finished",
+	]);
 	await answer("applied", { ...initial, putAwayUndo: [] });
 	await button("Undo").click();
 	await expect(button("Undo")).toHaveCount(0);
@@ -7933,6 +7942,7 @@ test("See dashboard follows Core through lost replies, navigation and put-away U
 	).toBeVisible();
 	for (const name of [
 		"All conversations",
+		"+ New",
 		"New Claude",
 		"Start in background",
 		"Conversations",
@@ -8111,7 +8121,7 @@ test("Act panel sends once, keeps drafts and exposes the exact approval and unce
 		);
 	const publish = (patch) =>
 		win.evaluate((s) => window.actTrial.publish(s), patch);
-	for (const name of ["All conversations", "New Codex", "Start Codex"])
+	for (const name of ["All conversations", "+ New", "New Codex", "Start Codex"])
 		await button(name).click();
 	const row = win.locator(".session-open").first();
 	await expect(row).toBeVisible();
@@ -8704,6 +8714,7 @@ test("starting without a node saves the destination before launch, even across a
 	await w.getByLabel("Name of the space").fill("Loose");
 	await click("Done");
 	await click("All conversations");
+	await click("+ New");
 	await click("New Codex");
 	await plannedFolder(w, d.profile);
 	db.exec(
@@ -9454,10 +9465,21 @@ for (const size of [3, 97])
 		await click("Close conversation");
 		await expect(find).toHaveValue("pndnt #3");
 		await find.fill("");
-		await w.getByText("Last activity", { exact: true }).click();
+		await w.getByText("Any date", { exact: true }).click();
+		await d.shot("any-date");
 		await w.getByLabel("Through").fill("2000-01-01");
+		await expect(
+			w.getByRole("button", { name: "Through 2000-01-01" }),
+		).toBeVisible();
 		await expect(rows).toHaveCount(0);
-		await w.getByLabel("Through").fill("");
+		await click("Clear dates");
+		await w.keyboard.press("Escape");
+		await click("+ New");
+		await expect(
+			w.getByRole("button", { name: "New Codex", exact: true }),
+		).toBeInViewport();
+		await d.shot("new-menu");
+		await w.keyboard.press("Escape");
 		await click("New space");
 		await w.getByLabel("Name of the space").fill("Lights");
 		await w.getByRole("checkbox", { name: "New kitchen", exact: true }).check();
@@ -9502,7 +9524,7 @@ test("All distinguishes matching names by parent through deletion", async (t) =>
 	const rows = w.locator(".directory .session-open");
 	await click("All conversations");
 	await expect(rows).toHaveText([/Garage › Lighting/, /Kitchen › Lighting/]);
-	await w.getByText("Last activity", { exact: true }).click();
+	await w.getByText("Any date", { exact: true }).click();
 	await w.getByLabel("From", { exact: true }).fill("2026-10-02");
 	await expect(rows).toHaveCount(1);
 	await expect(rows).toContainText("#2");

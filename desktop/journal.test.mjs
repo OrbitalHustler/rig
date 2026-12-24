@@ -262,6 +262,7 @@ test("two interrupted Pauses and a hidden draft each veto close independently", 
 			.getByRole("button", { name: /^Two-tab/ })
 			.click();
 		await click("Journal");
+		await click("Journal options");
 		await click("Pause");
 	}
 	await click("Chat");
@@ -330,6 +331,7 @@ test("journal recovery preserves consent and does not resolve a replacement revi
 	const dialog = page.getByRole("dialog");
 	await page.locator(".session-open").first().click();
 	await click("Journal");
+	await click("Journal options");
 	await click("Enable…");
 	await click("Retry enable");
 	await expect(dialog).toContainText("Automatic journaling is off");
@@ -344,6 +346,7 @@ test("journal recovery preserves consent and does not resolve a replacement revi
 		window.approved = true;
 	});
 	await click("Keep off");
+	await click("Journal options");
 	await click("Resolve…");
 	await expect(dialog).toContainText("previous review is still unconfirmed");
 	await expect(dialog.getByRole("button", { name: /Retry/ })).toHaveCount(0);
@@ -380,6 +383,7 @@ test("journal in the desktop renderer", async (t) => {
 	await open(1);
 	await draft.fill("Keep this draft");
 	await click("Journal");
+	await click("Journal options");
 	await expect(page.getByText("Reviewed through turn 7")).toBeVisible();
 	await expect(panel.locator(".journal-entry button:first-of-type")).toHaveText(
 		["Turns 6–7", "Turn 5", "Turns 2–4", "Turn 1"],
@@ -523,6 +527,8 @@ test("journal in the desktop renderer", async (t) => {
 	await click("Refresh");
 	await expect(page.getByText(/No bookkeeping entries yet/)).toBeVisible();
 	const generate = async (accept = true) => {
+		if (!(await button("Generate entry…").isVisible()))
+			await click("Journal options");
 		const dialog = page.waitForEvent("dialog");
 		const action = click("Generate entry…");
 		const prompt = await dialog;
@@ -592,6 +598,7 @@ test("journal in the desktop renderer", async (t) => {
 	await generate();
 	await click("Chat");
 	await click("Journal");
+	await click("Journal options");
 	await expect(button("Generating…")).toBeDisabled();
 	await open(2);
 	await click("Journal");

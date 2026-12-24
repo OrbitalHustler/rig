@@ -342,6 +342,7 @@ kbd {
 	font: 12px system-ui;
 }
 .undo {
+	white-space: nowrap;
 	margin: 6px;
 	color: var(--accent);
 	background: #769cff15;
@@ -411,4 +412,20 @@ button:enabled:hover {
 	.draft-review .choices {
 		margin-top: 10px;
 	}
+}
+
+.quiet-menu[popover] {
+	position: fixed;
+	position-area: bottom span-left;
+	position-try-fallbacks: flip-block, flip-inline;
+	inset: auto;
+	margin: 4px 0;
+	width: max-content;
+	max-width: min(280px, 95vw);
+	padding: 5px;
+	border: 1px solid #393d47;
+	border-radius: 9px;
+	background: #181a21;
+	color: var(--ink);
+	box-shadow: 0 6px 20px #0005;
 }
