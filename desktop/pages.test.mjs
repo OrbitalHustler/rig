@@ -6263,6 +6263,7 @@ test("hidden Codex replies survive close veto, storage retry and journal reopen"
 	const button = (name) => win.getByRole("button", { name, exact: true });
 	const reply = () => win.getByRole("textbox", { name: "Message" });
 	await d.create();
+	const { instance } = d.probe();
 	const texts = ["  \n  ", `${"✓".repeat(23000)} \n`];
 	for (const [index, text] of texts.entries()) {
 		await button("New Codex").click();
@@ -6275,7 +6276,9 @@ test("hidden Codex replies survive close veto, storage retry and journal reopen"
 		await reply().fill(text);
 	}
 	await button("Journal").click();
-	await d.requestClose();
+	// An autosave can already be showing the error. Keep writes denied
+	// until the close attempt itself has finished flushing both drafts.
+	assert.equal(d.probe(instance).status, "veto");
 	await expect(win.locator("footer").getByRole("alert")).toContainText(
 		"save Codex reply",
 	);
