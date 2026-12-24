@@ -204,7 +204,12 @@ fn same_executable(pid: i32, path: &Path) -> Result<()> {
     let actual = fs::metadata(format!("/proc/{pid}/exe"))?;
     ensure!(
         (actual.dev(), actual.ino()) == (expected.dev(), expected.ino()),
-        "Wrong peer executable"
+        "{}",
+        if crate::installed_release(path)?.is_some() {
+            "Rig releases differ. After the update, run ~/.local/bin/rig whoami in the original folder. Check the original request before retrying."
+        } else {
+            "Rig builds differ. Start Core and run rig whoami from the same build in the original folder."
+        }
     );
     Ok(())
 }
@@ -230,6 +235,9 @@ async fn route(profile: &Profile) -> Result<Route> {
     loop {
         match UnixStream::connect(address(profile)).await {
             Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => (),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                return Err(e).context("Rig Core socket access is restricted");
+            }
             other => return Ok(Route::Online(other?)),
         }
         let lock = fs::File::open(&profile.path)?;

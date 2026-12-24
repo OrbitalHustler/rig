@@ -175,12 +175,8 @@ impl Client {
         bail!("Daemon disconnected")
     }
 
-    pub(super) fn guidance(&mut self, b: &Budget, cwd: &str, cli: bool) -> Result<String> {
-        let mut path = std::env::current_exe()?;
-        if !cli {
-            path.set_file_name("rig");
-        }
-        let exe = executable(&path)?;
+    pub(super) fn guidance(&mut self, b: &Budget, cwd: &str) -> Result<String> {
+        let exe = executable(&super::command::rig()?)?;
         let rig = shlex::try_quote(&exe)?;
         // A thread override replaces the configured directive. Preserve it.
         let settings = b.wait(self.call("config/read", json!({"cwd":cwd})))?;

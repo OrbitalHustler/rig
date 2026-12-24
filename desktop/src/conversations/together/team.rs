@@ -40,7 +40,7 @@ impl Request {
             "Could not prepare the worker folder. No launch attempted.".into(),
         ))?;
         let budget = Budget::new()?;
-        let prepared = PreparedCodex::prepare(&budget, &root, &preview.cwd, false)?;
+        let prepared = PreparedCodex::prepare(&budget, &root, &preview.cwd)?;
         let mut answer = json!({
             "requestId": self.id, "id": self.id, "pilot": pilot, "pending": true
         });

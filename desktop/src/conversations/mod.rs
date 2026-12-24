@@ -404,14 +404,14 @@ fn prepare_folder(cwd: &str) -> Result<()> {
 struct PreparedCodex(codex::Client, String);
 
 impl PreparedCodex {
-    fn prepare(b: &Budget, root: &str, cwd: &str, cli: bool) -> Result<Self> {
+    fn prepare(b: &Budget, root: &str, cwd: &str) -> Result<Self> {
         let mut client = codex::Client::interactive(b, root).map_err(|e| {
             Refusal(format!(
                 "{} No conversation was started.",
                 codex::message(&e, "Check the Codex home and shared daemon.")
             ))
         })?;
-        let guidance = client.guidance(b, cwd, cli).context(Refusal(
+        let guidance = client.guidance(b, cwd).context(Refusal(
             "Check the Rig executable and Codex instructions. No conversation was started.".into(),
         ))?;
         Ok(Self(client, guidance))
@@ -462,12 +462,10 @@ fn start(store: &Store, b: &Budget, p: &Preview, origin: Origin) -> Result<Launc
             };
             Prepared::Claude(profile, Box::new(cmd))
         }
-        Profile::Codex { root } => {
-            match PreparedCodex::prepare(b, root, &p.cwd, matches!(origin, Origin::Cli { .. })) {
-                Ok(launch) => Prepared::Codex(Box::new(launch)),
-                Err(error) => return refuse(&error.to_string()),
-            }
-        }
+        Profile::Codex { root } => match PreparedCodex::prepare(b, root, &p.cwd) {
+            Ok(launch) => Prepared::Codex(Box::new(launch)),
+            Err(error) => return refuse(&error.to_string()),
+        },
     };
     let reservation = State::Reserve {
         preview: p.clone(),

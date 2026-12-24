@@ -159,8 +159,10 @@ pub(crate) fn freeze(tx: &Transaction<'_>, rig: &str, request: Option<&str>) -> 
             paused,
         });
         let count = mail.len() + notice.results.len();
+        let path = crate::conversations::command::rig()?;
+        let rig = shlex::try_quote(path.to_str().context("Invalid Rig path")?)?;
         lines.push(format!(
-            "Rig · {count} {}. Continue your work. Use rig conversation read NUMBER for details. {IMPORT_HINT}", if count == 1 { "item" } else { "items" }
+            "Rig · {count} {}. Use {rig} whoami in the original folder even if earlier instructions name an older release. Use {rig} conversation read NUMBER for details. {IMPORT_HINT}", if count == 1 { "item" } else { "items" }
         ));
     }
     batch.text = lines.join("\n");

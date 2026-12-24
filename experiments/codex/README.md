@@ -6,6 +6,8 @@ The real Codex app server and terminal use a private socket, home and working di
 
 For 0.2, run `cargo build --locked --bins` followed by `./experiments/codex/run lifetime`. The [lifetime probe](lifetime.py) opens two pickers through the Rust bridge, stops and kills the real test Core during held turns, then stops the fixture service while a tool is running. The private CLI records the unit it ran in, strips the login environment and runs the native daemon at nice 19 with a 2 GiB address space limit. Cleanup targets only those recorded units.
 
+After `cargo build --locked --bins`, run `./experiments/codex/run stable_command` to test the command shown to a sleeping chat, a running chat and a development chat across two private release selections.
+
 ## What changed our assumptions
 
 Measured on 2026-12-23 with Codex 0.179.0 and Git 2.56.1. Counts cover the final runs, excluding exploratory trials.

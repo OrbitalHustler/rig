@@ -22,10 +22,10 @@ BIN = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve() / "debug"
 
 
 @contextmanager
-def core(profile, env):
+def core(profile, env, binaries=BIN):
     stat = profile.stat()
     address = f"\0rig-read-{stat.st_dev}-{stat.st_ino}"
-    with subprocess.Popen([BIN / "rig-core", "serve", "--profile", profile], env=env) as process:
+    with subprocess.Popen([binaries / "rig-core", "serve", "--profile", profile], env=env) as process:
         def ready():
             assert process.poll() is None
             with socket.socket(socket.AF_UNIX) as peer:

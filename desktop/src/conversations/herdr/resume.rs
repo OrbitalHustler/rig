@@ -56,10 +56,7 @@ impl Pin {
         ensure!(io::stdout().is_terminal(), "No terminal");
         let ticket = super::super::uuid()?;
         // A terminal can outlive the release that created it.
-        let mut exe = env::current_exe()?;
-        if crate::installed_release(&exe)?.is_some() {
-            exe = super::super::command::binary("rig")?;
-        }
+        let exe = super::super::command::lasting(env::current_exe()?)?;
         let args = [
             exe.to_str()
                 .ok_or_else(|| anyhow::anyhow!("Executable path"))?,

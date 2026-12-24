@@ -17,6 +17,20 @@ pub fn binary(name: &str) -> Result<PathBuf> {
     Ok(home()?.join(".local/bin").join(name))
 }
 
+// A saved command can outlive the release. Keep the launcher alias intact:
+// its basename selects the operation. Development stays in its own build.
+pub(super) fn lasting(local: PathBuf) -> Result<PathBuf> {
+    if crate::installed_release(&local)?.is_some() {
+        binary("rig")
+    } else {
+        Ok(local)
+    }
+}
+
+pub(super) fn rig() -> Result<PathBuf> {
+    lasting(env::current_exe()?.with_file_name("rig"))
+}
+
 // Used from both Electron's child and an interactive Herdr shell. Never forward
 // shell-specific CCAM selection, API keys or the parent terminal address.
 pub fn command(name: &str) -> Result<Command> {

@@ -173,7 +173,7 @@ fn origin(store: &Store, access: Access) -> Result<Option<(Caller, Bound)>> {
             page: single(&nodes).copied(),
             nodes,
             profile: store.path.clone(),
-            executable: codex::executable(&env::current_exe()?)?,
+            executable: codex::executable(&super::command::rig()?)?,
         },
         link,
     )))
