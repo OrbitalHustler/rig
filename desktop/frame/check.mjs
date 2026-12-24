@@ -64,6 +64,38 @@ try {
 		).toHaveCount(63);
 		await expect(top.locator("[aria-current=true]")).toHaveCount(1);
 		await shot("dashboard");
+		const sample = view.locator('.db-row[data-id="15"]');
+		const marks = sample.locator(".frame-marks");
+		const geometry = () =>
+			sample.evaluate((row) =>
+				Array.from(
+					row.querySelectorAll(".db-name a,time,.db-words,.db-badge"),
+					(el) => [
+						el.offsetLeft,
+						el.offsetTop,
+						el.offsetWidth,
+						el.offsetHeight,
+					],
+				),
+			);
+		await expect(marks).toHaveCSS("opacity", "0");
+		const beforeMarks = await geometry();
+		await sample.hover();
+		await expect(marks).toHaveCSS("opacity", "1");
+		assert.deepEqual(await geometry(), beforeMarks);
+		await page.mouse.move(0, 0);
+		await sample.locator(".db-name a").focus();
+		await page.keyboard.press("Tab");
+		await expect(btn(sample, "Pin Quick open resize fix")).toBeFocused();
+		await expect(marks).toHaveCSS("opacity", "1");
+		assert.deepEqual(await geometry(), beforeMarks);
+		await sample.evaluate((row) => {
+			row.querySelector(".frame-marks").style.display = "none";
+		});
+		assert.deepEqual(await geometry(), beforeMarks);
+		await sample.evaluate((row) => {
+			row.querySelector(".frame-marks").style.display = "";
+		});
 		const edge = btn(rail, "Resize sidebar");
 		const resize = async (grip, dx, dy) => {
 			const box = await grip.boundingBox();
@@ -338,6 +370,14 @@ try {
 		await expect(dialog.locator(".matches button")).toHaveCount(5);
 		await query.fill("live");
 		await shot("jump");
+		await expect(dialog.locator(".highlight")).toHaveCSS(
+			"background-color",
+			"rgba(0, 0, 0, 0)",
+		);
+		await expect(dialog.locator(".highlight .hit")).not.toHaveCSS(
+			"background-color",
+			"rgba(0, 0, 0, 0)",
+		);
 		await query.fill("TeStS MIG");
 		await press("Enter");
 		await expect(middle.locator("h1")).toHaveText("Migration tests");

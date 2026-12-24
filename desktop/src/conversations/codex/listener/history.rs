@@ -1,0 +1,194 @@
+//! A saved transcript, independent of See's notification socket. Core supplies
+//! the verified thread binding and records, never a renderer-supplied cursor.
+use super::{Budget, Client, Purpose, facts};
+use anyhow::{Context, Result, ensure};
+use rig_rules::{
+    Phase,
+    history::{Body, Part, Peer, Person, SavedItem, Turn},
+};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+
+mod project;
+#[cfg(test)]
+mod tests;
+
+pub(crate) enum Attribution {
+    From(Person),
+    To(Person),
+    Tool(Peer),
+}
+
+pub(crate) struct Reader<'a> {
+    pub root: &'a str,
+    pub thread: &'a str,
+    // Exact (thread, turn, item) evidence owned by Rig.
+    pub known: &'a dyn Fn(&str, &str, &str) -> Option<Attribution>,
+}
+
+pub(crate) struct Earlier {
+    thread: String,
+    cursor: String,
+    revision: Value,
+}
+
+pub(crate) struct Page {
+    pub turns: Vec<Turn>,
+    pub earlier: Option<Earlier>,
+}
+
+fn data(reply: &Value) -> Result<&[Value]> {
+    Ok(reply["data"].as_array().context("Missing history")?)
+}
+fn cursor(reply: &Value) -> Result<Option<&str>> {
+    match reply.get("nextCursor") {
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if !s.is_empty() => Ok(Some(s)),
+        _ => anyhow::bail!("Invalid history cursor"),
+    }
+}
+fn id(v: &Value) -> Result<&str> {
+    v["id"]
+        .as_str()
+        .filter(|x| !x.is_empty())
+        .context("Missing history ID")
+}
+
+impl Reader<'_> {
+    pub(crate) fn page(&self, earlier: Option<&Earlier>) -> Result<Page> {
+        let b = Budget::new()?;
+        let mut client = Client::open(&b, self.root, Purpose::Messaging)?;
+        self.read(earlier, |method, params| {
+            b.wait(client.call(method, params))
+        })
+    }
+
+    fn read(
+        &self,
+        earlier: Option<&Earlier>,
+        mut call: impl FnMut(&str, Value) -> Result<Value>,
+    ) -> Result<Page> {
+        if let Some(old) = earlier {
+            ensure!(old.thread == self.thread, "Wrong conversation")
+        }
+        let params = json!({"threadId":self.thread,"itemsView":"notLoaded","sortDirection":"desc","limit":12,"cursor":earlier.map(|x|&x.cursor)});
+        let headers = call("thread/turns/list", params.clone())?;
+        let revision = &headers["itemsRevision"];
+        ensure!(
+            revision.is_string() || revision.is_null(),
+            "Invalid history revision"
+        );
+        if let Some(old) = earlier {
+            ensure!(old.revision == *revision, "History changed")
+        }
+        let next = cursor(&headers)?;
+        let mut turns = vec![];
+        let mut seen = HashSet::new();
+        for header in data(&headers)?.iter().rev() {
+            let turn = id(header)?;
+            ensure!(seen.insert(turn), "Duplicate turn");
+            let phase = facts::turn(header, None)?.phase;
+            let mut items = vec![];
+            let mut ids = HashSet::new();
+            let mut cursors = HashSet::new();
+            let mut after = None;
+            loop {
+                let result = call(
+                    "thread/items/list",
+                    json!({
+                        "threadId":self.thread,"turnId":turn,"cursor":after,"sortDirection":"asc","limit":64,
+                        "deferImages":true,"deferOutput":{"commandExecution":true,"mcpToolCall":true}
+                    }),
+                )?;
+                for entry in data(&result)? {
+                    ensure!(entry["turnId"] == turn, "Wrong turn");
+                    let item = &entry["item"];
+                    let key = id(item)?;
+                    ensure!(ids.insert(key.to_owned()), "Duplicate item");
+                    items.push(SavedItem {
+                        id: key.to_owned(),
+                        at_ms: entry["startedAtMs"]
+                            .as_u64()
+                            .or_else(|| entry["completedAtMs"].as_u64()),
+                        body: project::body(
+                            item,
+                            (self.known)(self.thread, turn, key),
+                            matches!(phase, Phase::Running(_)),
+                        )?,
+                    });
+                }
+                let Some(c) = cursor(&result)? else { break };
+                ensure!(cursors.insert(c.to_owned()), "Repeated item cursor");
+                after = Some(c.to_owned());
+            }
+            let end = match phase {
+                Phase::Abandoned => Some(("Cut off", true)),
+                Phase::Interrupted(_) => Some(("Stopped by you", false)),
+                Phase::Failed(_) | Phase::UsageLimited => Some((
+                    header["error"]["message"].as_str().unwrap_or("Failed"),
+                    true,
+                )),
+                _ => None,
+            };
+            if let Some((text, error)) = end {
+                // Codex item IDs are nonempty. This local notice is never fetchable.
+                items.push(SavedItem {
+                    id: String::new(),
+                    at_ms: header["completedAt"]
+                        .as_u64()
+                        .and_then(|s| s.checked_mul(1000)),
+                    body: Body::Notice {
+                        text: text.into(),
+                        error,
+                    },
+                });
+            }
+            turns.push(Turn {
+                id: turn.to_owned(),
+                items,
+            });
+        }
+        let check = call("thread/turns/list", params)?;
+        ensure!(
+            check["itemsRevision"] == *revision && data(&check)? == data(&headers)?,
+            "History changed while reading"
+        );
+        if let Some(c) = next {
+            ensure!(
+                !turns.is_empty() && earlier.is_none_or(|old| old.cursor != c),
+                "Invalid earlier page"
+            );
+        }
+        Ok(Page {
+            turns,
+            earlier: next.map(|c| Earlier {
+                cursor: c.into(),
+                thread: self.thread.into(),
+                revision: revision.clone(),
+            }),
+        })
+    }
+
+    pub(crate) fn detail(&self, turn: &str, item: &str) -> Result<Vec<Part>> {
+        let b = Budget::new()?;
+        let mut client = Client::open(&b, self.root, Purpose::Messaging)?;
+        let reply = b.wait(client.call(
+            "thread/items/read",
+            json!({"threadId":self.thread,"turnId":turn,"itemIds":[item],"deferImages":true}),
+        ))?;
+        detail(&reply, turn, item)
+    }
+}
+
+fn detail(reply: &Value, turn: &str, item: &str) -> Result<Vec<Part>> {
+    let [entry] = data(reply)? else {
+        anyhow::bail!("Missing or ambiguous output")
+    };
+    ensure!(
+        entry["turnId"] == turn
+            && id(&entry["item"])? == item
+            && matches!(entry.get("outputDeferred"), None | Some(Value::Bool(false))),
+        "Wrong or incomplete output"
+    );
+    project::detail(&entry["item"])
+}

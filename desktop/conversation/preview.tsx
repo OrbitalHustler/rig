@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { TeamPreview } from "../beside/example";
+import type { Part, Turn } from "./generated";
+import recording from "./private.json";
 import "../style.css";
 import type { Target } from "../dashboard/contract";
 import { useExample } from "../writing/example";
@@ -25,6 +27,33 @@ const open = (target: Target) => {
 const shared = { now, links, open, detail };
 function Write({ mode }: { mode: string }) {
 	return <Conversation {...shared} {...useExample(mode)} />;
+}
+function Recorded() {
+	const turns = recording.turns as Turn[];
+	const end = turns.at(-1);
+	const at = Math.floor((end?.items.at(-1)?.atMs ?? 0) / 1000);
+	return (
+		<Conversation
+			turns={turns}
+			now={at}
+			links={{}}
+			open={open}
+			conversation={{
+				...guide,
+				id: "pier",
+				name: "North pier",
+				since: at,
+				turn: end?.id ?? null,
+				activity: "Finished",
+				section: "Your turn",
+				reason: "Finished",
+			}}
+			detail={async (turn, item) =>
+				(recording.details.find((x) => x.turn === turn && x.item === item)
+					?.parts as Part[]) ?? []
+			}
+		/>
+	);
 }
 function Preview() {
 	const [loaded, setLoaded] = useState(initial);
@@ -124,7 +153,9 @@ function Preview() {
 const root = document.getElementById("root");
 if (root)
 	createRoot(root).render(
-		mode === "team" || mode === "node" ? (
+		mode === "private" ? (
+			<Recorded />
+		) : mode === "team" || mode === "node" ? (
 			<TeamPreview inside={mode === "node"} />
 		) : (
 			<Preview />

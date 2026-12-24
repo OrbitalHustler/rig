@@ -4,4 +4,8 @@ cd "$(dirname "$0")/.."
 export CARGO_BUILD_JOBS=4
 binary=$(cargo test --locked -p rig-pages --lib --no-run --message-format=json |
     python3 -c 'import json, sys; print(next(o["executable"] for o in map(json.loads, sys.stdin) if o.get("executable")))')
+if [[ ${1:-} == history ]]; then
+    shift
+    exec uv --no-config run --no-project --with websockets==16.0 --with pyte==0.8.2 python -Bu rules/history.py "$binary" "$@"
+fi
 exec uv --no-config run --no-project --with websockets==16.0 --with pyte==0.8.2 python -Bu rules/prove.py "$binary"

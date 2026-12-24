@@ -22,7 +22,7 @@ fn waiting(status: &Value) -> Result<Option<Need>> {
     }
 }
 
-fn turn(value: &Value, need: Option<Need>) -> Result<Turn> {
+pub(super) fn turn(value: &Value, need: Option<Need>) -> Result<Turn> {
     let id = TurnId::parse_str(value["id"].as_str().context("Missing turn ID")?)?;
     ensure!(
         id.get_version_num() == 7 && id.as_bytes()[8] & 0xc0 == 0x80,

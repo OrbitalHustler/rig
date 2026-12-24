@@ -199,8 +199,8 @@
 	color: #9cc4ff;
 	background: #83adff19;
 }
-:where(.db-name, .side-head):not(:hover, :focus-within)
-	.frame-marks:not(:has([aria-pressed="true"])) {
+:where(.side-head:not(:hover, :focus-within))
+	.frame-marks:where(:not(:has([aria-pressed="true"]))) {
 	opacity: 0.42;
 }
 .frame .make-space {
@@ -275,10 +275,7 @@
 .frame .matches {
 	max-height: 60vh;
 }
-.matches button {
-	display: block;
-	padding: 7px 12px;
-}
+
 .matches :where(strong),
 .space-edit h3 {
 	display: block;
@@ -434,7 +431,7 @@
 	display: none;
 }
 
-.frame-marks[data-loose] button:last-child {
+.frame-marks:where([data-loose]) button:where(:last-child) {
 	height: auto;
 	overflow-wrap: anywhere;
 }
@@ -463,4 +460,52 @@
 }
 .frame .pins > div:has([aria-pressed="true"]:nth-child(2)) {
 	box-shadow: inset 0 0 0 1px #8bade5;
+}
+
+/* Borrow the badge slot without changing the standalone dashboard layout. */
+.frame .db-team {
+	--size: 28px;
+}
+.db-meta {
+	position: relative;
+}
+.db-name .frame-marks {
+	position: absolute;
+	right: calc(100% + 2px);
+	max-width: none;
+	top: 0;
+	flex-wrap: nowrap;
+	margin: 0;
+	opacity: 0;
+	pointer-events: none;
+}
+.db-name .frame-marks button {
+	height: 21px;
+	width: 18px;
+	padding: 1px;
+}
+.db-row:is(:hover, :focus-within) .frame-marks {
+	opacity: 1;
+	pointer-events: auto;
+}
+.db-row:is(:hover, :focus-within) .db-who:has(.frame-marks) > .db-badge {
+	opacity: 0;
+}
+.frame .matches button {
+	display: block;
+	padding: 0;
+	background: none;
+}
+.frame .matches strong {
+	padding: 0 12px;
+}
+.hit {
+	padding: 7px 12px;
+	border-radius: 6px;
+}
+.matches :where(button:hover) .hit {
+	background: #ffffff09;
+}
+.matches .highlight .hit {
+	background: #769cff24;
 }

@@ -257,4 +257,5 @@ impl View {
     }
 }
 pub mod dashboard;
+pub mod history;
 pub mod team;

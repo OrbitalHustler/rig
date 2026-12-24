@@ -49,3 +49,21 @@ Median of three runs in headless Chromium at 1440 × 1000 on this machine. Times
 | One turn with 500 commands                |                     84 |   108 |             16.9 |
 
 The reader keeps earlier pages mounted. A separate walk to the beginning preserved the anchor within 0.44 px. After the first prepend, the remaining 82 batches took up to 204 ms each (172 ms p95). These local measurements exclude Core and provider latency.
+
+## Reading saved work
+
+A reader asks Core for one Rig conversation. Core resolves its authorized Codex home and thread and supplies recorded correspondences. The reader beside the listener uses a separate passive Client with the existing budget and experimental handshake. No resume, storage or live subscription.
+
+- Ask thread/turns/list for the newest 12 without items. Pass its opaque cursor back for older pages. Reverse each page for display. For each turn walk thread/items/list in ascending pages of 64 with images and successful command and MCP output deferred. A private probe recovered a deferred command with thread/items/read. Some other output arrives inline. Discard it. Keep IDs, recorded milliseconds, supplied text, status and short labels. Use See's turn evidence for a timed stop versus a cut. Check a compaction, a crash and a 500-command turn for order and loss against full history and visible terminal markers.
+- Fetch one detail by thread, turn and item, checking the returned identity before showing output. Missing, malformed, interrupted or oversized reads fail the request. Never return a shortened page as complete. Keep pages and cursors scoped to the selected thread in Core. On refresh replace the window, never combine revisions known to differ. Test wrong IDs and a failed page. No URLs or local paths are opened.
+- Rig supplies exact per-thread turn and item correspondences for peers. Text and names never prove authorship. Unmatched messages stay ordinary. Test an imitation and a real match. Shared wire types in rules generate TypeScript as for the dashboard. Preview-only attempts, cards and streaming flags remain outside saved history. Compare the same synthetic transcript in Chromium and the private terminal. No real chat content or live Core integration.
+
+### Private proof
+
+Open `/conversation/?scene=private` to read the two north pier turns captured from the private terminal. The preview uses the saved ID pairs to show the recorded detail. The command belongs to the step heading. Its output alone appears below.
+
+Run `rules/prove history` under the build lock. Add `--update` to refresh just that synthetic capture. Run `RIG_UPDATE_HISTORY=1 cargo test -p rig-rules --test history` to regenerate TypeScript.
+
+The lab uses the real 0.179.0 daemon and terminal with local scripted replies. It checks message text, command status and order against full readback, and selected visible markers against the terminal. The 500 commands really run. The second scenario imports synthetic saved events into a fresh private Codex for plan, hook, review boundaries, image generation, function output, dynamic tool, MCP, collaboration and subagent activity. It checks readback of those records without invoking the services. The terminal folds work and does not display every saved field.
+
+The reader takes no ownership of the live listener or CLI range export. Core must discard the view on a changed binding or revision and retain the last readable page on a failed refresh. The header checks detect observed changes, not an atomic snapshot. Only summaries of reasoning are exposed. Images stay labelled until Core supplies safe bytes.

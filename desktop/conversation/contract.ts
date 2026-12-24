@@ -4,45 +4,22 @@ type Link =
 	| ({ kind: "conversation" } & Conversation)
 	| ({ kind: "node" } & NodeRef);
 
-export type Part =
-	| { kind: "text"; text: string }
-	| { kind: "image"; label: string; source?: string };
-
-export type Message = {
-	kind: "message";
-	from: "user" | "agent" | { id: string };
-	to?: { id: string };
-	parts: Part[];
+import type * as Saved from "./generated";
+export type Part = Saved.Part & { source?: string };
+export type Message = Extract<Saved.Body, { kind: "message" }> & {
 	writing?: boolean;
 };
-
-export type Step = {
-	kind: "step";
-	action:
-		| "read"
-		| "search"
-		| "command"
-		| "change"
-		| "tool"
-		| "thinking"
-		| "other";
-	label: string;
-	state?: "running" | "completed" | "failed" | "declined";
-	durationMs?: number;
-	exitCode?: number;
-	peer?: Conversation;
-};
-
+export type Step = Extract<Saved.Body, { kind: "step" }>;
 export type Item =
 	| import("../writing/contract").Attempt
-	| ({ id: string; atMs: number | null } & (
-			| Message
-			| Step
-			| { kind: "asked"; questions: { moment: string; text: string }[] }
-			| { kind: "notice"; text: string; error?: boolean }
-	  ));
-
-export type Turn = { id: string; items: Item[] };
+	| (Pick<Saved.SavedItem, "id" | "atMs"> &
+			(
+				| Message
+				| Step
+				| { kind: "asked"; questions: { moment: string; text: string }[] }
+				| { kind: "notice"; text: string; error?: boolean }
+			));
+export type Turn = Pick<Saved.Turn, "id"> & { items: Item[] };
 
 export type ReaderProps = {
 	cards?: import("../questions/contract").Cards;

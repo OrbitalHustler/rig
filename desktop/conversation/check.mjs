@@ -272,7 +272,26 @@ try {
 	for (const width of [1440, 760]) await inside(visit, proof, width);
 	for (const width of [1440, 760]) await questions(visit, proof, width);
 	for (const width of [1440, 760]) await writing(visit, proof, width);
-	for (const width of [1440, 760]) await reading(width);
+	for (const width of [1440, 760]) {
+		await reading(width);
+		const recorded = await visit("private", width);
+		await expect(recorded.locator(".read-log")).toContainText(
+			"Measure the north pier.",
+		);
+		await expect(recorded.locator(".read-log")).toContainText(
+			"The north pier is 14 metres long.",
+		);
+		await expect(recorded.locator(".read-log")).not.toContainText(
+			"North pier: 14 metres",
+		);
+		await recorded.locator(".work-toggle").click();
+		await recorded.locator(".work-step").click();
+		await expect(recorded.locator(".work-scroll pre")).toHaveText(
+			"North pier: 14 metres",
+		);
+		await recorded.screenshot({ path: join(proof, `private-${width}.png`) });
+		await recorded.close();
+	}
 	const short = await visit("long", 760);
 	await short.setViewportSize({ width: 760, height: 360 });
 	await short.locator('[data-entry*="t1991"] .work-toggle').click();

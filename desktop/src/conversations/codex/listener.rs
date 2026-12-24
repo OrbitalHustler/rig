@@ -12,6 +12,7 @@ use std::{
 use tokio_tungstenite::tungstenite::Message;
 
 mod facts;
+pub(crate) mod history;
 #[cfg(test)]
 mod proof;
 
