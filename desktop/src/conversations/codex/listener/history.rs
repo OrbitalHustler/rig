@@ -59,6 +59,82 @@ fn id(v: &Value) -> Result<&str> {
         .context("Missing history ID")
 }
 
+/// Both the command and the window read the same bounded page. Each
+/// projects only what its consumer needs. No tool output or image blobs.
+pub(in crate::conversations::codex) fn visit(
+    thread: &str,
+    earlier: Option<&Earlier>,
+    mut call: impl FnMut(&str, Value) -> Result<Value>,
+    mut project: impl FnMut(&Value, Vec<Value>, bool) -> Result<()>,
+) -> Result<(Value, Option<Earlier>)> {
+    if let Some(old) = earlier {
+        ensure!(old.thread == thread, "Wrong conversation")
+    }
+    let params = json!({"threadId":thread,"itemsView":"notLoaded","sortDirection":"desc","limit":12,"cursor":earlier.map(|x|&x.cursor)});
+    let headers = call("thread/turns/list", params.clone())?;
+    let revision = &headers["itemsRevision"];
+    ensure!(
+        revision.is_string() || revision.is_null(),
+        "Invalid history revision"
+    );
+    if let Some(old) = earlier {
+        ensure!(old.revision == *revision, "History changed")
+    }
+    let next = cursor(&headers)?;
+    let mut seen = HashSet::new();
+    for header in data(&headers)?.iter().rev() {
+        let turn = id(header)?;
+        ensure!(seen.insert(turn), "Duplicate turn");
+        let mut entries = vec![];
+        let mut ids = HashSet::new();
+        let mut cursors = HashSet::new();
+        let mut after = None;
+        loop {
+            let mut result = call(
+                "thread/items/list",
+                json!({
+                    "threadId":thread,"turnId":turn,"cursor":after,"sortDirection":"asc","limit":64,
+                    "deferImages":true,"deferOutput":{"commandExecution":true,"mcpToolCall":true}
+                }),
+            )?;
+            for entry in result["data"].as_array_mut().context("Missing items")? {
+                ensure!(entry["turnId"] == turn, "Wrong turn");
+                let item = &entry["item"];
+                let key = id(item)?;
+                ensure!(ids.insert(key.to_owned()), "Duplicate item");
+                entries.push(entry.take());
+            }
+            let Some(c) = cursor(&result)? else { break };
+            ensure!(cursors.insert(c.to_owned()), "Repeated item cursor");
+            after = Some(c.to_owned());
+        }
+        project(
+            header,
+            entries,
+            earlier.is_none() && data(&headers)?.first() == Some(header),
+        )?;
+    }
+    let check = call("thread/turns/list", params)?;
+    ensure!(
+        check["itemsRevision"] == *revision && data(&check)? == data(&headers)?,
+        "History changed while reading"
+    );
+    if let Some(c) = next {
+        ensure!(
+            !seen.is_empty() && earlier.is_none_or(|old| old.cursor != c),
+            "Invalid earlier page"
+        );
+    }
+    Ok((
+        revision.clone(),
+        next.map(|c| Earlier {
+            cursor: c.into(),
+            thread: thread.into(),
+            revision: revision.clone(),
+        }),
+    ))
+}
+
 impl Reader<'_> {
     #[allow(dead_code)] // Also usable without an existing provider session.
     pub(crate) fn page(&self, earlier: Option<&Earlier>) -> Result<Page> {
@@ -72,73 +148,37 @@ impl Reader<'_> {
     pub(in crate::conversations::codex) fn read(
         &self,
         earlier: Option<&Earlier>,
-        mut call: impl FnMut(&str, Value) -> Result<Value>,
+        call: impl FnMut(&str, Value) -> Result<Value>,
     ) -> Result<Page> {
-        if let Some(old) = earlier {
-            ensure!(old.thread == self.thread, "Wrong conversation")
-        }
-        let params = json!({"threadId":self.thread,"itemsView":"notLoaded","sortDirection":"desc","limit":12,"cursor":earlier.map(|x|&x.cursor)});
-        let headers = call("thread/turns/list", params.clone())?;
-        let revision = &headers["itemsRevision"];
-        ensure!(
-            revision.is_string() || revision.is_null(),
-            "Invalid history revision"
-        );
-        if let Some(old) = earlier {
-            ensure!(old.revision == *revision, "History changed")
-        }
-        let next = cursor(&headers)?;
         let mut users = Vec::new();
         let mut running = None;
         let mut turns = vec![];
-        let mut seen = HashSet::new();
-        for header in data(&headers)?.iter().rev() {
+        let (revision, earlier) = visit(self.thread, earlier, call, |header, entries, latest| {
             let turn = id(header)?;
-            ensure!(seen.insert(turn), "Duplicate turn");
             let phase = facts::turn(header, None)?.phase;
-            if earlier.is_none()
-                && data(&headers)?.first() == Some(header)
-                && matches!(phase, Phase::Running(_))
-            {
+            if latest && matches!(phase, Phase::Running(_)) {
                 running = Some(turn.to_owned());
             }
             let mut items = vec![];
-            let mut ids = HashSet::new();
-            let mut cursors = HashSet::new();
-            let mut after = None;
-            loop {
-                let result = call(
-                    "thread/items/list",
-                    json!({
-                        "threadId":self.thread,"turnId":turn,"cursor":after,"sortDirection":"asc","limit":64,
-                        "deferImages":true,"deferOutput":{"commandExecution":true,"mcpToolCall":true}
-                    }),
-                )?;
-                for entry in data(&result)? {
-                    ensure!(entry["turnId"] == turn, "Wrong turn");
-                    let item = &entry["item"];
-                    let key = id(item)?;
-                    ensure!(ids.insert(key.to_owned()), "Duplicate item");
-                    if item["type"] == "userMessage" {
-                        users.push(json!({"turn":turn,"item":key,"client":item["clientId"],
+            for entry in entries {
+                let item = &entry["item"];
+                let key = id(item)?;
+                if item["type"] == "userMessage" {
+                    users.push(json!({"turn":turn,"item":key,"client":item["clientId"],
                          "texts":item["content"].as_array().context("Invalid input")?.iter()
                            .filter(|p|p["type"]=="text").map(|p| &p["text"]).collect::<Vec<_>>()}));
-                    }
-                    items.push(SavedItem {
-                        id: key.to_owned(),
-                        at_ms: entry["startedAtMs"]
-                            .as_u64()
-                            .or_else(|| entry["completedAtMs"].as_u64()),
-                        body: project::body(
-                            item,
-                            (self.known)(self.thread, turn, key),
-                            matches!(phase, Phase::Running(_)),
-                        )?,
-                    });
                 }
-                let Some(c) = cursor(&result)? else { break };
-                ensure!(cursors.insert(c.to_owned()), "Repeated item cursor");
-                after = Some(c.to_owned());
+                items.push(SavedItem {
+                    id: key.to_owned(),
+                    at_ms: entry["startedAtMs"]
+                        .as_u64()
+                        .or_else(|| entry["completedAtMs"].as_u64()),
+                    body: project::body(
+                        item,
+                        (self.known)(self.thread, turn, key),
+                        matches!(phase, Phase::Running(_)),
+                    )?,
+                });
             }
             let end = match phase {
                 Phase::Abandoned => Some(("Cut off", true)),
@@ -166,28 +206,14 @@ impl Reader<'_> {
                 id: turn.to_owned(),
                 items,
             });
-        }
-        let check = call("thread/turns/list", params)?;
-        ensure!(
-            check["itemsRevision"] == *revision && data(&check)? == data(&headers)?,
-            "History changed while reading"
-        );
-        if let Some(c) = next {
-            ensure!(
-                !turns.is_empty() && earlier.is_none_or(|old| old.cursor != c),
-                "Invalid earlier page"
-            );
-        }
+            Ok(())
+        })?;
         Ok(Page {
             turns,
             users,
             running,
-            revision: revision.clone(),
-            earlier: next.map(|c| Earlier {
-                cursor: c.into(),
-                thread: self.thread.into(),
-                revision: revision.clone(),
-            }),
+            revision,
+            earlier,
         })
     }
 

@@ -8,6 +8,7 @@ mod herdr;
 pub(crate) mod journal;
 pub(crate) mod see;
 pub(crate) mod state;
+pub(crate) mod together;
 use crate::{
     profile,
     transport::{Profile as Store, Refusal},
@@ -883,6 +884,13 @@ impl CoreStore {
                 "UPDATE attempt SET evidence='unknown' WHERE evidence='pending'",
                 [],
             )?;
+        }
+        if reader.connection()?.query_one(
+            "SELECT EXISTS(SELECT 1 FROM team_request WHERE answer IS NULL)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            together::goals::recover(&mut Pages::current(&reader.path)?.0)?;
         }
         codex::act::legacy::retire(profile)?;
         Ok(Self {

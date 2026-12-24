@@ -19,6 +19,7 @@ fn private_listener() {
             key: t.into(),
             cwd: env::current_dir().unwrap().to_str().unwrap().into(),
             imported: false,
+            previous: Default::default(),
         });
     }
     let mut rows = BTreeMap::<String, (Rows, Option<TurnLine>)>::new();
@@ -110,4 +111,58 @@ fn the_same_turn_switches_from_its_first_task_to_its_last_reply() {
         ),
         None
     );
+}
+
+#[test]
+fn catch_up_stops_at_previous_inclusive_and_returns_oldest_first() -> Result<()> {
+    let id = |n| format!("019abc00-0000-7000-8000-{n:012}");
+    let t = Target {
+        thread: String::new(),
+        key: String::new(),
+        cwd: String::new(),
+        imported: false,
+        previous: Some(Some(TurnId::parse_str(&id(1))?)).into(),
+    };
+    let read = || Reading {
+        snapshot: Snapshot {
+            turn: Some(Turn {
+                id: TurnId::parse_str(&id(4)).unwrap(),
+                phase: rig_rules::Phase::Running(None),
+            }),
+            goal: None,
+        },
+        started: Some(4),
+        line: None,
+        earlier: vec![],
+        requests: Default::default(),
+        goal_started: None,
+        gap: false,
+    };
+    let header = |n| json!({"id":id(n),"completedAt":n,"status":"completed"});
+    let StageResult::More(first) = CatchUp::begin(&t, read(), &json!("a"))? else {
+        panic!()
+    };
+    let StageResult::More(next) = first.page(json!({"data":[header(3)],"nextCursor":"b"}))? else {
+        panic!()
+    };
+    let StageResult::Ready(got) =
+        next.page(json!({"data":[header(2),header(1),header(0)],"nextCursor":"c"}))?
+    else {
+        panic!()
+    };
+    assert_eq!(
+        got.earlier
+            .into_iter()
+            .map(|(t, _)| t.id.to_string())
+            .collect::<Vec<_>>(),
+        [id(1), id(2), id(3)]
+    );
+    let StageResult::More(first) = CatchUp::begin(&t, read(), &json!("a"))? else {
+        panic!()
+    };
+    let StageResult::Ready(gap) = first.page(json!({"data":[header(0)],"nextCursor":null}))? else {
+        panic!()
+    };
+    assert!(gap.gap && gap.earlier.is_empty());
+    Ok(())
 }
