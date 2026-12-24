@@ -44,13 +44,11 @@ pub struct Client {
     next: u32,
 }
 
-mod activity;
 mod daemon;
 pub(crate) mod listener;
 pub(crate) use daemon::drain;
 
 pub(super) mod existing;
-pub(crate) use activity::activity;
 mod messaging;
 pub(crate) use messaging::act;
 pub(super) use messaging::execute;
@@ -67,7 +65,6 @@ enum Purpose {
     Interactive,
     Verify,
     Messaging,
-    Activity,
 }
 
 fn result(mut reply: Value) -> Result<Value> {
@@ -116,12 +113,8 @@ impl Client {
                 daemon,
                 next: 0,
             };
-            let name = match purpose {
-                Purpose::Interactive | Purpose::Verify | Purpose::Messaging => "rig",
-                Purpose::Activity => "rig-activity",
-            };
             let mut params =
-                json!({"clientInfo":{"name":name,"version":env!("CARGO_PKG_VERSION")}});
+                json!({"clientInfo":{"name":"rig","version":env!("CARGO_PKG_VERSION")}});
             if matches!(purpose, Purpose::Messaging) {
                 params["capabilities"] = json!({"experimentalApi":true});
             }

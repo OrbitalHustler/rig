@@ -131,7 +131,7 @@ export function Chat({
 	row: Conversation;
 	openPeer: (key: string) => void;
 	activity?: string;
-	see?: See;
+	see: See;
 	close: () => void;
 }) {
 	const id = row.key;
@@ -229,7 +229,7 @@ export function Chat({
 					id={id}
 					settings={settings}
 					events={
-						see && row.number !== null ? (
+						row.number !== null ? (
 							<SeeHistory id={String(row.number)} connected={see.available} />
 						) : null
 					}

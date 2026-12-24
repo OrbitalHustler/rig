@@ -18,16 +18,14 @@ export function Inbox({ workspace, see }: { workspace: Workspace; see: See }) {
 		if (!visible) return;
 		if (origin.current) {
 			const { element, selector } = origin.current;
-			if (element instanceof HTMLElement && element.isConnected)
-				element.focus({ preventScroll: true });
-			else {
-				const link = document.querySelector<HTMLElement>(selector);
-				const target =
-					link ??
-					document.querySelector<HTMLElement>(".see-dashboard .db-list");
-				target?.focus({ preventScroll: true });
-				link?.scrollIntoView({ block: "nearest" });
-			}
+			const link =
+				element instanceof HTMLElement && element.isConnected
+					? element
+					: document.querySelector<HTMLElement>(selector);
+			const target =
+				link ?? document.querySelector<HTMLElement>(".see-dashboard .db-list");
+			target?.focus({ preventScroll: true });
+			link?.scrollIntoView({ block: "nearest" });
 		}
 		origin.current = null;
 		setNow(seconds());
@@ -36,14 +34,15 @@ export function Inbox({ workspace, see }: { workspace: Workspace; see: See }) {
 	}, [visible]);
 	const open: Navigate = async (target, mode) => {
 		setNotice("");
-		origin.current = {
+		const from = {
 			element: document.activeElement,
 			selector: `.see-dashboard a[href="#${target.kind}/${CSS.escape(target.id)}"]`,
 		};
 		if (target.kind === "node") {
 			const page = workspace.pages.find((p) => String(p.id) === target.id);
-			if (page) workspace.select(page.id, mode === "background");
-			else setNotice("Page unavailable. Check the page tree.");
+			if (!page) return setNotice("Page unavailable. Check the page tree.");
+			workspace.select(page.id, mode === "background");
+			if (!workspace.navigation.dashboard) origin.current = from;
 			return;
 		}
 		const row = workspace.conversations.find(
@@ -57,6 +56,7 @@ export function Inbox({ workspace, see }: { workspace: Workspace; see: See }) {
 			if ("attempt" in target && typeof target.attempt === "string")
 				writing.for(row.key).target = target.attempt;
 			workspace.panel(null, row.key);
+			if (!workspace.navigation.dashboard) origin.current = from;
 		} else {
 			const reply = await workspace.conversation(null, {
 				action: "open",
@@ -86,6 +86,11 @@ export function Inbox({ workspace, see }: { workspace: Workspace; see: See }) {
 			<Dashboard
 				snapshot={see.snapshot}
 				hasIssues={!!window.pages.act && !!see.snapshot?.issues?.length}
+				checkLaunch={
+					workspace.conversations.some((row) => !row.bound)
+						? () => workspace.panel(null)
+						: undefined
+				}
 				now={now}
 				open={open}
 				act={(click) => see.act(click)}
@@ -103,7 +108,8 @@ export function AwayUndo({ see, click }: { see: See; click: Click }) {
 			<button
 				type="button"
 				disabled={saving || !see.available}
-				onClick={async () => {
+				onClick={async (event) => {
+					if (event.detail > 1) return;
 					setSaving(true);
 					const result = await see.act(click);
 					setMessage(
@@ -159,7 +165,7 @@ export function SeeHistory({
 				</p>
 			)}
 			{events?.map((e) => (
-				<div key={e.history} className="see-event">
+				<div key={`${e.history}:${e.event}`} className="see-event">
 					<strong>{e.event}</strong> · {e.actor} ·{" "}
 					{new Date(e.at * 1000).toLocaleString()}
 				</div>

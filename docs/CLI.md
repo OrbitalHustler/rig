@@ -123,7 +123,9 @@ Use a bound Codex conversation’s Rig UUID, number or address such as `rig:conv
 
 ## Watch the open page
 
-The number stays visible beside the name. Click the row for text history and a reply box. Use **Refresh** for new replies, **Herdr ↗** for the native terminal or **Check** for verification. About every two seconds the visible page samples bound Codex threads. **Working** means Codex reported active, **Idle** means idle, and **Unloaded** means the shared server has no loaded copy. A standalone `--no-daemon` TUI can still be working on that history. Linking does not attach to that TUI. **Unavailable** means no current verified sample, including while waiting for the first read. An uncertain launch still shows **Uncertain**. These snapshots can miss short turns. They neither load threads nor prove a message was delivered.
+The number stays visible beside the name. Click the row for text history and a reply box. Use **Refresh** for new replies, **Herdr ↗** for the native terminal or **Check** for verification.
+
+Core watches bound Codex conversations while the window is closed too. **Working** and **Finished** describe the current turn and its result. **Idle** means no outstanding activity in Rig, even if Codex unloaded the thread. A standalone terminal can still be working on that history. **Not checked** means Core could not yet verify the conversation. **Unavailable** means the window lost its connection or could not read the dashboard. An uncertain launch still shows **Uncertain**. To distinguish a loaded thread from a saved one, run `rig conversation status`. To verify delivery, check the receipt and conversation history.
 
 ## Use a conversation
 
@@ -220,7 +222,7 @@ mise run desktop-build
 python3 desktop/cli/offline.py
 ```
 
-The [scenario](../desktop/cli/offline.mjs) runs headless Electron, the CLI, a private managed Codex daemon and a simulated Responses server in an isolated network and temporary home. It checks contention, identity, named workers, activity during edits, delivery and recovery. It prints the screenshot directory under `artifacts/`. Tested with Codex 0.177.3. No live account is needed.
+The [scenario](../desktop/cli/offline.mjs) runs headless Electron, the CLI, a private managed Codex daemon and a simulated Responses server in an isolated network and temporary home. It checks contention, identity, named workers, activity during edits, delivery and recovery. It prints the screenshot directory under `artifacts/`. Tested with Codex 0.179.0. No live account is needed.
 
 ## Listing through Core
 

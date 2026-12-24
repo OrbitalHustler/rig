@@ -71,7 +71,6 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 - [ ] Codex instructions still capture the CLI path at thread creation. If a move or cold resume breaks discovery, verify the first command after native resume finds the current executable without editing user files.
 
-- [ ] Activity checks run in conversation order with a shared time limit. Revisit if several slow threads regularly leave later workers Unavailable. Verify healthy workers near the end update within bounded time while early reads stall and editing continues.
 
 - [ ] [CLI history](CLI.md) reads a complete Codex thread within the adapter’s 4 MiB message limit. Revisit when a working conversation exceeds it. Verify paged reads recover the requested client ID and answer across page boundaries without waking a cold thread.
 
@@ -127,6 +126,7 @@ Local Claude and Codex are available for personal testing. The [native checks](A
 
 ## 3. See what needs attention
 
+- [x] Open [Conversations](../desktop/dashboard/README.md) with quiet historical results and one subscription shared with the page and conversation lists. Confirmed independent timeouts, saving during a stall, Done and Undo after Core restart, and real Codex starts, completion and interruption.
 - [x] Verify [Herdr App grouping](ARCHITECTURE.md#herdr-app-sidebar) with real associations in a disposable home. Check ordinary rows, priority, folds and automatic startup with a competing default profile.
 - [ ] Back up existing custom settings and disable legacy custom integrations reversibly at the agreed switchover.
 - [ ] Show questions, recent outcomes and a path to the evidence on the node. Try the morning workflow across several simultaneous conversations.

@@ -126,6 +126,7 @@ test("desktop incidents survive crashes, veto, acknowledgement and restart", asy
 	await expect(button("1 incident")).toBeFocused();
 	await end("main");
 	await launch();
+	await win.locator("#page-1").click();
 	await button("2 incidents").click();
 	await expect(win.locator(".incidents section")).toContainText(
 		"Previous run ended without confirmation",
@@ -211,6 +212,7 @@ test("desktop incidents survive crashes, veto, acknowledgement and restart", asy
 	assert.equal(rows().at(-1).event, "stop");
 	assert.ok(!readFileSync(log, "utf8").includes(text));
 	await launch();
+	await win.getByRole("tab").first().click();
 	await button("2 incidents").click();
 	await expect(win.locator(".incident-row")).toHaveCount(2);
 	await expect(win.locator(".incidents")).not.toContainText("Renderer stopped");
@@ -243,6 +245,7 @@ test("desktop incidents survive crashes, veto, acknowledgement and restart", asy
 		},
 	);
 	await launch();
+	await win.getByRole("tab").first().click();
 	await expect(win.getByLabel("Page title")).toHaveValue("new draft");
 	await button("3 incidents").click();
 	await expect(win.locator(".incidents")).toContainText(

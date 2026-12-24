@@ -1,6 +1,16 @@
 import { chromium } from "@playwright/test";
 import { build } from "vite";
 
+export const emptyDashboard = {
+	checked: 0,
+	total: 0,
+	checkedIds: [],
+	rows: [],
+	terminal: [],
+	failed: [],
+	putAwayUndo: [],
+};
+
 export async function openRenderer(t, viewport, fixture, data) {
 	const { output } = await build({
 		root: "desktop",
@@ -41,7 +51,7 @@ export async function openRenderer(t, viewport, fixture, data) {
 			snapshot: async () => ({ incidents: [] }),
 		};
 	});
-	await page.addInitScript(fixture, data);
+	await page.addInitScript(fixture, { ...data, dashboard: emptyDashboard });
 	await page.goto("https://rig.test/index.html");
 	page.setDefaultTimeout(4000);
 	return { page, errors };

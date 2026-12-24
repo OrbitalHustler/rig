@@ -98,6 +98,13 @@ afterEach(async () => {
 	for (const profile of fixtures.keys()) await stopTrial(profile, "SIGKILL");
 });
 
+// A cold start always shows Conversations. Reopen a restored tab as a user would.
+async function reopenTab(win, index = 0) {
+	await expect(win.locator(".see-dashboard")).toBeVisible();
+	await win.getByRole("tab").nth(index).click();
+	return win;
+}
+
 function desktop(t, main = "desktop/main.cjs") {
 	const home = mkdtempSync(join(tmpdir(), "rig-editor-"));
 	const profile = join(home, "profile");
@@ -254,7 +261,7 @@ test("desktop uses the physical default independently of checkout files", async 
 	mkdirSync(dirname(legacy));
 	mkdirSync(legacy);
 	writeFileSync(join(legacy, "pages.sqlite"), "untouched");
-	await d.launch(null, data);
+	await reopenTab(await d.launch(null, data));
 	await expect(d.title()).toHaveValue("Before");
 	await d.close();
 	assert.equal(readFileSync(join(legacy, "pages.sqlite"), "utf8"), "untouched");
@@ -288,7 +295,7 @@ test("desktop uses the physical default independently of checkout files", async 
 		{ RIG_PROFILE: legacy, RIG_PROFILE_DIR: original },
 		/Unset RIG_PROFILE /,
 	);
-	await d.launch(original, data);
+	await reopenTab(await d.launch(original, data));
 	await expect(d.title()).toHaveValue("Before");
 	assert.equal(
 		readFileSync(join(original, node, "note"), "utf8"),
@@ -296,7 +303,7 @@ test("desktop uses the physical default independently of checkout files", async 
 	);
 	await d.title().fill("After");
 	await d.close();
-	await d.launch(original);
+	await reopenTab(await d.launch(original));
 	await expect(d.title()).toHaveValue("After");
 	await d.close();
 	assert.ok(!existsSync(d.profile));
@@ -319,7 +326,7 @@ test("desktop uses the physical default independently of checkout files", async 
 	refused({ XDG_DATA_HOME: d.home }, /physical directory/);
 	for (const [index, dir] of [original, second].entries()) {
 		assert.deepEqual(readFileSync(join(dir, "pages.sqlite")), snapshots[index]);
-		await d.launch(dir);
+		await reopenTab(await d.launch(dir));
 		await expect(d.title()).toHaveValue(index === 0 ? "After" : "Separate");
 		await d.close();
 	}
@@ -346,7 +353,7 @@ test("local pages", { timeout: 60000 }, async (t) => {
 	let db;
 	t.after(() => db?.close());
 	let win = await launch();
-	await expect(win.getByRole("heading")).toHaveText("Create your first page");
+	await expect(win.getByRole("heading")).toHaveText("No conversations yet");
 	assert.equal(await win.evaluate(() => typeof window.require), "undefined");
 	await shot("empty");
 	await win.getByRole("button", { name: "All conversations" }).click();
@@ -358,6 +365,7 @@ test("local pages", { timeout: 60000 }, async (t) => {
 	await expect(directory.locator(".session")).toHaveCount(0);
 	await close();
 	win = await launch();
+	await win.getByRole("button", { name: "All conversations" }).click();
 	await expect(win.locator(".directory")).toBeVisible();
 	await expect(win.getByRole("tab")).toHaveCount(0);
 	await create();
@@ -435,6 +443,7 @@ test("local pages", { timeout: 60000 }, async (t) => {
 	await expect(win.getByRole("alert")).toContainText("open", { timeout: 8000 });
 	chmodSync(database, 0o600);
 	await expect(rows()).toHaveText(["Release notes", "Release notes"]);
+	await reopenTab(win, 1);
 	await expect(body()).toContainText("v2! final");
 	await rows().first().click();
 	await expect(body()).toContainText("✓");
@@ -479,7 +488,7 @@ test("local pages", { timeout: 60000 }, async (t) => {
 	await expect(lines()).toHaveText(["Shadow passes"]);
 	await close();
 	win = await launch(join(home, "other"));
-	await expect(win.getByRole("heading")).toHaveText("Create your first page");
+	await expect(win.getByRole("heading")).toHaveText("No conversations yet");
 	await resize(560, 360);
 	for (let count = 1; count <= 12; count++) {
 		await create();
@@ -576,9 +585,7 @@ test("nested editing, retries and independent profiles", {
 			.all()
 			.map(Object.values);
 	const second = await other.launch();
-	await expect(second.getByRole("heading")).toHaveText(
-		"Create your first page",
-	);
+	await expect(second.getByRole("heading")).toHaveText("No conversations yet");
 	assert.notEqual(first.pid(), other.pid());
 	db.exec("BEGIN IMMEDIATE");
 	await body().press("Control+End");
@@ -601,7 +608,7 @@ test("nested editing, retries and independent profiles", {
 	await retry();
 	await saved();
 	await other.close();
-	await other.launch();
+	await reopenTab(await other.launch());
 	await expect(other.rows()).toHaveText(["Atlas"]);
 	await expect(other.body()).toHaveText("Unrelated profile");
 	await other.close();
@@ -748,12 +755,13 @@ test("collapsed deletion requires the exact confirmed pages even after refresh",
 		[4, "d", "Ideas", "", 3],
 	]);
 	const win = await launch();
+	await win.locator("#page-1").click();
 	await resize(580, 420);
 	const root = win.locator("#page-2");
 	await win.getByRole("button", { name: `Collapse ${name}` }).click();
 	await root.click({ button: "right" });
 	await win.getByRole("button", { name: /Delete subtree/ }).click();
-	const heading = win.getByRole("heading");
+	const heading = win.getByRole("dialog").getByRole("heading");
 	await expect(heading).toHaveText("Delete 3 pages?");
 	await shot("delete-branch");
 	await win.getByRole("button", { name: "Cancel" }).click();
@@ -945,6 +953,7 @@ test("move, delete and recover ordered subtrees", {
 			.all()
 			.map(Object.values);
 	let win = await launch();
+	await win.locator("button.page").first().click();
 	const row = (id) => win.locator(`#page-${id}`);
 	const order = async (...ids) =>
 		expect
@@ -1231,6 +1240,7 @@ test("tabs, quick open and history track moved descendants across restart and un
 		[7, "g", "Reading list", "Links", 6],
 	]);
 	let win = await launch();
+	await win.locator("button.page").first().click();
 	const tabs = () => win.getByRole("tab");
 	const row = (id) => win.locator(`#page-${id}`);
 	const button = (name) => win.getByRole("button", { name, exact: true });
@@ -1297,7 +1307,7 @@ test("tabs, quick open and history track moved descendants across restart and un
 	await win.keyboard.press("Escape");
 	await close();
 	for (let i = 0; i < 2; i++) {
-		win = await launch();
+		win = await reopenTab(await launch(), 1);
 		await selected(3, "Race");
 		await expect(title()).toHaveValue("Session reliability");
 		await expect(tabs()).toHaveText([
@@ -1350,6 +1360,7 @@ test("a rejected save stays paused after a window crash, including later typing"
 		"CREATE TRIGGER failed BEFORE UPDATE OF title ON pages BEGIN SELECT RAISE(ABORT,'full'); END",
 	);
 	let win = await d.launch();
+	await d.rows().first().click();
 	assert.equal(
 		await win.evaluate(() =>
 			window.pages.save({ id: 1, revision: 1, title: "Two\nlines", body: "" }),
@@ -1366,6 +1377,7 @@ test("a rejected save stays paused after a window crash, including later typing"
 	await d.crash();
 	db.exec("DROP TRIGGER failed");
 	win = await d.launch();
+	await d.rows().first().click();
 	await expect(d.title()).toHaveValue("Later");
 	await expect(win.getByRole("alert")).toContainText("Last save rejected");
 	assert.equal(db.prepare("SELECT title FROM pages").get().title, "Saved");
@@ -1396,6 +1408,7 @@ test("failed drafts survive switching, closing tabs and partial retry", async (t
 		[2, "b", "Notes", "Second", null],
 	]);
 	let win = await launch();
+	await win.locator("button.page").first().click();
 	const alert = () => win.getByRole("alert");
 	const data = () =>
 		db
@@ -1444,7 +1457,7 @@ test("failed drafts survive switching, closing tabs and partial retry", async (t
 	await retry();
 	await saved();
 	await close();
-	win = await launch();
+	win = await reopenTab(await launch(), 1);
 	await expect(body()).toHaveText("First A");
 	await expect(title()).toHaveValue("Release notes A");
 	await rows().last().click();
@@ -1482,6 +1495,7 @@ require(${JSON.stringify(resolve("desktop/main.cjs"))});
 		[1, "root", "Atlas", "", null],
 	]);
 	const win = await d.launch();
+	await d.rows().first().click();
 	const alert = win.getByRole("alert");
 	await d.resize(560, 360);
 	await d.rows().first().hover();
@@ -1509,7 +1523,7 @@ require(${JSON.stringify(resolve("desktop/main.cjs"))});
 	assert.deepEqual(layout(), { tabs: [1, 2], selected: 1, collapsed: [] });
 	await d.close();
 
-	const reopened = await normal.launch(d.profile);
+	const reopened = await reopenTab(await normal.launch(d.profile));
 	await expect(reopened.getByRole("tab")).toHaveText(["Atlas", "Untitled"]);
 	await expect(normal.title()).toHaveValue("Atlas");
 	assert.deepEqual(pages(), committed);
@@ -1528,6 +1542,7 @@ test("close veto and failed startup preserve prior layout", async (t) => {
 	const data = () => db.prepare("SELECT * FROM pages ORDER BY id").all();
 	const before = data();
 	let win = await launch();
+	await win.locator("button.page").first().click();
 	await expect(body()).toHaveText("Original");
 	await rows().nth(1).click();
 	db.exec("BEGIN IMMEDIATE");
@@ -1551,7 +1566,7 @@ test("close veto and failed startup preserve prior layout", async (t) => {
 	await expect(win.getByRole("alert")).toContainText("open");
 	chmodSync(database, 0o600);
 	await close(false, true);
-	win = await launch();
+	win = await reopenTab(await launch(), 2);
 	await expect(win.getByRole("tab")).toHaveText(["Atlas", "Child", "Plan"]);
 	await expect(body()).toHaveText("Later");
 	await win.getByRole("button", { name: /Undo deletion/ }).click();
@@ -1562,8 +1577,11 @@ test("close veto and failed startup preserve prior layout", async (t) => {
 	}
 	await close();
 	win = await launch();
-	await expect(win.getByRole("heading")).toHaveText("No open tabs");
+	await expect(win.getByRole("heading")).toHaveText("No conversations yet");
+	await expect(win.getByRole("tab")).toHaveCount(0);
 	await rows().first().click({ button: "middle" });
+	await expect(win.locator(".see-dashboard")).toBeVisible();
+	await win.getByRole("tab").click();
 	await expect(body()).toHaveText("Original");
 	await close();
 });
@@ -1576,6 +1594,7 @@ test("Back skips deleted entries and the page already shown as fallback", async 
 		[3, "c", "Check", "C", null],
 	]);
 	const win = await launch();
+	await win.locator("button.page").first().click();
 	await rows().nth(1).click();
 	await rows().nth(2).click();
 	await win.keyboard.press("Delete");
@@ -1596,6 +1615,7 @@ test("history shortcuts override caret movement only for plain Alt arrows", asyn
 		[2, "b", "Two", "Second body", null],
 	]);
 	const win = await launch();
+	await win.locator("button.page").first().click();
 	await rows().last().click();
 	await body().press("Control+End");
 	await win.keyboard.press("Alt+Shift+ArrowLeft");
@@ -1633,6 +1653,7 @@ test("filtering scrolled results reveals the target and distinguishes long dupli
 		]),
 	]);
 	const win = await launch();
+	await win.locator("button.page").first().click();
 	await resize(560, 360);
 	await win.getByRole("button", { name: "Quick open" }).click();
 	const matches = win.locator(".matches");
@@ -1662,6 +1683,7 @@ test("reopening the sole tab skips redundant history without losing other visits
 		[2, "b", "Two", "B", null],
 	]);
 	const win = await launch();
+	await win.locator("button.page").first().click();
 	const back = win.getByRole("button", { name: "Back" }),
 		forward = win.getByRole("button", { name: "Forward" });
 	await expect(body()).toHaveText("A");
@@ -1670,7 +1692,11 @@ test("reopening the sole tab skips redundant history without losing other visits
 		await expect(back).toBeEnabled();
 		await rows().first().click();
 		await expect(body()).toHaveText("A");
+		await back.click();
+		await expect(win.locator(".see-dashboard")).toBeVisible();
 		await expect(back).toBeDisabled();
+		await forward.click();
+		await expect(body()).toHaveText("A");
 		await expect(forward).toBeDisabled();
 	}
 	await win.keyboard.press("Control+w");
@@ -1700,6 +1726,7 @@ test("Markdown undo and redo follow the page, including closed tabs and restored
 		[3, "c", "Notes", "B", null],
 	]);
 	let win = await launch();
+	await win.locator("button.page").first().click();
 	const tab = (i) => win.getByRole("tab").nth(i);
 	const check = async (text) => expect(body()).toHaveText(text);
 	async function append(text) {
@@ -1757,7 +1784,7 @@ test("Markdown undo and redo follow the page, including closed tabs and restored
 			.map((p) => p.body),
 		["Parent", "A changed", "B two"],
 	);
-	win = await launch();
+	win = await reopenTab(await launch(), 1);
 	await check("B two");
 	await body().press("Control+z");
 	await check("B two");
@@ -1778,6 +1805,7 @@ test("Markdown scroll, selection and cursor return with their page", async (t) =
 		[2, "b", "Notes", "abcdefgh", null],
 	]);
 	const win = await launch();
+	await win.locator("button.page").first().click();
 
 	const offset = () =>
 		win.locator(".cm-scroller").evaluate((node) => node.scrollTop);
@@ -1833,6 +1861,7 @@ test("Markdown history respects visit boundaries, failed saves and a cold start"
 		[2, "b", "Two", "start", null],
 	]);
 	let win = await launch();
+	await win.locator("button.page").first().click();
 	await body().press("Control+End");
 	await win.keyboard.type("1");
 	await rows().last().click();
@@ -1865,7 +1894,7 @@ test("Markdown history respects visit boundaries, failed saves and a cold start"
 	await body().press("Control+z");
 	await expect(body()).toHaveText("start1");
 	await close();
-	win = await launch();
+	win = await reopenTab(await launch());
 	await expect(rows()).toHaveText(["Two", "Two"]);
 	await expect(body()).toHaveText("start1");
 	await body().press("Control+y");
@@ -1905,12 +1934,11 @@ async function sharedDaemon(t, home) {
 	const calls = [];
 	const fixture = { threads, calls, fault: "" };
 	server.on("connection", (socket) => {
-		let activity = false;
+		let observer = false;
 		socket.on("message", (bytes) => {
 			const { id, method, params } = JSON.parse(bytes);
-			if (method === "initialize")
-				activity = params.clientInfo.name === "rig-activity";
-			calls.push({ method, params, activity });
+			if (method === "thread/read") observer = !("includeTurns" in params);
+			calls.push({ method, params, observer });
 			const send = (result) => socket.send(JSON.stringify({ id, result }));
 			switch (method) {
 				case "initialize":
@@ -1968,7 +1996,7 @@ async function sharedDaemon(t, home) {
 				case "thread/read": {
 					const thread = { ...threads.get(params.threadId) };
 					if (
-						!activity &&
+						!observer &&
 						!params.includeTurns &&
 						fixture.onMetadata?.(thread, send)
 					)
@@ -2504,7 +2532,9 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 	}
 	await click("New Claude");
 	await click("Start in background");
-	await expect(win.getByText("Claude #5", { exact: true })).toBeVisible();
+	await expect(
+		win.locator(".session").getByText("Claude #5", { exact: true }),
+	).toBeVisible();
 	const threads = [...daemon.threads.values()];
 	threads[0].status.type = "active";
 	threads[2].status.type = "notLoaded";
@@ -2541,14 +2571,16 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 		`Open in Herdr App · ${name} · ${threads[2].cwd}`,
 	);
 	await expect(rows.locator(".activity")).toHaveText(
-		Array(4).fill("Unavailable"),
+		Array(4).fill("Not checked"),
 	);
 	await expect(
 		rows.last().getByRole("button", { name: /Open Claude #5 personal/ }),
 	).toHaveAttribute("title", /restart Claude/);
 	await shot("workers");
 	await resize(560, 360);
-	const second = rows.nth(1).getByRole("button", { name: "Check" });
+	const second = rows
+		.nth(1)
+		.getByRole("button", { name: "Check", exact: true });
 	await second.focus();
 	await win.keyboard.press("Tab");
 	await expect(open).toBeFocused();
@@ -2599,7 +2631,7 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 	await expect(open).toBeFocused();
 	const reads = () =>
 		daemon.calls
-			.filter((c) => !c.activity && c.method === "thread/read")
+			.filter((c) => !c.observer && c.method === "thread/read")
 			.map((c) => c.params.threadId);
 	const before = reads().length;
 	// The name covers Quick open at minimum size. Clicking it must not
@@ -2615,7 +2647,7 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 	assert.deepEqual(reads().slice(before), [threads[2].id]);
 	daemon.fault = "id";
 	await expect(rows.locator(".activity")).toHaveText(
-		Array(4).fill("Unavailable"),
+		Array(4).fill("Not checked"),
 	);
 	await assertFits();
 	await second.focus();
@@ -2647,6 +2679,37 @@ async function plannedFolder(win, profile) {
 	assert.ok(!existsSync(path));
 	return path;
 }
+
+async function inspectPendingLaunch(win) {
+	const board = win.locator(".see-dashboard");
+	const check = board.getByRole("button", {
+		name: "Check in All conversations",
+	});
+	await expect(check).toBeVisible();
+	await expect(board).not.toContainText(
+		/No conversations yet|Nothing needs you/,
+	);
+	await check.click();
+	await expect(
+		win.locator(".session").filter({ hasText: "Uncertain" }),
+	).toHaveCount(1);
+}
+
+test("a lost first launch is visible on the dashboard after restart", async (t) => {
+	const d = desktop(t);
+	const daemon = await sharedDaemon(t, d.home);
+	const win = await d.launch();
+	await expect(win.getByRole("heading")).toHaveText("No conversations yet");
+	await d.create();
+	await win.getByRole("button", { name: "New Codex" }).click();
+	daemon.fault = "lost";
+	await win.getByRole("button", { name: "Start Codex" }).click();
+	await expect(win.getByText(/Codex launch uncertain/)).toBeVisible();
+	await d.close();
+	await inspectPendingLaunch(await d.launch());
+	assert.equal(daemon.threads.size, 1);
+	await d.close();
+});
 
 test("Codex and Claude stay distinct through page changes, lost receipts and restart", {
 	timeout: 40000,
@@ -2714,7 +2777,9 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 		await click(`New ${provider}`);
 		await click(provider === "Claude" ? "Start in background" : "Start Codex");
 		await expect(
-			win.getByText(`${provider} #${index + 1}`, { exact: true }),
+			win
+				.locator(".session")
+				.getByText(`${provider} #${index + 1}`, { exact: true }),
 		).toBeVisible();
 	}
 	const original = rows();
@@ -2746,6 +2811,8 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 	await expect(win.getByText(/Codex launch uncertain/)).toBeVisible();
 	await close();
 	win = await launch();
+	await inspectPendingLaunch(win);
+	await win.getByRole("tab").nth(1).click();
 	await expect(title()).toHaveValue("Renderer");
 	await expect(body()).toHaveText("Private body marker");
 	assert.deepEqual(rows().slice(0, 4), original);
@@ -2766,7 +2833,7 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 	await check(3);
 	await expect(win.getByText(/Codex thread found/)).toBeVisible();
 	assert.equal(
-		daemon.calls.findLast((call) => !call.activity).params.threadId,
+		daemon.calls.findLast((call) => !call.observer).params.threadId,
 		original[3].session,
 	);
 	await win.locator("#page-1").click();
@@ -2788,7 +2855,7 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 	await click("Start Codex");
 	await expect(win.getByText(/Codex launch uncertain/)).toBeVisible();
 	await close();
-	win = await launch();
+	win = await reopenTab(await launch(), 1);
 	assert.equal(rows()[6].session, null);
 	assert.equal(
 		[...daemon.threads.values()].at(-1).name,
@@ -2842,7 +2909,7 @@ test("Codex keeps the confirmed ID when history stalls and blocks missing rollou
 	assert.equal(original[0].nonce, null);
 	assert.equal(original[0].pin, null);
 	await close();
-	win = await launch();
+	win = await reopenTab(await launch());
 	const historyReads = () =>
 		daemon.calls.filter((c) => c.params?.includeTurns).length;
 	const blocked = async () => {
@@ -2910,14 +2977,18 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 	);
 	await shot("claude-preview");
 	await click("Start in background");
-	await expect(win.getByText("Claude #1", { exact: true })).toBeVisible();
+	await expect(
+		win.locator(".session").getByText("Claude #1", { exact: true }),
+	).toBeVisible();
 	await win.locator("#page-1").hover();
 	await click("Add child to Authentication");
 	await title().fill("Authentication");
 	await click("New Claude");
 	const child = await plannedFolder(win, profile);
 	await click("Start in background");
-	await expect(win.getByText("Claude #2", { exact: true })).toBeVisible();
+	await expect(
+		win.locator(".session").getByText("Claude #2", { exact: true }),
+	).toBeVisible();
 	flag("lost");
 	flag("hidden");
 	await click("New Claude");
@@ -2941,7 +3012,7 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 	await close();
 	flag("hidden", false);
 	flag("lost", false);
-	win = await launch();
+	win = await reopenTab(await launch(), 1);
 	await expect(title()).toHaveValue("Security review");
 	const jobs = inventory();
 	const last = jobs.at(-1);
@@ -2967,15 +3038,17 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 	await resize(560, 360);
 	await shot("claude-narrow");
 	flag("remap");
-	await win.getByText("Claude #2", { exact: true }).click();
+	await win.locator(".session").getByText("Claude #2", { exact: true }).click();
 	await expect(win.getByText(/Session unavailable/)).toBeVisible();
 	flag("remap", false);
-	await win.getByText("Claude #2", { exact: true }).click();
+	await win.locator(".session").getByText("Claude #2", { exact: true }).click();
 	await expect(win.getByText(/Herdr App unavailable/)).toBeVisible();
 	await click("New Claude");
 	const fourth = await plannedFolder(win, profile);
 	await click("Start in background");
-	await expect(win.getByText("Claude #4", { exact: true })).toBeVisible();
+	await expect(
+		win.locator(".session").getByText("Claude #4", { exact: true }),
+	).toBeVisible();
 	assert.equal(inventory()[3].cwd, fourth);
 	await win.locator("#page-2").press("Delete");
 	await confirmDelete(win);
@@ -3061,12 +3134,13 @@ esac
 		for (const name of ["New Claude", "Start in background"])
 			await win.getByRole("button", { name, exact: true }).click();
 		await expect(
-			win.getByText(`Claude #${number}`, { exact: true }),
+			win.locator(".session").getByText(`Claude #${number}`, { exact: true }),
 		).toBeVisible();
 	}
 	const name = String.raw`Renderer "alpha" $x \path`;
 	await title().fill(name);
-	const open = () => win.getByText("Claude #2", { exact: true }).click();
+	const open = () =>
+		win.locator(".session").getByText("Claude #2", { exact: true }).click();
 	await open();
 	await expect.poll(() => existsSync(join(home, "creates"))).toBe(true);
 	const db = fixtureDatabase(database);
@@ -3097,7 +3171,7 @@ esac
 	assert.match(JSON.parse(second).value.message, /unverified/);
 	await expectUnverifiedAttachment(win);
 	await close();
-	win = await launch();
+	win = await reopenTab(await launch());
 	await expect(title()).toBeEditable();
 	await core.stopCore();
 	await core.startCore();
@@ -3139,7 +3213,9 @@ test("explicit profile refusal leaves no launch and allows a fresh start", async
 	flag("refuse", false);
 	await click("New Claude");
 	await click("Start in background");
-	await expect(win.getByText("Claude #1", { exact: true })).toBeVisible();
+	await expect(
+		win.locator(".session").getByText("Claude #1", { exact: true }),
+	).toBeVisible();
 	assert.equal(inventory().length, 1);
 	await close();
 });
@@ -3171,7 +3247,8 @@ esac
 			await create();
 			for (const name of ["New Claude", "Start in background"])
 				await win.getByRole("button", { name, exact: true }).click();
-			const open = () => win.getByText("Claude #1", { exact: true }).click();
+			const open = () =>
+				win.locator(".session").getByText("Claude #1", { exact: true }).click();
 			await open();
 			await expect(win.getByText(/Open again to retry/)).toBeVisible();
 			const db = fixtureDatabase(database);
@@ -3185,7 +3262,7 @@ esac
 			await close();
 			writeFileSync(join(home, "restored"), "");
 			renameSync(`${app}.hidden`, app);
-			win = await launch();
+			win = await reopenTab(await launch());
 			await win.getByRole("button", { name: "Check", exact: true }).click();
 			await expect(win.getByText(/Live session found/)).toBeVisible();
 			assert.ok(!existsSync(log));
@@ -3907,6 +3984,7 @@ test("external children refresh in order without disturbing the editor or previe
 			page: { ...page, title, body: `${title} note` },
 		});
 	};
+	await rows().first().click();
 	await body().press("Control+End");
 	await win.keyboard.press("Shift+Home");
 	const offset = () =>
@@ -3981,6 +4059,7 @@ test("external saves refresh inactive notes without reviving stale history or re
 		[2, "b", "Second", "", null],
 	]);
 	const win = await launch();
+	await win.locator("button.page").first().click();
 	await body().press("Control+End");
 	await win.keyboard.insertText(" edit");
 	await saved();
@@ -4029,6 +4108,7 @@ test("external renames keep Quick open on a valid page", async (t) => {
 		[4, "d", "Target C", "", null],
 	]);
 	const win = await launch();
+	await win.locator("button.page").first().click();
 	const errors = [];
 	win.on("pageerror", (error) => errors.push(error));
 	const rename = (id, title) =>
@@ -4087,6 +4167,7 @@ test("batch selection, drag, exact deletion and restart", async (t) => {
 		[8, "h", "First", "", 7],
 	]);
 	let win = await launch();
+	await win.locator("button.page").first().click();
 	const row = (id) => win.locator(`#page-${id}`);
 	const ctrl = (id) => row(id).click({ modifiers: ["Control"] });
 	const selected = (...ids) =>
@@ -4519,7 +4600,7 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 	const copy = join(profile, `.chat-${rig}.json`);
 	assert.equal(statSync(copy).mode & 0o777, 0o600);
 	async function reopen() {
-		const page = await launch();
+		const page = await reopenTab(await launch(), 1);
 		await page.locator(".session-open").first().click();
 		return {
 			page,
@@ -4648,7 +4729,7 @@ test("Codex send requires a private recovery copy and preserves acceptance on cl
 	await d.retry();
 	await d.saved();
 	await d.close();
-	const reopened = await d.launch();
+	const reopened = await reopenTab(await d.launch());
 	await expect(
 		reopened.getByRole("textbox", { name: "Reply to Codex" }),
 	).toHaveValue("Another");
@@ -4838,7 +4919,7 @@ test("notify once for the selected Codex assignment", async (t) => {
 	await expect(draft).toHaveValue("Keep draft");
 	await win.locator("#page-2").click();
 	await close();
-	win = await launch();
+	win = await reopenTab(await launch());
 	await sessions().first().click({ button: "right" });
 	await button("Saved watches").click();
 	await expect(win.locator(".watch")).toContainText(task);
@@ -4898,7 +4979,9 @@ async function dispatchFixture(t) {
 				},
 			);
 			pid = child.pid;
-			child.stdin.end("hello");
+			child.stdin.end(
+				["send", "delegate"].includes(args[0]) ? "hello" : undefined,
+			);
 		});
 	}
 	const create = (key = crypto.randomUUID()) =>
@@ -5143,13 +5226,6 @@ test("CLI releases storage before a stalled provider read online and offline", a
 				(await invoke(["list", "--profile", profile])).conversations.length,
 				2,
 			);
-			const activity = await promisify(execFile)(
-				"target/debug/rig-core",
-				["--activity", database, "1"],
-				{ env: { HOME: home }, timeout: 1500 },
-			);
-			const states = JSON.parse(activity.stdout);
-			assert.deepEqual(states, { [a.id]: "Working", [b.id]: "Idle" });
 			chmodSync(database, 0o600);
 			const title = online ? "online" : "offline";
 			assert.equal(
@@ -5632,7 +5708,7 @@ test("explicit delegation across pages records only confirmed receipts and opens
 		[last.clientId],
 	);
 	await close();
-	win = await launch();
+	win = await reopenTab(await launch(), 1);
 	await sessions().first().click();
 	await expect(links()).toContainText("Delegated to");
 	await expect(links()).toContainText(last.clientId);
@@ -5666,6 +5742,7 @@ test("explicit delegation across pages records only confirmed receipts and opens
 	await shot("all-conversations");
 	await close();
 	win = await launch();
+	await win.getByRole("button", { name: "All conversations" }).click();
 	await expect(win.locator(".chat-bar")).toContainText("Codex #1");
 	await expect(win.locator(".composer textarea")).toHaveValue(draft);
 	await win.locator("#page-2").click();
@@ -5728,7 +5805,7 @@ test("Usage reads only the selected Codex snapshot and clears stale totals", asy
 	assert.equal(readFileSync(a.path, "utf8"), data);
 	const calls = daemon.calls
 		.slice(start)
-		.filter((c) => !c.activity && c.method.startsWith("thread/"));
+		.filter((c) => !c.observer && c.method.startsWith("thread/"));
 	assert.deepEqual(
 		calls.map((c) => [c.method, c.params.threadId, c.params.includeTurns]),
 		Array(2).fill(["thread/read", a.id, false]),
@@ -5851,7 +5928,7 @@ test("saved watches identify assignments without contacting workers", async (t) 
 				return [f, statSync(path).mtimeMs, readFileSync(path, "utf8")];
 			});
 	const before = records();
-	const calls = () => daemon.calls.filter((c) => !c.activity);
+	const calls = () => daemon.calls.filter((c) => !c.observer);
 	const start = calls().length;
 	const dialog = win.getByRole("dialog");
 	const watches = dialog.locator(".watch");
@@ -5956,16 +6033,13 @@ test("All and page panels never sample activity directly", async (t) => {
 	await confirmDelete(win);
 	await click("All conversations");
 	await expect(win.locator(".session-open")).toHaveCount(1);
-	await expect(win.locator(".activity")).toHaveText("Unavailable");
+	await expect(win.locator(".activity")).toHaveText("Not checked");
 	await win.getByRole("button", { name: /Undo deletion/ }).click();
 	await win.locator("#page-1").click();
 	await expect(win.locator(".activity")).toHaveText(
-		Array(4).fill("Unavailable"),
+		Array(4).fill("Not checked"),
 	);
-	assert.equal(
-		daemon.calls.some((c) => c.activity),
-		false,
-	);
+	assert.equal(await win.evaluate(() => "activity" in window.pages), false);
 	await d.close();
 });
 
@@ -6004,8 +6078,8 @@ test("All conversations starts and imports without creating a page", async (t) =
 	await expect(rows).toHaveCount(2);
 	await expect(rows.last()).toContainText("No node");
 	await expect(rows.locator(".activity")).toHaveText([
-		"Unavailable",
-		"Unavailable",
+		"Not checked",
+		"Not checked",
 	]);
 	await d.shot("no-node");
 	const db = fixtureDatabase(d.database);
@@ -6114,6 +6188,7 @@ test("journal links survive restart and deletion of the source node", async (t) 
 		2,
 	);
 	let win = await d.launch();
+	await d.rows().first().click();
 	const button = (name) => win.getByRole("button", { name, exact: true });
 	const page = (id) => win.locator(`#page-${id}`);
 	await win.locator(".session-open").click();
@@ -6130,7 +6205,7 @@ test("journal links survive restart and deletion of the source node", async (t) 
 	await d.saved();
 	await page(2).click();
 	await d.close();
-	win = await d.launch();
+	win = await reopenTab(await d.launch(), 1);
 	const links = () => button("Journal links · 1");
 	await links().click();
 	await expect(win.getByRole("dialog")).toContainText("#1 Codex");
@@ -6177,6 +6252,7 @@ async function automaticJournal(t) {
 	db.prepare("INSERT INTO links(rig,node) VALUES(?,1)").run(rig);
 	async function journal() {
 		const win = await d.launch();
+		await d.rows().first().click();
 		await win.locator(".session-open").click();
 		await win.getByRole("button", { name: "Journal", exact: true }).click();
 		return win;
@@ -6269,7 +6345,7 @@ test("a lost Pause receipt confirms the committed setting without replay", async
 	await dialog.getByRole("button", { name: "Done" }).click();
 	await expect(win.getByText("Automatic paused · Core online")).toBeVisible();
 	await d.close();
-	await d.launch();
+	await reopenTab(await d.launch());
 	await expect(d.title()).toHaveValue("Notes");
 	assert.deepEqual(saved(), committed);
 	await d.close();
@@ -6741,6 +6817,7 @@ test("page writes follow Core across interruption and lost receipts", {
 		timeout: 10000,
 	});
 	signal("SIGCONT");
+	await win.locator("#page-2").click();
 	await expect(d.title()).toHaveValue("Recovered");
 	await expect(d.rows()).toHaveText(["Atlas", "Recovered"]);
 	await d.close();
@@ -6765,6 +6842,7 @@ test("open tabs resume after two restarts with direction, tree and focus", async
 		]),
 	);
 	let win = await d.launch();
+	await d.rows().first().click();
 	const scroll = () =>
 		win.locator(".cm-scroller").evaluate((el) => el.scrollTop);
 	await d.body().press("Control+End");
@@ -6784,16 +6862,32 @@ test("open tabs resume after two restarts with direction, tree and focus", async
 	await d.rows().nth(1).click();
 	await d.body().press("Control+Home");
 	await win.keyboard.press("ArrowRight");
-	await win.locator("nav").evaluate((el) => {
-		el.scrollTop = 540;
-	});
+	await win
+		.locator("nav")
+		.first()
+		.evaluate((el) => {
+			el.scrollTop = 540;
+		});
 	for (let i = 0; i < 2; i++) {
 		await d.close();
 		win = await d.launch();
-		await expect(d.body()).toBeFocused();
 		await expect
-			.poll(() => win.locator("nav").evaluate((el) => el.scrollTop))
+			.poll(() =>
+				win
+					.locator("nav")
+					.first()
+					.evaluate((el) => el.scrollTop),
+			)
 			.toBe(540);
+		await reopenTab(win, 1);
+		await expect(d.body()).toBeFocused();
+		await expect(d.rows().nth(1)).toBeInViewport({ ratio: 1 });
+		await win
+			.locator("nav")
+			.first()
+			.evaluate((el) => {
+				el.scrollTop = 540;
+			});
 	}
 	await win.keyboard.insertText("!");
 	await expect(d.body().locator(".cm-line").first()).toHaveText("P!aragraph 0");
@@ -6834,7 +6928,7 @@ test("hidden Codex replies survive close veto, storage retry and journal reopen"
 	await d.retry();
 	await d.saved();
 	await d.close();
-	win = await d.launch();
+	win = await reopenTab(await d.launch());
 	await expect(button("Journal")).toHaveAttribute("aria-pressed", "true");
 	await button("Transcript").click();
 	await expect(reply()).toHaveValue(texts[1]);
@@ -6844,7 +6938,7 @@ test("hidden Codex replies survive close veto, storage retry and journal reopen"
 	await expect(button("Send")).toBeDisabled();
 	await reply().fill("");
 	await d.close();
-	win = await d.launch();
+	win = await reopenTab(await d.launch());
 	await expect(reply()).toBeEditable();
 	await expect(reply()).toHaveValue("");
 	assert.equal(
@@ -6877,7 +6971,7 @@ test("close refuses a racing send but saves its exact editable reply", async (t)
 		};
 	});
 	await d.close();
-	win = await d.launch();
+	win = await reopenTab(await d.launch());
 	const reply = win.locator(".composer textarea");
 	await expect(reply).toBeEditable();
 	await expect(reply).toBeFocused();
@@ -6914,7 +7008,7 @@ test("close waits for a hidden Codex refusal", async (t) => {
 	reject();
 	await closed;
 	daemon.onMetadata = undefined;
-	win = await d.launch();
+	win = await reopenTab(await d.launch());
 	await expect(win.locator(".session-open")).toHaveAttribute(
 		"aria-expanded",
 		"false",
@@ -6929,6 +7023,7 @@ test("changed note resets a saved selection before editing", async (t) => {
 	const d = desktop(t);
 	seedTree(t, d.profile, d.database, [[1, "a", "First", "long note", null]]);
 	let win = await d.launch();
+	await d.rows().first().click();
 	await d.body().press("Control+End");
 	await win.keyboard.press("Shift+Home");
 	await d.close();
@@ -6936,7 +7031,7 @@ test("changed note resets a saved selection before editing", async (t) => {
 		op: "save",
 		page: { id: 1, title: "First", body: "New" },
 	});
-	win = await d.launch();
+	win = await reopenTab(await d.launch());
 	await expect(d.body()).toHaveText("New");
 	await win.keyboard.insertText("!");
 	await expect(d.body()).toHaveText("!New");
@@ -7027,7 +7122,7 @@ test("a failed hidden reply stays accessible before retry", async (t) => {
 	await d.retry();
 	await d.saved();
 	await d.close();
-	const restored = await d.launch();
+	const restored = await reopenTab(await d.launch());
 	await expect(restored.locator(".composer textarea")).toHaveValue(
 		"copy or edit while offline",
 	);
@@ -7053,10 +7148,14 @@ test("close during initial list retains the previously saved view", async (t) =>
 		]),
 	);
 	let win = await d.launch();
+	await d.rows().first().click();
 	await d.title().focus();
-	await win.locator("nav").evaluate((el) => {
-		el.scrollTop = 500;
-	});
+	await win
+		.locator("nav")
+		.first()
+		.evaluate((el) => {
+			el.scrollTop = 500;
+		});
 	await d.close();
 	const held = delayedInvocation(t, 'ipcRenderer.invoke("list")', "close");
 	win = await held.launch(d.profile);
@@ -7072,10 +7171,16 @@ test("close during initial list retains the previously saved view", async (t) =>
 		["start", "stop"],
 	);
 	win = await d.launch();
-	await expect(d.title()).toBeFocused({ timeout: 1200 });
 	await expect
-		.poll(() => win.locator("nav").evaluate((el) => el.scrollTop))
+		.poll(() =>
+			win
+				.locator("nav")
+				.first()
+				.evaluate((el) => el.scrollTop),
+		)
 		.toBe(500);
+	await reopenTab(win);
+	await expect(d.title()).toBeFocused({ timeout: 1200 });
 	await d.close();
 });
 
@@ -7091,13 +7196,13 @@ test("narrow restore focuses the visible Journal control", async (t) => {
 	await d.resize(740, 640);
 	await button("Journal").click();
 	await d.close();
-	win = await d.launch(d.profile, undefined, [740, 640]);
+	win = await reopenTab(await d.launch(d.profile, undefined, [740, 640]));
 	await expect(button("Journal")).toHaveAttribute("aria-pressed", "true");
 	await expect(button("Journal")).toBeFocused({ timeout: 1200 });
 	await d.resize(1100, 640);
 	await d.body().focus();
 	await d.close();
-	win = await d.launch(d.profile, undefined, [740, 640]);
+	win = await reopenTab(await d.launch(d.profile, undefined, [740, 640]));
 	await expect(button("Journal")).toBeFocused();
 	await d.close();
 });
@@ -7119,6 +7224,7 @@ test("restoring the sole hidden tab selects its editor", async (t) => {
 	const d = desktop(t);
 	seedTree(t, d.profile, d.database, [[1, "a", "A", "Before", null]]);
 	const win = await d.launch();
+	await d.rows().first().click();
 	await expect(d.body()).toHaveText("Before");
 	externalChange(d, "delete");
 	await expect(win.getByText("No pages", { exact: true })).toBeVisible();
@@ -7197,7 +7303,7 @@ test("deleted page keeps its failed reply available for copying", async (t) => {
 	await expect(win.locator(".composer textarea")).toHaveValue(text);
 	assert.ok(!daemon.calls.some((c) => c.method === "thread/queue/add"));
 	await d.close();
-	const reopened = await d.launch();
+	const reopened = await reopenTab(await d.launch());
 	await expect(reopened.locator(".composer textarea")).toHaveValue(text);
 	await d.close();
 });
@@ -7224,6 +7330,7 @@ for (const loss of ["desktop", "receipt", "receipt followed by deletion"])
 			[1, "a", "A", "Local ✓", null],
 		]);
 		let win = await d.launch();
+		await d.rows().first().click();
 		await d.title().fill("Mine");
 		fixtureRequest(d.home, d.database, {
 			op: "save",
@@ -7247,6 +7354,7 @@ for (const loss of ["desktop", "receipt", "receipt followed by deletion"])
 		if (loss === "desktop") {
 			await d.crash();
 			win = await d.launch();
+			await d.rows().first().click();
 			// The old draft remains visible until the user repeats Keep.
 			await expect(d.rows()).toHaveText(["Mine", "Mine"]);
 			await win.evaluate(() => {
@@ -7294,10 +7402,11 @@ test("restored inactive CRLF positions use editor offsets", async (t) => {
 		[2, "b", "B", "", null],
 	]);
 	await d.launch();
+	await d.rows().first().click();
 	await d.body().press("Control+End");
 	await d.rows().last().click();
 	await d.close();
-	let win = await d.launch();
+	let win = await reopenTab(await d.launch(), 1);
 	await expect(d.title()).toHaveValue("B");
 	const body = "x\r\ny";
 	fixtureRequest(d.home, d.database, {
@@ -7316,7 +7425,7 @@ test("restored inactive CRLF positions use editor offsets", async (t) => {
 		db.prepare("SELECT body FROM pages WHERE id=1").get().body,
 		body,
 	);
-	win = await d.launch();
+	win = await reopenTab(await d.launch());
 	await d.body().focus();
 	await expect
 		.poll(() => win.evaluate(() => getSelection().toString()))
@@ -7342,6 +7451,7 @@ for (const restart of [false, true]) {
 				.filter((name) => name.startsWith(".draft-"))
 				.sort();
 		let win = await d.launch();
+		await d.rows().first().click();
 		await d.title().fill("Quick save");
 		await d.saved();
 		assert.deepEqual(files(), []);
@@ -7370,6 +7480,7 @@ for (const restart of [false, true]) {
 			await expect(win.locator("footer")).not.toContainText("Saved");
 		}
 		trial(d.profile, d.home);
+		if (restart) await d.rows().nth(1).click();
 		await d.saved();
 		assert.deepEqual(
 			db
@@ -7390,6 +7501,7 @@ test("a close veto leaves pending edits visible while Core is down", async (t) =
 	const d = desktop(t);
 	const db = seedTree(t, d.profile, d.database, [[1, "a", "Saved", "", null]]);
 	const win = await d.launch(d.profile, undefined, [560, 360]);
+	await d.rows().first().click();
 	await d.saved();
 	await stopTrial(d.profile, "SIGTERM");
 	const footer = win.locator("footer");
@@ -7427,6 +7539,7 @@ test("checkout owner follows a killed window and a rapid reopen preserves edits"
 	} finally {
 		process.kill(old, "SIGCONT");
 	}
+	await d.rows().first().click();
 	await expect(d.title()).toHaveValue("First");
 	assert.notEqual(d.pid(), old);
 	await d.title().fill("Second");
@@ -7437,6 +7550,7 @@ test("checkout owner follows a killed window and a rapid reopen preserves edits"
 	execFileSync("flock", ["-w", "5", d.profile, "true"]);
 	// A checkout alongside a separately started Core must leave it alone.
 	await d.launch();
+	await d.rows().first().click();
 	const other = d.pid();
 	assert.ok(other);
 	await expect(d.title()).toHaveValue("Second");
@@ -7452,6 +7566,7 @@ test("a newer draft survives losing both the earlier receipt and the window", as
 	const core = coreFixture(t, d);
 	await core.startCore();
 	await d.launch();
+	await d.rows().first().click();
 	await expect(d.title()).toHaveValue("Initial");
 	const stored = () =>
 		db.prepare("SELECT title, revision FROM pages WHERE id=1").get();
@@ -7470,6 +7585,7 @@ test("a newer draft survives losing both the earlier receipt and the window", as
 	await d.crash();
 	await core.startCore();
 	await d.launch();
+	await d.rows().first().click();
 	await d.saved();
 	await expect(d.title()).toHaveValue("Latest λ ");
 	assert.equal(stored().title, "Latest λ ");
@@ -7482,6 +7598,7 @@ test("a restored draft stays paused after deletion, crash and restore", async (t
 	const d = desktop(t);
 	seedTree(t, d.profile, d.database, [[1, "a", "Title", "", null]]);
 	let win = await d.launch();
+	await d.rows().first().click();
 	await expect(d.title()).toBeEditable();
 	await stopTrial(d.profile);
 	await d.title().fill("Local copy");
@@ -7500,6 +7617,7 @@ test("a restored draft stays paused after deletion, crash and restore", async (t
 	await d.crash();
 	externalChange(d, "restore");
 	win = await d.launch();
+	await d.rows().first().click();
 	await expect(d.title()).toHaveValue("Local copy");
 	await expect(win.locator("footer")).toContainText("Autosave paused");
 	await d.requestClose();
@@ -7707,10 +7825,12 @@ test("Open Journal recovers an agent edit without a turn or change notice", asyn
 	const thread = daemon.threads.get(agent.threadId);
 	thread.status.type = "active";
 	await d.close();
-	const view = await d.launch();
+	const view = await reopenTab(await d.launch());
 	await view.locator(".session-open").click();
 	await view.getByRole("button", { name: "Journal", exact: true }).click();
-	await expect(view.locator(".timeline")).toContainText("No entries yet");
+	await expect(view.locator(".timeline")).toContainText(
+		"No bookkeeping entries yet",
+	);
 	const response = await new Promise((done) => {
 		const child = execFile(
 			resolve("target/debug/rig"),
@@ -7855,20 +7975,12 @@ function inventedSee(context, initial) {
 		},
 		seeHistory: async (id) => {
 			histories.push(id);
-			return [
-				{
-					history: "9",
-					at: 1798000000,
-					actor: "You",
-					event: "Undone",
-					turn: "b",
-				},
-			];
+			return state.events;
 		},
 	};
 }
 
-test("See dashboard follows Core through lost replies, navigation and put-away Undo", async (t) => {
+async function seeDesktop(t) {
 	const checkout = desktopCheckout(t);
 	symlinkSync(resolve("target"), join(checkout, "target"));
 	const d = desktop(t, join(checkout, "desktop/main.cjs"));
@@ -7944,23 +8056,133 @@ esac
 		terminal: [],
 		checkedIds: [...rows.map((r) => r.id), "11"],
 		putAwayUndo: [away],
+		events: [
+			{
+				history: "9",
+				at: 1798000000,
+				actor: "Rig",
+				event: "Interrupted",
+				turn: "b",
+			},
+			{
+				history: "9",
+				at: 1798000000,
+				actor: "Rig",
+				event: "Resumed",
+				turn: "b",
+				previous: "a",
+			},
+			{
+				history: "7",
+				at: 1797999000,
+				actor: "Rig",
+				event: "Interrupted",
+				turn: "a",
+			},
+		],
 	};
 	const preload = join(checkout, "desktop/preload.cjs");
-	const marker = "onClose: (drain) => {";
+	const marker = "onConnection: (connected) => {";
 	writeFileSync(
 		preload,
 		readFileSync(preload, "utf8").replace(
 			marker,
-			`...(${inventedSee.toString()})(contextBridge,${JSON.stringify(initial)}),\n${marker}`,
+			"\n...(" +
+				inventedSee.toString() +
+				")(contextBridge," +
+				JSON.stringify(initial) +
+				")," +
+				marker,
 		),
 	);
 	const win = await d.launch(d.profile, undefined, [1440, 850]);
 	const button = (name) => win.getByRole("button", { name, exact: true });
-	const done = button("Done Map the cliffs");
 	const log = () => win.evaluate(() => window.fixture.log());
 	const answer = (result, next) =>
 		win.evaluate(([r, s]) => window.fixture.answer(r, s), [result, next]);
-	await expect(done).toBeVisible();
+	const publish = (s) =>
+		win.evaluate((next) => window.fixture.publish(next), s);
+	await expect(button("Done Map the cliffs #1")).toBeVisible();
+	return { d, win, button, log, answer, publish, initial, rows, away };
+}
+
+test("same-name conversations open distinct drafts and a double click acknowledges only one result", async (t) => {
+	const { d, win, button, log, answer, publish, initial, rows } =
+		await seeDesktop(t);
+	const twins = [1, 3].map((id) => ({
+		...rows[0],
+		id: String(id),
+		name: "Review",
+	}));
+	const pair = { ...initial, rows: twins };
+	await publish(pair);
+	await d.resize(560, 360);
+	const open = (id) =>
+		win.getByRole("link", { name: `Open Review #${id}`, exact: true }).click();
+	const reply = win.getByRole("textbox", { name: "Reply to Codex" });
+	for (const id of [1, 3]) {
+		await expect(win.locator(`.db-row[data-id="${id}"] .db-number`)).toHaveText(
+			`#${id}`,
+		);
+		await expect(button(`Done Review #${id}`)).toBeVisible();
+	}
+	await d.shot("same-name");
+	await open(3);
+	await expect(win.locator(".chat-bar")).toContainText("Codex #3 ·");
+	await reply.fill("Only for the second worker");
+	await button("Back").click();
+	await open(1);
+	await expect(reply).toHaveValue("");
+	await button("Back").click();
+	await open(3);
+	await expect(reply).toHaveValue("Only for the second worker");
+	await reply.clear();
+	await button("Back").click();
+	await d.resize(760, 680);
+	const finished = (id) => ({
+		...pair,
+		rows: twins.map((row) =>
+			row.id === id
+				? {
+						...row,
+						section: "Done recently",
+						reason: "Done",
+						activity: "Done",
+						action: "Undo",
+						history: "9",
+					}
+				: row,
+		),
+	});
+	await answer("applied", finished("3"));
+	await button("Done Review #3").press("Enter");
+	await expect(button("Undo Review #3")).toBeVisible();
+	assert.deepEqual((await log()).clicks, [
+		{ id: "3", turn: "a", history: "7", action: "Done" },
+	]);
+	await answer("applied", pair);
+	await button("Undo Review #3").click();
+	await expect(button("Done Review #3")).toBeVisible();
+
+	// Let the reply move the next result under the pointer between presses.
+	await answer("applied", finished("1"));
+	const rect = await button("Done Review #1").boundingBox();
+	await win.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+	await expect(button("Undo Review #1")).toBeVisible();
+	assert.deepEqual(await button("Done Review #3").boundingBox(), rect);
+	await win.mouse.down({ clickCount: 2 });
+	await win.mouse.up({ clickCount: 2 });
+	await expect(button("Done Review #3")).toBeVisible();
+	assert.deepEqual((await log()).clicks.slice(2), [
+		{ id: "1", turn: "a", history: "7", action: "Done" },
+	]);
+	await d.close();
+});
+
+test("See dashboard follows Core through lost replies, navigation and put-away Undo", async (t) => {
+	const { d, win, button, log, answer, publish, initial, rows, away } =
+		await seeDesktop(t);
+	const done = button("Done Map the cliffs #1");
 	assert.equal((await log()).reads[0], 1);
 	const fonts = await win.evaluate(async () => {
 		await document.fonts.ready;
@@ -7991,11 +8213,18 @@ esac
 	}, initial);
 	await expect(win.getByText(/Checked 10 of 11/)).toBeVisible();
 	assert.equal((await log()).reads.length - before, 2);
-	await win.evaluate(() => window.fixture.publish());
+	const first = win.locator('.db-name a[href="#conversation/1"]');
+	await done.focus();
+	await publish();
 	await expect(win.getByText(/updates paused/)).toBeVisible();
 	await expect(done).toHaveCount(0);
 	await expect(win.locator(".db-row")).toHaveCount(10);
-	await win.evaluate((s) => window.fixture.publish(s), initial);
+	await expect(first).toBeFocused();
+	await publish(initial);
+	await expect(done).toBeVisible();
+	await expect(first).toBeFocused();
+	await expect(first).toBeInViewport();
+	assert.deepEqual((await log()).clicks, []);
 	const recent = {
 		...initial,
 		rows: [
@@ -8015,7 +8244,7 @@ esac
 	await expect(win.locator(".db-warning[role=alert]")).toBeVisible();
 	await answer("unknown", recent);
 	await done.click();
-	const undo = button("Undo Map the cliffs");
+	const undo = button("Undo Map the cliffs #1");
 	await expect(undo).toBeVisible();
 	assert.deepEqual((await log()).clicks.slice(1), [
 		{ id: "1", turn: "a", history: "7", action: "Done" },
@@ -8040,13 +8269,50 @@ esac
 	assert.ok(top > 0);
 	await last.click();
 	await button("Journal").click();
-	await expect(win.locator(".see-event")).toContainText("Undone · You");
+	const events = win.locator(".see-event strong");
+	await expect(events).toHaveText(["Interrupted", "Resumed", "Interrupted"]);
+	const updated = [
+		{ history: "10", at: 1798000100, actor: "You", event: "Done", turn: "b" },
+		...initial.events,
+	];
+	await publish({ ...initial, events: updated });
+	await expect(events).toHaveText([
+		"Done",
+		"Interrupted",
+		"Resumed",
+		"Interrupted",
+	]);
 	assert.equal((await log()).histories.at(-1), "10");
 	await button("Back").click();
 	await expect(last).toBeFocused();
 	assert.equal(await scroll(), top);
 	await last.click();
-	await win.evaluate((s) => window.fixture.publish(s), {
+	await button("Journal").click();
+	const arrivals = Array.from({ length: 10 }, (_, i) => ({
+		...rows[0],
+		id: String(12 + i),
+		name: "Review",
+	}));
+	await publish({
+		...initial,
+		rows: [...arrivals, ...rows],
+		checked: 21,
+		total: 21,
+		checkedIds: [...initial.checkedIds, ...arrivals.map((r) => r.id)],
+		events: updated,
+	});
+	await expect(win.locator(".db-row")).toHaveCount(20);
+	await expect(events).toHaveText([
+		"Done",
+		"Interrupted",
+		"Resumed",
+		"Interrupted",
+	]);
+	await button("Back").click();
+	await expect(last).toBeFocused();
+	await expect(last).toBeInViewport({ ratio: 1 });
+	await last.click();
+	await publish({
 		...initial,
 		rows: [...rows.slice(0, 9), { ...rows[0], name: rows[9].name, id: "10" }],
 	});

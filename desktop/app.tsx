@@ -380,7 +380,7 @@ function App() {
 		const { tree, focus } = workspace.navigation.initial;
 		workspace.navigation.initial = undefined;
 		const nav = document.querySelector("nav");
-		if (nav) nav.scrollTop = tree;
+		if (nav && tree !== undefined) nav.scrollTop = tree;
 		if (!focus) return;
 		const target = focus.startsWith("page-")
 			? document.getElementById(focus)
@@ -446,17 +446,15 @@ function App() {
 					<Icon name="rig" />
 					Rig
 				</header>
-				{workspace.see && (
-					<button
-						type="button"
-						className="all-conversations"
-						aria-current={workspace.navigation.dashboard || undefined}
-						disabled={!workspace.canNavigate}
-						onClick={() => workspace.showDashboard()}
-					>
-						<Icon name="rig" /> Conversations
-					</button>
-				)}
+				<button
+					type="button"
+					className="all-conversations"
+					aria-current={workspace.navigation.dashboard || undefined}
+					disabled={!workspace.canNavigate}
+					onClick={() => workspace.showDashboard()}
+				>
+					<Icon name="rig" /> Conversations
+				</button>
 				<button
 					type="button"
 					className="all-conversations"
@@ -495,9 +493,7 @@ function App() {
 			<main>
 				<TabBar workspace={workspace} />
 				<section className="document" inert={workspace.frozen}>
-					{workspace.see && loaded && (
-						<Inbox workspace={workspace} see={workspace.see} />
-					)}
+					{loaded && <Inbox workspace={workspace} see={workspace.see} />}
 					{workspace.navigation.dashboard ? null : workspace.navigation.all ? (
 						<Conversations workspace={workspace} page={null} />
 					) : active ? (

@@ -64,7 +64,7 @@ export function Conversations({
 	const rows =
 		page === null ? visible : visible.filter((row) => row.nodes.includes(page));
 	const see = workspace.see;
-	const activity = (row: Conversation) => see?.status(row.number);
+	const activity = (row: Conversation) => see.status(row.number);
 	const panel = workspace.navigation.panels.get(page);
 	const selected = panel?.key;
 	const select = (key?: string) =>
@@ -285,7 +285,7 @@ export function Conversations({
 					const actionable = codex && row.bound && workspace.canManage;
 					const undo =
 						page === null &&
-						see?.snapshot?.putAwayUndo.find(
+						see.snapshot?.putAwayUndo.find(
 							(click) => click.id === String(row.number),
 						);
 					const details = `conversation-${row.key}`;
@@ -361,7 +361,7 @@ export function Conversations({
 									data-name={row.name}
 								/>
 							)}
-							{undo && see && (
+							{undo && (
 								<AwayUndo key={JSON.stringify(undo)} see={see} click={undo} />
 							)}
 							{codex && (

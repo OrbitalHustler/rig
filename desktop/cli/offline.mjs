@@ -90,7 +90,7 @@ const launchDesktop = () =>
 		chromiumSandbox: true,
 		timeout: 10000,
 	});
-const owner = serve(profile);
+const owner = serve(profile, process.env, false);
 const app = await launchDesktop();
 const win = await app.firstWindow({ timeout: 5000 });
 async function resize(width, height) {
@@ -256,29 +256,13 @@ let fault = "";
 const held = Promise.withResolvers();
 const release = Promise.withResolvers();
 let pause;
-let blocked;
-let stall;
 const nativeNames = new Map();
-const activityReads = [];
 server.on("connection", (client) => {
-	let activity = false;
 	const methods = new Map();
 	const upstream = new Socket(`ws+unix://${socket}.real:/`);
 	client.on("close", () => upstream.terminate());
 	client.on("message", async (bytes) => {
 		const request = JSON.parse(bytes);
-		if (request.method === "initialize")
-			activity = request.params.clientInfo.name === "rig-activity";
-		if (activity && !["initialize", "initialized"].includes(request.method)) {
-			assert.equal(request.method, "thread/read");
-			assert.equal(request.params.includeTurns, false);
-			activityReads.push(request.params.threadId);
-			if (blocked === request.params.threadId) return;
-			if (stall) {
-				stall.resolve();
-				return;
-			}
-		}
 		if (request.method === "thread/name/set")
 			nativeNames.set(request.params.threadId, request.params.name);
 		calls.push(request.method);
@@ -300,7 +284,7 @@ server.on("connection", (client) => {
 		}
 		const thread = reply.result?.thread;
 		if (thread) {
-			if (!activity && fault === "hold") {
+			if (fault === "hold") {
 				held.resolve();
 				await release.promise;
 			}
@@ -518,16 +502,6 @@ for (const [{ id, threadId }, marker] of [
 		await sessionRow(3).scrollIntoViewIfNeeded();
 		await win.screenshot({ path: "/shots/narrow.png" });
 		await resize(1120, 760);
-		blocked = threadId;
-		await expect(state(2)).toHaveText("Unavailable");
-		await expect(state(1)).toHaveText("Idle");
-		await expect(state(3)).toHaveText("Idle");
-		blocked = undefined;
-		await expect(state(2)).toHaveText("Working");
-		// Withhold all three reads. The write and foreground Check must
-		// complete while the old Working observation is still pending.
-		stall = Promise.withResolvers();
-		await stall.promise;
 		await body.press("End");
 		await win.keyboard.insertText(" saved");
 		await sessionRow(2).getByText("Check").click();
@@ -537,10 +511,8 @@ for (const [{ id, threadId }, marker] of [
 			"draft pending! saved",
 		);
 		assert.equal(await state(2).textContent(), "Working");
-		await expect(state(2)).toHaveText("Unavailable");
-		stall = undefined;
 		worker.resolve();
-		await expect(state(2)).toHaveText("Idle");
+		await expect(state(2)).toHaveText("Finished");
 	}
 	await expect
 		.poll(async () => (await inspect("read")).turns.map((t) => t.answered))
@@ -586,12 +558,7 @@ await next.done;
 await expect(win.getByRole("button", { name: /Codex #5/ })).toBeEnabled();
 assert.equal(starts(), 5);
 
-// Leave while a sweep for page one is in flight. A late response
-// must not put any of its workers on the new page.
-stall = Promise.withResolvers();
-await stall.promise;
 await button("New page").click();
-stall = undefined;
 await title.fill("Committed");
 await expect(win.locator(".session")).toHaveCount(0);
 await expect(win.getByRole("status")).toHaveText("Saved");
@@ -616,13 +583,6 @@ await expect(row(7)).toBeVisible();
 await expect(sessionRow(7)).toContainText("Web UI");
 await expect(win.locator(".session")).toHaveCount(1);
 await expect(state(7)).toHaveText("Idle");
-fault = "wrong";
-await expect(state(7)).toHaveText("Unavailable");
-fault = "";
-await expect(state(7)).toHaveText("Idle");
-activityReads.length = 0;
-await expect.poll(() => activityReads.length).toBeGreaterThan(0);
-assert.deepEqual([...new Set(activityReads)], [saved(deletedKey).session]);
 assert.equal(
 	(await create(deletedKey, 0, 2)).threadId,
 	saved(deletedKey).session,
@@ -672,7 +632,7 @@ peer.on("error", () => {});
 process.kill(pid, "SIGKILL");
 await closed;
 await send("RIGoffline", 1);
-await expect(state(7)).toHaveText("Unavailable");
+await expect(state(7)).toHaveText("Not checked");
 assert.equal(
 	(await list()).conversations.find((c) => c.id === a).name,
 	"Web UI",
@@ -682,12 +642,13 @@ await expect(body).toHaveText("draft pending! saved");
 await app.close();
 const restarted = await launchDesktop();
 const restored = await restarted.firstWindow({ timeout: 5000 });
+await restored.locator("#page-1").click();
 await expect(restored.getByRole("textbox", { name: "Markdown" })).toHaveText(
 	"draft pending! saved",
 );
 await expect(sessionRow(2, restored)).toContainText("Web UI");
 await expect(sessionRow(3, restored)).toContainText("Sidebar reviewer");
-await expect(state(2, restored)).toHaveText("Unavailable");
+await expect(state(2, restored)).toHaveText("Not checked");
 const offline = crypto.randomUUID();
 assert.equal((await create(a, 2)).creation, "uncertain");
 assert.equal(saved(offline), undefined);
@@ -703,8 +664,8 @@ const recovered = await create(offline);
 assert.equal(saved(offline).session, recovered.threadId);
 assert.deepEqual(await create(offline), recovered);
 assert.equal(daemon("version").status, "running");
-await expect(state(2, restored)).toHaveText("Unloaded");
-await expect(state(3, restored)).toHaveText("Unloaded");
+await expect(state(2, restored)).toHaveText("Finished");
+await expect(state(3, restored)).toHaveText("Finished");
 assert.equal(
 	(await cli(["status", a, "--profile", profile])).status.type,
 	"notLoaded",

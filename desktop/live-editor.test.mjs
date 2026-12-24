@@ -8,7 +8,7 @@ import test from "node:test";
 import { expect } from "@playwright/test";
 import { runnerImport } from "vite";
 import { start, supervise } from "./core.cjs";
-import { openRenderer } from "./renderer-fixture.mjs";
+import { emptyDashboard, openRenderer } from "./renderer-fixture.mjs";
 
 test("numbered requests share one connection and a delayed response cannot hold up a save", async (t) => {
 	const profile = mkdtempSync(`${tmpdir()}/rig-frames-`);
@@ -131,6 +131,8 @@ async function fixture(t, overrides = {}) {
 		module: { Workspace },
 	} = await runnerImport("./desktop/workspace.ts");
 	const api = {
+		dashboard: async () => emptyDashboard,
+		onDashboard: () => () => {},
 		onConnection(fn) {
 			this.connection = fn;
 		},
@@ -159,6 +161,8 @@ async function fixture(t, overrides = {}) {
 	const workspace = new Workspace(() => {});
 	await settle();
 	assert.ok(workspace.loaded);
+	assert.ok(workspace.navigation.dashboard);
+	workspace.select(first.id);
 	return {
 		workspace,
 		api,
@@ -496,7 +500,7 @@ test("explicit retry on unchanged topology reads first and reuses the creation t
 	assert.equal(w.active.id, 3);
 });
 
-function renderer({ first, second }) {
+function renderer({ first, second, dashboard }) {
 	window.state = {
 		sequence: 0,
 		tree: { pages: [first, second], treeVersion: 1, undo: null },
@@ -525,7 +529,8 @@ function renderer({ first, second }) {
 		}),
 		snapshot: async () => structuredClone(window.state),
 		journalLinks: async () => ({ incoming: [], outgoing: [] }),
-		activity: async () => ({}),
+		dashboard: async () => dashboard,
+		onDashboard: () => () => {},
 		async save(page) {
 			window.writes.push(page);
 			if (window.held) return window.held.promise;
@@ -557,6 +562,7 @@ test("live editor keeps focus, resets stale history and resolves hidden drafts b
 		renderer,
 		{ first, second },
 	);
+	await page.locator("#page-1").click();
 	const body = page.getByLabel("Markdown", { exact: true });
 	const title = page.getByLabel("Page title");
 	const button = (name) => page.getByRole("button", { name, exact: true });
@@ -682,6 +688,7 @@ for (const cached of [true, false])
 			renderer,
 			{ first, second },
 		);
+		await page.locator("#page-1").click();
 		const body = page.getByLabel("Markdown", { exact: true });
 		await body.focus();
 		await page.keyboard.insertText("Keep");

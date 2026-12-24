@@ -154,7 +154,7 @@ declare global {
 }
 
 export class Workspace {
-	readonly see?: See;
+	readonly see: See;
 	pages: Page[] = [];
 	readonly navigation = new Navigation(() => this.pages);
 	readonly journals = new JournalSettings(
@@ -198,13 +198,12 @@ export class Workspace {
 	private generation = 0;
 
 	constructor(private render: (mode?: "commit") => void) {
-		if (typeof window.pages.dashboard === "function")
-			this.see = new See(window.pages, () => this.render());
+		this.see = new See(window.pages, () => this.render());
 		subscribe(() => this.render());
 		window.pages.onConnection((connected) => {
 			if (this.connected === connected) return;
 			this.connected = connected;
-			this.see?.connect(connected);
+			this.see.connect(connected);
 			this.generation++;
 			this.drafts.offline = true;
 			if (connected && !this.loaded && !this.busy) this.run(() => this.open());
@@ -581,7 +580,7 @@ export class Workspace {
 			this.drafts.restore(result.drafts);
 			this.drafts.offline = true;
 			this.accept(result);
-			await this.navigation.load(result.layout, !!this.see);
+			await this.navigation.load(result.layout);
 			this.loaded = true;
 			this.error = undefined;
 		} catch {

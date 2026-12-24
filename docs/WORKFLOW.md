@@ -27,8 +27,8 @@ The watcher stays inside the private daemon’s command session. This requires C
 | --- | --- | --- | --- |
 | `coordinator.png` | Newly created | | |
 | `working.png` | Working | Working | Working |
-| `follow-up.png` | Idle | Working | Idle |
-| `completed.png` | Idle | Idle | Idle |
+| `follow-up.png` | Finished | Working | Finished |
+| `completed.png` | Finished | Finished | Finished |
 
 At all three checkpoints with workers present, the test checks visible names and activity, verifies that each launcher is enabled and clicks each row’s **Check**. This demo does not launch Herdr or test live model decisions.
 
@@ -38,6 +38,6 @@ The same launcher then runs the [link scenario](../tests/workflow/link.mjs). A s
 
 ## Recover after daemon loss
 
-The [recovery scenario](../tests/workflow/recovery.mjs) stops the disposable managed daemon and restores its dangling symlink. It saves a thread in a standalone TUI and reopens it with `--no-daemon resume`. This namespace has no systemd user manager. Check that Browse explains how to recover, then retry with a separately started daemon. Two reads must use the same listener. The fixture restarts the listener before Link, Preview and Start. Check alone must leave a killed daemon down. Inspect `recovered.png`. Rig shows the linked thread as Unloaded while the original TUI answers another simulated turn.
+The [recovery scenario](../tests/workflow/recovery.mjs) stops the disposable managed daemon and restores its dangling symlink. It saves a thread in a standalone TUI and reopens it with `--no-daemon resume`. This namespace has no systemd user manager. Check that Browse explains how to recover, then retry with a separately started daemon. Two reads must use the same listener. The fixture restarts the listener before Link, Preview and Start. Check alone must leave a killed daemon down. Inspect `recovered.png`. Rig shows Idle for the linked thread while the CLI reports `notLoaded` and the standalone TUI answers another simulated turn.
 
 For a real cold start from Rig, build the debug binaries and run `./experiments/codex/run lifetime`. The [probe](../experiments/codex/lifetime.py) uses the user manager with a disposable home and loopback model. It checks concurrent starts, Core quit and crash during turns, and a tool finishing during service stop.

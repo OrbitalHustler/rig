@@ -1,6 +1,5 @@
 //! Passive reader. Notifications invalidate a snapshot, never supply its contents.
 use super::{Budget, Client, Purpose, ThreadKind, verify_history};
-use crate::conversations::reads::Target;
 use anyhow::{Result, bail, ensure};
 use futures_util::{SinkExt, StreamExt};
 use rig_rules::{Snapshot, Time, Watch};
@@ -15,6 +14,13 @@ pub(super) mod facts;
 pub(crate) mod history;
 #[cfg(test)]
 mod proof;
+
+pub(crate) struct Target {
+    pub(crate) key: String,
+    pub(crate) thread: String,
+    pub(crate) cwd: String,
+    pub(crate) imported: bool,
+}
 
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", content = "text", rename_all = "camelCase")]
