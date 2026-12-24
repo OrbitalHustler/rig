@@ -8,17 +8,15 @@ function ready({ conversation, writing }: Props) {
 	return conversation.watch === "current" && writing.work?.kind !== "stopping";
 }
 
-function Delivery({ attempt, ...props }: Props & { attempt: Attempt }) {
+export function Delivery({ attempt, ...props }: Props & { attempt: Attempt }) {
 	const [confirm, setConfirm] = useState(false);
 	const uncertain = attempt.state === "This may not have arrived";
 	const held =
 		attempt.state === "Queued" && props.writing.work?.kind === "stopped";
 	return (
-		<div className="read-message outgoing" data-voice="user">
+		<div aria-live="polite" className="read-message outgoing" data-voice="user">
 			<div>{attempt.text}</div>
-			<small>
-				{held ? "Waiting for you" : attempt.state} · {attempt.mode}
-			</small>
+			<small>{held ? "Waiting for you" : attempt.state}</small>
 			{held && (
 				<button
 					className="remove-queued"
@@ -66,16 +64,6 @@ function Delivery({ attempt, ...props }: Props & { attempt: Attempt }) {
 		</div>
 	);
 }
-export function Outgoing(props: Props) {
-	return (
-		<div aria-live="polite">
-			{props.writing.attempts.map((attempt) => (
-				<Delivery key={attempt.id} {...props} attempt={attempt} />
-			))}
-		</div>
-	);
-}
-
 // Render directional overrides, invisible format characters and controls as text.
 function visible(value: string) {
 	return value.replace(
@@ -159,7 +147,7 @@ export function Composer(props: Props) {
 	const disabled = !ready(props);
 	const act = (action: Action) => writing.act(conversation.id, action);
 	const turn = conversation.turn;
-	const waiting = writing.attempts.filter((a) => a.state === "Queued").length;
+	const waiting = writing.queued;
 	function send() {
 		if (disabled || !draft.trim()) return;
 		act({ kind: "send", turn, text: draft, mode });

@@ -25,8 +25,8 @@ const second: Request = {
 };
 type State = {
 	turns: Turn[];
-	status: "working" | "stopping" | "stopped" | "finished";
-	attempts: Attempt[];
+	status: "cut" | "working" | "stopping" | "stopped" | "finished";
+
 	requests: Request[];
 	failure: string | null;
 };
@@ -35,8 +35,7 @@ function start(scene: string): State {
 	turns.at(-1)?.items.pop();
 	return {
 		turns,
-		status: "working",
-		attempts: [],
+		status: scene === "cut" ? "cut" : "working",
 		failure: scene,
 		requests:
 			scene === "permission"
@@ -74,34 +73,59 @@ function note(state: State, text: string) {
 		atMs: now * 1000,
 	});
 }
-function receive(state: State, a: Attempt) {
-	return append(
-		{
-			...state,
-			status: "working",
-			attempts: state.attempts.filter((x) => x !== a),
-		},
-		{
-			id: a.id,
-			kind: "message",
-			from: "user",
-			parts: [{ kind: "text", text: a.text }],
-			atMs: now * 1000,
-		},
-		state.status !== "working",
+function attempts(state: State) {
+	return state.turns.flatMap((t) =>
+		t.items.filter((i) => i.kind === "attempt"),
 	);
+}
+function revise(state: State, change: (a: Attempt) => Item | null): State {
+	return {
+		...state,
+		turns: state.turns.map((t) => ({
+			...t,
+			items: t.items.flatMap((i) =>
+				i.kind === "attempt" ? (change(i) ?? []) : i,
+			),
+		})),
+	};
+}
+function receive(state: State, a: Attempt): State {
+	const message: Item = {
+		id: a.id,
+		kind: "message",
+		from: "user",
+		parts: [{ kind: "text", text: a.text }],
+		atMs: a.atMs,
+	};
+	if (a.state === "Queued")
+		return append(
+			revise({ ...state, status: "working" }, (x) => (x === a ? null : x)),
+			message,
+			true,
+		);
+	const confirmed = revise(state, (x) => (x === a ? message : x));
+	if (a.state === "This may not have arrived" || state.status === "working")
+		return confirmed;
+	// Start the turn at this message. Faster follow-up sends stay after it.
+	const last = confirmed.turns.at(-1);
+	if (!last) return confirmed;
+	const index = last.items.indexOf(message);
+	return {
+		...confirmed,
+		status: "working",
+		turns: [
+			...confirmed.turns.slice(0, -1),
+			{ ...last, items: last.items.slice(0, index) },
+			{ id: a.id, items: last.items.slice(index) },
+		],
+	};
 }
 function tick(state: State): State {
 	if (state.status === "stopping")
 		return note(
-			{
-				...state,
-				status: "stopped",
-				requests: [],
-				attempts: state.attempts.map((a) =>
-					a.state === "Sending…" ? { ...a, state: "Checking…" } : a,
-				),
-			},
+			revise({ ...state, status: "stopped", requests: [] }, (a) =>
+				a.state === "Sending…" ? { ...a, state: "Checking…" } : a,
+			),
 			"Stopped by you",
 		);
 	const pending = state.requests.find(
@@ -109,15 +133,12 @@ function tick(state: State): State {
 	);
 	if (pending)
 		return { ...state, requests: state.requests.filter((x) => x !== pending) };
-	const a = state.attempts.find(
+	const a = attempts(state).find(
 		(x) => x.state === "Sending…" || x.state === "Checking…",
 	);
 	if (a) {
-		const replace = (next: Attempt): State => ({
-			...state,
-			failure: null,
-			attempts: state.attempts.map((x) => (x === a ? next : x)),
-		});
+		const replace = (next: Attempt) =>
+			revise({ ...state, failure: null }, (x) => (x === a ? next : x));
 		if (a.state === "Checking…")
 			return replace({ ...a, state: "This may not have arrived" });
 		if (state.failure === "uncertain")
@@ -148,7 +169,7 @@ function tick(state: State): State {
 			atMs: now * 1000,
 		},
 	);
-	const queued = state.attempts.find((x) => x.state === "Queued");
+	const queued = attempts(state).find((x) => x.state === "Queued");
 	return queued ? receive(done, queued) : done;
 }
 function apply(state: State, action: Exclude<Action, { kind: "edit" }>): State {
@@ -166,35 +187,44 @@ function apply(state: State, action: Exclude<Action, { kind: "edit" }>): State {
 		case "stop":
 			return { ...state, status: "stopping" };
 		case "remove":
-			return {
-				...state,
-				attempts: state.attempts.filter(
-					(a) => a.id !== action.attempt || a.state !== "Queued",
-				),
-			};
+			return revise(state, (a) =>
+				a.id === action.attempt && a.state === "Queued" ? null : a,
+			);
 		case "resume": {
-			const next = state.attempts.find((x) => x.state === "Queued");
-			return next ? receive(state, next) : state;
+			const next = attempts(state).find((x) => x.state === "Queued");
+			return next
+				? receive(state, next)
+				: append(
+						{ ...state, status: "working" },
+						{
+							kind: "notice",
+							id: crypto.randomUUID(),
+							text: "Resumed",
+							atMs: now * 1000,
+						},
+						true,
+					);
 		}
 		case "retry":
 		case "send": {
 			const source =
 				action.kind === "send"
 					? action
-					: state.attempts.find((a) => a.id === action.attempt);
+					: attempts(state).find((a) => a.id === action.attempt);
 			if (!source) return state;
-			return {
-				...state,
-				attempts: [
-					...state.attempts.filter((a) => a !== source),
-					{
-						id: crypto.randomUUID(),
-						mode: source.mode,
-						text: source.text,
-						state: "Sending…",
-					},
-				],
-			};
+			return append(
+				action.kind === "retry"
+					? revise(state, (x) => (x === source ? null : x))
+					: state,
+				{
+					kind: "attempt",
+					id: crypto.randomUUID(),
+					mode: source.mode,
+					text: source.text,
+					state: "Sending…",
+					atMs: now * 1000,
+				},
+			);
 		}
 	}
 }
@@ -204,18 +234,25 @@ export function useExample(scene: string) {
 	const [draft, edit] = useState("");
 	const [event, change] = useState("");
 	const turn = state.turns.at(-1)?.id ?? "notes";
-	const stopped = state.status === "stopped";
+	const stopped = state.status === "stopped" || state.status === "cut";
 	const working = state.status === "working";
 	const work: Writing["work"] = working
 		? { kind: "running", turn }
 		: state.status === "stopping"
 			? { kind: "stopping", turn }
-			: stopped && state.attempts.some((a) => a.state === "Queued")
+			: stopped
 				? { kind: "stopped", turn }
 				: null;
 	useEffect(() => {
 		function external() {
 			change(location.hash);
+			if (location.hash === "#confirmed")
+				set((old) => {
+					const a = attempts(old).find(
+						(i) => i.state === "This may not have arrived",
+					);
+					return a ? receive(old, a) : old;
+				});
 			if (location.hash === "#resolved")
 				set((old) => ({ ...old, requests: old.requests.slice(1) }));
 			if (location.hash === "#restart")
@@ -243,14 +280,16 @@ export function useExample(scene: string) {
 	useEffect(() => {
 		const busy =
 			state.status === "stopping" ||
-			state.attempts.some((a) => ["Sending…", "Checking…"].includes(a.state)) ||
+			attempts(state).some((a) =>
+				["Sending…", "Checking…"].includes(a.state),
+			) ||
 			state.requests.some((r) => r.kind === "command" && r.answering);
 		if (!busy && (!working || state.requests.length)) return;
 		const timer = setTimeout(
 			() => set(tick(state)),
 			busy
 				? 750
-				: !state.attempts.length &&
+				: !attempts(state).length &&
 						state.turns.at(-1)?.items.at(-1)?.id === "follow"
 					? 60000
 					: 5000,
@@ -266,20 +305,23 @@ export function useExample(scene: string) {
 			: state.status === "finished"
 				? "Your turn"
 				: "Working",
-		reason: stopped
-			? "Stopped by you"
-			: state.status === "finished"
-				? "Finished"
-				: state.requests.length
-					? "Asks permission"
-					: "Working",
+		reason:
+			state.status === "cut"
+				? "Cut off"
+				: stopped
+					? "Stopped by you"
+					: state.status === "finished"
+						? "Finished"
+						: state.requests.length
+							? "Asks permission"
+							: "Working",
 		since: now,
 	};
 	const writing: Writing = {
 		draft,
 		requests: state.requests,
 		work,
-		attempts: state.attempts,
+		queued: attempts(state).filter((a) => a.state === "Queued").length,
 		act(id, action) {
 			if (id !== guide.id) return;
 			if (action.kind === "edit") {

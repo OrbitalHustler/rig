@@ -65,9 +65,14 @@ function Preview() {
 		<>
 			<div style={{ visibility: peer ? "hidden" : "visible" }}>
 				{mode &&
-				["write", "permission", "controls", "refused", "uncertain"].includes(
-					mode,
-				) ? (
+				[
+					"write",
+					"cut",
+					"permission",
+					"controls",
+					"refused",
+					"uncertain",
+				].includes(mode) ? (
 					<Write mode={mode} />
 				) : (
 					<Conversation

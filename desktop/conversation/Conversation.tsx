@@ -6,7 +6,7 @@ import { age, Message, Time } from "./Message";
 import { Work } from "./Work";
 import "../dashboard/dashboard.css";
 import "./reader.css";
-import { Composer, Outgoing } from "../writing/Composer";
+import { Composer, Delivery } from "../writing/Composer";
 
 type Entry =
 	| Exclude<Item, Step>
@@ -19,11 +19,13 @@ function runs(turn: Turn) {
 	const groups: Run[] = [];
 	for (const item of turn.items) {
 		const voice =
-			item.kind === "message"
-				? item.from
-				: item.kind === "notice"
-					? "notice"
-					: "agent";
+			item.kind === "attempt"
+				? "user"
+				: item.kind === "message"
+					? item.from
+					: item.kind === "notice"
+						? "notice"
+						: "agent";
 		const last = groups.at(-1);
 		const same =
 			typeof voice === "string"
@@ -40,10 +42,11 @@ function runs(turn: Turn) {
 }
 type Content = { syncPosition: () => void } & Pick<
 	ReaderProps,
-	"conversation" | "now" | "links" | "open" | "detail"
+	"writing" | "conversation" | "now" | "links" | "open" | "detail"
 >;
 const Transcript = memo(function Transcript({
 	syncPosition,
+	writing,
 	turn,
 	conversation,
 	now,
@@ -72,7 +75,10 @@ const Transcript = memo(function Transcript({
 				)}
 				<div className="read-entries">
 					{entries.map((entry, i) => {
-						const current = entry.kind === "work" ? "" : age(now, entry.atMs);
+						const current =
+							entry.kind === "work" || entry.kind === "attempt"
+								? ""
+								: age(now, entry.atMs);
 						const label = current === previous ? "" : current;
 						if (current) previous = current;
 						return (
@@ -89,6 +95,16 @@ const Transcript = memo(function Transcript({
 										detail={detail}
 										open={open}
 									/>
+								) : entry.kind === "attempt" ? (
+									writing ? (
+										<Delivery
+											conversation={conversation}
+											writing={writing}
+											attempt={entry}
+										/>
+									) : (
+										<div>{entry.text}</div>
+									)
 								) : entry.kind === "message" ? (
 									<Message
 										item={entry}
@@ -157,8 +173,8 @@ export function Conversation({
 		loading.current = false;
 	}, [first]);
 	useLayoutEffect(() => {
-		if (follow.current && (turns.length || writing?.attempts.length)) latest();
-	}, [turns, latest, writing?.attempts]);
+		if (turns.length && follow.current) latest();
+	}, [turns, latest]);
 	const { reason, name, since, watch } = conversation;
 	return (
 		<main className="reader">
@@ -200,6 +216,7 @@ export function Conversation({
 							syncPosition={syncPosition}
 							key={turn.id}
 							turn={turn}
+							writing={writing}
 							conversation={conversation}
 							now={now}
 							links={links}
@@ -207,9 +224,6 @@ export function Conversation({
 							detail={detail}
 						/>
 					))}
-					{writing && (
-						<Outgoing conversation={conversation} writing={writing} />
-					)}
 				</section>
 				{away && (
 					<button type="button" className="read-latest" onClick={latest}>

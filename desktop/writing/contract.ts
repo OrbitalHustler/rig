@@ -1,5 +1,7 @@
 export type Mode = "Now" | "When it has time";
 export type Attempt = {
+	kind: "attempt";
+	atMs: number;
 	id: string;
 	text: string;
 	mode: Mode;
@@ -36,9 +38,9 @@ export type Action =
 
 export type Writing = {
 	draft: string;
-	attempts: Attempt[];
+	queued: number;
 	requests: Request[];
-	// Running turn or the interrupted turn with a queue ready to resume.
+	// Running turn or any stopped or cut turn, even with no queue.
 	work: { kind: "running" | "stopping" | "stopped"; turn: string } | null;
 	warning?: string;
 	act: (conversation: string, action: Action) => void;

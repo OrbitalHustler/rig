@@ -33,11 +33,13 @@ export type Step = {
 	peer?: Conversation;
 };
 
-export type Item = { id: string; atMs: number | null } & (
-	| Message
-	| Step
-	| { kind: "notice"; text: string; error?: boolean }
-);
+export type Item =
+	| import("../writing/contract").Attempt
+	| ({ id: string; atMs: number | null } & (
+			| Message
+			| Step
+			| { kind: "notice"; text: string; error?: boolean }
+	  ));
 
 export type Turn = { id: string; items: Item[] };
 

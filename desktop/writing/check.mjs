@@ -92,7 +92,9 @@ export async function writing(visit, proof, width) {
 	} else {
 		await field.press("Enter");
 		await expect(
-			p.locator(".read-entry").getByText("Keep this draft", { exact: true }),
+			p
+				.locator(".read-entry .read-message:not(.outgoing)")
+				.getByText("Keep this draft", { exact: true }),
 		).toHaveCount(1);
 		await expect(p.locator(".outgoing")).toContainText("Queued");
 	}
@@ -104,9 +106,51 @@ export async function writing(visit, proof, width) {
 	await expect(p.locator(".outgoing")).toContainText(
 		"This may not have arrived",
 	);
+	const pending = p.locator(".outgoing");
+	await expect(pending.locator("small")).toHaveText(
+		"This may not have arrived",
+	);
+	const original = await pending.locator("..").getAttribute("data-entry");
+	await button(p, "Resume").click();
+	await expect(button(p, "Stop")).toBeEnabled();
+	await field.fill("After resuming");
+	await field.press("Enter");
+	await expect(pending).toHaveCount(1);
+	await expect(p.locator(".read-entry").last()).toContainText("After resuming");
+	await expect(pending.locator("..")).toHaveAttribute("data-entry", original);
+	await p.evaluate(() => {
+		location.hash = "confirmed";
+	});
+	await expect(pending).toHaveCount(0);
+	const old = p
+		.locator(".read-entry")
+		.filter({ hasText: "Interrupted while sending" });
+	await expect(old).toHaveCount(1);
+	await expect(old).toHaveAttribute("data-entry", original);
+	await expect(p.locator(".read-entry").last()).toContainText("After resuming");
 	await p.close();
 
+	const cut = await visit("cut", width);
+	await expect(cut.locator(".read-status")).toContainText("Cut off");
+	await button(cut, "Resume").click();
+	await button(cut, "Stop").click();
+	await expect(button(cut, "Resume")).toBeEnabled();
+	for (const text of ["First instruction", "Second instruction"]) {
+		await cut.getByRole("textbox").fill(text);
+		await cut.getByRole("textbox").press("Enter");
+	}
+	await expect(cut.locator(".outgoing")).toHaveCount(0);
+	await expect(cut.locator(".read-entry").nth(-2)).toContainText(
+		"First instruction",
+	);
+	await expect(cut.locator(".read-entry").last()).toContainText(
+		"Second instruction",
+	);
+	await cut.close();
+
 	const q = await visit("permission", width);
+	const dot = q.locator(".read-header .db-badge i");
+	await expect(dot).toHaveCSS("background-color", "rgb(236, 179, 84)");
 	const first = q.locator(".permission").first();
 	await q.screenshot({ path: join(proof, `permission-${width}.png`) });
 	await expect(first).toContainText("maps.example.org");
@@ -137,6 +181,7 @@ export async function writing(visit, proof, width) {
 	await expect(q.getByText("Allowed once")).toHaveCount(1);
 	await expect(q.getByText("Denied")).toHaveCount(1);
 	await expect(button(q, "Stop")).toBeEnabled();
+	await expect(dot).toHaveCSS("background-color", "rgb(95, 191, 138)");
 	await q.close();
 
 	const r = await visit("controls", width);
@@ -180,4 +225,26 @@ export async function writing(visit, proof, width) {
 	await expect(draft).toHaveValue("A different draft");
 	await expect(u.getByText("Give me a proof", { exact: true })).toHaveCount(1);
 	await u.close();
+	const same = await visit("uncertain", width);
+	const text = same.getByRole("textbox");
+	await text.fill("Earlier");
+	await text.press("Enter");
+	await expect(same.locator(".outgoing")).toContainText(
+		"This may not have arrived",
+	);
+	await text.fill("Later");
+	await text.press("Enter");
+	await expect(same.locator(".outgoing")).toHaveCount(1);
+	const userRun = same.locator(".read-run").last();
+	await expect(
+		userRun.locator(".read-entry").last().locator("time[data-tip]"),
+	).toHaveCount(1);
+	await same.evaluate(() => {
+		location.hash = "confirmed";
+	});
+	await expect(same.locator(".outgoing")).toHaveCount(0);
+	await expect(userRun.locator("time[data-tip]")).toHaveCount(1);
+	await expect(userRun.locator(".read-entry").first()).toContainText("Earlier");
+	await expect(userRun.locator(".read-entry").last()).toContainText("Later");
+	await same.close();
 }
