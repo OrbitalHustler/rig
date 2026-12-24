@@ -47,4 +47,4 @@ depends = ["desktop-build"]
 run = "exec node_modules/electron/dist/electron desktop/dev.cjs"
 [tasks.desktop-e2e]
 depends = ["desktop-build"]
-run = "node --test --test-concurrency=1 desktop/window.test.mjs desktop/diagnostics.test.mjs desktop/incidents.test.mjs desktop/control.test.mjs desktop/live-editor.test.mjs desktop/pages.test.mjs"
+run = "sh desktop/run-e2e.sh"

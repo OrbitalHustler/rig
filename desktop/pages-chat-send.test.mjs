@@ -1,0 +1,689 @@
+import assert from "node:assert/strict";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import { expect } from "@playwright/test";
+import { serve } from "./fixture-core.mjs";
+import {
+	askPerson,
+	assignmentTurn,
+	busyConversation,
+	desktop,
+	fixtureDatabase,
+	fixtures,
+	nameConversations,
+	openQuestions,
+	question,
+	reopenTab,
+	seedChat,
+	seedTree,
+	sharedDaemon,
+	stopTrial,
+} from "./fixture-pages.mjs";
+
+for (const phase of ["status", "resume", "saturated", "disconnect"])
+	test(`Closing Chat releases the live socket during ${phase}`, async (t) => {
+		const d = desktop(t);
+		const daemon = await sharedDaemon(t, d.home);
+		fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
+		const win = await d.launch();
+		const click = (name) =>
+			win.getByRole("button", { name, exact: true }).click();
+		await d.create();
+		await seedChat(win, "codex");
+		await expect(win.locator(".session-open")).toBeVisible();
+		const [a] = daemon.threads.values();
+		a.status = { type: "active", activeFlags: [] };
+		a.turns = [
+			{
+				...assignmentTurn(crypto.randomUUID(), "Read this"),
+				status: "inProgress",
+				completedAt: null,
+			},
+		];
+		daemon.holdStatus = phase !== "resume";
+		daemon.stallResume = phase === "resume";
+		const resumed = () =>
+			daemon.calls.filter((c) => c.method === "thread/resume").length;
+		await win.locator(".session-open").first().click();
+		await expect
+			.poll(() => (daemon.holdStatus ? !!daemon.status : resumed() === 1))
+			.toBe(true);
+		daemon.details = [];
+		if (phase === "saturated" || phase === "disconnect") {
+			const db = fixtureDatabase(d.database);
+			const { rig } = db.prepare("SELECT rig FROM conversations").get();
+			db.close();
+			await win.evaluate(
+				({ rig, turn }) => {
+					for (const item of ["a", "b", "c"])
+						void window.pages.talk(rig, { kind: "detail", turn, item });
+				},
+				{ rig, turn: a.turns[0].id },
+			);
+			await expect.poll(() => daemon.details.length).toBe(3);
+		}
+		if (phase === "disconnect") await d.crash();
+		else await click("Journal");
+		await expect.poll(() => daemon.left, { timeout: 1800 }).toBe(true);
+		for (const release of daemon.details) release();
+		assert.equal(resumed(), daemon.holdStatus ? 0 : 1);
+		if (phase !== "disconnect") await d.close();
+	});
+
+test("Codex panel keeps drafts and receipts with their original conversation", async (t) => {
+	const {
+		home,
+		profile,
+
+		probe,
+		launch,
+		database,
+		create,
+		title,
+		body,
+
+		resize,
+		shot,
+		close,
+		rows,
+	} = desktop(t);
+	const daemon = await sharedDaemon(t, home);
+	fixtures.set(profile, serve(profile, { HOME: home }, false));
+	let win = await launch();
+	const button = (name) => win.getByRole("button", { name, exact: true });
+	await create();
+	await title().fill("Notes");
+	await create();
+	await title().fill("Authentication");
+	for (let i = 1; i <= 2; i++) {
+		await seedChat(win, "codex");
+		await expect(
+			win
+				.getByRole("group", { name: `Codex #${i}`, exact: true })
+				.locator(".session-open"),
+		).toBeVisible();
+	}
+	await close();
+	const db = nameConversations(database, "Session tests");
+	win = await reopenTab(await launch(), 1);
+	t.after(() => db.close());
+	const sessions = win.locator(".session");
+	await expect(sessions.getByText("Session tests")).toHaveCount(2);
+	const open = (i) => sessions.nth(i).getByText("Session tests").click();
+	const [a, b] = daemon.threads.values();
+	function turn(text, answer, clientId = crypto.randomUUID()) {
+		return {
+			id: crypto.randomUUID().replace(/^(.{14})./, "$17"),
+			completedAt: 12,
+			status: "completed",
+			items: [
+				{ type: "userMessage", clientId, content: [{ type: "text", text }] },
+				{ type: "agentMessage", phase: "final_answer", text: answer },
+			],
+		};
+	}
+	const text = " Check the refresh path.\nInclude both tabs. ✓\n";
+	a.turns = [turn(text, "Earlier result <img src=x>")];
+	b.turns = [turn("Which tests passed?", "Both tabs stayed signed in.")];
+	const draft = win.getByRole("textbox", { name: "Message" });
+	const panel = win.getByRole("region", { name: "Codex conversation" });
+	const history = panel.locator(".history");
+	const send = button("Send");
+
+	const adds = () =>
+		daemon.calls
+			.filter((c) => c.method === "thread/queue/add")
+			.map((c) => c.params);
+	await open(0);
+	await expect(history).toContainText("<img src=x>");
+	await expect(history.locator("img")).toHaveCount(0);
+	await draft.fill(text);
+	daemon.hold = a.id;
+	await button("Journal").click();
+	await button("Chat").click();
+	await expect.poll(() => typeof daemon.release).toBe("function");
+	await open(1);
+	await expect(history).toContainText("Both tabs");
+	await draft.fill("Keep this draft");
+	daemon.hold = null;
+	a.turns = [...a.turns, turn("Try again", "Updated result")];
+	daemon.changed(a);
+	await open(0);
+	await expect(history).toContainText("Updated result");
+	daemon.release();
+	await expect(history).toContainText("Updated result");
+	await expect(draft).toHaveValue(text);
+	await button("When it has time").click();
+	let finish;
+	daemon.add = (params, reply) => {
+		finish = () => reply({ queuedSubmission: { ...params, id: "accepted" } });
+	};
+	await send.dblclick();
+	await expect.poll(() => adds().length).toBe(1);
+	assert.equal(adds()[0].threadId, a.id);
+	assert.deepEqual(adds()[0].input, [{ type: "text", text }]);
+	await open(1);
+	await expect(draft).toHaveValue("Keep this draft");
+	await body().click();
+	await win.keyboard.insertText("Check token rotation");
+	await expect
+		.poll(
+			() =>
+				db.prepare("SELECT body FROM pages WHERE title='Authentication'").get()
+					.body,
+		)
+		.toContain("Check token rotation");
+	assert.equal(probe().status, "healthy");
+	await rows().getByText("Notes").click();
+	await expect(panel).toHaveCount(0);
+	await rows().getByText("Authentication").click();
+	await open(0);
+	await expect(draft).toBeEditable();
+	await expect(panel).toContainText("Sending");
+	await open(1);
+	finish();
+	await expect(draft).toHaveValue("Keep this draft");
+	await open(0);
+	await expect(panel).toContainText("Queued");
+	await expect(draft).toHaveValue("");
+	await expect(history).toContainText("Updated result");
+	daemon.fault = "id";
+	await button("Journal").click();
+	await button("Chat").click();
+	await expect(panel).toContainText("Showing earlier history");
+	await expect(panel).toContainText("Queued");
+	daemon.fault = "";
+	a.turns.push(
+		turn(
+			text,
+			"Only one request rotated the token. Both tabs received the updated session.",
+			adds()[0].clientUserMessageId,
+		),
+	);
+	daemon.changed(a);
+	await expect(history).toContainText("Only one request");
+	await expect(panel.locator(".outgoing")).toHaveCount(0);
+	await draft.fill("What about expired sessions?");
+	await shot("chat");
+	await resize(760, 680);
+	await shot("chat-compact");
+	await resize(1120, 760);
+	daemon.add = (_params, _reply, drop) => drop();
+	await button("When it has time").click();
+	await send.click();
+	await expect(panel.locator(".outgoing")).toContainText("Checking");
+	assert.equal(adds().length, 2);
+	await close();
+	assert.equal(
+		readdirSync(profile).filter((n) => n.startsWith(".chat-")).length,
+		0,
+	);
+	const reopened = await launch();
+	await reopened
+		.getByRole("button", { name: /Check delivery/ })
+		.first()
+		.click();
+	await expect(reopened.getByRole("textbox", { name: "Message" })).toHaveValue(
+		"",
+	);
+	// Act can return both bubbles before the transcript replaces the first.
+	await expect(reopened.locator(".history")).toContainText(
+		"Only one request rotated",
+	);
+	await expect(reopened.locator(".outgoing")).toHaveCount(1);
+	await expect(reopened.locator(".outgoing")).toContainText(
+		"What about expired sessions?",
+	);
+	assert.equal(adds().length, 2);
+	await close();
+});
+
+test("Reply settles just its question at acceptance and Remove reopens it in both windows", async (t) => {
+	const chat = await busyConversation(t);
+	const { win, d, later, field } = chat;
+	const id = await askPerson(chat, "First choice?");
+	const other = await openQuestions(chat);
+	await question(win, id).getByRole("button", { name: "Reply" }).click();
+	await expect(field).toBeFocused();
+	await expect(
+		win.getByRole("button", { name: "Now", exact: true }),
+	).toHaveAttribute("aria-pressed", "true");
+	const sibling = await askPerson(chat, "One more choice?");
+	await expect(
+		other.locator('section[aria-label="Your turn"] h2 span'),
+	).toHaveText("2");
+	await expect(win.locator(".reply-target")).toContainText("First choice?");
+	await later("Take the shorter route.");
+	await expect(question(other, id)).toHaveCount(0);
+	await expect(question(other, sibling)).toBeVisible();
+	await expect(other.locator(".db-toggle")).toHaveText("For you 1");
+	await expect(win.locator(".reply-target")).toHaveCount(0);
+	await win.locator(".remove-queued").click();
+	await expect(question(other, id)).toContainText("Reply removed");
+	await win
+		.getByRole("button", { name: "Conversations", exact: true })
+		.first()
+		.click();
+	for (const w of [win, other]) {
+		await expect(question(w, id)).toContainText("Reply removed");
+		await expect(question(w, sibling).locator(".reply-issue")).toHaveCount(0);
+		await expect(w.locator(".db-toggle")).toHaveText("For you 2");
+	}
+	await d.close();
+});
+
+for (const [outcome, reason] of [
+	["refusal", "Reply refused"],
+	["unsaved refusal", "Rig couldn't save the refusal."],
+	["lost reply", "Delivery uncertain"],
+	["accepted", null],
+]) {
+	test(`Reply clears before a steer returns and handles ${outcome}`, async (t) => {
+		const chat = await busyConversation(t);
+		const { win, d, field, daemon } = chat;
+		const id = await askPerson(chat, "Which path?");
+		const sibling = await askPerson(chat, "Other choice?");
+		const other = await openQuestions(chat);
+		const db = fixtureDatabase(d.database);
+		t.after(() => db.close());
+		if (outcome === "unsaved refusal")
+			db.exec(
+				"CREATE TRIGGER full BEFORE UPDATE OF evidence ON attempt BEGIN SELECT RAISE(ABORT,'full'); END",
+			);
+		await question(win, id).getByRole("button", { name: "Reply" }).click();
+		await expect(question(other, id)).toBeVisible();
+		let finish;
+		daemon.steer = (args, ok, refuse, drop) => {
+			assert.equal(args.input[0].text, "The northern pass");
+			finish =
+				outcome === "accepted"
+					? () => ok({})
+					: outcome === "lost reply"
+						? drop
+						: refuse;
+		};
+		await field.fill("The northern pass");
+		await win.getByRole("button", { name: "Send", exact: true }).click();
+		await expect.poll(() => !!finish).toBe(true);
+		await expect(question(other, id)).toHaveCount(0);
+		await expect(other.locator(".db-toggle")).toHaveText("For you 1");
+		await expect(question(other, sibling)).toBeVisible();
+		finish();
+		if (reason) {
+			await expect(question(other, id)).toContainText(reason);
+			await expect(other.locator(".db-toggle")).toHaveText("For you 2");
+		} else {
+			await expect
+				.poll(
+					() =>
+						db
+							.prepare("SELECT confirmed FROM mail_status WHERE reply_to=?")
+							.get(id)?.confirmed,
+				)
+				.toBe(1);
+			await expect(question(other, id)).toHaveCount(0);
+		}
+		await expect(win.locator(".outgoing")).toContainText("The northern pass");
+		assert.equal(
+			daemon.calls.filter((c) => c.method === "turn/steer").length,
+			1,
+		);
+		await d.close();
+	});
+}
+
+test("an opposite-window Done prevents a stale Reply and keeps the draft until Cancel reply", async (t) => {
+	const chat = await busyConversation(t);
+	const { win, d, field } = chat;
+	const id = await askPerson(chat, "Check the bridge?");
+	const other = await openQuestions(chat);
+	await question(win, id).getByRole("button", { name: "Reply" }).click();
+	await expect(field).toBeFocused();
+	await question(other, id).getByRole("button", { name: "Done" }).click();
+	await expect(question(other, id)).toHaveCount(0);
+	await win.getByRole("button", { name: "When it has time" }).click();
+	const words = "Leave this with me.";
+	await field.fill(words);
+	await win.getByRole("button", { name: "Send", exact: true }).click();
+	const db = fixtureDatabase(d.database);
+	t.after(() => db.close());
+	await expect
+		.poll(
+			() =>
+				db.prepare("SELECT reply_to FROM draft WHERE text=?").get(words)
+					?.reply_to,
+		)
+		.toBe(id);
+	await expect(win.locator(".write-box")).toContainText("already handled");
+	await expect(field).toHaveValue(words);
+	await win.getByRole("button", { name: "Cancel reply" }).click();
+	await expect
+		.poll(
+			() =>
+				db.prepare("SELECT reply_to FROM draft WHERE text=?").get(words)
+					?.reply_to,
+		)
+		.toBe(null);
+	await expect(field).toHaveValue(words);
+	await expect(win.locator(".write-box")).not.toContainText("already handled");
+	assert.equal(
+		db
+			.prepare("SELECT count(*) AS count FROM team_mail WHERE sender IS NULL")
+			.get().count,
+		0,
+	);
+	await d.close();
+});
+
+test("a restored reply keeps the question and only a generated preview hides the envelope", async (t) => {
+	const chat = await busyConversation(t);
+	const { win, d, field, end, daemon } = chat;
+	const id = await askPerson(chat, "Back up?");
+	await win
+		.getByRole("button", { name: "Conversations", exact: true })
+		.first()
+		.click();
+	await question(win, id).getByRole("button", { name: "Reply" }).click();
+	await field.fill("After restart");
+	await d.close();
+	await stopTrial(d.profile, "SIGKILL");
+	chat.start();
+	const w = await d.launch();
+	await reopenTab(w, 1);
+	await expect(w.locator(".reply-target")).toContainText("Back up?");
+	const restored = w.getByRole("textbox", { name: "Message" });
+	await expect(restored).toHaveValue("After restart");
+	await w
+		.getByRole("button", { name: "When it has time", exact: true })
+		.click();
+	await w.getByRole("button", { name: "Send", exact: true }).click();
+	await expect(w.locator(".remove-queued")).toBeEnabled();
+	await restored.fill("Measure the height too");
+	await w
+		.getByRole("button", { name: "When it has time", exact: true })
+		.click();
+	await w.getByRole("button", { name: "Send", exact: true }).click();
+	await expect(w.locator(".remove-queued")).toHaveCount(2);
+	const db = fixtureDatabase(d.database);
+	t.after(() => db.close());
+	const [thread] = daemon.threads.values();
+	let delivery;
+	daemon.add = (p, reply) => {
+		delivery = assignmentTurn(p.clientUserMessageId, p.input[0].text);
+		thread.turns.push({ ...delivery, status: "inProgress", completedAt: null });
+		thread.status = { type: "active", activeFlags: [] };
+		reply({ queuedSubmission: { ...p, id: "saved-words" } });
+		daemon.changed(thread);
+	};
+	end();
+	await expect(w.locator(".read-delivery .letter-words")).toHaveText([
+		"After restart",
+		"Measure the height too",
+	]);
+	const preview = () => db.prepare("SELECT turn,line FROM see").get();
+	await expect.poll(() => preview().turn).toBe(delivery.id);
+	assert.equal(preview().line, null);
+	const native = assignmentTurn(
+		crypto.randomUUID(),
+		delivery.items[0].content[0].text,
+	);
+	thread.turns.splice(-1, 1, delivery, {
+		...native,
+		status: "inProgress",
+		completedAt: null,
+	});
+	daemon.changed(thread);
+	await expect.poll(() => preview().line).toContain("From Mathieu");
+	await d.close();
+});
+
+for (const late of [
+	"original queued",
+	"delete reply lost",
+	"original read",
+	"retry read",
+]) {
+	test(`Reply follows late evidence after a lost receipt and a retry: ${late}`, async (t) => {
+		const chat = await busyConversation(t);
+		const { d, win, daemon, later, end } = chat;
+		const id = await askPerson(chat, "Which route?");
+		const other = await openQuestions(chat);
+		await question(win, id).getByRole("button", { name: "Reply" }).click();
+		await later("Via the harbour");
+		await later("Return over the hill");
+		const [thread] = daemon.threads.values();
+		const entries = [];
+		daemon.add = (params, reply, drop) => {
+			const entry = { ...params, id: String(entries.length + 1) };
+			entries.push(entry);
+			if (entries.length === 1) return drop();
+			daemon.queue = [entry];
+			reply({ queuedSubmission: entry });
+		};
+		end();
+		await expect.poll(() => entries.length).toBe(1);
+		await expect(question(other, id)).toContainText("Delivery uncertain");
+		daemon.changed(thread);
+		await win.getByRole("button", { name: "Send again" }).click();
+		await win.getByRole("button", { name: "Send anyway" }).click();
+		await expect.poll(() => entries.length).toBe(2);
+		await expect(question(other, id)).toHaveCount(0);
+		if (late !== "retry read") {
+			daemon.queue = entries.slice();
+			daemon.changed(thread);
+			const remove = win.locator(".outgoing .remove-queued");
+			await expect(remove).toHaveCount(2);
+			await remove.last().click();
+			await expect(remove).toHaveCount(1);
+			assert.equal(daemon.queue[0].id, "1");
+			const db = fixtureDatabase(d.database);
+			t.after(() => db.close());
+			await expect
+				.poll(
+					() =>
+						db
+							.prepare("SELECT delivery FROM mail_status WHERE reply_to=?")
+							.get(id)?.delivery,
+				)
+				.toBe("queued");
+			await expect(question(other, id)).toHaveCount(0);
+			if (late === "original queued" || late === "delete reply lost") {
+				daemon.loseDelete = late === "delete reply lost";
+				await remove.click();
+				await expect(question(other, id)).toContainText(
+					daemon.loseDelete ? "Delivery uncertain" : "Reply removed",
+				);
+			}
+		}
+		if (late !== "original queued") {
+			await chat.field.fill("My next draft");
+			daemon.queue = [];
+			const delivered = late === "retry read" ? entries[1] : entries[0];
+			thread.turns.push(
+				assignmentTurn(delivered.clientUserMessageId, delivered.input[0].text),
+			);
+			daemon.changed(thread);
+			const words = ["Via the harbour", "Return over the hill"];
+			await expect(win.locator(".outgoing")).toHaveCount(0);
+			await expect(win.locator(".read-delivery .letter-words")).toHaveText(
+				words,
+			);
+			if (late === "retry read") {
+				// Losing a later scan of the original cannot undo the retry's read.
+				const db = fixtureDatabase(d.database);
+				t.after(() => db.close());
+				daemon.holdProof = true;
+				daemon.changed(thread);
+				await expect
+					.poll(
+						() =>
+							db
+								.prepare("SELECT diagnostic FROM attempt WHERE client=?")
+								.get(entries[0].clientUserMessageId)?.diagnostic,
+						{ timeout: 9000 },
+					)
+					.toContain("Timed out");
+			}
+			await win
+				.getByRole("button", { name: "Conversations", exact: true })
+				.first()
+				.click();
+			await win.locator(".db-name a").first().click();
+			await expect(win.locator(".read-delivery .letter-words")).toHaveText(
+				words,
+			);
+			await expect(chat.field).toHaveValue("My next draft");
+			await expect(question(other, id)).toHaveCount(0);
+		}
+		assert.equal(entries.length, 2);
+		await d.close();
+	});
+}
+
+test("a late receipt turns an earlier Rig disclosure into the original cards in place", async (t) => {
+	const { d, win, daemon, later, end } = await busyConversation(t);
+	await later("Keep the budget");
+	await later("Also measure shadows");
+	const [thread] = daemon.threads.values();
+	let merged;
+	daemon.add = (p, reply) => {
+		merged = assignmentTurn(p.clientUserMessageId, p.input[0].text);
+		daemon.queue = [{ ...p, id: "combined" }];
+		reply({ queuedSubmission: daemon.queue[0] });
+	};
+	end();
+	const pending = win.locator(".outgoing[data-attempt]");
+	await expect(pending).toContainText("Queued");
+	// The queue entry is consumed after the submission lane has returned.
+	daemon.queue = [];
+	daemon.holdProof = true;
+	const trailing = Array.from({ length: 12 }, (_, i) =>
+		assignmentTurn(crypto.randomUUID(), `After delivery ${i}`),
+	);
+	thread.turns.push(merged, ...trailing);
+	daemon.changed(thread);
+	await expect(
+		win.getByText("After delivery 11", { exact: true }),
+	).toBeVisible();
+	// The reader keeps the original turn loaded, now on the previous page.
+	await expect(win.getByText("Work in progress", { exact: true })).toHaveCount(
+		1,
+	);
+	const item = win.locator(".read-delivery:not(.outgoing .read-delivery)");
+	await expect(item.locator("summary")).toHaveText("Rig delivery");
+	const words = ["Keep the budget", "Also measure shadows"];
+	await expect(pending.locator(".letter-words")).toHaveText(words);
+	await expect(item.locator("pre")).toBeHidden();
+	await expect(pending).toContainText("Timed out", { timeout: 9000 });
+	await expect(pending.locator(".letter-words")).toHaveText(words);
+	daemon.holdProof = false;
+	daemon.changed(thread);
+	await expect(item.locator(".letter-words")).toHaveText(words);
+	await expect(win.locator(".outgoing")).toHaveCount(0);
+	await expect(item.locator("pre")).toBeHidden();
+	await item.locator("summary").click();
+	await expect(item.locator("pre")).toContainText("From Mathieu");
+	await d.close();
+});
+
+test("one double click closes one personal message, and both windows show the other", async (t) => {
+	const chat = await busyConversation(t);
+	const { d, win } = chat;
+	for (const text of ["Choice A", "Choice B"]) await askPerson(chat, text);
+	const other = await openQuestions(chat);
+	const done = win
+		.locator(".letter")
+		.getByRole("button", { name: "Done", exact: true });
+	await expect(done).toHaveCount(2);
+	const rect = await done.first().boundingBox();
+	await win.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+	await expect(done).toHaveCount(1);
+	assert.deepEqual(await done.boundingBox(), rect);
+	await win.mouse.down({ clickCount: 2 });
+	await win.mouse.up({ clickCount: 2 });
+	for (const w of [win, other]) {
+		await expect(w.locator(".pilot-choice.letter")).toContainText("Choice B");
+		await expect(w.locator(".rail-space em")).toContainText("1");
+	}
+	await done.press("Enter");
+	for (const w of [win, other])
+		await expect(w.locator(".pilot-choice.letter")).toHaveCount(0);
+	await d.close();
+});
+
+test("One activity sweep still takes three observer reads per chat at 100 chats", async (t) => {
+	const d = desktop(t),
+		daemon = await sharedDaemon(t, d.home);
+	const db = seedTree(t, d.profile, d.database, []);
+	await stopTrial(d.profile, "SIGKILL");
+	const root = join(d.home, ".codex");
+	const insert = db.prepare(
+		"INSERT INTO conversations(rig,cwd,provider,root,session,account) VALUES(?,?,'codex',?,?,'Local')",
+	);
+	for (let i = 0; i < 100; i++) {
+		const id = crypto.randomUUID(),
+			rig = crypto.randomUUID(),
+			cwd = join(d.profile, "conversations", rig);
+		mkdirSync(cwd, { recursive: true });
+		const path = join(
+			root,
+			"sessions",
+			`rollout-2026-01-02T03-04-05-${id}.jsonl`,
+		);
+		writeFileSync(path, "{}");
+		daemon.threads.set(id, {
+			id,
+			sessionId: id,
+			cwd,
+			path,
+			ephemeral: false,
+			status: { type: "idle" },
+			turns: [assignmentTurn(crypto.randomUUID(), "Done")],
+		});
+		insert.run(rig, `conversations/${rig}`, root, id);
+	}
+	fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
+	await d.launch();
+	await expect
+		.poll(
+			() =>
+				db.prepare("SELECT count(*) AS n FROM see WHERE activity=15").get().n,
+		)
+		.toBe(100);
+	const reads = daemon.calls.filter(
+		(c) => c.observer && c.method.startsWith("thread/"),
+	);
+	assert.equal(reads.length, 300);
+	for (const id of daemon.threads.keys()) {
+		assert.deepEqual(
+			reads.filter((c) => c.params.threadId === id).map((c) => c.method),
+			["thread/read", "thread/goal/get", "thread/turns/list"],
+		);
+	}
+	await d.close();
+});
+
+test("A quiet working chat stays put and clears its mark on activity within the same turn", async (t) => {
+	const { win, daemon, d } = await busyConversation(t);
+	const [thread] = daemon.threads.values();
+	const now = Math.floor(Date.now() / 1000);
+	thread.turns[0].startedAt = now - 7200;
+	thread.updatedAt = now - 2050;
+	daemon.changed(thread);
+	await expect(win.locator(".chat .quiet-time")).toHaveText(
+		"No activity for 34 min",
+	);
+	await win.getByRole("button", { name: "Conversations", exact: true }).click();
+	const row = win.locator(".db-row[data-id='1']");
+	await expect(row).toHaveAttribute("data-section", "Working");
+	await expect(row).toContainText("No activity for 34 min");
+	await d.shot("quiet");
+	await d.resize(560, 360);
+	await d.shot("quiet-small");
+	thread.updatedAt = now;
+	daemon.changed(thread);
+	await expect(row.locator(".quiet-time")).toHaveCount(0);
+	await expect(row).toHaveAttribute("data-section", "Working");
+	await d.close();
+});
