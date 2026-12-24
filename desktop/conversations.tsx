@@ -125,7 +125,9 @@ export function Conversations({
 	const target = workspace.canManage && here.find((row) => row.key === actions);
 	// Losing eligibility ends the interaction, even if a save retry restores it.
 	if (actions && !target) setActions(undefined);
-	const pending = rows.filter((row) => !row.bound);
+	const pending = (page === null ? workspace.conversations : rows).filter(
+		(row) => !row.bound,
+	);
 	const keys = pending.map((row) => row.key);
 	const [approval, setApproval] = useState("");
 	const identity = keys.join(",");
@@ -162,10 +164,7 @@ export function Conversations({
 		<div
 			className={page === null ? "conversations directory" : "conversations"}
 		>
-			{page === null && !workspace.conversations.length && (
-				<p>No conversations yet. Start one on a page.</p>
-			)}
-			{!form && page !== null && (
+			{!form && (
 				<div className="new-conversation">
 					{(["claude", "codex"] as const).map((provider) => (
 						<button
@@ -269,10 +268,11 @@ export function Conversations({
 							sent.
 						</div>
 					)}
-					{form.nodes && (
+					{form.trustRoot && (
 						<div>
-							Start trusts all current and future page directories for this
-							account under <span className="trust-path">{form.nodes}</span>.
+							Start trusts all current and future conversation folders for this
+							account under <span className="trust-path">{form.trustRoot}</span>
+							.
 						</div>
 					)}
 					{form.message && <div>{form.message}</div>}

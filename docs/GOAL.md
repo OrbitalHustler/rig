@@ -1,6 +1,6 @@
 # Conversation foundations
 
-**0.5.** Give conversations an identity independent of their pages. First use that identity with version 7, then migrate every membership to version 8, then allow creation with zero or more nodes. Review, deploy, verify and push each release separately. Stop before 0.6.
+**0.5.** Give conversations an identity independent of their pages. First use that identity with version 7, then migrate every membership to version 8, then allow creation with zero or more nodes. Review, deploy, verify and push each release separately. Stop after C. The other worker owns 0.6 on a separate branch.
 
 Work autonomously under [the operating rules](../AGENTS.md#iterate-quickly-on-the-personal-beta). Ask Mathieu only about user-visible design decisions. Local Rig deployments, restarts and GitHub pushes are authorized with the backup, verification, rollback and privacy checks there. Stop and report any failed or suspect deployment or push. Never delete user data or stop, move or restart shared Codex or Herdr.
 
@@ -15,7 +15,9 @@ Work autonomously under [the operating rules](../AGENTS.md#iterate-quickly-on-th
 
 ## Ledger
 
-- 2026-12-24. 0.5 B. A runs at `df84527` and is on origin. Version 8 keeps membership in `links`. Compared every retained column, membership, name and wait through private migration and reopen. Put-away chats stay folded until requested. Step 1 owns activity-based visibility.
+- 2026-12-24. 0.5 C. B is installed and pushed at `fd2fccd`. New conversations have independent folders and zero or more links. The desktop can start and import without a page. Replayed a B launch and reopened C’s zero, one and two links with B on an isolated profile. Schema stays at 8. B can read waits without a page, so C drops that field.
+
+- 2026-12-24. 0.5 B. A was deployed and pushed at `df84527`. Version 8 keeps membership in `links`. Compared every retained column, membership, name and wait through private migration and reopen. Put-away chats stay folded until requested. Step 1 owns activity-based visibility.
 
 - 2026-12-24. 0.5 A. All conversations, peer navigation, delegation and journal sources use Rig IDs. Keep version 7 and its visibility rule for this release. Verify the version 8 migration on a private copy before release B.
 

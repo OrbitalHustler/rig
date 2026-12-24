@@ -62,7 +62,7 @@ fn candidate(root: &str, t: &Value) -> Option<Candidate> {
     })
 }
 
-pub(crate) fn browse(store: &Store, b: &Budget, page: i64) -> Result<Value> {
+pub(crate) fn browse(store: &Store, b: &Budget, page: Option<i64>) -> Result<Value> {
     store.visible(page)?;
     let root = home()?;
     let mut client = Client::interactive(b, &root)?;
@@ -116,7 +116,7 @@ pub(crate) fn excluded(db: &Connection, root: &str) -> Result<HashSet<String>> {
 pub(crate) fn link(
     store: &Store,
     b: &Budget,
-    page: i64,
+    page: Option<i64>,
     selection: Selection,
 ) -> Result<(String, bool)> {
     let Selection { root, id, cwd } = selection;
@@ -137,7 +137,7 @@ pub(crate) fn link(
 
 pub(crate) fn record(
     db: &mut Connection,
-    page: i64,
+    page: Option<i64>,
     root: &str,
     id: &str,
     cwd: &str,
@@ -165,7 +165,7 @@ pub(crate) fn record(
         );
         return Ok((key, false));
     }
-    inspect(&tx, None, &[page])?;
+    inspect(&tx, None, page.as_slice())?;
     let key = uuid()?;
     ensure!(!native_selector(&tx, &key)?, "Conflicting ID");
     tx.execute(
@@ -173,7 +173,7 @@ pub(crate) fn record(
          VALUES(?,?,'Local',?,'codex')",
         params![key, cwd, root],
     )?;
-    link_nodes(&tx, &key, &[page])?;
+    link_nodes(&tx, &key, page.as_slice())?;
     bind(&tx, Provider::Codex, &key, id)?;
 
     tx.execute("INSERT INTO codex_imports VALUES(?)", [&key])?;
@@ -187,7 +187,7 @@ pub(crate) fn record(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conversations::{Budget, Preview, Profile, codex_receipt, list, node_path};
+    use crate::conversations::{Budget, Preview, Profile, codex_receipt, list};
     use crate::pages::{Change, Pages};
 
     #[test]
@@ -196,7 +196,8 @@ mod tests {
         let mut pages = Pages::open(&dir.path().join("pages.sqlite"))?;
         pages.create("one", None)?;
         let id = "BBBBBBBB-1111-2222-3333-444444444444";
-        let save = |db: &mut Connection, name| record(db, 1, "root", id, "/fixture", Some(name));
+        let save =
+            |db: &mut Connection, name| record(db, Some(1), "root", id, "/fixture", Some(name));
         let title = "界".repeat(95);
         let snapshot = text(&json!(format!(" {title}\t\u{202e} end")), SavedName::LIMIT).unwrap();
         save(&mut pages.0, &snapshot)?;
@@ -211,13 +212,22 @@ mod tests {
         let mut pages = Pages::open(&path)?;
         pages.create("one", None)?;
         pages.create("two", None)?;
-        let cwd = node_path(dir.path(), 1, true)?;
+        let folder = dir.path().join("nodes/1");
+        std::fs::create_dir_all(&folder)?;
+        let cwd = folder.to_str().unwrap().to_owned();
         let id = uuid()?;
-        record(&mut pages.0, 1, "root", &id, &cwd, Some("Coordinator"))?;
+        record(
+            &mut pages.0,
+            Some(1),
+            "root",
+            &id,
+            &cwd,
+            Some("Coordinator"),
+        )?;
         let key = list(&pages.0)?[0].key.clone();
         drop(pages);
         let mut pages = Pages::open(&path)?;
-        record(&mut pages.0, 1, "root", &id, &cwd, Some("Changed"))?;
+        record(&mut pages.0, Some(1), "root", &id, &cwd, Some("Changed"))?;
         let rows = list(&pages.0)?;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].key, key);
@@ -226,7 +236,7 @@ mod tests {
         let b = Budget::new()?;
         let preview = Preview {
             key: key.clone(),
-            page: 1,
+            nodes: vec![1],
             cwd: cwd.clone(),
             profile: Profile::Codex {
                 root: "root".into(),
@@ -242,7 +252,7 @@ mod tests {
         assert_eq!(
             record(
                 &mut pages.0,
-                2,
+                None,
                 "root",
                 &id.to_ascii_uppercase(),
                 &cwd,
@@ -250,9 +260,9 @@ mod tests {
             )?,
             (key.clone(), false)
         );
-        assert!(record(&mut pages.0, 2, "root", &id, "other", None).is_err());
-        assert!(record(&mut pages.0, 1, "root", &uuid()?, &cwd, None).is_err());
-        assert!(record(&mut pages.0, 2, "root", &key, &cwd, None).is_err());
+        assert!(record(&mut pages.0, Some(2), "root", &id, "other", None).is_err());
+        assert!(record(&mut pages.0, Some(1), "root", &uuid()?, &cwd, None).is_err());
+        assert!(record(&mut pages.0, Some(2), "root", &key, &cwd, None).is_err());
         pages.change(Change::Restore { id: 1 })?;
         let rows = list(&pages.0)?;
         assert_eq!(rows.len(), 1);

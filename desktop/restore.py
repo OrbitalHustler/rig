@@ -69,13 +69,13 @@ def restore(imported=False):
         sp.Popen([APP], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
         until(lambda: sp.run([APP, "ls"], capture_output=True, timeout=2).returncode == 0)
 
-    cwd = ROOT / ("external project" if imported else "nodes/1")
+    external = ROOT / "external project"
     if phase in ("launch", "open", "missing"):
         output("codex", "app-server", "daemon", "start")
     if phase == "launch":
         page_command("create")
         if imported:
-            key, original = link_fork(home, cwd)
+            key, original = link_fork(home, external)
         else:
             preview = conversation("preview", provider="codex")["preview"]
             key = preview["key"]
@@ -83,6 +83,7 @@ def restore(imported=False):
     else:
         key, original, old, spaces = json.loads(snapshot.read_text())
 
+    cwd = external if imported else ROOT / "conversations" / key
     db = sqlite3.connect(DB)
     source = Path((ROOT / "source").read_text()) if imported else None
 

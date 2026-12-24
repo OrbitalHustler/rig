@@ -112,13 +112,13 @@ Keep live Herdr App settings untouched. Keep the old chat off the desktop startu
 
 Local Claude and Codex are available for personal testing. The [native checks](ARCHITECTURE.md#local-claude-conversations) use disposable offline sessions. Verify the everyday account and desktop experience separately before marking the workflow complete.
 
-- [ ] Start a native local Claude Code background conversation from any page. Show the resolved directory and CCAM profile before launch. Verify that Review and its parent Authentication use separate stable directories under the active profile. Preserve files through tree edits and keep earlier sessions in their original locations. On each new Start ensure Claude trusts the managed nodes root for that CCAM profile.
+- [ ] Start a native local Claude Code background conversation from any page or All conversations. Verify the displayed CCAM account and trust root for the new conversation folders during everyday use.
 - [ ] Preserve multiple conversations per page across renames, moves and restarts. List them on the page. Open or focus the correct native terminal in Herdr App. Show missing attachments and uncertain launches. Verify closing Rig leaves Claude running and reopening reconnects to the same session.
 - [x] Separate conversation identity from [where it appears](CLI.md#deleted-pages). Keep hidden memberships through migration, a send, journal publication and Undo.
 - [x] [Link an existing Codex conversation](CLI.md#link-a-running-coordinator) and verify a running external coordinator in the [offline workflow](WORKFLOW.md#link-an-external-coordinator).
 - [x] [Identify running Codex agents](CLI.md#identify-a-running-agent) and supply thread-specific guidance. Verified a coordinator and two workers [offline](WORKFLOW.md). When a sandbox hides Core, `ff7c343` explains how to request one approved retry of the same identity check.
 - [x] [Name Codex workers at creation](CLI.md) and show verified activity on the open page. Exercise simultaneous workers, stalled reads, saved edits and cold restart offline.
-- [x] [Create multiple Codex conversations from the CLI](CLI.md) on an existing page, see them in the running desktop and message each by Rig UUID. Verify lost replies, concurrent starts and unsaved drafts offline.
+- [x] [Create Codex conversations](CLI.md#create-a-conversation) with zero, one or multiple page links. Start or import without a page. Replays keep the saved folder. Verify lost replies, concurrent starts and unsaved drafts offline.
 - [x] Add local Codex as a second provider. Verify [shared daemon attachment and reconnect](ARCHITECTURE.md#local-codex-conversations) with empty and populated threads in a private offline profile.
 - [ ] Explore navigating back from Herdr App.
 - [x] Read Codex text history and send replies. Keep unsent text per conversation across page switches and restarts. Verified separate drafts for two same-named conversations and a successful retry after a hidden draft failed to save.

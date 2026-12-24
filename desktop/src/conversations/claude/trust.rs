@@ -50,11 +50,11 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>> {
     Ok(Some(fs::read(path)?))
 }
 
-fn merge(path: &Path, nodes: &str) -> Result<()> {
+fn merge(path: &Path, trust_root: &str) -> Result<()> {
     let original = read(path)?;
     let mut config = object(original.as_deref().unwrap_or(b"{}"))?;
     let mut projects = nested(&config, "projects")?;
-    let mut project = nested(&projects, nodes)?;
+    let mut project = nested(&projects, trust_root)?;
     const TRUST: &str = "hasTrustDialogAccepted";
     if let Some(flag) = project.get(TRUST)
         && serde_json::from_str::<bool>(flag.get())?
@@ -62,7 +62,7 @@ fn merge(path: &Path, nodes: &str) -> Result<()> {
         return Ok(());
     }
     project.insert(TRUST.into(), to_raw_value(&true)?);
-    projects.insert(nodes.into(), to_raw_value(&project)?);
+    projects.insert(trust_root.into(), to_raw_value(&project)?);
     config.insert("projects".into(), to_raw_value(&projects)?);
 
     let directory = path.parent().context("Missing account directory")?;
@@ -90,7 +90,7 @@ fn merge(path: &Path, nodes: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn ensure_trust(profile: &Profile, nodes: &str) -> Result<()> {
+pub(crate) fn ensure_trust(profile: &Profile, trust_root: &str) -> Result<()> {
     let root = Path::new(&profile.root);
     let filename = match root.join(".config.json").symlink_metadata() {
         Err(e) if e.kind() == ErrorKind::NotFound => ".claude.json",
@@ -101,7 +101,7 @@ pub(crate) fn ensure_trust(profile: &Profile, nodes: &str) -> Result<()> {
     };
     let lock = root.join(format!("{filename}.lock"));
     fs::create_dir(&lock)?;
-    let result = merge(&root.join(filename), nodes);
+    let result = merge(&root.join(filename), trust_root);
     fs::remove_dir(lock)?;
     result
 }

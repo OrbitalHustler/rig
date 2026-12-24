@@ -308,11 +308,7 @@ function openWindow(diagnostics) {
 	handle(
 		"conversation",
 		({ page, action, key, acknowledged, provider }) => {
-			if (
-				!(page === null && ["list", "check", "open"].includes(action)) &&
-				!validPage(page)
-			)
-				throw new Error("Missing page");
+			if (page !== null && !validPage(page)) throw new Error("Missing page");
 			let request;
 			const snapshot = inventory;
 			inventory = undefined;
@@ -331,7 +327,11 @@ function openWindow(diagnostics) {
 					break;
 				}
 				case "start":
-					if (!preview || preview.page !== page || preview.key !== key)
+					if (
+						!preview ||
+						(preview.nodes[0] ?? null) !== page ||
+						preview.key !== key
+					)
 						throw new Error("Expired preview");
 					request = {
 						action,
@@ -372,7 +372,7 @@ function openWindow(diagnostics) {
 			const { key, cwd, profile } = preview;
 			return profile.provider === "codex"
 				? { key, cwd, profile: profile.root }
-				: { key, cwd, nodes: dirname(cwd), profile: profile.name };
+				: { key, cwd, trustRoot: dirname(cwd), profile: profile.name };
 		},
 	);
 

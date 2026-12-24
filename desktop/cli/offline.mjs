@@ -71,7 +71,7 @@ check_for_update_on_startup = false
 name = "fixture"
 base_url = "http://127.0.0.1:${model.address().port}/v1"
 wire_api = "responses"
-[projects."/fixture/profile/nodes/1"]
+[projects."/fixture/profile/conversations"]
 trust_level = "trusted"
 `,
 );
@@ -445,7 +445,12 @@ await body.press("End");
 await win.keyboard.insertText(" pending");
 const named = (key, name) => [...createArgs(key), "--name", name];
 const firstCreated = await cli(named(a, "  Web UI  "));
-assert.deepEqual(firstCreated, { id: a, page: 1, threadId: saved(a).session });
+assert.deepEqual(firstCreated, {
+	id: a,
+	nodes: [1],
+	page: 1,
+	threadId: saved(a).session,
+});
 await expect(row(2)).toBeVisible();
 const sessionRow = (n, page = win) =>
 	page
@@ -495,7 +500,7 @@ for (const [{ id, threadId }, marker] of [
 	[firstCreated, "RIGone"],
 	[secondCreated, "RIGtwo"],
 ]) {
-	assert.equal(saved(id).cwd, "nodes/1");
+	assert.equal(saved(id).cwd, `conversations/${id}`);
 	const inspect = (op) => cli([op, id, "--profile", profile]);
 	assert.equal((await inspect("status")).threadId, threadId);
 	assert.deepEqual((await inspect("read")).turns, []);

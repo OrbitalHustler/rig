@@ -49,7 +49,7 @@ check_for_update_on_startup = false
 name = "fixture"
 base_url = "http://127.0.0.1:${model.address().port}/v1"
 wire_api = "responses"
-[projects."/fixture/profile/nodes/1"]
+[projects."/fixture/profile/conversations"]
 trust_level = "trusted"
 `,
 );
@@ -244,8 +244,11 @@ async function rows(states, screenshot) {
 	await expect(sessions.locator(".activity")).toHaveText(states);
 	await win.screenshot({ path: `/screens/${screenshot}.png` });
 }
-const node = `${profile}/nodes/${lead.page}`;
-function identify(thread, session = thread, cwd = node) {
+function identify(
+	thread,
+	session = thread,
+	cwd = `${profile}/conversations/${batcher.id}`,
+) {
 	return execute(rig, ["whoami"], {
 		cwd,
 		timeout: 10000,
@@ -272,7 +275,7 @@ async function rejectsIdentity(...args) {
 	});
 }
 
-// Check refusals while both workers really are active in the same directory.
+// Check refusals while both workers are active on one page in separate directories.
 async function challengeIdentity() {
 	const thread = batcher.threadId;
 	await rejectsIdentity();
