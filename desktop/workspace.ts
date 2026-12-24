@@ -197,7 +197,9 @@ export class Workspace {
 	get primary() {
 		return this.data.windows[0];
 	}
-	attach(paint: Paint) {
+	private bridge = window.pages;
+	attach(paint: Paint, bridge: Window["pages"]) {
+		this.bridge = bridge;
 		this.paint = paint;
 		paint();
 	}
@@ -879,13 +881,13 @@ export class Workspace {
 		)
 			this.navigation.visit(this.navigation.tabs[0].id);
 		for (const { view } of this.spaces) {
-			view.prune();
 			if (
 				view !== this.navigation &&
 				typeof view.selected === "number" &&
 				!view.active
 			)
 				view.visit("dashboard");
+			view.prune();
 		}
 		if (action?.kind === "restore") this.navigation.visit(action.id);
 		if (this.active) this.navigation.reveal(this.active.id);
@@ -918,7 +920,7 @@ export class Workspace {
 					if (!chats.includes(request.key)) chats.push(request.key);
 					if (!(await this.remember())) return;
 				}
-				reply = await window.pages.conversation({ ...request, page });
+				reply = await this.bridge.conversation({ ...request, page });
 				if (reply.rows) this.setRows(reply.rows);
 			} catch {
 				reply = {
@@ -988,9 +990,8 @@ export class Workspace {
 				for (const [i, s] of other.spaces.entries()) {
 					await s.view.load(views[i], true);
 					this.spaces[i].view.pair(s.view);
-					s.view.prune();
 				}
-				this.navigation.prune();
+
 				other.current =
 					other.spaces.find((s) => s.choice.id === currentSpace) ??
 					other.spaces[0];

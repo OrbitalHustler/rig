@@ -156,7 +156,8 @@ function desktop(t, main = "desktop/main.cjs") {
 		const exited = once(app.process(), "exit", {
 			signal: AbortSignal.timeout(6000),
 		});
-		if (quit) await app.evaluate(({ app }) => app.quit());
+		if (typeof quit === "function") quit();
+		else if (quit) await app.evaluate(({ app }) => app.quit());
 		else await requestClose();
 		assert.deepEqual(await exited, [0, null]);
 		app = undefined;
@@ -9121,6 +9122,140 @@ test("two windows veto a failed child save, then survive a crash and launcher dr
 	b = await secondWindow(d);
 	await expect(title(b)).toHaveValue("Before crash");
 	const { instance } = d.probe();
-	assert.equal(d.probe(instance).status, "drained");
-	await expect.poll(() => d.windows().length).toBe(0);
+	await d.close(() => assert.equal(d.probe(instance).status, "drained"));
+});
+
+test("two windows prune deleted history in a space left behind", async (t) => {
+	const d = desktop(t);
+	seedTree(t, d.profile, d.database, [
+		[1, "a", "Island", "", null],
+		[2, "b", "Bay", "", null],
+	]);
+	let a = await d.launch();
+	const click = (w, name) =>
+		w.getByRole("button", { name, exact: true }).click();
+	await click(a, "New space");
+	await a.getByLabel("Name of the space").fill("Coast");
+	for (const name of ["Island", "Bay"])
+		await a.getByRole("checkbox", { name, exact: true }).check();
+	await click(a, "Done");
+	await a.keyboard.press("Control+Shift+n");
+	let b = await secondWindow(d);
+	await click(b, "Coast");
+	for (const w of [a, b]) {
+		await w.locator("#page-1").click();
+		await w.locator("#page-2").click();
+		await click(w, "All of this computer");
+	}
+	await d.close();
+	const { tree } = fixtureRequest(d.home, d.database, { op: "list" });
+	execFileSync(
+		resolve("target/debug/rig"),
+		[
+			"node",
+			"delete",
+			"1",
+			"--tree-version",
+			String(tree.treeVersion),
+			"--profile",
+			d.profile,
+		],
+		{ env: { HOME: d.home } },
+	);
+	a = await d.launch();
+	b = await secondWindow(d);
+	for (const w of [a, b]) {
+		await click(w, "Coast");
+		await w.keyboard.press("Alt+ArrowLeft");
+		await expect(w.locator(".desk[aria-label=Conversations]")).toHaveAttribute(
+			"aria-current",
+			"true",
+			{ timeout: 900 },
+		);
+	}
+	await d.close();
+});
+
+test("two windows keep separate Codex launch previews", async (t) => {
+	const d = desktop(t);
+	const daemon = await sharedDaemon(t, d.home);
+	fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
+	const a = await d.launch();
+	await d.create();
+	await d.title().fill("Island");
+	await d.create();
+	await d.title().fill("Bay");
+	await d.saved();
+	await a.keyboard.press("Control+Shift+n");
+	const b = await secondWindow(d);
+	await b.locator("#page-1").click();
+	const button = (w, name) => w.getByRole("button", { name, exact: true });
+	for (const w of [a, b]) {
+		await button(w, "New Codex").click();
+		await expect(button(w, "Start Codex")).toBeEnabled();
+	}
+	for (const w of [a, b]) {
+		await button(w, "Start Codex").click();
+		await expect(w.locator(".session-open")).toBeVisible({ timeout: 2000 });
+	}
+	assert.equal(daemon.threads.size, 2);
+	await d.close();
+});
+
+test("two windows let the reader scroll and copy without editing", async (t) => {
+	const d = desktop(t);
+	seedTree(t, d.profile, d.database, [
+		[1, "a", "Coast", "Watch the tide\n".repeat(120), null],
+	]);
+	const a = await d.launch();
+	await a.locator("#page-1").click();
+	await a.keyboard.press("Control+Shift+n");
+	const b = await secondWindow(d);
+	await b.locator("#page-1").click();
+	const top = (w) => w.locator(".cm-scroller").evaluate((el) => el.scrollTop);
+	await b.locator(".cm-scroller").hover({ timeout: 1000 });
+	await b.mouse.wheel(0, 420);
+	await expect.poll(() => top(b), { timeout: 1000 }).toBeGreaterThan(0);
+	assert.equal(await top(a), 0);
+	await b.locator(".cm-line").filter({ hasText: "Watch" }).nth(25).dblclick();
+	await expect
+		.poll(() => b.evaluate(() => getSelection().toString().length))
+		.toBeGreaterThan(0);
+	await b.keyboard.type("lost");
+	await expect(b.locator(".cm-content")).not.toContainText("lost");
+	await d.close();
+});
+
+test("two windows returning to one during a close veto leaves no blank child", async (t) => {
+	const d = desktop(t);
+	const db = seedTree(t, d.profile, d.database, [[1, "a", "Tide", "", null]]);
+	const a = await d.launch();
+	await a.locator("#page-1").click();
+	await a.keyboard.press("Control+Shift+n");
+	await secondWindow(d);
+	db.exec(
+		"CREATE TRIGGER reject_save BEFORE UPDATE ON pages BEGIN SELECT RAISE(ABORT, 'save failed'); END",
+	);
+	await d.title().fill("Keep");
+	await a.getByRole("button", { name: "Rig windows" }).click();
+	await (await d.native(a)).evaluate((w) => {
+		const contents = w.webContents;
+		const send = contents.send.bind(contents);
+		contents.send = (channel, ...args) => {
+			if (channel !== "close") return send(channel, ...args);
+			contents.send = send;
+			void contents
+				.executeJavaScript(
+					'document.querySelector(".window-menu button:nth-child(2)").click()',
+				)
+				.then(() => send(channel, ...args));
+		};
+		w.close();
+	});
+	await expect(a.getByRole("alert")).toContainText("save");
+	await expect.poll(() => d.windows().length, { timeout: 1200 }).toBe(1);
+	db.exec("DROP TRIGGER reject_save");
+	await d.retry();
+	await d.saved();
+	await d.close();
 });

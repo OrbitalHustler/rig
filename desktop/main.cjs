@@ -162,6 +162,10 @@ function openWindow(diagnostics) {
 	});
 	contents.on("did-create-window", (child) => {
 		second = child;
+		// Chromium sizes a popup after construction. Apply the saved bounds at first paint.
+		child.once("ready-to-show", () => {
+			if (!child.isMaximized()) child.setBounds(bounds.options);
+		});
 		bounds.attach(app, child, () => closing || stopping);
 		child.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
 		child.webContents.on("will-navigate", (event, target) => {
@@ -196,8 +200,7 @@ function openWindow(diagnostics) {
 	});
 	ipcMain.on("frame", (event, action) => {
 		if (!trusted(event) || stopping) return;
-		if (action === "single" && event.sender === contents && !closing)
-			second?.destroy();
+		if (action === "single" && event.sender === contents) second?.destroy();
 		const target = event.sender === contents ? win : second;
 		if (action === "other") {
 			const other = target === win ? second : win;
@@ -313,8 +316,9 @@ function openWindow(diagnostics) {
 	function handle(channel, operation, present = (value) => value) {
 		ipcMain.handle(channel, async (event, arg) => {
 			if (stopping || !trusted(event)) throw new Error("Unavailable");
-			const command = operation(arg);
-			if (channel === "conversation") return present(await ask(command), arg);
+			const command = operation(arg, event.sender);
+			if (channel === "conversation")
+				return present(await ask(command), arg, event.sender);
 			try {
 				const session = await core.acquire();
 				return present(await session.request(command), arg);
@@ -386,15 +390,13 @@ function openWindow(diagnostics) {
 	}));
 
 	// Only main may supply a path or the frozen profile to the Rust child.
-	let preview;
-	let inventory;
+	const forms = new WeakMap();
 	handle(
 		"conversation",
-		({ page, action, key, acknowledged, provider }) => {
+		({ page, action, key, acknowledged, provider }, sender) => {
 			if (page !== null && !validPage(page)) throw new Error("Missing page");
 			let request;
-			const snapshot = inventory;
-			inventory = undefined;
+			const { preview, inventory: snapshot } = forms.get(sender) ?? {};
 			switch (action) {
 				case "browse":
 					request = { action };
@@ -442,16 +444,19 @@ function openWindow(diagnostics) {
 				default:
 					throw new Error("Unavailable");
 			}
-			preview = undefined;
+			forms.delete(sender);
 			return { op: "conversation", page, request };
 		},
-		(result, { page }) => {
+		(result, { page }, sender) => {
 			if (result.candidates) {
-				inventory = { page, root: result.root, candidates: result.candidates };
+				forms.set(sender, {
+					inventory: { page, root: result.root, candidates: result.candidates },
+				});
 				return { candidates: result.candidates };
 			}
 			if (!result.preview) return result;
-			preview = result.preview;
+			const { preview } = result;
+			forms.set(sender, { preview });
 			const { key, cwd, profile } = preview;
 			return profile.provider === "codex"
 				? { key, cwd, profile: profile.root }

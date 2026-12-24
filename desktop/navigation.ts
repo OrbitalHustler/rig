@@ -228,7 +228,9 @@ export class Navigation {
 		this.state.selected = "dashboard";
 		if (!layout) return;
 		Object.assign(this.rail, layout.rail);
-		if (restore && layout.history) Object.assign(this.state, layout.history);
+		if (restore && layout.history) {
+			Object.assign(this.state, layout.history);
+		}
 		for (const [k, v] of layout.sides ?? []) this.sides.set(k, v);
 		for (const [id, name] of layout.names ?? []) this.names.set(id, name);
 		if (
@@ -238,6 +240,7 @@ export class Navigation {
 				this.pages().some((p) => p.id === layout.selected))
 		)
 			this.state.selected = layout.selected;
+		if (restore && layout.history) this.prune();
 		for (const id of layout.journals ?? []) this.journals.add(id);
 		this.state.tabs = [...new Set(layout.tabs)];
 		for (const id of layout.collapsed) this.collapsed.add(id);

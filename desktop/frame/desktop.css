@@ -239,7 +239,8 @@
 	flex: none;
 	padding-inline: 0;
 }
-.node-path > :is(button:not(:first-child, .copy-number), span)::before {
+.node-path
+	> :is(button:not(:first-child, .copy-number, .edit-here), span)::before {
 	content: "/";
 	color: #777f89;
 	margin-inline: 8px;
@@ -423,7 +424,7 @@
 	font-size: 13px;
 }
 
-.window-menu {
+.frame .window-menu {
 	width: max-content;
 	min-width: 0;
 	max-width: 95vw;
@@ -450,6 +451,7 @@
 	font: inherit;
 }
 .desktop .edit-here {
+	margin-left: 8px;
 	color: #9ec7ff;
 	font-size: 13px;
 	white-space: nowrap;

@@ -8,7 +8,7 @@ import {
 } from "@codemirror/commands";
 import { markdownLanguage } from "@codemirror/lang-markdown";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
-import { EditorState } from "@codemirror/state";
+import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, keymap, placeholder } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { useLayoutEffect, useRef, useState } from "react";
@@ -74,10 +74,12 @@ const markdownStyle = syntaxHighlighting(
 	]),
 );
 
+const access = new Compartment();
 function initialDocument({ id, body }: Page) {
 	return {
 		doc: body,
 		extensions: [
+			access.of([]),
 			history(),
 			markdownLanguage,
 			markdownStyle,
@@ -254,6 +256,19 @@ function NodeBody({
 		editor.scrollDOM.scrollTop = top;
 	}, [reset, page]);
 
+	const passive = !!takeover;
+	useLayoutEffect(() => {
+		const editor = view.current;
+		if (!editor || editor.state.readOnly === passive) return;
+		editor.dispatch({
+			effects: access.reconfigure(
+				passive
+					? [EditorState.readOnly.of(true), EditorView.editable.of(false)]
+					: [],
+			),
+		});
+	});
+
 	const tree = indexTree(workspace.pages, workspace.collapsed);
 	return (
 		<>
@@ -299,10 +314,7 @@ function NodeBody({
 					{copy || `#${page.id}`}
 				</button>
 			</div>
-			<div
-				className="side-middle"
-				inert={workspace.frozen(page.id) || !!takeover}
-			>
+			<div className="side-middle" inert={workspace.frozen(page.id)}>
 				<NodePage
 					node={{ kind: "node", id: String(page.id), name: nameOf(page) }}
 					open={(target) => workspace.select(Number(target.id))}
@@ -310,6 +322,7 @@ function NodeBody({
 						<div className="page-heading">
 							<input
 								aria-label="Node title"
+								readOnly={passive}
 								placeholder="Untitled"
 								ref={title}
 								onSelect={(e) => {
@@ -333,7 +346,9 @@ function NodeBody({
 								}}
 							/>
 							<Marks target={target} />
-							{!flank && <PageHistory workspace={workspace} page={page} />}
+							{!flank && !passive && (
+								<PageHistory workspace={workspace} page={page} />
+							)}
 						</div>
 					}
 				>
@@ -889,7 +904,7 @@ const workspace = other ?? new Workspace(paint);
 window.rigWorkspace = workspace;
 if (other) {
 	window.detachRig = () => root.unmount();
-	other.attach(paint);
+	other.attach(paint, window.pages);
 }
 
 workspace.capture = () => {

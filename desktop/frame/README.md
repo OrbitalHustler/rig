@@ -24,7 +24,7 @@ Alt+C/V selects dashboards, Alt+1–9 tabs, Alt+W closes. Alt+Shift with digits 
 
 ## One layout value
 
-Electron main owns ordered spaces, picks, pins, held item and tabs with stable IDs, last view and optional names overriding the middle title. Each window remembers bounds, sidebar sizes and folds, selected space, selection per space, history and visits. Save middle, right, Also open with sources, folds, scroll anchors and focus per visit. Reuse body-checked editor positions. Drafts stay with their owners.
+The primary renderer owns ordered spaces, picks, pins, held item and tabs with stable IDs, last view and optional names overriding the middle title. Each window remembers bounds, sidebar sizes and folds, selected space, selection per space, history and visits. Save middle, right, Also open with sources, folds, scroll anchors and focus per visit. Reuse body-checked editor positions. Drafts stay with their owners.
 
 Seed a first visit from the shared last view. Moving updates that default and only this window. Close everywhere, selecting next, previous or Conversations as needed. Undo for eight seconds restores the slot without stealing focus. Skip deleted targets only after complete inventory. Preserve undoable node slots. Missing right folds, missing space returns to All.
 
@@ -32,7 +32,7 @@ Seed a first visit from the shared last view. Moving updates that default and on
 
 1. Preview all four screens. Replace preview tabs and page-only navigation.ts with pure transitions. Reuse Finder and tab-bar.tsx reveal. Test Back to a scrolled worker with draft intact at both widths.
 2. Replace app.tsx’s tree and tab strip around existing editing, management and saving. Pass layout through main.cjs and Core unread, replacing field picking and pages.rs’s typed layout.
-3. Before enabling more windows, register IPC once and check each sender. Main serializes actions by ID, broadcasts changes and saves one snapshot at a time. Report failure and retry latest. Test concurrent rename and scroll, close during navigation, deletion and restoring both windows after restart from the last confirmed save.
+3. Before enabling more windows, register IPC once and check each sender. The shared workspace serializes changes and saves one snapshot at a time. Report failure and retry latest. Test concurrent rename and scroll, close during navigation, deletion and restoring both windows after restart from the last confirmed save.
 
 ## Browser preview
 
@@ -78,3 +78,11 @@ Closing a tab offers Undo for eight seconds. It restores the slot and name witho
 Press Ctrl+K, click the sidebar search or choose + after the tabs. With no query, select a space. Type words in any order or use a number. A matching conversation and node can share a number. Both appear in their own groups. Node numbers also match in part.
 
 The search includes Done and put-away conversations. Open a Codex chat or node without changing space membership. Ctrl-click or middle-click opens a background tab. A terminal result opens in Herdr. Check launch checks only that unconfirmed conversation. Workspaces are absent until Rig tracks them.
+
+## Desktop 6d, two windows
+
+Choose R → New window or press Ctrl+Shift+N. Repeat to focus the other window. Move it to another desktop with your window manager. Each window keeps its own space, selected tab, history, scroll and size. Naming or closing a tab affects both views of that space.
+
+Both windows show the same words. Choose Edit here to take over a node or message. A shared draft keeps saving during the handoff. A live chat stays connected until the last reader leaves.
+
+Closing either window closes both. Rig waits for drafts and layout before it exits. If a save fails, both stay open. Choose R → Use one window to keep just the original window. The next launch restores the saved arrangement.

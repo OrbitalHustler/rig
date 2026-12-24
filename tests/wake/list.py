@@ -54,7 +54,7 @@ class Listing(unittest.TestCase):
         self.cli = [BIN / "rig", "conversation", "list", *self.args]
         self.address = "\0rig-read-%s-%s" % tuple(identity(self.root))
         with self.core():
-            pass
+            self.assertEqual(self.listing(), {"conversations": []})
         self.grant = self.root / ".control/write"
         self.profile = dict(path=str(self.root), directory=identity(self.root),
                             database=identity(self.db))
