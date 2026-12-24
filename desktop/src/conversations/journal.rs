@@ -23,7 +23,7 @@ pub struct Commit {
 }
 
 fn thread(db: &Connection, rig: &str) -> Result<String> {
-    let link = load(db, None, rig)?;
+    let link = load(db, rig)?;
     let (Profile::Codex { .. }, Some(id)) = (link.profile, link.session) else {
         bail!("Expected a bound Codex conversation");
     };

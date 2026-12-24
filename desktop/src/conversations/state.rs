@@ -18,7 +18,7 @@ fn reserve(db: &mut Connection, p: Preview, origin: Origin) -> Result<Reservatio
     let page = p.page;
     let refuse = |message: &str| Ok(Reservation::Refused(message.into()));
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    if reserved(&tx, &p.key)? {
+    if inspect(&tx, Some(&p.key), &[page])? {
         return Ok(Reservation::Existing);
     }
     let (provider, account, root) = match &p.profile {
@@ -26,21 +26,17 @@ fn reserve(db: &mut Connection, p: Preview, origin: Origin) -> Result<Reservatio
         Profile::Codex { root } => ("codex", "Local", root),
     };
     // A native thread ID must never select another Codex conversation.
-    // Include deleted pages for undo. bind checks the opposite write order.
     if matches!(p.profile, Profile::Codex { .. }) && native_selector(&tx, &p.key)? {
         return refuse("Request ID is already a native Codex thread ID.");
     }
     if !approved(&tx, page, acknowledged)? {
         return refuse("Check the uncertain launch before starting another conversation.");
     }
-    let fresh = tx.execute(
-        "INSERT INTO conversations(rig,page,cwd,account,root,provider)
-         SELECT ?1,id,?3,?4,?5,?6 FROM pages WHERE id=?2 AND deleted IS NULL",
-        params![p.key, page, managed_folder(page), account, root, provider],
+    tx.execute(
+        "INSERT INTO conversations(rig,cwd,account,root,provider) VALUES(?,?,?,?,?)",
+        params![p.key, managed_folder(page), account, root, provider],
     )?;
-    if fresh == 0 {
-        return Err(unavailable_page(&tx, page)?.into());
-    }
+    link_nodes(&tx, &p.key, &[page])?;
     if let Some(name) = name {
         save_name(&tx, &p.key, SavedName(name))?;
     }
@@ -67,7 +63,6 @@ pub enum Request {
         key: String,
     },
     Load {
-        page: Option<i64>,
         key: String,
     },
     Rows,
@@ -186,17 +181,11 @@ impl Request {
         match self {
             Self::Inspect { page, key } => {
                 let tx = db.transaction()?;
-                if !visible(&tx, page)? {
-                    return Err(unavailable_page(&tx, page)?.into());
-                }
-                return Ok(json!(match key {
-                    Some(key) => reserved(&tx, &key)?,
-                    None => false,
-                }));
+                return Ok(json!(inspect(&tx, key.as_deref(), &[page])?));
             }
             Self::Reserve { preview, origin } => return Ok(json!(reserve(db, preview, origin)?)),
-            Self::Load { page, key } => {
-                return Ok(json!(client_link(&*db.transaction()?, page, &key)?));
+            Self::Load { key } => {
+                return Ok(json!(load(&*db.transaction()?, &key)?));
             }
             Self::Rows => return Ok(json!(list(db)?)),
             Self::Bind {
@@ -215,7 +204,14 @@ impl Request {
                 cwd,
                 label,
             } => {
-                codex::existing::record(db, page, &root, &id, &cwd, label.as_deref())?;
+                return Ok(json!(codex::existing::record(
+                    db,
+                    page,
+                    &root,
+                    &id,
+                    &cwd,
+                    label.as_deref()
+                )?));
             }
             Self::Delegate {
                 coordinator,
@@ -229,8 +225,7 @@ impl Request {
                 nonce,
             } => {
                 let changed = db.execute(
-                    "UPDATE conversations SET nonce=? WHERE rig=? AND nonce IS NULL AND session=?
-                     AND page IN (SELECT id FROM pages WHERE deleted IS NULL)",
+                    "UPDATE conversations SET nonce=? WHERE rig=? AND nonce IS NULL AND session=?",
                     params![nonce, key, session],
                 )?;
                 ensure!(changed == 1, "Attachment pending");
@@ -244,8 +239,7 @@ impl Request {
             } => {
                 let changed = db.execute(
                     "UPDATE conversations SET pin=?1 WHERE rig=?2 AND nonce=?3 AND pin IS ?4 AND session=?5
-                     AND (?4 IS NULL OR provider='codex')
-                     AND page IN (SELECT id FROM pages WHERE deleted IS NULL)",
+                     AND (?4 IS NULL OR provider='codex')",
                     params![pin, key, nonce, previous, session],
                 )?;
                 ensure!(changed == 1, "Already claimed");
@@ -285,12 +279,8 @@ impl Request {
 }
 
 impl Store {
-    pub(super) fn link(&self, page: Option<i64>, key: &str) -> Result<Link> {
-        Request::Load {
-            page,
-            key: key.into(),
-        }
-        .run(self)
+    pub(super) fn link(&self, key: &str) -> Result<Link> {
+        Request::Load { key: key.into() }.run(self)
     }
 
     pub(super) fn bind(&self, provider: Provider, key: &str, session: &str) -> Result<()> {
@@ -308,8 +298,7 @@ impl Store {
     }
 
     pub(super) fn check(&self, row: &Link) -> Result<()> {
-        self.visible(row.page)?;
-        check_path(&self.path, row.page, &row.cwd, row.imported)
+        check_path(&self.path, &row.key, &row.cwd, row.imported)
     }
 }
 
@@ -339,8 +328,8 @@ fn enrichment_keeps_the_claimed_process_alive_across_reopen() -> Result<()> {
     pages.create("page", None)?;
     let (key, nonce, session) = (uuid()?, uuid()?, uuid()?);
     pages.0.execute(
-        "INSERT INTO conversations(rig,page,cwd,account,root,session,nonce)
-        VALUES(?,1,'nodes/1','demo','root',?,?)",
+        "INSERT INTO conversations(rig,cwd,account,root,session,nonce)
+        VALUES(?,'nodes/1','demo','root',?,?)",
         [&key, &session, &nonce],
     )?;
     let pid = std::process::id();
@@ -374,10 +363,10 @@ fn enrichment_keeps_the_claimed_process_alive_across_reopen() -> Result<()> {
     );
     drop(pages);
     let mut pages = Pages::open(&path)?;
-    assert_eq!(load(&pages.0, None, &key)?.pin, Some(original.clone()));
+    assert_eq!(load(&pages.0, &key)?.pin, Some(original.clone()));
     enrich(original, "abcd1234", None).apply(&mut pages.0)?;
     drop(pages);
-    let row = load(&Pages::open(&path)?.0, None, &key)?;
+    let row = load(&Pages::open(&path)?.0, &key)?;
     let saved: herdr::Pin = serde_json::from_str(&row.pin.unwrap())?;
     assert!(!saved.ended());
     Ok(())
@@ -442,7 +431,7 @@ fn codex_ownership_survives_hidden_pages_in_both_write_orders() -> Result<()> {
     let rows = list(&pages.0)?;
     assert_eq!(rows.len(), 2);
     assert_eq!(
-        load(&pages.0, Some(1), &rows[0].key)?.session.as_deref(),
+        load(&pages.0, &rows[0].key)?.session.as_deref(),
         Some(imported)
     );
     assert_eq!(rows[1].name.as_deref(), Some("Worker"));
@@ -464,10 +453,7 @@ fn codex_ownership_survives_hidden_pages_in_both_write_orders() -> Result<()> {
     );
     pages.change(Change::Restore { id: 2 })?.unwrap();
     assert_eq!(list(&pages.0)?.len(), 2);
-    assert_eq!(
-        load(&pages.0, Some(2), &key)?.session.as_deref(),
-        Some(launched)
-    );
+    assert_eq!(load(&pages.0, &key)?.session.as_deref(), Some(launched));
     import("root", launched.to_ascii_lowercase()).apply(&mut pages.0)?;
     assert_eq!(list(&pages.0)?.len(), 3);
     Ok(())

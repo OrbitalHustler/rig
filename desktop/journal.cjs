@@ -82,7 +82,7 @@ function pipeline({ profile, run, closing = () => false, execute, signal }) {
 	async function store(operation) {
 		const reply = await request(
 			"rig-core",
-			["bridge", join(profile, "pages.sqlite"), "--client"],
+			["bridge", join(profile, "pages.sqlite")],
 			`${JSON.stringify({ id: 1, ...operation })}\n`,
 			operation.op === "journalCommit" ||
 				operation.op === "setJournalLink" ||
@@ -264,15 +264,19 @@ module.exports = function createJournal({ profile, run, closing, execute }) {
 		return { observed, published, entries };
 	}
 	async function links(page, change) {
-		check(Number.isSafeInteger(page) && page > 0);
-		if (change === undefined) {
+		const target = Number.isSafeInteger(page) && page > 0;
+		if (change === undefined || typeof change === "string") {
+			check(
+				(page === null || target) && (change === undefined || valid(change)),
+			);
 			// A new page can mount while the old page's write is still committing.
 			if (linkWrite) await linkWrite.catch(() => {});
-			return store({ op: "journalLinks", page });
+			return store({ op: "journalLinks", page, rig: change });
 		}
 		const { rig, to, linked } = change;
 		check(
-			!linkWrite &&
+			target &&
+				!linkWrite &&
 				valid(rig) &&
 				Number.isSafeInteger(to) &&
 				to > 0 &&

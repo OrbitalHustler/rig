@@ -191,6 +191,7 @@ export function TabBar({ workspace }: { workspace: Workspace }) {
 					<Icon name="forward" />
 				</button>
 				<div className="crumb">
+					{navigation.all && <b>All conversations</b>}
 					{active && (
 						<>
 							{active.parent !== null && <span>{path(active)}　›</span>}

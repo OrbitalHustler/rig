@@ -4,7 +4,7 @@ The [vision](VISION.md) and [linked conversation design](CONVERSATIONS.md) descr
 
 ## First beta
 
-Use the [local desktop](ARCHITECTURE.md#desktop-beta-decision) for the first beta. Electron runs the editor. The Rust bridge routes each storage operation to Core or uses the same handlers under a shared lock when Core is offline.
+Use the [local desktop](ARCHITECTURE.md#desktop-beta-decision) for the first beta. Electron runs the editor. Core owns the database. During an outage the editor keeps [local drafts](PAGES.md#markdown-editing-history) and reconnects automatically.
 
 Try one real morning of work with the local outliner. Use the Workspace mockup as the reference, including its compact tree, tabs and collapsible right panel. Start with a single Markdown editor. Add the panel when it has useful context to show, such as a heading outline. The release test is simple. Capture a thought, organize it, switch away, then find it tomorrow with the latest text intact.
 
@@ -37,7 +37,7 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 
 - [x] Provide one development command that builds and opens a dedicated Linux window. Use the project's Electron dependency and lockfiles. Document how to select an isolated data directory and reopen it.
 - [x] Show a compact page list, create and select pages, rename inline and edit plain Markdown in CodeMirror. Store title and body in SQLite under a stable page ID. Autosave as the user types.
-- [x] Verify two pages retain their own edits across switching and restart. Force a failed save, keep the draft visible and retry successfully. Confirm normal close stops the editor’s Rust bridge. Installed Core keeps running for background work. Inspect the running UI and provide a screenshot and launch instructions.
+- [x] Verify two pages retain their own edits across switching and restart. Force a failed save, keep the draft visible and retry successfully. Confirm normal close drains edits and frees the window connection. Installed Core keeps running for background work. Inspect the running UI and provide a screenshot and launch instructions.
 
 ### Finish the tree and persistence checks
 
@@ -53,7 +53,7 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 - [ ] A page reads all linked entries and outgoing link IDs in one bounded reply. Revisit if large collections approach 8 MiB. Page the incoming entries separately and verify the oldest entry remains reachable and removable without losing outbound selections.
 
 - [ ] Desktop notification confirmation rechecks full history and the profile conversation list with a three second, 8 MiB limit per read. Revisit if large histories or profiles prevent registration. Verify the exact assignment and both bindings still match under load before submitting.
-- [ ] [Delegation](CLI.md#delegate-on-the-same-page) shows only the last saved confirmed client ID per same-page pair and direction. Revisit if overlapping assignments need separate navigation. Verify both receipts remain independently accessible without replay.
+- [ ] [Delegation](CLI.md#delegate-to-another-conversation) shows only the last saved confirmed client ID per pair and direction. Revisit if overlapping assignments need separate navigation. Verify both receipts remain independently accessible without replay.
 
 - [ ] Saved watch inspection reads the entire profile through wake list. A list exceeding three seconds or 8 MiB makes the snapshot unavailable. Revisit when retained history interferes with inspection. Verify bounded access to a late match and distinguish incomplete results from absence.
 
@@ -104,7 +104,7 @@ Keep live Herdr App settings untouched. Keep the old chat off the desktop startu
 
 - [ ] After Herdr App updates, periodically review upstream `sheet-side` changes against [Rig’s sidebar](../desktop/sidebar/README.md). Record the version checked and port useful changes selectively. Recheck live reload, terminal focus, grouping and the native restart scenario.
 
-- [x] [Stage and activate committed local main](LAUNCHER.md) with independent recovery. Check storage and renderer readiness. Verify a populated upgrade, interruption and rollback. Keep compatible edits and require explicit consent before restoring an older backup. Verify with disposable releases and keep live installation separate.
+- [x] [Install committed local main](LAUNCHER.md) after a disposable Core and editor prove the final backup. [Kill the installer at each step](../deploy/test_activation.py), [drain a real draft](../deploy/session.test.mjs), keep compatible edits on rollback and require explicit consent before restoring an older backup.
 - [x] **#77 Desktop and Core lifecycle** shipped in `a4c8e0e`. A session-only user service restarts Core with bounded retries. Verified reconnect, tray Quit, close vetoes, restored tabs and reading position, and [incident history](LAUNCHER.md#start-and-check-core) across restarts.
 - [x] [Recover exact assignments](WAKE.md) with the desktop closed. Save wait intent, retain uncertain claims and verify one notice after downtime. On Linux the [installed launcher](LAUNCHER.md#start-and-check-core) starts Core on demand and managed desktop switches replace it.
 
@@ -114,7 +114,7 @@ Local Claude and Codex are available for personal testing. The [native checks](A
 
 - [ ] Start a native local Claude Code background conversation from any page. Show the resolved directory and CCAM profile before launch. Verify that Review and its parent Authentication use separate stable directories under the active profile. Preserve files through tree edits and keep earlier sessions in their original locations. On each new Start ensure Claude trusts the managed nodes root for that CCAM profile.
 - [ ] Preserve multiple conversations per page across renames, moves and restarts. List them on the page. Open or focus the correct native terminal in Herdr App. Show missing attachments and uncertain launches. Verify closing Rig leaves Claude running and reopening reconnects to the same session.
-- [x] Identify the [restore target](CLI.md#page-commands) for a conversation on a deleted page. Verified targeted commands stop before dispatch and the list shows live conversations only (`c8909cf`).
+- [x] Separate conversation identity from [where it appears](CLI.md#deleted-pages). Keep hidden memberships through migration, a send, journal publication and Undo.
 - [x] [Link an existing Codex conversation](CLI.md#link-a-running-coordinator) and verify a running external coordinator in the [offline workflow](WORKFLOW.md#link-an-external-coordinator).
 - [x] [Identify running Codex agents](CLI.md#identify-a-running-agent) and supply thread-specific guidance. Verified a coordinator and two workers [offline](WORKFLOW.md). When a sandbox hides Core, `ff7c343` explains how to request one approved retry of the same identity check.
 - [x] [Name Codex workers at creation](CLI.md) and show verified activity on the open page. Exercise simultaneous workers, stalled reads, saved edits and cold restart offline.
@@ -133,10 +133,10 @@ Local Claude and Codex are available for personal testing. The [native checks](A
 
 ## 4. Link conversations as needed
 
-- [x] [Delegate on the same page](CLI.md#delegate-on-the-same-page) and navigate between both chats using the latest saved queue receipt. Check that an ordinary follow-up leaves the delegation intact.
+- [x] [Delegate across pages](CLI.md#delegate-to-another-conversation) and navigate between both chats using the latest saved queue receipt. Check that an ordinary follow-up leaves the delegation intact.
 - [x] [Request a notification](WAKE.md#keep-a-wait-running-with-the-desktop-closed) for an exact assignment from chat, confirm the recipient and inspect the saved result.
-- [x] [Delegate explicitly](CLI.md#delegate-on-the-same-page) from the CLI and open either peer from the saved queue receipt in desktop.
-- [x] Inspect saved watches from a Codex row and open a related conversation on the same page. A saved watch records an assignment notification request. It does not prove who delegated the work.
+- [x] [Delegate explicitly](CLI.md#delegate-to-another-conversation) from the CLI and open either peer from the saved queue receipt in desktop.
+- [x] Inspect saved watches from a Codex row and open a related conversation in the profile. A saved watch records an assignment notification request. It does not prove who delegated the work.
 - [x] Exercise a [scripted journal keeper](../experiments/journal/README.md) with two overlapping assignments, a newer reply, a quiet outcome and replay. The fixture owns publication.
 - [ ] Start with a one-off investigator tied to a message. Link existing conversations, inspect the relationship and share a result deliberately.
 - [x] Generate a journal entry on request from completed text. Store the entry independently of provider retention, inspect its verified source range and link it to affected pages. Show the latest saved Codex token counters separately from helper costs.
@@ -170,7 +170,7 @@ The desktop can close or restart without ending accepted work. Keep intent and p
 Keep the [lessons from missed failures](REVIEW.md#detect-what-reviews-miss) here. Git retains individual reviews.
 
 - **Storage and restart.** A buffered receipt still counts after the sender exits. An interrupted exchange can leave a committed write without a reply. [Cut the reply](../desktop/pages.test.mjs) before the first byte and after buffering it. Check the saved data and the number of writes after retry.
-- **Caller access.** The public list, private lookups and writes have distinct permissions. [Exercise each caller](../tests/wake/list.py) with Core running, busy and stopped. Keep the shared lock until an offline operation finishes.
+- **Caller access.** The public list, private lookups and writes have distinct permissions. [Exercise each caller](../tests/wake/list.py) with Core running, busy and stopped. Keep the shared lock until an offline read finishes.
 - **Installation.** A process can die before the first schema commits or while a later save grows the database. [Exercise both](../deploy/test_activation.py) through the installed launcher. Require a usable first launch or the last committed note and its backup. On direct Core restart, check the first read before any client writes.
 - **Drafts and navigation.** Closing, switching and tree commands must wait for pending edits. Check [failed saves, focus, selection and scroll](../desktop/pages.test.mjs) in the running editor. Wait for the next action to be enabled even after an error disappears.
 - **Provider actions.** Preserve a confirmed launch or send when the next local write fails. [Replay a creation request](CLI.md) by its original ID. After an uncertain send, inspect queue and history by client ID before acting. Verify the active thread before focusing a terminal, including after a native switch.

@@ -5,11 +5,26 @@ import { Finder } from "./finder";
 import { Icon } from "./icon";
 import { LinkAction } from "./journal";
 import { useJournalLinks } from "./journal-links";
-import type { Activity, Provider, Reply, Workspace } from "./workspace";
+import { nameOf } from "./tree";
+import type {
+	Activity,
+	Conversation,
+	Provider,
+	Reply,
+	Workspace,
+} from "./workspace";
 import "./conversations.css";
 
-// Editor is keyed by page. Each mount owns only its own observations.
-function useActivity(page: number, enabled: boolean) {
+function label(row: Conversation) {
+	const provider = row.provider === "codex" ? "Codex" : "Claude";
+	return row.number === null ? provider : `${provider} #${row.number}`;
+}
+
+function boundCodex(row: Conversation) {
+	return row.bound && row.provider === "codex";
+}
+
+function useActivity(page: number | null, enabled: boolean) {
 	const [states, setStates] = useState<Activity>();
 	useEffect(() => {
 		if (!enabled) {
@@ -66,7 +81,7 @@ export function Conversations({
 	page,
 }: {
 	workspace: Workspace;
-	page: number;
+	page: number | null;
 }) {
 	const [form, setForm] = useState<Reply & { provider: Provider }>();
 	const [picker, setPicker] = useState<Reply>();
@@ -81,19 +96,33 @@ export function Conversations({
 	useLayoutEffect(() => {
 		if (notice) message.current?.scrollIntoView({ block: "nearest" });
 	}, [notice]);
-	const rows = workspace.conversations.filter((row) => row.page === page);
-	const activity = useActivity(
-		page,
-		!form && rows.some((row) => row.bound && row.provider === "codex"),
+	const titles = new Map(
+		workspace.pages.map((node) => [node.id, nameOf(node)]),
 	);
+	const [showAll, expand] = useState(false);
+	const regular = workspace.conversations.filter(
+		(row) => !row.nodes.length || row.nodes.some((id) => titles.has(id)),
+	);
+	const away = workspace.conversations.length - regular.length;
+	const visible = page === null && showAll ? workspace.conversations : regular;
+	const rows =
+		page === null ? visible : visible.filter((row) => row.nodes.includes(page));
+	const activity = useActivity(page, !form && rows.some(boundCodex));
 	const panel = workspace.navigation.panels.get(page);
 	const selected = panel?.key;
-	const select = (key?: string) => workspace.panel(page, key);
+	const select = (key?: string) =>
+		workspace.panel(
+			key && !rows.some((row) => row.key === key) ? null : page,
+			key,
+		);
 	const [actions, setActions] = useState<string>();
-	const available = rows.filter((row) => row.bound && row.provider === "codex");
-	const chat = available.find((row) => row.key === selected);
-	const target =
-		workspace.canManage && available.find((row) => row.key === actions);
+	// Folding affects browsing and new recipients, never a saved relationship.
+	const peers = workspace.conversations.filter(boundCodex);
+	const here = rows.filter(boundCodex);
+	const chat = (page === null ? peers : here).find(
+		(row) => row.key === selected,
+	);
+	const target = workspace.canManage && here.find((row) => row.key === actions);
 	// Losing eligibility ends the interaction, even if a save retry restores it.
 	if (actions && !target) setActions(undefined);
 	const pending = rows.filter((row) => !row.bound);
@@ -122,16 +151,21 @@ export function Conversations({
 		setForm(undefined);
 		setNotice(
 			reply.message
-				? row
+				? row?.number
 					? `#${row.number} · ${reply.message}`
 					: reply.message
 				: "",
 		);
 	}
-	const links = useJournalLinks(workspace, page);
+	const links = useJournalLinks(workspace, page, chat?.key);
 	const list = (
-		<div className="conversations">
-			{!form && (
+		<div
+			className={page === null ? "conversations directory" : "conversations"}
+		>
+			{page === null && !workspace.conversations.length && (
+				<p>No conversations yet. Start one on a page.</p>
+			)}
+			{!form && page !== null && (
 				<div className="new-conversation">
 					{(["claude", "codex"] as const).map((provider) => (
 						<button
@@ -249,14 +283,8 @@ export function Conversations({
 								checked={confirmed}
 								onChange={(e) => setApproval(e.target.checked ? identity : "")}
 							/>
-							Uncertain{" "}
-							{pending
-								.map(
-									(row) =>
-										`${row.provider === "codex" ? "Codex" : "Claude"} #${row.number}`,
-								)
-								.join(", ")}
-							. Start a separate conversation anyway.
+							Uncertain {pending.map(label).join(", ")}. Start a separate
+							conversation anyway.
 						</label>
 					)}
 					<div className="actions">
@@ -283,9 +311,19 @@ export function Conversations({
 					</div>
 				</div>
 			)}
+			{page === null && !form && away > 0 && (
+				<button
+					type="button"
+					className="put-away"
+					aria-expanded={showAll}
+					onClick={() => expand(!showAll)}
+				>
+					<Icon name="chevron" /> Put away · {away}
+				</button>
+			)}
 			{!form &&
 				rows.map((row) => {
-					const identity = `${row.provider === "claude" ? "Claude" : "Codex"} #${row.number}`;
+					const identity = label(row);
 					const codex = row.provider === "codex";
 					const actionable = codex && row.bound && workspace.canManage;
 					const details = `conversation-${row.key}`;
@@ -334,7 +372,13 @@ export function Conversations({
 										{row.imported && <span className="linked">Linked</span>}
 										<bdi>
 											{row.provider === "claude" && `${row.profile} · `}
-											{row.cwd}
+											{page === null
+												? row.nodes
+														.map((id) => titles.get(id))
+														.filter(Boolean)
+														.join(" · ") ||
+													(row.nodes.length ? "Put away" : "No node")
+												: row.cwd}
 										</bdi>
 									</span>
 								</span>
@@ -411,7 +455,7 @@ export function Conversations({
 				<ConversationActions
 					key={target.key}
 					row={target}
-					rows={available}
+					rows={peers}
 					close={() => setActions(undefined)}
 					read={(key) => {
 						setActions(undefined);
@@ -430,7 +474,8 @@ export function Conversations({
 						journal={!!panel?.journal}
 						showJournal={(value) => workspace.panel(page, chat.key, value)}
 						key={chat.key}
-						rows={available}
+						rows={peers}
+						recipients={visible.filter(boundCodex)}
 						row={chat}
 						openPeer={select}
 						activity={activity?.[chat.key]}

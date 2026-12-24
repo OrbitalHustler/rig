@@ -194,6 +194,7 @@ const saveErrors = {
 	unknown: "Last save unconfirmed",
 };
 const errors = {
+	checkpoint: "update the local draft copy",
 	refresh: "refresh pages",
 	reply: "save Codex reply",
 	open: "open pages",
@@ -312,7 +313,7 @@ function Conflicts() {
 					<p>
 						Page #{draft.id} was {remote ? "edited" : "deleted"} elsewhere.
 						Autosave is paused.
-						{workspace.changedCopies.has(draft.id) &&
+						{drafts.copy(draft.id)?.changed &&
 							" The previous copy changed or was deleted. Keep again to create a separate page."}
 					</p>
 					<label>
@@ -412,6 +413,7 @@ function App() {
 	});
 
 	const { active, loaded, failure, busy } = workspace;
+	const offline = loaded && workspace.drafts.offline;
 	const journalFailure = workspace.journals.failure;
 	const { failed, conflicts } = workspace.drafts;
 	const { notice } = workspace;
@@ -439,6 +441,15 @@ function App() {
 					<Icon name="rig" />
 					Rig
 				</header>
+				<button
+					type="button"
+					className="all-conversations"
+					aria-current={workspace.navigation.all || undefined}
+					disabled={!workspace.canNavigate}
+					onClick={() => workspace.showConversations()}
+				>
+					<Icon name="chat" /> All conversations
+				</button>
 				<div className="label">
 					Pages
 					<button
@@ -446,7 +457,7 @@ function App() {
 						id="new-page"
 						aria-label="New page"
 						title="New root page"
-						disabled={!loaded || !!failure}
+						disabled={!workspace.canManage}
 						onClick={() => workspace.create(null)}
 					>
 						<Icon name="plus" />
@@ -457,7 +468,7 @@ function App() {
 					<button
 						type="button"
 						className="undo"
-						disabled={!!failure || busy}
+						disabled={!workspace.canManage}
 						onClick={() => workspace.restore()}
 					>
 						Undo deletion <kbd>Ctrl Z</kbd>
@@ -468,7 +479,9 @@ function App() {
 			<main>
 				<TabBar workspace={workspace} />
 				<section className="document" inert={workspace.frozen}>
-					{active ? (
+					{workspace.navigation.all ? (
+						<Conversations workspace={workspace} page={null} />
+					) : active ? (
 						<Editor key={active.id} page={active} sessions={sessions} />
 					) : (
 						<div className="empty">
@@ -484,7 +497,7 @@ function App() {
 									</h1>
 									<button
 										type="button"
-										disabled={!!failure}
+										disabled={!workspace.canManage}
 										onClick={() => workspace.create(null)}
 									>
 										<Icon name="plus" />
@@ -507,6 +520,13 @@ function App() {
 					/>
 				)}
 				<footer>
+					{offline && (
+						<output>
+							{workspace.dirty
+								? "Not saved yet · reconnecting"
+								: "Reconnecting…"}
+						</output>
+					)}
 					{failure && failure !== "conflict" ? (
 						<div
 							role="alert"
@@ -551,7 +571,7 @@ function App() {
 								Retry
 							</button>
 						</div>
-					) : notice ? (
+					) : offline ? null : notice ? (
 						<div role="alert" className="tree-notice">
 							{notice.stale
 								? notice.kind === "delete"

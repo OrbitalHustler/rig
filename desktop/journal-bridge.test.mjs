@@ -25,7 +25,7 @@ function fixture() {
 		async run(binary, args, input, signal) {
 			f.requests.push(args);
 			if (binary === "rig-core") {
-				assert.deepEqual(args, ["bridge", "/fixture/pages.sqlite", "--client"]);
+				assert.deepEqual(args, ["bridge", "/fixture/pages.sqlite"]);
 				const { id, op, rig: key, ...data } = JSON.parse(input);
 				assert.equal(key, rig);
 				assert.equal(id, 1);
@@ -99,9 +99,7 @@ test("automatic status carries the verified Core hint in one bridge read", async
 		...f.status,
 		held: false,
 	});
-	assert.deepEqual(f.requests, [
-		["bridge", "/fixture/pages.sqlite", "--client"],
-	]);
+	assert.deepEqual(f.requests, [["bridge", "/fixture/pages.sqlite"]]);
 });
 
 test("quiet overlap, frozen upper bound, exact published source and current", async () => {
@@ -320,7 +318,7 @@ test("link reads wait for writes across navigation even after a lost receipt", a
 		const calls = [];
 		f.run = async (binary, args, input, signal) => {
 			assert.equal(binary, "rig-core");
-			assert.deepEqual(args, ["bridge", "/fixture/pages.sqlite", "--client"]);
+			assert.deepEqual(args, ["bridge", "/fixture/pages.sqlite"]);
 			const request = JSON.parse(input);
 			calls.push(request.op);
 			if (request.op === "journalLinks")

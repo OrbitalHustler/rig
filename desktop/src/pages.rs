@@ -144,7 +144,23 @@ impl Pages {
         Ok(value)
     }
 
+    #[cfg(test)]
     pub fn edit(&mut self, edit: Edit) -> Result<Value> {
+        self.commit(edit, &|_, _| {})
+    }
+
+    pub(crate) fn commit(
+        &mut self,
+        edit: Edit,
+        publish: &impl Fn(i64, Option<i64>),
+    ) -> Result<Value> {
+        let target = match &edit {
+            Edit::Save(Page { id, .. })
+            | Edit::Command(PageCommand::Write { id, .. } | PageCommand::Append { id, .. }) => {
+                Some(*id)
+            }
+            _ => None,
+        };
         let behavior = match edit {
             Edit::Command(
                 PageCommand::Tree | PageCommand::Subtree { .. } | PageCommand::Read { .. },
@@ -152,6 +168,7 @@ impl Pages {
             _ => rusqlite::TransactionBehavior::Immediate,
         };
         let tx = self.0.transaction_with_behavior(behavior)?;
+        let before = versions::sequence(&tx)?;
         let value = match edit.apply(&tx) {
             Err(e) if e.is::<Stale>() => {
                 tx.rollback()?;
@@ -159,7 +176,11 @@ impl Pages {
             }
             result => result?,
         };
+        let after = versions::sequence(&tx)?;
         tx.commit()?;
+        if after != before {
+            publish(after, target);
+        }
         Ok(value)
     }
 
@@ -241,7 +262,7 @@ pub struct PageCopy {
 pub(crate) enum Edit {
     Create {
         copy: Option<PageCopy>,
-        version: Option<i64>,
+        version: i64,
         token: String,
         parent: Option<i64>,
     },
@@ -267,13 +288,8 @@ impl Edit {
                 token,
                 parent,
             } => {
-                if let Some(v) = version {
-                    check_tree(db, v)?;
-                }
+                check_tree(db, version)?;
                 let page = create(db, &token, parent, copy)?;
-                if version.is_none() {
-                    return Ok(json!(page));
-                }
                 Ok(json!({"status":"changed","tree":read_tree(db)?,"page":page}))
             }
             Self::Change { version, change } => {
@@ -283,8 +299,6 @@ impl Edit {
             }
             Self::Save(draft) => {
                 let current = read(db, draft.id)?;
-                #[cfg(test)]
-                crate::page_tests::after_read();
                 let Some(page) = current else {
                     return Ok(json!({"status":"conflict","page":null}));
                 };
@@ -600,7 +614,7 @@ fn move_pages(
 
 #[test]
 fn bootstrap_rejects_unsupported_versions() -> Result<()> {
-    for version in [-1, 8] {
+    for version in [-1, crate::versions::LATEST as i64 + 1] {
         let db = Connection::open_in_memory()?;
         db.pragma_update(None, "user_version", version)?;
         assert!(Pages::initialize(db).is_err());
@@ -833,4 +847,97 @@ mod management {
         assert_eq!(tree.pages, vec![root, child, leaf, later]);
         Ok(())
     }
+}
+
+#[test]
+fn page_lifecycle_and_non_reusable_versions() {
+    use PageCommand::*;
+    let page =
+        std::cell::RefCell::new(Pages::initialize(Connection::open_in_memory().unwrap()).unwrap());
+    let run = |cmd| page.borrow_mut().edit(Edit::Command(cmd)).unwrap();
+    let stale = |cmd| assert_eq!(run(cmd)["status"], "stale");
+    let version = || run(Tree)["treeVersion"].as_i64().unwrap();
+    let create = |parent| {
+        run(Create {
+            parent,
+            title: Some("Title".into()),
+            body: " λ\r\n".into(),
+        })
+    };
+    assert_eq!(run(Tree), json!({"pages":[],"undo":null,"treeVersion":0}));
+    let root = create(None);
+    let child = create(None);
+    let initial = version();
+    let appended = run(Append {
+        id: 1,
+        body: "\ntext ".into(),
+    });
+    assert_eq!(appended["body"], " λ\r\n\ntext ");
+    assert_eq!(appended["revision"], 2);
+    stale(Write {
+        id: 1,
+        revision: 1,
+        title: None,
+        body: " λ\r\n\ntext ".into(),
+    });
+    assert_eq!(run(Read { id: 1 }), appended);
+    let written = run(Write {
+        id: 1,
+        revision: 2,
+        title: None,
+        body: "new".into(),
+    });
+    assert_eq!(written["title"], root["title"]);
+    assert_eq!(written["revision"], 3);
+    assert_eq!(version(), initial);
+    let movement = || Move {
+        id: 2,
+        parent: Some(1),
+        before: None,
+        tree_version: initial,
+    };
+    run(movement());
+    assert_eq!(run(Read { id: 2 })["revision"], child["revision"]);
+    stale(Move {
+        id: 1,
+        parent: Some(2),
+        before: None,
+        tree_version: version(),
+    });
+    run(Move {
+        id: 2,
+        parent: None,
+        before: Some(1),
+        tree_version: version(),
+    });
+    stale(movement());
+    let summary = json!({"id": 2, "title": "Title", "parent": null});
+    assert_eq!(run(Tree)["pages"][0], summary);
+    let delete = || {
+        run(Delete {
+            id: 1,
+            tree_version: version(),
+        })
+    };
+    assert_eq!(delete()["undo"], 1);
+    let deleted = version();
+    let restore = || Restore {
+        id: 1,
+        tree_version: deleted,
+    };
+    run(restore());
+    create(Some(1));
+    assert_eq!(delete()["pages"], json!([summary]));
+    stale(restore());
+    stale(Read { id: 3 });
+    assert_eq!(
+        run(Restore {
+            id: 1,
+            tree_version: version()
+        })["pages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
 }

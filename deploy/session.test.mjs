@@ -110,7 +110,34 @@ test("installed Rig keeps one Core across windows and recovers in the open journ
 	}
 	const launcher = join(tree, "launcher");
 	cpSync("deploy/rig-deploy", launcher);
-	// Exercise the production bridge identity and drain checks on the assembled release.
+	// Only the expensive build and display differ from an installed switch.
+	const nextTree = join(tree, "../next");
+	cpSync(tree, nextTree, { recursive: true });
+	const install = (rollback = false) =>
+		promisify(execFile)(
+			"/usr/bin/python3",
+			[
+				"-I",
+				"-c",
+				`import runpy, sys
+g = runpy.run_path(sys.argv[1])["deploy"].__globals__
+g["stage"] = lambda: "next"
+g["deploy"](sys.argv[2:])`,
+				join(bin, "rig-deploy"),
+				...(rollback ? ["rollback"] : []),
+			],
+			{ env, timeout: 30000 },
+		);
+	for (const script of [join(bin, "rig-deploy"), launcher]) {
+		writeFileSync(
+			script,
+			readFileSync(script, "utf8").replace(
+				"tree / MAIN, *args",
+				'tree / MAIN, "--ozone-platform=headless", "--disable-gpu", *args',
+			),
+		);
+	}
+	// Exercise the production window identity and drain checks on the assembled release.
 	execFileSync(
 		"/usr/bin/python3",
 		[
@@ -119,8 +146,7 @@ test("installed Rig keeps one Core across windows and recovers in the open journ
 			`import runpy, sys
 from pathlib import Path
 preflight = runpy.run_path(sys.argv[1])["preflight"]
-for activate in (False, True):
-    preflight(Path.cwd(), Path(sys.argv[2]), activate)`,
+preflight(Path.cwd(), Path(sys.argv[2]))`,
 			launcher,
 			tree,
 		],
@@ -128,6 +154,18 @@ for activate in (False, True):
 	);
 	execFileSync(join(bin, "rig-deploy"), ["restore", "current"], { env });
 	assert.equal(owner(), null);
+	function closeInstalled(pid) {
+		execFileSync(launcher, ["close", profile, String(pid)], {
+			env,
+			timeout: 10000,
+		});
+	}
+	// The first click must initialize the selected release without a seed database.
+	assert.equal(existsSync(join(profile, "pages.sqlite")), false);
+	await click();
+	closeInstalled(owner());
+	await stop();
+	assert.ok(existsSync(join(profile, "pages.sqlite")));
 	// Gate the real executable so the second click overlaps the first admission.
 	function gateService(script) {
 		renameSync(core, `${core}.real`);
@@ -158,50 +196,29 @@ exec "$0" "$@"`);
 	secondDone = Promise.allSettled([firstOpen, second]);
 	const waiting = (pid) => readFileSync(`/proc/${pid}/wchan`, "utf8");
 	await expect.poll(() => waiting(second.child.pid)).toMatch(/lock/);
-	const electron = await app.evaluate(() => process.pid);
-	const bridge = Number(
-		readFileSync(`/proc/${electron}/task/${electron}/children`, "utf8")
-			.trim()
-			.split(" ")
-			.find(
-				(pid) =>
-					readFileSync(`/proc/${pid}/cmdline`, "utf8") ===
-					`${core}.real\0bridge\0${join(profile, "pages.sqlite")}\0--subscribe\0`,
-			),
-	);
-	assert.ok(bridge);
-	await win.getByRole("button", { name: "New page" }).first().click();
-	const initialTitle = win.getByRole("textbox", { name: "Page title" });
-	// Creation needs the same writer we are about to hold for autosave.
-	await expect(initialTitle).toBeEditable();
-	const db = new DatabaseSync(join(profile, "pages.sqlite"), { timeout: 1000 });
-	t.after(() => db.close());
-	// Hold a real offline autosave across the managed child's lock attempt.
+	// The window can arrive first. Until the real owner is ready, there is
+	// no local writer, empty profile, successful save or second editor.
+	await expect(win.getByRole("button", { name: "New page" })).toBeDisabled();
+	await expect(
+		win.getByRole("heading", { name: "Create your first page" }),
+	).toHaveCount(0);
+	await expect(win.getByText("Saved", { exact: true })).toHaveCount(0);
 	const candidate = Number(readFileSync(join(home, "candidate"), "utf8"));
-	const fast = { intervals: [10, 20, 30], timeout: 1500 };
-	db.exec("BEGIN IMMEDIATE");
-	try {
-		await initialTitle.fill("Session");
-		await expect.poll(() => waiting(bridge), fast).toContain("nanosleep");
-		// The bridge checks the release executable before dispatching edits.
-		releaseCandidate();
-		await expect
-			.poll(() => readFileSync(`/proc/${candidate}/cmdline`, "utf8"), fast)
-			.toBe(`${core}\0serve\0--profile\0${profile}\0--session\0\0`);
-		await expect.poll(() => waiting(candidate), fast).toContain("nanosleep");
-	} finally {
-		db.exec("ROLLBACK");
-	}
+	releaseCandidate();
 	await Promise.all([firstOpen, second]);
 	assert.deepEqual(await app.evaluate(() => globalThis.reopens), [
 		"fixture-token",
 		"fixture-token",
 	]);
+	await win.getByRole("button", { name: "New page" }).first().click();
+	const initialTitle = win.getByRole("textbox", { name: "Page title" });
+	await initialTitle.fill("Session");
 	await expect(win.getByRole("status")).toHaveText("Saved");
+	const db = new DatabaseSync(join(profile, "pages.sqlite"), { timeout: 1000 });
+	t.after(() => db.close());
 	assert.equal(db.prepare("SELECT title FROM pages").get().title, "Session");
 	const first = owner();
 	assert.equal(first, candidate);
-	assert.notEqual(first, bridge);
 	const cli = (...args) =>
 		JSON.parse(execFileSync(join(bin, "rig"), args, { env, timeout: 6000 }));
 	assert.deepEqual(cli("conversation", "list", "--profile", profile), {
@@ -209,7 +226,10 @@ exec "$0" "$@"`);
 	});
 	assert.deepEqual(cli("--sidebar"), { rows: [] });
 	assert.equal(owner(), first);
-	assert.equal(readFileSync(join(home, "attempts"), "utf8"), "started\n");
+	assert.equal(
+		readFileSync(join(home, "attempts"), "utf8"),
+		"started\n".repeat(2),
+	);
 
 	await win.keyboard.press("Enter");
 	const page = (args, input = "") =>
@@ -250,47 +270,16 @@ exec "$0" "$@"`);
 	page(["restore", deleted.undo, ...version(deleted)]);
 	await expect(row(other.id)).toHaveText("Complete");
 	await expect(edit).toBeFocused();
-	// Expire a real incumbent probe, then let its read complete. The
-	// launcher must obtain a fresh healthy response before starting Core.
+	// A fresh click surfaces an existing editor and starts the missing
+	// service. Resume an unconfirmed draft through the same connection path.
 	await stop();
-	const offline = page(["append", 1], " offline");
-	await expect(edit).toHaveText(offline.body);
-	const original = readFileSync(launcher, "utf8");
-	writeFileSync(
-		launcher,
-		original +
-			`
-original = exchange
-def observe(*args):
-    global exchange
-    os.kill(${bridge}, signal.SIGSTOP)
-    try:
-        reply = original(*args)
-    finally:
-        os.kill(${bridge}, signal.SIGCONT)
-    if reply and "status" not in reply:
-        print("expired", flush=True)
-        exchange = original
-    return reply
-exchange = observe
-`,
-	);
-	try {
-		const result = await click();
-		assert.equal(result.stdout.trim(), "expired");
-	} finally {
-		writeFileSync(launcher, original);
-		process.kill(bridge, "SIGCONT");
-	}
-	const recovered = owner();
-	assert.ok(recovered && recovered !== first);
-	// Explicit activation must surface a live window even if its storage
-	// bridge has just exited. Passive probes must never activate it.
+	await expect(win.getByRole("status")).toHaveText("Reconnecting…");
+	await edit.press("Control+End");
+	await win.keyboard.insertText(" offline");
+	await expect(win.getByRole("status")).toContainText("Not saved yet");
 	await app.evaluate(({ BrowserWindow }) =>
 		BrowserWindow.getAllWindows()[0].hide(),
 	);
-	process.kill(bridge, "SIGKILL");
-	await expect.poll(() => existsSync(`/proc/${bridge}`)).toBe(false);
 	await click();
 	await expect
 		.poll(() =>
@@ -300,14 +289,22 @@ exchange = observe
 		)
 		.toBe(true);
 	await expect(initialTitle).toHaveValue("Session");
+	const recovered = owner();
+	assert.ok(recovered && recovered !== first);
+	await expect(win.getByRole("status")).toHaveText("Saved");
+	const offline = page(["read", 1]);
+	assert.ok(offline.body.endsWith(" offline"));
 	page(["write", 1, "--revision", offline.revision], "First save");
 	await expect(edit).toHaveText("First save");
 
 	await close();
 	assert.equal(owner(), recovered);
 	db.prepare(
-		"INSERT INTO conversations(rig,page,cwd,account,root,session,provider) VALUES(?,1,'nodes/1','Local',?,?,'codex')",
+		"INSERT INTO conversations(rig,cwd,account,root,session,provider) VALUES(?,'nodes/1','Local',?,?,'codex')",
 	).run(crypto.randomUUID(), join(home, ".codex"), crypto.randomUUID());
+	db.exec(
+		"INSERT INTO links SELECT rig,1 FROM conversations WHERE number=last_insert_rowid()",
+	);
 	win = await launch();
 	const body = () => win.getByRole("textbox", { name: "Markdown" });
 	await expect(body()).toHaveText("First save");
@@ -318,25 +315,25 @@ exchange = observe
 	assert.equal(owner(), recovered);
 	assert.equal(
 		readFileSync(join(home, "attempts"), "utf8"),
-		"started\nstarted\n",
+		"started\n".repeat(3),
 	);
 	await stop();
-	await expect(status).toContainText("Core unavailable");
+	await expect(status).toContainText("Refresh to check automatic status");
 	gateService("exit 3");
 	await assert.rejects(click(), {
 		code: 1,
 		stderr: /Core startup unconfirmed/,
 	});
 	assert.equal(owner(), null);
-	await expect(status).toContainText("Core unavailable");
+	await expect(status).toContainText("Refresh to check automatic status");
 	await win.getByRole("button", { name: "Close conversation" }).click();
 	await body().click();
 	await win.keyboard.press("Control+End");
 	await win.keyboard.insertText(" and recovery");
-	await expect(win.getByRole("status")).toHaveText("Saved");
+	await expect(win.getByRole("status")).toContainText("Not saved yet");
 	await win.locator(".session-open").click();
 	await win.getByRole("button", { name: "Journal", exact: true }).click();
-	await expect(status).toContainText("Core unavailable");
+	await expect(status).toContainText("Refresh to check automatic status");
 	renameSync(`${core}.real`, core);
 	await click();
 	const replacement = owner();
@@ -360,6 +357,8 @@ exchange = observe
 	await Promise.all([click(), click()]);
 	const resumed = owner();
 	assert.ok(resumed && resumed !== replacement);
+	await assert.rejects(install(), { code: 1, stderr: /veto/ });
+	assert.equal(owner(), resumed);
 	await expect(title).toHaveValue("Held draft");
 	db.exec("DROP TRIGGER fail");
 	await win.getByRole("button", { name: "Retry" }).click();
@@ -400,10 +399,7 @@ exchange = observe
 		} else {
 			assert.deepEqual(await gone, [0, null]);
 			app = undefined;
-			execFileSync(launcher, ["close", profile, String(resumed)], {
-				env,
-				timeout: 10000,
-			});
+			closeInstalled(resumed);
 		}
 	}
 	assert.equal(owner(), resumed);
@@ -412,17 +408,46 @@ exchange = observe
 	await click();
 	const early = owner();
 	assert.ok(early);
-	execFileSync(launcher, ["close", profile, String(early)], {
-		env,
-		timeout: 10000,
-	});
+	closeInstalled(early);
 	assert.equal(owner(), early);
 	win = await launch();
 	await expect(body()).toHaveText("First save and recovery");
 	await expect(win.getByRole("textbox", { name: "Page title" })).toHaveValue(
 		"Held draft",
 	);
-	await close();
+	// Delay the 300ms debounce. Only a successful close flush can put the
+	// visible text in both the final backup and the next release.
+	await win.evaluate(() => {
+		const schedule = window.setTimeout;
+		window.setTimeout = (fn, ms, ...args) =>
+			schedule(fn, ms === 300 ? 60000 : ms, ...args);
+	});
+	const draft = "Install Δ";
+	await win.getByRole("textbox", { name: "Page title" }).fill(draft);
+	assert.equal(page(["read", 1]).title, "Held draft");
+	const exited = once(app.process(), "exit", {
+		signal: AbortSignal.timeout(30000),
+	});
+	const { stdout } = await install();
+	assert.deepEqual(await exited, [0, null]);
+	app = undefined;
+	assert.match(stdout, /Confirmed: next/);
+	const backup = new DatabaseSync(stdout.match(/^Backup: (.+)$/m)[1], {
+		readOnly: true,
+	});
+	try {
+		assert.equal(
+			backup.prepare("SELECT title FROM pages WHERE id = 1").get().title,
+			draft,
+		);
+	} finally {
+		backup.close();
+	}
+	assert.equal(page(["read", 1]).title, draft);
+	const committed = page(["append", 1], " after switch");
+	assert.match((await install(true)).stdout, /Confirmed: current/);
+	assert.equal(page(["read", 1]).body, committed.body);
+	closeInstalled(owner());
 	// A failed primary is different from an intentional early close and from
 	// an incoming activation passed to an existing editor.
 	const main = join(tree, "desktop/main.cjs");
@@ -457,10 +482,7 @@ exchange = observe
 		await fresh;
 		const admitted = owner();
 		assert.ok(admitted);
-		execFileSync(launcher, ["close", profile, String(admitted)], {
-			env,
-			timeout: 10000,
-		});
+		closeInstalled(admitted);
 		await stop();
 		for (const fault of [
 			"app.requestSingleInstanceLock = () => false;",
@@ -474,7 +496,9 @@ exchange = observe
 				),
 			);
 			await assert.rejects(click(), { code: 1 });
-			assert.equal(owner(), null);
+			// The managed Core is independent of a failed editor.
+			assert.ok(owner());
+			await stop();
 		}
 		writeFileSync(
 			main,

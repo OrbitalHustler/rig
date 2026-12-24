@@ -100,9 +100,9 @@ pub fn uuid() -> Result<String> {
 
 #[derive(Serialize, Deserialize)]
 pub struct Summary {
-    number: i64,
+    number: Option<i64>,
     key: String,
-    page: i64,
+    nodes: Vec<i64>,
     cwd: String,
     profile: String,
     provider: String,
@@ -168,13 +168,29 @@ fn working_directory(db: &Connection, saved: &str, imported: bool) -> Result<Str
         .into())
 }
 
-fn check_path(root: &Path, page: i64, cwd: &str, imported: bool) -> Result<()> {
-    if imported {
-        ensure!(profile::directory(cwd), "Invalid external directory");
-    } else {
-        node_path(root, page, false)?;
+fn check_path(root: &Path, key: &str, cwd: &str, imported: bool) -> Result<()> {
+    ensure!(profile::directory(cwd), "Invalid working directory");
+    if !imported {
+        let saved = Path::new(cwd)
+            .strip_prefix(root)?
+            .to_str()
+            .context("Invalid directory")?;
+        let valid = match saved.split_once('/') {
+            Some(("nodes", id)) => id
+                .parse::<i64>()
+                .is_ok_and(|n| n > 0 && id == n.to_string()),
+            Some(("conversations", id)) => id == key,
+            _ => false,
+        };
+        ensure!(valid, "Invalid managed directory");
     }
     Ok(())
+}
+
+fn nodes(db: &Connection, key: &str) -> rusqlite::Result<Vec<i64>> {
+    db.prepare_cached("SELECT node FROM links WHERE rig=? ORDER BY node")?
+        .query_map([key], |r| r.get(0))?
+        .collect()
 }
 
 pub fn list(db: &Connection) -> Result<Vec<Summary>> {
@@ -197,21 +213,24 @@ pub(crate) fn summaries(db: &rusqlite::Transaction<'_>) -> Result<Vec<Summary>> 
         }
     }
     let mut query = db.prepare(&format!(
-        "SELECT number,rig,page,cwd,account,session IS NOT NULL,provider,name,{imported} FROM {source} ORDER BY number"
+        "SELECT number,rig,cwd,account,session IS NOT NULL,provider,name,{imported}
+         FROM {source} ORDER BY number"
     ))?;
     let rows = query.query_map([], |r| {
         let key: String = r.get(1)?;
+        let provider: String = r.get(5)?;
+        let bound = r.get(4)?;
         Ok(Summary {
             delegations: outgoing.remove(&key).unwrap_or_default(),
-            number: r.get(0)?,
+            number: (bound || provider != "claude").then_some(r.get(0)?),
+            nodes: nodes(db, &key)?,
             key,
-            page: r.get(2)?,
-            cwd: r.get(3)?,
-            profile: r.get(4)?,
-            bound: r.get(5)?,
-            provider: r.get(6)?,
-            name: r.get(7)?,
-            imported: r.get(8)?,
+            cwd: r.get(2)?,
+            profile: r.get(3)?,
+            bound,
+            provider,
+            name: r.get(6)?,
+            imported: r.get(7)?,
         })
     })?;
     let mut summaries = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -248,9 +267,8 @@ fn node_path(root: &Path, page: i64, create: bool) -> Result<String> {
 struct Link {
     imported: bool,
     key: String,
-    page: i64,
     number: i64,
-    title: String,
+    name: Option<String>,
     cwd: String,
     profile: Profile,
     session: Option<String>,
@@ -269,64 +287,39 @@ fn unavailable_page(db: &Connection, page: i64) -> Result<Refusal> {
     }))
 }
 
-fn load(db: &Connection, page: Option<i64>, key: &str) -> Result<Link> {
-    find_active(db, page, key)?.context("No active conversation")
-}
-
-// Resolve the reason in the same snapshot as the missed lookup. Journal
-// operations only need the active link and keep their own failure semantics.
-fn client_link(tx: &Connection, page: Option<i64>, key: &str) -> Result<Link> {
-    if let Some(link) = find_active(tx, page, key)? {
-        return Ok(link);
-    }
-    let actual = tx
-        .query_row("SELECT page FROM conversations WHERE rig=?", [key], |r| {
-            r.get(0)
-        })
+fn load(db: &Connection, key: &str) -> Result<Link> {
+    let mut link = db
+        .query_row(
+            &format!(
+                "SELECT number,cwd,account,root,session,nonce,pin,name,provider,{IMPORTED}
+             FROM {NAMED_ROWS} WHERE rig=?"
+            ),
+            [key],
+            |r| {
+                Ok(Link {
+                    imported: r.get(9)?,
+                    key: key.into(),
+                    number: r.get(0)?,
+                    cwd: r.get(1)?,
+                    profile: match r.get::<_, String>(8)?.as_str() {
+                        "claude" => Profile::Claude(claude::Profile {
+                            name: r.get(2)?,
+                            root: r.get(3)?,
+                        }),
+                        "codex" => Profile::Codex { root: r.get(3)? },
+                        _ => return Err(rusqlite::Error::InvalidQuery),
+                    },
+                    session: r.get(4)?,
+                    nonce: r.get(5)?,
+                    pin: r.get(6)?,
+                    name: r.get(7)?,
+                })
+            },
+        )
         .optional()?
         .with_context(|| Refusal("No active conversation".into()))?;
-    ensure!(
-        page.is_none_or(|id| id == actual),
-        Refusal("Request belongs to another page".into())
-    );
-    Err(unavailable_page(tx, actual)?.into())
-}
-
-fn find_active(db: &Connection, page: Option<i64>, key: &str) -> Result<Option<Link>> {
-    let link = db.query_row(
-        &format!(
-            "SELECT number,cwd,account,root,session,nonce,pin,p.title,provider,page,{IMPORTED}
-             FROM conversations c JOIN pages p ON p.id=c.page
-             WHERE rig=?1 AND (?2 IS NULL OR page=?2) AND p.deleted IS NULL"
-        ),
-        params![key, page],
-        |r| {
-            Ok(Link {
-                imported: r.get(10)?,
-                key: key.into(),
-                number: r.get(0)?,
-                cwd: r.get(1)?,
-                profile: match r.get::<_, String>(8)?.as_str() {
-                    "claude" => Profile::Claude(claude::Profile {
-                        name: r.get(2)?,
-                        root: r.get(3)?,
-                    }),
-                    "codex" => Profile::Codex { root: r.get(3)? },
-                    _ => return Err(rusqlite::Error::InvalidQuery),
-                },
-                page: r.get(9)?,
-                session: r.get(4)?,
-                nonce: r.get(5)?,
-                pin: r.get(6)?,
-                title: r.get(7)?,
-            })
-        },
-    );
-    let Some(mut link) = link.optional()? else {
-        return Ok(None);
-    };
     link.cwd = working_directory(db, &link.cwd, link.imported)?;
-    Ok(Some(link))
+    Ok(link)
 }
 
 fn bind(db: &Connection, provider: Provider, key: &str, session: &str) -> Result<()> {
@@ -369,7 +362,13 @@ fn start(store: &Store, b: &Budget, p: &Preview, origin: Origin) -> Result<Launc
         key: Some(p.key.clone()),
     }
     .run(store)?;
-    let create = matches!(origin, Origin::Cli { .. }) && !replay;
+    if replay {
+        return match p.profile {
+            Profile::Codex { .. } => codex_receipt(store, b, p),
+            Profile::Claude(_) => refuse("Launch already handled. Check the list."),
+        };
+    }
+    let create = matches!(origin, Origin::Cli { .. });
     if node_path(&store.path, page, create).is_err() {
         return refuse("Page directory changed. Review the launch again.");
     }
@@ -388,11 +387,6 @@ fn start(store: &Store, b: &Budget, p: &Preview, origin: Origin) -> Result<Launc
             Prepared::Claude(profile, Box::new(cmd))
         }
         Profile::Codex { root } => {
-            // A saved request only verifies its receipt. Recheck under the
-            // write transaction below in case another caller wins during setup.
-            if replay {
-                return codex_receipt(store, b, p);
-            }
             let mut client = match codex::Client::interactive(b, root) {
                 Ok(client) => client,
                 Err(e) => {
@@ -445,7 +439,7 @@ fn start(store: &Store, b: &Budget, p: &Preview, origin: Origin) -> Result<Launc
                 return Ok(Launch::BindingUnconfirmed(session));
             }
             if matches!(provider, Provider::Codex) {
-                // Even deletion or a read failure here cannot undo dispatch.
+                // A read failure here cannot undo dispatch.
                 return Ok(
                     codex_receipt(store, b, p).unwrap_or(Launch::Uncertain(HISTORY_UNVERIFIED))
                 );
@@ -467,18 +461,42 @@ fn native_selector(db: &Connection, key: &str) -> Result<bool> {
     )?)
 }
 
-fn reserved(db: &Connection, key: &str) -> Result<bool> {
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM conversations WHERE rig=?)",
-        [key],
-        |r| r.get(0),
-    )?)
+// Match retries to the saved membership, even when every node has been deleted.
+// Recheck under the reservation transaction before handing off to the provider.
+fn inspect(db: &Connection, key: Option<&str>, requested: &[i64]) -> Result<bool> {
+    if let Some(key) = key
+        && db
+            .prepare_cached("SELECT 1 FROM conversations WHERE rig=?")?
+            .exists([key])?
+    {
+        ensure!(
+            nodes(db, key)? == requested,
+            Refusal("Request belongs to another page".into())
+        );
+        return Ok(true);
+    }
+    for &node in requested {
+        if !visible(db, node)? {
+            return Err(unavailable_page(db, node)?.into());
+        }
+    }
+    Ok(false)
+}
+
+fn link_nodes(db: &rusqlite::Transaction<'_>, key: &str, nodes: &[i64]) -> Result<()> {
+    for node in nodes {
+        db.execute(
+            "INSERT INTO links(rig,node) VALUES(?,?)",
+            params![key, node],
+        )?;
+    }
+    Ok(())
 }
 
 // A desktop confirmation cannot authorize an attempt that arrived since preview.
 fn approved(db: &Connection, page: i64, acknowledged: &[String]) -> Result<bool> {
     let mut q = db.prepare(
-        "SELECT rig FROM conversations WHERE page=? AND session IS NULL ORDER BY number",
+        "SELECT rig FROM conversations JOIN links USING(rig) WHERE node=? AND session IS NULL ORDER BY number",
     )?;
     let pending = q
         .query_map([page], |r| r.get::<_, String>(0))?
@@ -489,13 +507,13 @@ fn approved(db: &Connection, page: i64, acknowledged: &[String]) -> Result<bool>
 const HISTORY_UNVERIFIED: &str = "Codex ID saved. Rig could not verify the thread history. Keep the daemon running and choose Check before opening.";
 
 fn codex_receipt(store: &Store, b: &Budget, p: &Preview) -> Result<Launch> {
-    let link = store.link(Some(p.page), &p.key)?;
+    let link = store.link(&p.key)?;
     let (Profile::Codex { root }, Profile::Codex { root: expected }) = (&link.profile, &p.profile)
     else {
         anyhow::bail!("Request belongs to another provider");
     };
     ensure!(
-        !link.imported && link.cwd == p.cwd && root == expected,
+        !link.imported && root == expected,
         "Request belongs to another launch"
     );
     let Some(session) = &link.session else {
@@ -551,8 +569,8 @@ impl Link {
     }
 }
 
-fn visit(store: &Store, b: &Budget, page: i64, key: &str, open: bool) -> Result<&'static str> {
-    let row = store.link(Some(page), key)?;
+fn visit(store: &Store, b: &Budget, key: &str, open: bool) -> Result<&'static str> {
+    let row = store.link(key)?;
     let session = match (&row.session, &row.profile) {
         (Some(s), _) => s.clone(),
         (None, Profile::Codex { .. }) => {
@@ -624,10 +642,7 @@ fn visit(store: &Store, b: &Budget, page: i64, key: &str, open: bool) -> Result<
     }
     if ended.is_some() {
         let changed = || {
-            ensure!(
-                store.link(Some(page), key)?.pin != row.pin,
-                "Waiting for recovery"
-            );
+            ensure!(store.link(key)?.pin != row.pin, "Waiting for recovery");
             Ok(())
         };
         if !recovering || herdr::wait(b, changed).is_err() {
@@ -665,7 +680,8 @@ fn visit(store: &Store, b: &Budget, page: i64, key: &str, open: bool) -> Result<
             let _ = cancel();
             return Err(error);
         }
-        let Ok(terminal) = herdr::create(b, &row.cwd, row.number, &row.title, &argv) else {
+        let Ok(terminal) = herdr::create(b, &row.cwd, row.number, row.name.as_deref(), &argv)
+        else {
             cancel()?;
             return Ok("Herdr could not start the terminal command. Open again to retry.");
         };
@@ -675,7 +691,7 @@ fn visit(store: &Store, b: &Budget, page: i64, key: &str, open: bool) -> Result<
     let nonce = nonce.context("Missing attempt")?;
     let args = herdr::argv(path, key, &nonce)?;
     let verify = || {
-        let current = store.link(Some(page), key)?;
+        let current = store.link(key)?;
         ensure!(current.nonce.as_ref() == Some(&nonce), "Changed attachment");
         let pin: herdr::Pin = serde_json::from_str(&current.pin.context("Awaiting terminal")?)?;
         let pane = pin.verify(b, &args, expected.as_deref(), &selector)?;
@@ -723,23 +739,29 @@ fn visit(store: &Store, b: &Budget, page: i64, key: &str, open: bool) -> Result<
     }
 }
 
-pub fn handle(store: &Store, page: i64, action: Action) -> Result<Value> {
+pub fn handle(store: &Store, page: Option<i64>, action: Action) -> Result<Value> {
+    let destination = || page.context("Missing page");
     let b = Budget::new()?;
     let message = match action {
         Action::Browse => {
-            return Ok(codex::existing::browse(store, &b, page).unwrap_or_else(|e| {
+            return Ok(codex::existing::browse(store, &b, destination()?).unwrap_or_else(|e| {
                 json!({"message":codex::message(&e, "Could not read the saved conversation list. Check the Codex home and try again.")})
             }));
         }
         Action::Link { selection } => {
-            match codex::existing::link(store, &b, page, selection) {
-                Ok(()) => "Conversation linked. Open it in Herdr App.".into(),
+            match codex::existing::link(store, &b, destination()?, selection) {
+                Ok((_,true)) => "Conversation linked. Open it in Herdr App.".into(),
+                Ok((key,false)) => format!("Already linked as {key}. Find it under All conversations."),
                 Err(e) => codex::message(&e, "Could not link this conversation. Check its folder, history and daemon, or refresh to see if it’s already linked.").into(),
             }
         }
         Action::List => String::new(),
         Action::Preview { provider } => {
-            let Ok(cwd) = store.visible(page).and_then(|_| node_path(&store.path, page, true)) else {
+            let page = destination()?;
+            let Ok(cwd) = store
+                .visible(page)
+                .and_then(|_| node_path(&store.path, page, true))
+            else {
                 return Ok(
                     json!({"message":format!("Cannot open nodes/{page}. Check the Rig profile’s permissions and make sure both path components are real directories.")}),
                 );
@@ -755,9 +777,14 @@ pub fn handle(store: &Store, page: i64, action: Action) -> Result<Value> {
                 },
                 Provider::Codex => {
                     let root = match codex::home()
-                        .and_then(|root| codex::Client::interactive(&b, &root).map(|_| root)) {
+                        .and_then(|root| codex::Client::interactive(&b, &root).map(|_| root))
+                    {
                         Ok(root) => root,
-                        Err(e) => return Ok(json!({"cwd":cwd,"message":codex::message(&e, "Check the local Codex installation and ~/.codex directory.")})),
+                        Err(e) => {
+                            return Ok(
+                                json!({"cwd":cwd,"message":codex::message(&e, "Check the local Codex installation and ~/.codex directory.")}),
+                            );
+                        }
                     };
                     Profile::Codex { root }
                 }
@@ -768,14 +795,7 @@ pub fn handle(store: &Store, page: i64, action: Action) -> Result<Value> {
         Action::Start {
             preview,
             acknowledged,
-        } => match start(
-            store,
-            &b,
-            &preview,
-            Origin::Desktop {
-                acknowledged,
-            },
-        )? {
+        } => match start(store, &b, &preview, Origin::Desktop { acknowledged })? {
             Launch::Bound(_) => "Conversation added. Open it in Herdr App.".into(),
             Launch::BindingUnconfirmed(session) => format!(
                 "Session {session} started. Rig could not confirm saving its ID. Check before starting another conversation."
@@ -783,8 +803,8 @@ pub fn handle(store: &Store, page: i64, action: Action) -> Result<Value> {
             Launch::Uncertain(message) => message.into(),
             Launch::Refused(message) => message,
         },
-        Action::Check { key } => visit(store, &b, page, &key, false)?.into(),
-        Action::Open { key } => visit(store, &b, page, &key, true)?.into(),
+        Action::Check { key } => visit(store, &b, &key, false)?.into(),
+        Action::Open { key } => visit(store, &b, &key, true)?.into(),
     };
     // A failed refresh cannot change the action's outcome. Omit stale rows
     // so the workspace keeps its last snapshot.
@@ -805,24 +825,43 @@ pub struct RollbackReader {
     file: fs::File,
 }
 
-impl RollbackReader {
-    // Under Core's exclusive lock, let SQLite roll back an interrupted write
-    // before admitting readers. A clean profile needs only read access.
-    pub fn open_owner(profile: &Path) -> Result<Self> {
-        let reader = Self::open(profile)?;
-        if reader.file.metadata()?.len() > 0
-            && !profile.join("pages.sqlite-journal").try_exists()?
-        {
+pub struct CoreStore {
+    pub reader: std::sync::Arc<RollbackReader>,
+    _owner: fs::File,
+}
+
+impl CoreStore {
+    // Keep one descriptor for the entire service lifetime. Only the owner
+    // may recover or upgrade this database before the first client arrives.
+    pub fn open(profile: &Path, owner: fs::File) -> Result<Self> {
+        owner.try_lock()?;
+        crate::versions::recover(profile)?;
+        let reader = RollbackReader::open(profile)?;
+        let current = if reader.file.metadata()?.len() == 0 {
+            false
+        } else {
             let db = reader.connection()?;
-            if crate::versions::is_current(&db)? {
+            let current = crate::versions::is_current(&db)?;
+            if current {
                 crate::versions::check(&db)?;
-                return Ok(reader);
             }
+            current
+        };
+        if !current {
+            Pages::open(&reader.path)?;
         }
-        Pages::open(&reader.path)?;
-        Ok(reader)
+        Ok(Self {
+            reader: std::sync::Arc::new(reader),
+            _owner: owner,
+        })
     }
 
+    pub(crate) fn writer(&self) -> Result<Pages> {
+        Pages::current(&self.reader.path)
+    }
+}
+
+impl RollbackReader {
     pub fn open(profile: &Path) -> Result<Self> {
         let path = profile.join("pages.sqlite");
         let file = database_file(&path)?;
@@ -831,17 +870,6 @@ impl RollbackReader {
 
     pub fn file(&self) -> &fs::File {
         &self.file
-    }
-
-    pub(crate) fn writer(&self) -> Result<Pages> {
-        check_rollback(&self.file)?;
-        Pages::current(&self.path)
-    }
-
-    pub fn sequence(&self) -> Result<i64> {
-        let db = self.connection()?;
-        check_schema(&db)?;
-        crate::versions::sequence(&db)
     }
 
     fn connection(&self) -> Result<Connection> {
@@ -882,7 +910,7 @@ pub fn attach() -> Result<()> {
         anyhow::bail!("Invalid attachment")
     };
     let store = &reads::helper(Path::new(path))?;
-    let row = store.link(None, key)?;
+    let row = store.link(key)?;
     let session = row.session.as_deref().context("No session")?;
     store.check(&row)?;
     ensure!(
@@ -919,7 +947,7 @@ pub fn attach() -> Result<()> {
     }
     .write(store)?;
     let selector = row.lookup(store, &b, session, Lookup::Resume)?;
-    let current = store.link(None, key)?;
+    let current = store.link(key)?;
     ensure!(
         current.nonce.as_ref() == Some(nonce) && current.pin.as_ref() == Some(&original),
         "Attachment expired"
@@ -984,6 +1012,17 @@ fn enrich_pin(
 mod tests {
     use super::*;
     #[test]
+    fn managed_conversation_folder_belongs_to_its_key() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().join("conversations/one");
+        fs::create_dir_all(&folder)?;
+        let path = folder.to_str().unwrap();
+        check_path(dir.path(), "one", path, false)?;
+        assert!(check_path(dir.path(), "two", path, false).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn managed_folders_follow_the_page_and_imports_keep_the_selected_path() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let before = dir.path().join("before");
@@ -996,23 +1035,24 @@ mod tests {
         let old = node_path(&before, 1, true)?;
         node_path(&before, 2, true)?;
         db.execute_batch(
-            "INSERT INTO conversations(rig,page,cwd,account,root,provider) VALUES
-            ('one',1,'nodes/1','Demo','root','claude'),('two',2,'nodes/2','Local','root','codex');",
+            "INSERT INTO conversations(rig,cwd,account,root,provider) VALUES
+            ('one','nodes/1','Demo','root','claude'),('two','nodes/2','Local','root','codex');
+            INSERT INTO links VALUES ('one',1),('two',2);",
         )?;
-        db.execute("INSERT INTO conversations(rig,page,cwd,account,root,provider) VALUES('external',1,?,'Local','root','codex')",[&old])?;
+        db.execute("INSERT INTO conversations(rig,cwd,account,root,provider) VALUES('external',?,'Local','root','codex')",[&old])?;
         db.execute("INSERT INTO codex_imports VALUES('external')", [])?;
         drop(pages);
         fs::rename(&before, &after)?;
         let pages = Pages::open(&after.join("pages.sqlite"))?;
         let db = &pages.0;
         for row in list(db)? {
-            let link = load(db, None, &row.key)?;
+            let link = load(db, &row.key)?;
             assert_eq!(link.cwd, row.cwd);
             if row.imported {
                 assert_eq!(row.cwd, old);
-                assert!(check_path(&after, row.page, &row.cwd, true).is_err());
+                assert!(check_path(&after, &row.key, &row.cwd, true).is_err());
             } else {
-                assert_eq!(row.cwd, node_path(&after, row.page, false)?);
+                assert_eq!(row.cwd, node_path(&after, row.nodes[0], false)?);
             }
         }
         Ok(())
@@ -1030,15 +1070,18 @@ mod tests {
         let mut other = Connection::open(&path)?;
         let writer = other.transaction()?;
         writer.execute(
-            "INSERT INTO conversations(rig,page,cwd,account,root,provider)
-             VALUES('first',1,'nodes/1','Local','root','codex')",
+            "INSERT INTO conversations(rig,cwd,account,root,provider)
+             VALUES('first','nodes/1','Local','root','codex')",
             [],
         )?;
+        link_nodes(&writer, "first", &[1])?;
         save_name(&writer, "first", SavedName::cli("Worker")?)?;
         writer.commit()?;
         assert!(summaries(&reader)?.is_empty());
         drop(reader);
-        assert_eq!(list(&pages.0)?[0].name.as_deref(), Some("Worker"));
+        let saved = list(&pages.0)?;
+        assert_eq!(saved[0].name.as_deref(), Some("Worker"));
+        assert_eq!(saved[0].nodes, [1]);
         Ok(())
     }
 
@@ -1050,8 +1093,8 @@ mod tests {
         pages.create("a", None)?;
         let db = &pages.0;
         db.execute(
-            "INSERT INTO conversations(rig,page,cwd,account,root,session,nonce,pin)
-            VALUES('rig',1,'nodes/1','demo','root','session','current','claim')",
+            "INSERT INTO conversations(rig,cwd,account,root,session,nonce,pin)
+            VALUES('rig','nodes/1','demo','root','session','current','claim')",
             [],
         )?;
         let other = Connection::open(&path)?;
@@ -1069,7 +1112,7 @@ mod tests {
             .is_err()
         );
         other.execute_batch("ROLLBACK")?;
-        assert_eq!(load(db, None, "rig")?.pin.as_deref(), Some("claim"));
+        assert_eq!(load(db, "rig")?.pin.as_deref(), Some("claim"));
         assert_eq!(
             enrich_pin(db, "rig", "old", "claim", "display", None, Duration::ZERO)?,
             0
@@ -1090,7 +1133,7 @@ mod tests {
             enrich_pin(db, "rig", "current", "claim", "late", None, Duration::ZERO)?,
             0
         );
-        assert_eq!(load(db, None, "rig")?.pin.as_deref(), Some("display"));
+        assert_eq!(load(db, "rig")?.pin.as_deref(), Some("display"));
         Ok(())
     }
     #[test]
@@ -1100,17 +1143,17 @@ mod tests {
         pages.create("a", None)?;
         let db = &pages.0;
         db.execute(
-            "INSERT INTO conversations(rig,page,cwd,account,root,session,nonce)
-                    VALUES('rig',1,'nodes/1','demo','root','session','current')",
+            "INSERT INTO conversations(rig,cwd,account,root,session,nonce)
+                    VALUES('rig','nodes/1','demo','root','session','current')",
             [],
         )?;
         assert!(release(db, "rig", "prior", None).is_err());
         assert!(release(db, "other", "current", None).is_err());
-        assert_eq!(load(db, None, "rig")?.nonce.as_deref(), Some("current"));
+        assert_eq!(load(db, "rig")?.nonce.as_deref(), Some("current"));
         db.execute("UPDATE conversations SET pin='claimed' WHERE rig='rig'", [])?;
         assert!(release(db, "rig", "current", None).is_err());
         assert!(release(db, "rig", "current", Some("previous")).is_err());
-        let link = load(db, None, "rig")?;
+        let link = load(db, "rig")?;
         assert_eq!(link.pin.as_deref(), Some("claimed"));
         assert_eq!(link.nonce.as_deref(), Some("current"));
         Ok(())
@@ -1124,10 +1167,10 @@ mod tests {
         pages.create("page", None)?;
         pages.0.execute_batch(
             r#"
-            INSERT INTO conversations(number,rig,page,cwd,account,root,session,nonce,pin) VALUES
-                (7,'started',1,'nodes/1','demo','root','same','attempt',
+            INSERT INTO conversations(number,rig,cwd,account,root,session,nonce,pin) VALUES
+                (7,'started','nodes/1','demo','root','same','attempt',
                 '{"terminal":"t1","created":1,"pid":2,"start":"old","selector":"aaaaaaaa"}'),
-                (9,'pending',1,'nodes/1','demo','root',NULL,NULL,NULL);
+                (9,'pending','nodes/1','demo','root',NULL,NULL,NULL);
         "#,
         )?;
         drop(pages);
@@ -1136,15 +1179,15 @@ mod tests {
         let rows = list(db)?;
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|r| r.provider == "claude"));
-        assert_eq!((rows[0].number, rows[1].number), (7, 9));
-        assert!(load(db, Some(1), "pending")?.session.is_none());
-        let link = load(db, Some(1), "started")?;
+        assert_eq!((rows[0].number, rows[1].number), (Some(7), None));
+        assert!(load(db, "pending")?.session.is_none());
+        let link = load(db, "started")?;
         assert_eq!(link.nonce.as_deref(), Some("attempt"));
         let pin: herdr::Pin = serde_json::from_str(&link.pin.unwrap())?;
         assert!(matches!(pin.selector, Some(Selector::Claude(_))));
         db.execute(
-            "INSERT INTO conversations(rig,page,cwd,account,root,session,provider)
-            VALUES('other',1,'nodes/1','Local','root','same','codex')",
+            "INSERT INTO conversations(rig,cwd,account,root,session,provider)
+            VALUES('other','nodes/1','Local','root','same','codex')",
             [],
         )?;
         assert!(bind(db, Provider::Claude, "pending", "same").is_err());
@@ -1162,20 +1205,20 @@ mod tests {
         let second = uuid()?;
         for (page, key) in [(1, &first), (2, &second)] {
             db.execute(
-                "INSERT INTO conversations(rig,page,cwd,account,root,provider)
-                 VALUES(?1,?2,'nodes/'||?2,'Local','root','codex')",
+                "INSERT INTO conversations(rig,cwd,account,root,provider)
+                 VALUES(?1,'nodes/'||?2,'Local','root','codex')",
                 params![key, page],
             )?;
         }
         db.execute("UPDATE pages SET deleted=1 WHERE id=1", [])?;
         assert!(bind(db, Provider::Codex, &second, &first).is_err());
-        assert!(load(db, None, &second)?.session.is_none());
+        assert!(load(db, &second)?.session.is_none());
         bind(db, Provider::Codex, &second, &uuid()?)?;
         Ok(())
     }
 
     #[test]
-    fn scope_and_page_constrain_binding() -> Result<()> {
+    fn account_scope_constrains_binding() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let pages = Pages::open(&dir.path().join("pages.sqlite"))?;
         pages.create("a", None)?;
@@ -1183,7 +1226,7 @@ mod tests {
         let db = &pages.0;
         for (rig, root) in [("a", "one"), ("b", "two"), ("c", "two")] {
             db.execute(
-                "INSERT INTO conversations(rig,page,cwd,account,root) VALUES(?,1,'nodes/1','demo',?)",
+                "INSERT INTO conversations(rig,cwd,account,root) VALUES(?,'nodes/1','demo',?)",
                 [rig, root],
             )?;
         }
@@ -1192,8 +1235,7 @@ mod tests {
         assert!(discard_unbound(db, "a").is_err());
         assert!(bind(db, Provider::Claude, "b", "other").is_err());
         assert!(bind(db, Provider::Claude, "c", "same").is_err());
-        assert!(load(db, Some(2), "a").is_err());
-        assert_eq!(load(db, Some(1), "a")?.session.as_deref(), Some("same"));
+        assert_eq!(load(db, "a")?.session.as_deref(), Some("same"));
         Ok(())
     }
 }

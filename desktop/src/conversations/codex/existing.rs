@@ -3,7 +3,7 @@ use crate::profile::directory;
 // Listing never loads turns. A listing is a hint, not authority to bind.
 use super::{Budget, Client, ThreadKind, home, rollout_path, verify_file};
 use crate::conversations::{bind, label_control, native_selector, save_name, uuid};
-use crate::pages::visible;
+use crate::conversations::{inspect, link_nodes, working_directory};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -113,7 +113,12 @@ pub(crate) fn excluded(db: &Connection, root: &str) -> Result<HashSet<String>> {
     Ok(excluded)
 }
 
-pub(crate) fn link(store: &Store, b: &Budget, page: i64, selection: Selection) -> Result<()> {
+pub(crate) fn link(
+    store: &Store,
+    b: &Budget,
+    page: i64,
+    selection: Selection,
+) -> Result<(String, bool)> {
     let Selection { root, id, cwd } = selection;
     ensure!(directory(&cwd), "Invalid selection");
     let metadata =
@@ -127,7 +132,7 @@ pub(crate) fn link(store: &Store, b: &Budget, page: i64, selection: Selection) -
         cwd,
         label,
     }
-    .write(store)
+    .run(store)
 }
 
 pub(crate) fn record(
@@ -137,28 +142,38 @@ pub(crate) fn record(
     id: &str,
     cwd: &str,
     label: Option<&str>,
-) -> Result<()> {
+) -> Result<(String, bool)> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    ensure!(visible(&tx, page)?, "Page unavailable");
     let existing = tx
         .query_row(
-            "SELECT page,cwd FROM conversations
+            "SELECT rig,cwd,rig IN (SELECT rig FROM codex_imports) FROM conversations
          WHERE provider='codex' AND root=? AND session=? COLLATE NOCASE",
             [root, id],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
+            },
         )
         .optional()?;
-    if let Some((owner, folder)) = existing {
-        ensure!(owner == page && folder == cwd, "Already linked elsewhere");
-        return Ok(());
+    if let Some((key, folder, imported)) = existing {
+        ensure!(
+            working_directory(&tx, &folder, imported)? == cwd,
+            "Conversation folder changed"
+        );
+        return Ok((key, false));
     }
+    inspect(&tx, None, &[page])?;
     let key = uuid()?;
     ensure!(!native_selector(&tx, &key)?, "Conflicting ID");
     tx.execute(
-        "INSERT INTO conversations(rig,page,cwd,account,root,provider)
-         VALUES(?,?,?,'Local',?,'codex')",
-        params![key, page, cwd, root],
+        "INSERT INTO conversations(rig,cwd,account,root,provider)
+         VALUES(?,?,'Local',?,'codex')",
+        params![key, cwd, root],
     )?;
+    link_nodes(&tx, &key, &[page])?;
     bind(&tx, Provider::Codex, &key, id)?;
 
     tx.execute("INSERT INTO codex_imports VALUES(?)", [&key])?;
@@ -166,7 +181,7 @@ pub(crate) fn record(
         save_name(&tx, &key, SavedName(name))?;
     }
     tx.commit()?;
-    Ok(())
+    Ok((key, true))
 }
 
 #[cfg(test)]
@@ -224,7 +239,7 @@ mod tests {
                 expected: [1].into(),
             })?
             .unwrap();
-        assert!(
+        assert_eq!(
             record(
                 &mut pages.0,
                 2,
@@ -232,16 +247,17 @@ mod tests {
                 &id.to_ascii_uppercase(),
                 &cwd,
                 None
-            )
-            .is_err()
+            )?,
+            (key.clone(), false)
         );
+        assert!(record(&mut pages.0, 2, "root", &id, "other", None).is_err());
         assert!(record(&mut pages.0, 1, "root", &uuid()?, &cwd, None).is_err());
         assert!(record(&mut pages.0, 2, "root", &key, &cwd, None).is_err());
         pages.change(Change::Restore { id: 1 })?;
         let rows = list(&pages.0)?;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].key, key);
-        assert_eq!(rows[0].page, 1);
+        assert_eq!(rows[0].nodes, [1]);
         Ok(())
     }
 

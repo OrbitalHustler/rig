@@ -113,6 +113,7 @@ export function Chat({
 	journal,
 	showJournal,
 	rows,
+	recipients,
 	row,
 	openPeer,
 	activity,
@@ -122,6 +123,7 @@ export function Chat({
 	journal: boolean;
 	showJournal: (value: boolean) => void;
 	rows: Conversation[];
+	recipients: Conversation[];
 	row: Conversation;
 	openPeer: (key: string) => void;
 	activity?: string;
@@ -234,7 +236,7 @@ export function Chat({
 				{selected && (
 					<Notify
 						row={row}
-						rows={rows}
+						rows={recipients}
 						assignment={selected}
 						close={() => select(undefined)}
 					/>

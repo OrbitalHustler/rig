@@ -114,7 +114,7 @@ class Tray(unittest.TestCase):
         for program in ("rig", "rig-core"):
             shutil.copy(BIN / program, tree / "target/debug" / program)
         shutil.copy(self.deploy, tree / "launcher")
-        subprocess.run([BIN / "rig-core", "bridge", self.db], input=b"", check=True, env=self.env, timeout=5)
+        self.db.touch(mode=0o600)
         subprocess.run([self.deploy, "restore", "current"], check=True, env=self.env, timeout=5)
         self.args = ["--profile", self.profile]
         self.tree = tree
@@ -184,12 +184,13 @@ class Tray(unittest.TestCase):
             self.assertIn(255, data[::4])
         return icons
 
+    def stage_editor(self):
+        # Run the window from the same release as its Core.
+        for directory in ("desktop", "target/desktop", "node_modules/electron/dist"):
+            shutil.copytree(directory, self.tree / directory, dirs_exist_ok=True)
+
     def editor(self, mode):
-        # The bridge and Core verify each other's release-local executables.
-        tree = self.profile.parent / ".local/opt/rig/releases/current"
-        for directory in ("desktop", "target/desktop"):
-            shutil.copytree(directory, tree / directory, dirs_exist_ok=True)
-        return self.process("node", "tests/wake/tray-editor.mjs", tree / "desktop/main.cjs", mode,
+        return self.process("node", "tests/wake/tray-editor.mjs", self.tree / "desktop/main.cjs", mode,
                               stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE)
 
@@ -217,6 +218,7 @@ class Tray(unittest.TestCase):
         running = self.icons()
         key = self.action("Quit Rig Core")
         self.assert_owner()
+        self.stage_editor()
         editor = self.editor("open")
         self.assertEqual(self.line(editor), "ready")
         profile = dict(path=str(self.profile), directory=identity(self.profile),
@@ -236,8 +238,8 @@ class Tray(unittest.TestCase):
         self.assertIn(b"lock", duplicate.stdout)
         self.assertIsNone(core.poll())
         self.bus.release_name(WATCHER)
-        # One stalled exchange may finish. A queued client must not
-        # reopen admission once the final job completes.
+        # One stalled reader must not delay another. Both must leave
+        # when the last job completes.
         with socket.socket(socket.AF_UNIX) as stalled, socket.socket(socket.AF_UNIX) as queued:
             address = "\0rig-read-%s-%s" % tuple(profile["directory"])
             stalled.settimeout(5)
@@ -246,14 +248,15 @@ class Tray(unittest.TestCase):
             self.assertEqual(receive(stalled)["pid"], self.pid)
             queued.connect(address)
             queued.sendall(frame(request(conversation_list_v1=profile)))
+            queued.settimeout(5)
+            self.assertEqual(receive(queued)["pid"], self.pid)
             gate.close()
             Path(gate.name).unlink()
             self.assertEqual(core.wait(timeout=6), 0)
             self.assertEqual(stalled.recv(1), b"")
-            try:
-                self.assertEqual(queued.recv(1), b"")
-            except ConnectionResetError:
-                pass
+            self.assertEqual(queued.recv(1), b"")
+            with socket.socket(socket.AF_UNIX) as later, self.assertRaises(ConnectionRefusedError):
+                later.connect(address)
         until(lambda: not self.bus.name_has_owner(first))
         self.assertFalse(self.watcher.items)
 
@@ -357,8 +360,7 @@ class Tray(unittest.TestCase):
         self.bus.request_name(WATCHER)
         core = self.start()
         self.registration()
-        for directory in ("desktop", "target/desktop"):
-            shutil.copytree(directory, self.tree / directory, dirs_exist_ok=True)
+        self.stage_editor()
         # Pause real Electron just before the singleton. Kill the installed
         # launcher, then ask the tray to quit while the editor is still gated.
         main = self.tree / "desktop/main.cjs"
@@ -370,9 +372,6 @@ fs.writeFileSync(join(directory, "paused"), String(process.pid));
 while (!fs.existsSync(join(directory, "resume")))
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
 """))
-        electron = Path("node_modules/electron/dist/electron").resolve()
-        binary = self.tree / "node_modules/electron/dist/electron"
-        binary.write_text(f'#!/bin/sh\nexec "{electron}" "$@"\n')
         rig = self.deploy.with_name("Rig")
         rig.symlink_to(self.deploy)
         launcher = self.process(rig, "--ozone-platform=headless", "--disable-gpu")

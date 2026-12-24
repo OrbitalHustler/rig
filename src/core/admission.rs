@@ -15,9 +15,36 @@ use std::{
 };
 use tokio::io::Interest;
 
-pub(crate) fn verify(database: [u64; 2], write: bool) -> Result<()> {
+pub type Identity = [u64; 2];
+
+// Created once under the owner lock. Read projections remain available
+// when the profile grants no write access.
+pub(super) fn grant(profile: &Path) -> Result<Identity> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let dir = profile.join(".control");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&dir)?;
+    let owned = |m: &fs::Metadata| m.uid() == rustix::process::geteuid().as_raw();
+    let folder = dir.symlink_metadata()?;
+    ensure!(folder.is_dir() && owned(&folder) && folder.mode() & 0o777 == 0o700);
+    let file = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .mode(0o600)
+        .open(dir.join("write"))?;
+    let meta = file.metadata()?;
+    ensure!(meta.is_file() && owned(&meta) && meta.nlink() == 1 && meta.mode() & 0o077 == 0);
+    Ok([meta.dev(), meta.ino()])
+}
+
+pub(crate) fn verify(database: Identity, grant: Option<Identity>) -> Result<()> {
     let mut byte = [0];
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
     let msg = recvmsg(
         io::stdin(),
@@ -31,25 +58,27 @@ pub(crate) fn verify(database: [u64; 2], write: bool) -> Result<()> {
         anyhow::bail!("Missing read proof")
     };
     let file = fs::File::from(files.next().context("Missing database")?);
-    ensure!(files.next().is_none() && messages.next().is_none());
     let meta = file.metadata()?;
     ensure!(meta.is_file() && meta.nlink() == 1 && [meta.dev(), meta.ino()] == database);
-    if write {
+    if let Some(expected) = grant {
         use rustix::fs::{OFlags, fcntl_getfl};
+        let proof = fs::File::from(files.next().context("Missing write grant")?);
+        let grant = proof.metadata()?;
         ensure!(
-            fcntl_getfl(&file)?.contains(OFlags::RDWR),
-            "Expected writable database"
+            [grant.dev(), grant.ino()] == expected && fcntl_getfl(&proof)?.contains(OFlags::RDWR),
+            "Expected writable grant"
         );
     }
+    ensure!(files.next().is_none() && messages.next().is_none());
     file.read_exact_at(&mut byte, 0)?;
     Ok(())
 }
 
 pub(super) async fn admit(
     stream: &mut UnixStream,
-    database: [u64; 2],
-    write: bool,
-    subscription: bool,
+    database: Identity,
+    grant: Option<Identity>,
+    window: bool,
 ) -> Result<()> {
     // Peek without a control buffer. Leave the rights queued for the child.
     let n = timeout(
@@ -64,8 +93,13 @@ pub(super) async fn admit(
     ensure!(n == 1);
     let mut child = tokio::process::Command::new("/proc/self/exe")
         .env_clear()
-        .arg(if write { "verify-write" } else { "verify-read" })
-        .args(database.map(|n| n.to_string()))
+        .arg("verify-read")
+        .args(
+            database
+                .into_iter()
+                .chain(grant.into_iter().flatten())
+                .map(|n| n.to_string()),
+        )
         .stdin(Stdio::from(stream.as_fd().try_clone_to_owned()?))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -80,8 +114,7 @@ pub(super) async fn admit(
     };
     ensure!(
         status.success()
-            && (subscription
-                || timeout(Duration::from_secs(2), stream.read(&mut [0])).await?? == 0)
+            && (window || timeout(Duration::from_secs(2), stream.read(&mut [0])).await?? == 0)
     );
     Ok(())
 }

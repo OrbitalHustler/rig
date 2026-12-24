@@ -46,7 +46,21 @@ trust_level = "trusted"
 const daemon = (cmd) => JSON.parse(run("codex", "app-server", "daemon", cmd));
 daemon("start");
 console.log(daemon("version"));
-run("/rig-core", "bridge", "/fixture/pages.sqlite");
+const seeder = spawn("/rig-core", [
+	"serve",
+	"--profile",
+	"/fixture",
+	"--trial",
+]);
+const seeded = once(seeder, "exit");
+await until(
+	async () =>
+		(await invoke(["core", "status", "--profile", "/fixture"])).pid ===
+		seeder.pid,
+	"empty profile",
+);
+seeder.kill();
+assert.deepEqual(await seeded, [0, null]);
 const db = new DatabaseSync("/fixture/pages.sqlite");
 db.exec(
 	"INSERT INTO pages(id,token,title,position) VALUES(1,'one','saved',0);",
@@ -59,8 +73,9 @@ async function create() {
 	await creator.call("thread/name/set", { threadId, name: `rig-${id}` });
 	await creator.call("thread/read", { threadId, includeTurns: true });
 	db.prepare(
-		"INSERT INTO conversations(rig,page,cwd,provider,root,session,account) VALUES(?,1,?,'codex',?,?,'')",
+		"INSERT INTO conversations(rig,cwd,provider,root,session,account) VALUES(?,?,'codex',?,?,'')",
 	).run(id, "nodes/1", home, threadId);
+	db.prepare("INSERT INTO links VALUES(?,1)").run(id);
 	return { id, threadId };
 }
 const worker = await create();
@@ -358,6 +373,8 @@ console.log(
 	"PASS busy queue, pending duplicate, external watcher and idle coordinator",
 );
 
+// Both sides have been put away since registration. The wait survives by ID.
+db.exec("UPDATE pages SET deleted=1 WHERE id=1");
 // No Rig process remains. Release the model and verify through Codex.
 const readSleeping = async () =>
 	(
@@ -403,9 +420,10 @@ assert.deepEqual(
 	],
 );
 console.log(
-	"PASS stopped watcher, input disabled, concurrent recovery",
+	"PASS put-away pair, stopped watcher, input disabled, concurrent recovery",
 	JSON.stringify(recovered[0]),
 );
+db.exec("UPDATE pages SET deleted=NULL WHERE id=1");
 const race = key(),
 	late = key(),
 	finalLate = key(),
@@ -734,6 +752,24 @@ for (const name of ["B", "A"]) {
 	finish.resolve();
 	const turn = await finished(worker, assignment);
 	assert.equal(inspect(assignment).state, "pending");
+	// Give the storage-only Core even a *ready* wait in this private fixture.
+	// A normal executor sweeps immediately and then every second.
+	const trial = execFile("/rig-core", [
+		"serve",
+		"--profile",
+		"/fixture",
+		"--trial",
+	]);
+	try {
+		await until(async () => (await status()).pid === trial.pid, "held Core");
+		await delay(1200);
+		assert.equal(inspect(assignment).state, "pending");
+		assert.equal(inspect(unresolved).state, "uncertain");
+	} finally {
+		const stopped = once(trial, "exit");
+		trial.kill("SIGTERM");
+		assert.deepEqual(await stopped, [0, null]);
+	}
 	await ready(name);
 	assert.equal(readFileSync(`${root}/active`, "utf8"), `${name}\n`);
 	const delivered = await finished(coordinator, wait.clientId);

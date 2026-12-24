@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { serve } from "./fixture-core.mjs";
 import createJournal from "./journal.cjs";
 
 const rig = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
@@ -28,11 +29,16 @@ function setup(t) {
 			encoding: "utf8",
 		});
 	}
-	pages('{"id":1,"op":"create","token":"page"}\n');
+	const owner = serve(profile);
+	execFileSync("target/debug/rig", ["page", "create", "--profile", profile], {
+		input: "",
+		env: { HOME: profile },
+	});
 	const db = new DatabaseSync(path);
 	db.prepare(
-		"INSERT INTO conversations(rig,page,cwd,account,root,session,provider) VALUES(?,1,'nodes/1','Local','fixture',?,'codex')",
+		"INSERT INTO conversations(rig,cwd,account,root,session,provider) VALUES(?,'nodes/1','Local','fixture',?,'codex')",
 	).run(rig, threadId);
+
 	const f = {
 		turns: [turn("a")],
 		calls: [],
@@ -51,7 +57,7 @@ function setup(t) {
 				},
 				async run(binary, args, input, signal) {
 					if (binary === "rig-core") {
-						assert.deepEqual(args, ["bridge", path, "--client"]);
+						assert.deepEqual(args, ["bridge", path]);
 						const request = JSON.parse(input);
 						await f.before?.(request);
 						signal?.throwIfAborted();
@@ -105,6 +111,7 @@ function setup(t) {
 	};
 	t.after(async () => {
 		await f.service?.stop();
+		await owner.stop();
 		db.close();
 		rmSync(profile, { recursive: true });
 	});
@@ -118,7 +125,7 @@ test("desktop restart leaves automatic reviews to Core", async (t) => {
 	await f.restart();
 	await f.tick();
 	assert.equal(f.reads, 0);
-	assert.equal((await f.status()).online, false);
+	assert.equal((await f.status()).online, true);
 	assert.equal((await f.status()).enabled, true);
 });
 

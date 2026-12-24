@@ -8,7 +8,7 @@ import { openRenderer } from "./renderer-fixture.mjs";
 function fixture() {
 	const rows = ["a", "b"].map((key, i) => ({
 		key,
-		page: 1,
+		nodes: [1],
 		number: i + 1,
 		name: "Two-tab refresh",
 		provider: "codex",
@@ -72,15 +72,14 @@ function fixture() {
 	window.auto = { version: "test", off: true, enabled: false, held: false };
 
 	window.pages = {
-		journalLinks: async (page) => ({
+		journalLinks: async (page, rig) => ({
 			incoming: links
 				.filter((l) => l.page === page)
 				.map((l) => ({
 					rig: l.rig,
-					source: 1,
 					entry: window.entries.find((e) => e.to === l.to),
 				})),
-			outgoing: page === 1 ? links : [],
+			outgoing: links.filter((l) => l.rig === rig),
 		}),
 		setJournalLink: async (page, { rig, to, linked }) => {
 			links = links.filter(
@@ -106,6 +105,7 @@ function fixture() {
 			return { ...window.auto, observed: window.entries.at(-1)?.to };
 		},
 		list: async () => ({
+			drafts: [],
 			sequence: 0,
 			rows,
 			tree: {
@@ -117,6 +117,10 @@ function fixture() {
 		}),
 		activity: async () => ({ a: "Idle", b: "Working" }),
 		onChange() {},
+		onConnection(listener) {
+			window.connection = listener;
+		},
+		checkpoint: async () => true,
 		recoverChat: async () => null,
 		saveChat: async () => true,
 		readChat: async () => ({ turns: [turn(8)] }),
@@ -141,6 +145,30 @@ function fixture() {
 		},
 	};
 }
+
+test("a lost journal link reply still lets me leave All and work offline", async (t) => {
+	const { page } = await openRenderer(t, { width: 1260, height: 840 }, fixture);
+	const dialog = page.getByRole("dialog");
+	const all = page.getByRole("button", { name: "All conversations" });
+	await all.click();
+	await page.locator("#page-2").click({ button: "middle" });
+	await expect(all).toHaveAttribute("aria-current", "true");
+	await page.locator(".session-open").first().click();
+	await page.getByRole("button", { name: "Journal", exact: true }).click();
+	await page.getByText("Link pages…").first().click();
+	await page.evaluate(() => {
+		window.pages.setJournalLink = async () => {
+			window.connection(false);
+			throw Error();
+		};
+	});
+	await dialog.getByRole("checkbox").last().click();
+	await expect(dialog).toContainText("unconfirmed");
+	await page.keyboard.press("Escape");
+	await expect(dialog).toHaveCount(0);
+	await page.locator("#page-2").click();
+	await expect(page.locator("#page-2")).toHaveAttribute("aria-current", "page");
+});
 
 test("two interrupted Pauses and a hidden draft each veto close independently", async (t) => {
 	const { page, errors } = await openRenderer(
@@ -616,11 +644,11 @@ test("journal in the desktop renderer", async (t) => {
 					reject(Error());
 				};
 			});
-		window.pages.journalLinks = (page) =>
+		window.pages.journalLinks = (...args) =>
 			new Promise((resolve) => {
 				window.resume = () => {
 					window.pages.journalLinks = journalLinks;
-					resolve(journalLinks(page));
+					resolve(journalLinks(...args));
 				};
 			});
 	});
@@ -659,7 +687,7 @@ test("journal in the desktop renderer", async (t) => {
 	await expect(entry.getByText("Pages · 2")).toBeVisible();
 	await page.locator("#page-2").click();
 	await click("Journal links · 1");
-	await expect(dialog).toContainText("Authentication");
+	await expect(dialog).toContainText("#1 Two-tab refresh");
 	await expect(dialog).toContainText("Both tabs submitted");
 	await page.setViewportSize({ width: 560, height: 360 });
 	await page.screenshot({ path: `${dir}/linked.png` });

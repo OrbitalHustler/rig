@@ -62,8 +62,7 @@ fn next(db: &Connection, after: &str) -> Result<Option<(String, String)>> {
     Ok(db
         .query_row(
             "SELECT a.rig,version FROM journal_auto a
-        JOIN conversations c ON c.rig=a.rig JOIN pages p ON p.id=c.page
-        WHERE p.deleted IS NULL AND enabled=1 AND attempt IS NULL
+        WHERE enabled=1 AND attempt IS NULL
         AND a.rig>? ORDER BY a.rig LIMIT 1",
             [after],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -109,15 +108,8 @@ impl Setting {
         {
             return Ok(setting);
         }
-        let link = load(db, None, rig)?;
-        let identity = serde_json::to_vec(&(
-            rig,
-            link.profile,
-            native,
-            link.page,
-            link.cwd,
-            link.imported,
-        ))?;
+        let link = load(db, rig)?;
+        let identity = serde_json::to_vec(&(rig, link.profile, native, link.cwd, link.imported))?;
         let key = URL_SAFE_NO_PAD.encode(Sha256::digest(identity));
         Ok(Self {
             binding: key.clone(),

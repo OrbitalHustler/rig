@@ -1,4 +1,4 @@
-import { Drafts, type Receipt } from "./drafts";
+import { type Draft, Drafts, type Receipt } from "./drafts";
 import {
 	type Change as JournalChange,
 	JournalSettings,
@@ -35,8 +35,8 @@ export type Conversation = {
 	name?: string;
 	provider: Provider;
 	key: string;
-	number: number;
-	page: number;
+	number: number | null;
+	nodes: number[];
 	cwd: string;
 	profile: string;
 	bound: boolean;
@@ -82,7 +82,10 @@ type Request =
 declare global {
 	interface Window {
 		pages: {
-			journalLinks(page: number): Promise<import("./journal-links").Links>;
+			journalLinks(
+				page: number | null,
+				rig?: string,
+			): Promise<import("./journal-links").Links>;
 			setJournalLink(
 				page: number,
 				change: import("./journal-links").Membership,
@@ -125,15 +128,18 @@ declare global {
 				warning?: string;
 			}>;
 			notify(
-				request: Assignment &
-					Pick<Watch, "worker" | "coordinator"> & { page: number },
+				request: Assignment & Pick<Watch, "worker" | "coordinator">,
 			): Promise<Watch | "unknown" | undefined>;
 			watches(): Promise<Watch[] | undefined>;
-			activity(page: number): Promise<Activity | undefined>;
+			activity(page: number | null): Promise<Activity | undefined>;
+			onConnection(listener: (connected: boolean) => void): void;
+			checkpoint(id: number, draft: Draft | null): Promise<boolean>;
 			onChange(listener: (sequence: number) => void): void;
 			snapshot(): Promise<Snapshot | undefined>;
-			list(): Promise<Snapshot & { layout: Layout | null }>;
-			conversation(request: Request & { page: number }): Promise<Reply>;
+			list(): Promise<
+				(Snapshot & { layout: Layout | null; drafts: Draft[] }) | undefined
+			>;
+			conversation(request: Request & { page: number | null }): Promise<Reply>;
 			remember(layout: Layout): Promise<void>;
 			change(request: Change & { treeVersion: number }): Promise<Result>;
 			create(
@@ -175,6 +181,7 @@ export class Workspace {
 	// an unchanged editor session, even when its tab was closed.
 	private revisions = new Map<number, number>();
 	readonly resets = new Map<number, number>();
+	private connected = true;
 	private sequence = -1;
 	private wanted = -1;
 	private timer?: number;
@@ -189,6 +196,15 @@ export class Workspace {
 
 	constructor(private render: (mode?: "commit") => void) {
 		subscribe(() => this.render());
+		window.pages.onConnection((connected) => {
+			if (this.connected === connected) return;
+			this.connected = connected;
+			this.generation++;
+			this.drafts.offline = true;
+			if (connected && !this.loaded && !this.busy) this.run(() => this.open());
+			else this.schedule();
+			this.render();
+		});
 		window.pages.onChange((sequence) => {
 			this.wanted = Math.max(this.wanted, sequence);
 			this.schedule();
@@ -228,19 +244,28 @@ export class Workspace {
 		});
 		this.run(() => this.open());
 	}
+	private get synchronized() {
+		return !this.drafts.offline && this.sequence >= this.wanted;
+	}
 	private schedule(delay = 0) {
 		if (
 			!this.loaded ||
+			!this.connected ||
 			this.busy ||
 			this.drafts.saving ||
 			this.reading ||
 			this.timer !== undefined ||
-			this.sequence >= this.wanted
+			this.synchronized
 		)
 			return;
 		this.timer = window.setTimeout(() => {
 			this.timer = undefined;
-			if (this.busy || this.drafts.saving || this.sequence >= this.wanted)
+			if (
+				this.busy ||
+				this.drafts.saving ||
+				!this.connected ||
+				this.synchronized
+			)
 				return;
 			this.reading = this.refresh().finally(() => {
 				this.reading = undefined;
@@ -263,6 +288,10 @@ export class Workspace {
 		this.sequence = snapshot.sequence;
 		this.setRows(snapshot.rows);
 		this.apply(snapshot.tree);
+		if (this.connected && this.drafts.offline) {
+			this.drafts.offline = false;
+			if (this.drafts.waiting) void this.drafts.flush();
+		}
 		if (this.error === "refresh") this.error = undefined;
 	}
 	private async reload(discard?: number) {
@@ -303,9 +332,10 @@ export class Workspace {
 		return this.loaded && !this.busy;
 	}
 	get canManage() {
-		return this.canNavigate && !this.failure;
+		return this.canNavigate && !this.drafts.offline && !this.failure;
 	}
 	get failure() {
+		if (this.drafts.copyErrors.size) return "checkpoint";
 		return this.drafts.failed.size
 			? "save"
 			: replies.failed
@@ -329,7 +359,8 @@ export class Workspace {
 	}
 	retry() {
 		if (this.busy || !this.failure) return;
-		if (this.failure === "save") this.drafts.retry();
+		if (this.failure === "save" || this.failure === "checkpoint")
+			this.drafts.retry();
 		else if (this.failure === "reply") replies.retry();
 		else if (this.error === "refresh")
 			this.run(async () => {
@@ -355,15 +386,22 @@ export class Workspace {
 			treeVersion: this.treeVersion,
 		});
 	}
-	panel(page: number, key?: string, journal = false) {
+	showConversations() {
 		if (!this.canNavigate) return;
+		this.navigation.visit("all");
+		this.render("commit");
+	}
+	panel(page: number | null, key?: string, journal = false) {
+		if (!this.canNavigate) return;
+		if (page === null) this.navigation.visit("all");
 		if (key) this.navigation.panels.set(page, { key, journal });
 		else this.navigation.panels.delete(page);
 		this.render();
 	}
 	select(id: number, background = false) {
 		if (!this.canNavigate || !this.pages.some((p) => p.id === id)) return;
-		if (background && this.active) this.navigation.open(id);
+		if (background && (this.active || this.navigation.all))
+			this.navigation.open(id);
 		else this.navigation.visit(id);
 		this.render("commit");
 	}
@@ -400,14 +438,7 @@ export class Workspace {
 	private resetEditor(id: number) {
 		this.resets.set(id, (this.resets.get(id) ?? 0) + 1);
 	}
-	private copies = new Map<
-		number,
-		{ token: string; title: string; body: string }
-	>();
-	readonly changedCopies = new Set<number>();
 	private release(id: number) {
-		this.copies.delete(id);
-		this.changedCopies.delete(id);
 		this.drafts.remove(id);
 		this.resetEditor(id);
 		this.revisions.delete(id);
@@ -439,7 +470,12 @@ export class Workspace {
 					this.pages[0]?.id,
 			);
 		}
-		if (this.loaded && !this.active && this.navigation.tabs.length)
+		if (
+			this.loaded &&
+			!this.active &&
+			!this.navigation.all &&
+			this.navigation.tabs.length
+		)
 			this.navigation.visit(this.navigation.tabs[0].id);
 		this.navigation.prune();
 		if (action?.kind === "restore") this.navigation.visit(action.id);
@@ -454,11 +490,17 @@ export class Workspace {
 	readonly conversationNumbers = new Map<string, number>();
 	private setRows(rows: Conversation[]) {
 		this.conversations = rows;
-		for (const row of rows) this.conversationNumbers.set(row.key, row.number);
+		for (const row of rows)
+			if (row.number !== null)
+				this.conversationNumbers.set(row.key, row.number);
 	}
 	working = false;
-	async conversation(page: number, request: Request) {
-		if (!this.canManage || this.active?.id !== page) return;
+	async conversation(page: number | null, request: Request) {
+		if (
+			!this.canManage ||
+			(this.navigation.all ? null : this.active?.id) !== page
+		)
+			return;
 		let reply: Reply | undefined;
 		this.working = true;
 		this.run(async () => {
@@ -491,6 +533,17 @@ export class Workspace {
 		try {
 			const result = await window.pages.list();
 			if (this.closing) return;
+			if (!result) {
+				window.setTimeout(() => {
+					if (!this.loaded && !this.closing) {
+						this.error = "open";
+						this.render();
+					}
+				}, 4000);
+				return;
+			}
+			this.drafts.restore(result.drafts);
+			this.drafts.offline = true;
 			this.accept(result);
 			await this.navigation.load(result.layout);
 			this.loaded = true;
@@ -529,7 +582,12 @@ export class Workspace {
 							(p) => p.id === result.page.id,
 						);
 						if (saved?.title !== copy.title || saved.body !== copy.body) {
-							this.changedCopies.add(copy.id);
+							const prior = this.drafts.copy(copy.id);
+							if (prior)
+								await this.drafts.prepareCopy(copy.id, {
+									...prior,
+									changed: true,
+								});
 							this.apply(result.tree);
 							return;
 						}
@@ -566,19 +624,16 @@ export class Workspace {
 				await this.reload(id);
 				return;
 			}
-			const previous = this.copies.get(id);
+			const previous = this.drafts.copy(id);
 			if ((previous || this.error === "refresh") && !(await this.reload()))
 				return;
 			const { title, body } = copy;
 			// A lost receipt must not turn a second explicit Keep into another insert.
 			const token =
-				previous?.title === title &&
-				previous.body === body &&
-				!this.changedCopies.has(id)
+				previous?.title === title && previous.body === body && !previous.changed
 					? previous.token
 					: crypto.randomUUID();
-			this.changedCopies.delete(id);
-			this.copies.set(id, { token, title, body });
+			if (!(await this.drafts.prepareCopy(id, { token, title, body }))) return;
 			this.notice = undefined;
 			await this.execute(
 				{

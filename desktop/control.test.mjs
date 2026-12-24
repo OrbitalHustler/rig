@@ -8,7 +8,6 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
-	readlinkSync,
 	rmSync,
 	statSync,
 } from "node:fs";
@@ -19,6 +18,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { promisify } from "node:util";
 import { _electron, expect } from "@playwright/test";
+import { serve } from "./fixture-core.mjs";
 import { exitFixture } from "./fixture-exit.mjs";
 
 function fixture(t) {
@@ -26,13 +26,20 @@ function fixture(t) {
 	const profile = join(home, "profile");
 	mkdirSync(profile);
 	const db = new DatabaseSync(join(profile, "pages.sqlite"));
-	let app;
+	let app, storage;
+	async function restart() {
+		await storage?.stop();
+		storage = serve(profile, { HOME: home });
+		return storage;
+	}
 	t.after(async () => {
 		await exitFixture(app);
+		await storage?.stop();
 		db.close();
 		rmSync(home, { recursive: true, force: true });
 	});
-	async function launch() {
+	async function launch(start = true) {
+		if (start && !storage) await restart();
 		app = await _electron.launch({
 			executablePath: resolve("node_modules/electron/dist/electron"),
 			args: ["--ozone-platform=headless", "--disable-gpu", "desktop/main.cjs"],
@@ -74,13 +81,20 @@ function fixture(t) {
 		}
 		return { win, send, manual, exit, pid: child.pid };
 	}
-	return { profile, db, launch };
+	return { profile, db, launch, restart };
 }
 
 test("close registration on an unsupported database never means healthy", async (t) => {
-	const { db, launch } = fixture(t);
+	const { db, launch, profile } = fixture(t);
 	db.exec("PRAGMA user_version=77");
-	const { win, send, manual } = await launch();
+	await assert.rejects(
+		promisify(execFile)(
+			"target/debug/rig-core",
+			["serve", "--profile", profile, "--trial"],
+			{ env: { HOME: profile }, timeout: 4000 },
+		),
+	);
+	const { win, send, manual } = await launch(false);
 	await expect(win.getByRole("alert")).toContainText("Couldn’t open pages");
 	const reply = await send();
 	assert.equal(reply.status, "unavailable");
@@ -170,13 +184,15 @@ test("only a live matching renderer can authorize a drain", async (t) => {
 	);
 });
 
-test("a permissive control directory disables control without breaking desktop", async (t) => {
+test("a permissive control directory cannot prove the editor identity", async (t) => {
 	const { profile, launch } = fixture(t);
 	const folder = join(profile, ".control");
 	mkdirSync(folder);
 	chmodSync(folder, 0o755);
 	const { win, manual } = await launch();
-	await expect(win.getByRole("heading")).toHaveText("Create your first page");
+	await expect(win.getByRole("alert")).toContainText("Couldn’t open pages", {
+		timeout: 7000,
+	});
 	assert.equal(existsSync(join(folder, "desktop.sock")), false);
 	await manual();
 });
@@ -213,38 +229,16 @@ test("losing the caller during a blocked drain cannot release the close slot", a
 	assert.ok(db.prepare("SELECT layout FROM workspace").get());
 });
 
-function storage(pid, profile) {
-	const children = readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8");
-	return children
-		.trim()
-		.split(" ")
-		.map(Number)
-		.find((id) => {
-			if (!id) return false;
-			try {
-				return (
-					readlinkSync(`/proc/${id}/exe`) ===
-						resolve("target/debug/rig-core") &&
-					readFileSync(`/proc/${id}/cmdline`, "utf8") ===
-						`${resolve("target/debug/rig-core")}\0bridge\0${join(profile, "pages.sqlite")}\0--subscribe\0`
-				);
-			} catch (error) {
-				if (error.code !== "ENOENT") throw error;
-				return false;
-			}
-		});
-}
-
 test("health follows the editor's storage through suspension, exit and recovery", async (t) => {
-	const { profile, db, launch } = fixture(t);
-	const { win, send, pid, exit } = await launch();
+	const { profile, db, launch, restart } = fixture(t);
+	const owner = await restart();
+	const { win, send, exit } = await launch();
 	await win.getByRole("button", { name: "New page" }).first().click();
 	const title = win.getByRole("textbox", { name: "Page title" });
 	await expect(title).toBeEditable();
 	const { instance, status } = await send();
 	assert.equal(status, "healthy");
-	const helper = () => storage(pid, profile);
-	const child = helper();
+	const child = owner.pid;
 	assert.ok(child);
 	db.exec(
 		"CREATE TRIGGER reject_held BEFORE UPDATE ON pages BEGIN SELECT RAISE(ABORT, 'save failed'); END",
@@ -258,7 +252,6 @@ test("health follows the editor's storage through suspension, exit and recovery"
 		const started = performance.now();
 		assert.notEqual((await send())?.status, "healthy");
 		assert.ok(performance.now() - started < 4000);
-		assert.equal((await send()).status, "unavailable");
 		await title.fill("Held draft");
 		closing = send({ op: "close", instance });
 		await expect(win.getByRole("navigation")).toHaveAttribute(
@@ -266,7 +259,7 @@ test("health follows the editor's storage through suspension, exit and recovery"
 			"true",
 		);
 	} finally {
-		if (helper() === child) process.kill(child, "SIGCONT");
+		process.kill(child, "SIGCONT");
 	}
 	assert.equal((await closing).status, "veto");
 	await expect(title).toHaveValue("Held draft");
@@ -276,16 +269,13 @@ test("health follows the editor's storage through suspension, exit and recovery"
 	await expect(win.getByRole("status")).toHaveText("Saved");
 	assert.equal(db.prepare("SELECT title FROM pages").get().title, "Held draft");
 	await expect.poll(async () => (await send())?.status).toBe("healthy");
-	assert.equal(helper(), child);
-	process.kill(child, "SIGTERM");
-	// Recovery must happen without a foreground request or health probe.
-	await expect.poll(() => !!helper() && helper() !== child).toBe(true);
-	const replacement = helper();
-	await expect.poll(async () => (await send())?.status).toBe("healthy");
-	assert.equal(helper(), replacement);
+	await owner.stop();
+	await expect(win.getByRole("status")).toHaveText("Reconnecting…");
+	// Core is restarted by its service. The window reconnects without a probe.
+	await restart();
+	await expect(win.getByRole("status")).toHaveText("Saved");
 	await title.fill("Restarted storage");
 	await expect(win.getByRole("status")).toHaveText("Saved");
-	assert.ok(helper());
 	await expect.poll(async () => (await send())?.status).toBe("healthy");
 	const exited = exit();
 	assert.equal((await send({ op: "close", instance })).status, "drained");

@@ -16,6 +16,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { promisify } from "node:util";
 import { _electron, expect } from "@playwright/test";
+import { serve } from "./fixture-core.mjs";
 
 test("desktop incidents survive crashes, veto, acknowledgement and restart", async (t) => {
 	const home = mkdtempSync(join(tmpdir(), "rig-incidents-"));
@@ -38,6 +39,7 @@ test("desktop incidents survive crashes, veto, acknowledgement and restart", asy
 		chromiumSandbox: true,
 		timeout: 10000,
 	};
+	const owner = serve(profile, { HOME: home });
 	let app, win, proc;
 	t.after(async () => {
 		if (proc && proc.exitCode === null && !proc.signalCode) {
@@ -45,6 +47,7 @@ test("desktop incidents survive crashes, veto, acknowledgement and restart", asy
 			proc.kill("SIGKILL");
 			await gone;
 		}
+		await owner.stop();
 		rmSync(home, { recursive: true, force: true });
 	});
 	const button = (name) => win.getByRole("button", { name, exact: true });

@@ -8,7 +8,10 @@ type Position = {
 	offset: number;
 };
 type Panel = { key: string; journal: boolean };
+type Destination = number | "all";
 type Resume = {
+	all?: boolean;
+	global?: Panel;
 	positions: Record<number, Position & { hash: string }>;
 	panels: Record<number, Panel>;
 	tree: number;
@@ -32,13 +35,16 @@ export type Direction = "back" | "forward";
 export class Navigation {
 	// Hidden slots retain their position across deletion, restart and undo.
 	private slots: number[] = [];
-	private selected: number | null = null;
+	private selected: Destination | null = null;
 	readonly collapsed = new Set<number>();
-	private history: { back: number[]; forward: number[] } = {
+	private history: { back: Destination[]; forward: Destination[] } = {
 		back: [],
 		forward: [],
 	};
 	constructor(private pages: () => Page[]) {}
+	get all() {
+		return this.selected === "all";
+	}
 	get active() {
 		return this.pages().find((page) => page.id === this.selected);
 	}
@@ -51,17 +57,19 @@ export class Navigation {
 	get layout(): Layout {
 		return {
 			tabs: this.slots,
-			selected: this.selected,
+			selected: typeof this.selected === "number" ? this.selected : null,
 			collapsed: [...this.collapsed],
 		};
 	}
 	readonly positions = new Map<number, Position & { body: string }>();
-	readonly panels = new Map<number, Panel>();
+	readonly panels = new Map<number | null, Panel>();
 	initial?: Pick<Resume, "tree" | "focus">;
 	async snapshot(view: Pick<Resume, "tree" | "focus">): Promise<Layout> {
 		const resume: Resume = {
 			positions: {},
 			panels: {},
+			all: this.all || undefined,
+			global: this.panels.get(null),
 			...view,
 		};
 		for (const { id, body } of this.tabs) {
@@ -82,11 +90,13 @@ export class Navigation {
 			const tabs = this.tabs;
 			const resume = layout.resume;
 			if (resume) {
+				if (resume.global) this.panels.set(null, resume.global);
 				this.initial = {
 					tree: resume.tree,
-					focus: tabs.some((p) => p.id === layout.selected)
-						? resume.focus
-						: "markdown",
+					focus:
+						resume.all || tabs.some((p) => p.id === layout.selected)
+							? resume.focus
+							: "markdown",
 				};
 				for (const { id, body } of tabs) {
 					const panel = resume.panels[id];
@@ -97,7 +107,10 @@ export class Navigation {
 				}
 			}
 			this.show(
-				tabs.find((page) => page.id === layout.selected)?.id ?? tabs[0]?.id,
+				resume?.all
+					? "all"
+					: (tabs.find((page) => page.id === layout.selected)?.id ??
+							tabs[0]?.id),
 			);
 		} else this.show(this.pages().find((p) => p.parent === null)?.id);
 	}
@@ -108,17 +121,17 @@ export class Navigation {
 	open(id: number) {
 		if (!this.slots.includes(id)) this.slots.push(id);
 	}
-	private show(id?: number) {
+	private show(id?: Destination) {
 		this.selected = id ?? null;
 		this.skipCurrent();
-		if (id !== undefined) {
+		if (typeof id === "number") {
 			this.open(id);
 			this.reveal(id);
 		}
 	}
-	visit(id?: number) {
+	visit(id?: Destination) {
 		if (id !== this.selected) {
-			if (this.active) this.history.back.push(this.active.id);
+			if (this.selected !== null) this.history.back.push(this.selected);
 			this.history.forward = [];
 		}
 		this.show(id);
@@ -140,9 +153,9 @@ export class Navigation {
 	travel(direction: Direction) {
 		const id = this.history[direction].pop();
 		if (id === undefined) return;
-		if (this.active)
+		if (this.selected !== null)
 			this.history[direction === "back" ? "forward" : "back"].push(
-				this.active.id,
+				this.selected,
 			);
 		this.show(id);
 	}
@@ -155,8 +168,12 @@ export class Navigation {
 	}
 	prune() {
 		const live = new Set(this.pages().map((p) => p.id));
-		this.history.back = this.history.back.filter((id) => live.has(id));
-		this.history.forward = this.history.forward.filter((id) => live.has(id));
+		this.history.back = this.history.back.filter(
+			(id) => id === "all" || live.has(id),
+		);
+		this.history.forward = this.history.forward.filter(
+			(id) => id === "all" || live.has(id),
+		);
 		this.skipCurrent();
 	}
 }

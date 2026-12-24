@@ -6,9 +6,9 @@ mod session;
 mod tray;
 use crate::wake::background;
 use anyhow::{Context, Result, ensure};
-use rig_pages::RollbackReader;
 pub(crate) use rig_pages::transport::Profile;
 use rig_pages::transport::{self, Owner, peer};
+use rig_pages::{CoreStore, RollbackReader};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use session::Session;
@@ -49,9 +49,12 @@ async fn query_owner(profile: &Profile) -> Result<(Option<i32>, Owner)> {
     let request = Control::Status {
         profile: profile.clone(),
     };
-    let mut stream = UnixStream::connect(profile.address())
-        .await
-        .context("Cannot reach wait executor")?;
+    let mut stream = match UnixStream::connect(profile.address()).await {
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+            return Err(transport::unavailable());
+        }
+        result => result.context("Cannot reach wait executor")?,
+    };
     let pid = peer(&stream)?;
     stream.write_all(&serde_json::to_vec(&request)?).await?;
     stream.shutdown().await?;
@@ -89,16 +92,27 @@ async fn listen(listener: UnixListener, owner: &Owner, stop: &CancellationToken)
     }
 }
 
-pub(super) fn serve(dir: &Path, generation: Option<&str>) -> Result<()> {
-    let session = generation.map(|_| Session::new()).transpose()?;
-    let profile = Profile::open(dir)?;
-    let owner = fs::File::open(&profile.path)?;
+pub(super) enum Start<'a> {
+    Foreground,
+    Session(&'a str),
+    Trial,
+}
+
+fn acquire(owner: &fs::File, parent: Option<i32>) -> Result<()> {
+    if let Some(pid) = parent {
+        // Only temporary checkout and preflight children share their parent's lifetime.
+        // Arm first to cover a kill before startup. A rapid reopen waits for the
+        // previous Core to finish draining without displacing an existing owner.
+        nix::sys::prctl::set_pdeathsig(nix::sys::signal::Signal::SIGTERM)?;
+        ensure!(nix::unistd::getppid().as_raw() == pid, "Launcher exited");
+        return Ok(owner.lock()?);
+    }
     // Offline operations hold shared locks through SQLite. Wait only for
     // those readers, leaving room for status verification.
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         match owner.try_lock() {
-            Ok(()) => break,
+            Ok(()) => return Ok(()),
             Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
                 owner
                     .try_lock_shared()
@@ -109,24 +123,47 @@ pub(super) fn serve(dir: &Path, generation: Option<&str>) -> Result<()> {
             Err(error) => return Err(error).context("Cannot acquire wait executor lock"),
         }
     }
-    if let (Some(service), Some(expected)) = (&session, generation) {
-        if !service.selected(&profile.path, expected)? {
-            return Ok(());
+}
+
+pub(super) fn serve(dir: &Path, mode: Start<'_>, parent: Option<i32>) -> Result<()> {
+    let path = std::path::absolute(dir)?;
+    rig_pages::validate_profile(&path)?;
+    let owner = fs::File::open(&path)?;
+    acquire(&owner, parent)?;
+    let (session, bootstrap) = match mode {
+        Start::Session(expected) => {
+            let service = Session::new()?;
+            if !service.selected(&path, expected)? {
+                return Ok(());
+            }
+            service.event(dir, "start");
+            (Some(service), false)
         }
-        service.event(dir, "start");
-    } else {
-        session::check_foreground(&profile.path)?;
+        Start::Foreground => (None, session::checkout(&path)?),
+        Start::Trial => (None, true),
+    };
+    if bootstrap && !path.join("pages.sqlite").try_exists()? {
+        // Direct development and disposable profiles have no launcher.
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path.join("pages.sqlite"))?;
     }
-    let reader = Arc::new(RollbackReader::open_owner(&profile.path)?);
+    let profile = Profile::open(&path)?;
+    let fd = owner.as_raw_fd();
+    let store = Arc::new(CoreStore::open(&path, owner)?);
     // Keep the directory lock through every drain and runtime destruction.
     rig_pages::runtime()?.block_on(run_executor(
         Owner {
             profile,
             pid: std::process::id(),
-            fd: owner.as_raw_fd(),
+            fd,
         },
         session.as_ref(),
-        &reader,
+        &store,
+        matches!(mode, Start::Trial),
     ))?;
     if let Some(service) = session {
         service.event(dir, "stop")
@@ -137,8 +174,10 @@ pub(super) fn serve(dir: &Path, generation: Option<&str>) -> Result<()> {
 async fn run_executor(
     owner: Owner,
     session: Option<&Session>,
-    reader: &Arc<RollbackReader>,
+    store: &Arc<CoreStore>,
+    trial: bool,
 ) -> Result<()> {
+    let reader = &store.reader;
     let listener = UnixListener::bind(owner.profile.address())?;
     let reads = UnixListener::bind(transport::address(&owner.profile))?;
     use tokio::signal::unix::{SignalKind, signal};
@@ -168,21 +207,27 @@ async fn run_executor(
     // Keep serving the editor under the same exclusive lock while jobs drain.
     // Then stop accepting storage and finish its last admitted exchange.
     let storage_stop = CancellationToken::new();
-    let background = async {
-        let result = tokio::join!(
-            shutdown,
-            run(&stop, listen(listener, &owner, &stop)),
+    // A disposable installation proof has storage but no automatic work.
+    // It exits before selection and can never be promoted to a session.
+    let jobs = async {
+        if trial {
+            return (Ok(()), Ok(()));
+        }
+        tokio::join!(
             run(&stop, background::poll(&owner.profile, reader, &stop)),
             run(&stop, checks.poll(&owner.profile, reader, &stop)),
-        );
+        )
+    };
+    let background = async {
+        let result = tokio::join!(shutdown, run(&stop, listen(listener, &owner, &stop)), jobs,);
         storage_stop.cancel();
         result
     };
-    let (((), accepted, swept, polled), listed) = tokio::join!(
+    let (((), accepted, (swept, polled)), listed) = tokio::join!(
         background,
         run(
             &stop,
-            list::listen(reads, &owner, reader, &checks, &stop, &storage_stop)
+            list::listen(reads, &owner, store, &checks, &stop, &storage_stop)
         ),
     );
     accepted

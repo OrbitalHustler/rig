@@ -26,7 +26,7 @@ profile="/absolute/path/to/your/open/profile"
 
 ## Page commands
 
-Use `"$rig" page` with an explicit `--profile` pointing to an existing absolute profile directory. The commands work with Core running or stopped. Use numeric page IDs from `tree` or the `page` field of [whoami](#identify-a-running-agent).
+Use `"$rig" page` with an explicit `--profile` pointing to an existing absolute profile directory. All page commands require a running Core. Open Rig to start it. A missing owner returns exit 1 and `notDispatched`. The CLI never starts a service. Use numeric page IDs from `tree` or the `page` field of [whoami](#identify-a-running-agent).
 
 ```sh
 "$rig" page tree --profile "$profile"
@@ -75,13 +75,13 @@ No instructions are injected on link. Give the coordinator this command with bot
 
 ## Identify a running agent
 
-Start a new Codex conversation from desktop or the CLI. Ask it “Which Rig conversation and page are you on?” Its [thread instructions](../desktop/src/conversations/codex/guidance.md) include an absolute command for `rig whoami` and examples for coordinating workers. Keep the built binaries together. Rig checks for the CLI before starting a thread.
+Start a new Codex conversation from desktop or the CLI. Ask it “Which Rig conversation are you in and which pages link to it?” Its [thread instructions](../desktop/src/conversations/codex/guidance.md) include an absolute command for `rig whoami` and examples for coordinating workers. Keep the built binaries together. Rig checks for the CLI before starting a thread.
 
-In an active Codex turn, run the advertised command with `exec_command` from the original page directory. The JSON fields are `id` (Rig UUID), `page` (numeric ID), `profile` (absolute directory) and `executable` (absolute CLI path). Use these values for the examples below. No PATH setup or agent-specific files are required.
+In an active Codex turn, run the advertised command with `exec_command` from the original page directory. The JSON fields are `id` (Rig UUID), `nodes` (live page IDs), `page` (only when exactly one page is live), `profile` (absolute directory) and `executable` (absolute CLI path). Use these values for the examples below. No PATH setup or agent-specific files are required.
 
 Stop unless verification succeeds. A sandbox can hide the local Core process (`Rig Core process is not visible`) or deny access to the daemon (`Permission denied connecting to the Codex daemon socket`). Only these exact errors warrant requesting one-time approval for the identical read-only command in the original directory. Explain which access the check needs. Never request persistent permission. If approval is denied or unavailable, or the retry fails, report the error and stop.
 
-Exit 1 returns an error without identity fields. An ordinary shell, conflicting native IDs, missing association, deleted page or unverifiable daemon cannot establish identity. The shell environment is trusted local context. Copying both IDs of a running peer can impersonate it. This lookup grants no permissions. Codex sandbox and approval rules still apply. Guidance is supplied at creation and may be unavailable after native resume or moving the installation.
+Exit 1 returns an error without identity fields. An ordinary shell, conflicting native IDs, missing association or unverifiable daemon cannot establish identity. The shell environment is trusted local context. Copying both IDs of a running peer can impersonate it. This lookup grants no permissions. Codex sandbox and approval rules still apply. Guidance is supplied at creation and may be unavailable after native resume or moving the installation.
 
 ## Create on an existing page
 
@@ -96,16 +96,22 @@ printf 'Keep this request ID %s for page %s\n' "$request" "$page"
 
 The trailing `--name` is optional. Rig trims surrounding spaces and accepts 1 to 96 Unicode characters on one line, excluding controls and bidirectional formatting marks. Names may repeat. The first reservation fixes the label, even if a retry omits or changes it. Rig keeps it in the profile. Codex still receives only the generated native name.
 
-A verified creation returns `id` (the request UUID), `page` and `threadId`. The thread starts empty in `nodes/<page-id>/`. Creation sends no note or prompt and opens no terminal. The open desktop refreshes conversation rows about once a second without saving or replacing drafts. To add another conversation, repeat with a new UUID after the first binds.
+A verified creation returns `id` (the request UUID), `page` and `threadId`. The thread starts empty in `nodes/<page-id>/`. Creation sends no note or prompt and opens no terminal. The desktop refreshes the rows on a Core change notification without replacing drafts. To add another conversation, repeat with a new UUID after the first binds.
 
-Both launch reservation and binding use verified Core storage while Core is running. The CLI must have read and write access to the existing database. Only connection refusal and a shared profile lock allow local storage. An interrupted reservation can leave a pending row without launching anything.
+Launch reservations and bindings require Core. The CLI proves read access to `pages.sqlite` and write access to the profile's empty `.control/write` file. This grant lets the CLI ask Core to change the database. An interrupted reservation can leave a pending row without launching anything.
 
 **Retry creation with exactly the same profile, page and request UUID.** A matching saved link is verified again without launching. A UUID identifies one conversation across the profile, including desktop creations. Another page, provider, directory or Codex home cannot take over a saved request. Separate profiles have independent keys.
 
 - Exit 2 with `creation: "started"` and `binding: "unconfirmed"` means Codex returned `threadId`, but Rig could not confirm saving it. Keep both IDs. Check the same request before starting another conversation. Only a verified Rig link allows messaging.
 - Exit 2 with `creation: "uncertain"` can mean an in-flight start, a missing receipt or unverified history. Retry the same command to check. A missing native ID cannot be reconstructed safely. Inspect Codex and use desktop Check. Starting a separate conversation despite an uncertain launch requires explicit desktop confirmation.
 - Exit 1 means this invocation did not start a thread. It says nothing about earlier attempts. A busy database, unavailable daemon or another pending start may prevent creation. Resolve the problem and retry the same request.
-- Deletion before reservation prevents launch. Later deletion can hide an already admitted launch. Undo restores the page and its links. A missing CLI receipt is safe to retry with the original request, even after restart.
+- A deleted page cannot receive a fresh launch. Deleting it after reservation leaves the thread and its receipt intact. Retry a missing creation receipt with the original request, even after restart.
+
+## Find a conversation
+
+**All conversations** opens the same chat and journal you see on the page. Following a link to a peer on a different page opens that view. Returning to the note restores its own panel. Drafts belong to the conversation in both places.
+
+Use a bound Codex conversation’s Rig UUID, number or address such as `rig:conversation/84` for a targeted `rig conversation` command. Rig resolves the number to a UUID before acting. Creation request IDs and saved waits still use UUIDs.
 
 ## Watch the open page
 
@@ -113,7 +119,7 @@ The number stays visible beside the name. Click the row for text history and a r
 
 ## Use a conversation
 
-Pick the Rig UUID in `id` from the page you want. The name, display number and native Codex thread UUID cannot select a conversation.
+Use the Rig UUID in `id` for scripts. Names and native Codex thread UUIDs cannot select a conversation.
 
 ```sh
 id='paste-the-rig-uuid-here'
@@ -157,9 +163,17 @@ Missing or reverted endpoints, duplicate IDs, reversed order, incomplete history
 
 These commands need Codex turn and item pagination (tested with 0.179.0). They request up to 100 pages of 100 headers per scan and 100 pages of 100 items per selected turn, with a 32 MiB total for item pages, a 4 MiB per-message limit and the adapter's 12-second budget. Exceeding a limit fails the command. Run the [isolated CLI test](../desktop/cli/range.test.mjs) with `cargo build --locked && node --test desktop/cli/range.test.mjs` after installing npm dependencies.
 
-## Delegate on the same page
+## Delegate to another conversation
 
-From the active coordinator’s original directory, use `conversation delegate` in place of `conversation send` above with a fresh client ID. Rig verifies the coordinator with the same checks as `whoami --profile` and requires a distinct bound Codex worker on that page. The worker gets exactly the submitted text and keeps its existing permissions.
+From the active coordinator’s original directory, use `conversation delegate` in place of `conversation send` above with a fresh client ID. Rig verifies the coordinator with the same checks as `whoami --profile` and requires a distinct bound Codex worker in this profile. Peers can work on different pages. The worker gets exactly the submitted text and keeps its existing permissions.
+
+### Delegate on the same page
+
+Choose a peer from the list and save a fresh client ID. The command is identical across pages.
+
+```sh
+printf '%s' "$message" | "$rig" conversation delegate "$worker" --profile "$profile" --client-id "$client"
+```
 
 After queue confirmation the response includes the coordinator’s Rig UUID in `coordinator` and a `delegationSaved` flag. Open either chat in desktop and select the numbered peer to switch conversations. Rig shows the client ID of the last saved receipt in each direction. Queue acceptance alone says nothing about completion. Ordinary sends and saved watches leave this evidence unchanged. Delegating never registers a watch.
 
@@ -169,7 +183,7 @@ After queue confirmation the response includes the coordinator’s Rig UUID in `
 
 Follow the [output contract](#output-contract). Keep the client ID if a send receipt is missing. Codex can run the same client ID multiple times.
 
-- `list` shows bound Codex conversations on active pages only. It omits conversations on [deleted pages](#deleted-pages) so callers can use the result to choose a target. Each row includes the saved page title, page ID, conversation number and optional `name` beside the Rig UUID in `id`. It uses [Core when running](#listing-through-core) and requires your own read access to a current rollback-journal database. It refuses WAL databases and stray `pages.sqlite-wal` files to avoid creating SQLite sidecars. It never contacts Codex or starts a service. A saved link makes no claim about reachability.
+- `list` shows bound Codex conversations. It includes the Rig UUID in `id`, `number`, live IDs in `nodes`, an optional `name` and, for one live node, `page` and `title`. Pass `list --all --profile DIR` to include [put-away conversations](#deleted-pages) with `putAway: true`. It uses [Core when running](#listing-through-core) and requires your own read access to a current rollback-journal database. It refuses WAL databases and stray `pages.sqlite-wal` files to avoid creating SQLite sidecars. It never contacts Codex or starts a service. A saved link makes no claim about reachability.
 - `status` returns the verified `threadId`, native `status` and pending `queue` entries with `queueId` and `clientId`. A busy thread can accept more work. A saved `notLoaded` thread stays asleep.
 - `send` attempts one queue add on an idle or active thread. A matching receipt gives `delivery: "queued"` and a `queueId`. A lost, failed or mismatched add response gives `delivery: "uncertain"`. Both include `id`, `threadId` and `clientId`. This command never starts a daemon, resumes, replaces, interrupts or steers the thread.
 - `read` returns turns with their IDs, native status and ordered user and assistant messages. It projects text only and skips tools, reasoning and attachments. A matching user `clientId` shows the input in thread history. It cannot prove model receipt. A turn has `answered: true` only when completed with one user message and a last assistant message carrying nonblank `final_answer` text. Unphased replies remain visible. Inspect the messages when several inputs share a turn.
@@ -178,15 +192,15 @@ After uncertainty, check both `status` and `read` for every occurrence of the sa
 
 ### Deleted pages
 
-Deleting a page hides its conversations and those of its descendants. Rig keeps the links. Commands that encounter a deleted page before dispatch exit 1 with `outcome: "notDispatched"`. The error names the page and the ID that restores its deletion group. That ID can be an ancestor or another root deleted in the same action.
+Rig puts a conversation away when all its linked nodes are deleted. Expand **Put away** in **All conversations** or use its Rig address. [Restoring a page](#page-commands) brings its rows back. A chat with no links stays visible.
 
-Run `rig page tree --profile DIR`. Check that `undo` matches the suggested ID and that you want the whole group back. A different `undo` refers to a newer deletion. When the IDs match, run `rig page restore ID --profile DIR --tree-version VERSION` with the returned `treeVersion`. The same conversation IDs reappear in `list`.
+Deleting a page does not stop work. Sends, saved waits and enabled journals continue. A deleted journal destination disappears until restored. A published entry still belongs to its source conversation.
 
 ## Limits and offline verification
 
-Keep the CLI with its matching Core. Whoami and targeted conversation commands use [verified read access](ARCHITECTURE.md#read-ownership-and-direct-sqlite-access) to the existing rollback database. With Core stopped they use the same queries under a shared profile lock. A busy lock without a verified owner blocks the lookup. Send and delegate only need read access for the binding checks. Saving the delegation link separately needs write access. A failed link save never authorizes repeating a confirmed send.
+Keep the CLI with its matching Core. Whoami and targeted conversation commands use [verified read access](ARCHITECTURE.md#read-ownership-and-direct-sqlite-access) to the existing rollback database. With Core stopped they use the same queries under a shared profile lock. A busy lock without a verified owner blocks the lookup. Send and delegate only need read access for the binding checks. Saving the delegation link also needs Core and the profile write grant. A failed link save never authorizes repeating a confirmed send.
 
-Linux only. Targeted operations verify the original working directory, default shared daemon under `$HOME/.codex`, exact thread ID and saved rollout. The Codex home scopes identity. Accounts within it can change. Rig releases SQLite before contacting Codex. A page deletion or thread unload can race the final send. An add accepted during unload may wait for a future native resume.
+Linux only. Targeted operations verify the original working directory, default shared daemon under `$HOME/.codex`, exact thread ID and saved rollout. The Codex home scopes identity. Accounts within it can change. Rig releases SQLite before contacting Codex. A thread unload can race the final send. An add accepted during unload may wait for a future native resume.
 
 The queue API is experimental. A failed queue read, over 64 pages of 50 entries, or a history response exceeding the adapter's 4 MiB message limit returns an error. Use `turns` and `range` for larger histories or inspect them in the native client.
 

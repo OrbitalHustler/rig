@@ -70,24 +70,79 @@ fn commit(attempt: &str, expected: i64, from: i64, to: i64, body: Option<&str>) 
         "expected":expected,"from":from,"to":to,"fingerprint":" opaque λ ","body":body})
 }
 
-fn setup(path: &Path) -> Connection {
-    send(path, json!({"id":1,"op":"create","token":"page"}));
+struct Core(std::process::Child);
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        self.0.wait().unwrap();
+    }
+}
+
+fn start(path: &Path) -> Core {
+    let dir = path.parent().unwrap();
+    let core = Core(
+        Command::new(env!("CARGO_BIN_EXE_rig-core"))
+            .env_clear()
+            .args(["serve", "--profile"])
+            .arg(dir)
+            .arg("--trial")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    for _ in 0..100 {
+        if Command::new(env!("CARGO_BIN_EXE_rig"))
+            .env_clear()
+            .args(["core", "status", "--profile"])
+            .arg(dir)
+            .output()
+            .unwrap()
+            .status
+            .success()
+        {
+            return core;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("Core did not start")
+}
+
+fn create(path: &Path) {
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_rig"))
+            .env_clear()
+            .args(["page", "create", "--profile"])
+            .arg(path.parent().unwrap())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+fn setup(path: &Path) -> (Core, Connection) {
+    let core = start(path);
+    create(path);
     let db = Connection::open(path).unwrap();
     db.execute(
-        "INSERT INTO conversations(rig,page,cwd,account,root,session,provider)
-        VALUES(?,1,'nodes/1','Local','missing',?,'codex')",
+        "INSERT INTO conversations(rig,cwd,account,root,session,provider)
+        VALUES(?,'nodes/1','Local','missing',?,'codex')",
         [RIG, THREAD],
     )
     .unwrap();
-    db
+    db.execute("INSERT INTO links VALUES(?,1)", [RIG]).unwrap();
+    (core, db)
 }
 
 #[test]
 fn unavailable_owner_cannot_be_bypassed_by_manual_storage() {
     let dir = tempfile::tempdir().unwrap();
     let path = &dir.path().join("pages.sqlite");
-    let db = setup(path);
+    let (_core, db) = setup(path);
     let (_owner, attempt) = claim(path, RIG, 0);
+    drop(_core);
     let lock = std::fs::File::open(dir.path()).unwrap();
     lock.lock().unwrap();
     let entry = commit(&attempt, 0, 0, 1, Some(TEXT));
@@ -99,6 +154,7 @@ fn unavailable_owner_cannot_be_bypassed_by_manual_storage() {
         0
     );
     drop(lock);
+    let _core = start(path);
     assert_eq!(send(path, entry)["value"]["published"], 1);
 }
 
@@ -106,7 +162,7 @@ fn unavailable_owner_cannot_be_bypassed_by_manual_storage() {
 fn quiet_coverage_survives_restart_and_competing_writers() {
     let dir = tempfile::tempdir().unwrap();
     let path = &dir.path().join("pages.sqlite");
-    let db = setup(path);
+    let (_core, db) = setup(path);
     let initial_version: i64 = db
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
@@ -186,7 +242,7 @@ fn quiet_coverage_survives_restart_and_competing_writers() {
 fn only_the_active_binding_owns_saved_history() {
     let dir = tempfile::tempdir().unwrap();
     let path = &dir.path().join("pages.sqlite");
-    let db = setup(path);
+    let (_core, db) = setup(path);
     let (_owner, attempt) = claim(path, RIG, 0);
     let failed = json!({"id":1,"error":true,"outcome":"unknown"});
     assert_eq!(
@@ -195,8 +251,8 @@ fn only_the_active_binding_owns_saved_history() {
     );
     let saved = send(path, list(RIG));
     db.execute(
-        "INSERT INTO conversations(rig,page,cwd,account,root,session,provider)
-        VALUES(?,1,'nodes/1','Local','missing',?,'codex')",
+        "INSERT INTO conversations(rig,cwd,account,root,session,provider)
+        VALUES(?,'nodes/1','Local','missing',?,'codex')",
         [OTHER, "dddddddd-dddd-dddd-dddd-dddddddddddd"],
     )
     .unwrap();
@@ -206,18 +262,28 @@ fn only_the_active_binding_owns_saved_history() {
         .unwrap();
     let (_owner, attempt) = claim(path, RIG, 1);
     db.execute("UPDATE pages SET deleted=1", []).unwrap();
-    assert_eq!(send(path, list(RIG)), failed);
-    assert_eq!(send(path, commit(&attempt, 1, 1, 2, None)), failed);
-    db.execute("UPDATE pages SET deleted=NULL", []).unwrap();
     assert_eq!(send(path, list(RIG)), saved);
+    assert_eq!(
+        send(path, commit(&attempt, 1, 1, 2, None))["value"]["observed"],
+        2
+    );
+    let progressed = send(path, list(RIG));
+    db.execute("UPDATE pages SET deleted=NULL", []).unwrap();
+    assert_eq!(send(path, list(RIG)), progressed);
 }
 
 #[test]
 fn links_follow_only_live_pages_and_published_ranges() {
     let dir = tempfile::tempdir().unwrap();
     let path = &dir.path().join("pages.sqlite");
-    let db = setup(path);
-    let links = |page| send(path, json!({"id":1,"op":"journalLinks","page":page}))["value"].clone();
+    let (_core, db) = setup(path);
+    let links = |page| {
+        send(
+            path,
+            json!({"id":1,"op":"journalLinks","page":page,"rig":(page==1).then_some(RIG)}),
+        )["value"]
+            .clone()
+    };
     let set = |page, to, linked| {
         send(
             path,
@@ -232,9 +298,8 @@ fn links_follow_only_live_pages_and_published_ranges() {
             .unwrap(),
         0
     );
-    for token in ["a", "b"] {
-        send(path, json!({"id":1,"op":"create","token":token}));
-    }
+    create(path);
+    create(path);
     let (_owner, attempt) = claim(path, RIG, 0);
     send(path, commit(&attempt, 0, 0, 1, None));
     let (_owner, attempt) = claim(path, RIG, 1);
@@ -250,7 +315,7 @@ fn links_follow_only_live_pages_and_published_ranges() {
         assert_eq!(set(page, 3, true)["value"], true);
         assert_eq!(
             links(page)["incoming"],
-            json!([{"rig":RIG,"source":1,"entry":journal["value"]["entries"][1]}])
+            json!([{"rig":RIG,"entry":journal["value"]["entries"][1]}])
         );
     }
     let original = links(1);
@@ -258,28 +323,31 @@ fn links_follow_only_live_pages_and_published_ranges() {
     db.execute_batch("UPDATE pages SET title='Same'; UPDATE pages SET parent_id=3 WHERE id=2;")
         .unwrap();
     assert_eq!(links(1), original);
-    for page in [1, 2] {
-        db.execute("UPDATE pages SET deleted=1 WHERE id=?", [page])
-            .unwrap();
-        assert_eq!(links(2), empty);
-        assert_eq!(set(2, 3, false), failed);
-        assert!(
-            !links(1)["outgoing"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|r| r["page"] == 2)
-        );
-        db.execute("UPDATE pages SET deleted=NULL", []).unwrap();
-        assert_eq!(links(1), original);
-    }
+    let incoming = links(2);
+    db.execute("UPDATE pages SET deleted=1 WHERE id=1", [])
+        .unwrap();
+    assert_eq!(links(2), incoming);
+    assert_eq!(links(1), original);
+    db.execute("UPDATE pages SET deleted=2 WHERE id=2", [])
+        .unwrap();
+    assert_eq!(links(2), empty);
+    assert_eq!(set(2, 3, false), failed);
+    assert!(
+        !links(1)["outgoing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["page"] == 2)
+    );
+    db.execute("UPDATE pages SET deleted=NULL", []).unwrap();
+    assert_eq!(links(1), original);
     set(2, 4, true);
     for _ in 0..2 {
         assert_eq!(set(2, 3, false)["value"], true);
     }
     assert_eq!(
         links(2)["incoming"],
-        json!([{"rig":RIG,"source":1,"entry":journal["value"]["entries"][2]}])
+        json!([{"rig":RIG,"entry":journal["value"]["entries"][2]}])
     );
     assert_eq!(links(3)["incoming"][0]["entry"]["to"], 3);
     assert_eq!(send(path, list(RIG)), journal);
@@ -289,11 +357,11 @@ fn links_follow_only_live_pages_and_published_ranges() {
 fn identical_publications_from_distinct_sources_are_independent() {
     let dir = tempfile::tempdir().unwrap();
     let path = &dir.path().join("pages.sqlite");
-    let db = setup(path);
+    let (_core, db) = setup(path);
     let second = "dddddddd-dddd-dddd-dddd-dddddddddddd";
     db.execute(
-        "INSERT INTO conversations(rig,page,cwd,account,root,session,provider)
- VALUES(?,1,'nodes/1','Local','missing',?,'codex')",
+        "INSERT INTO conversations(rig,cwd,account,root,session,provider)
+ VALUES(?,'nodes/1','Local','missing',?,'codex')",
         [OTHER, second],
     )
     .unwrap();
@@ -324,23 +392,29 @@ fn identical_publications_from_distinct_sources_are_independent() {
         assert_eq!(link(rig, true)["value"], true);
     }
     assert_eq!(link(RIG, false)["value"], true);
-    let snapshot = send(path, json!({"id":1,"op":"journalLinks","page":1}));
+    let snapshot = send(
+        path,
+        json!({"id":1,"op":"journalLinks","page":null,"rig":OTHER}),
+    );
     assert_eq!(
         snapshot["value"]["outgoing"],
         json!([{"page":1,"rig":OTHER,"to":1}])
     );
-    assert_eq!(snapshot["value"]["incoming"][0]["rig"], OTHER);
+    assert_eq!(snapshot["value"]["incoming"], json!([]));
+    let incoming = send(path, json!({"id":1,"op":"journalLinks","page":1}));
+    assert_eq!(incoming["value"]["incoming"][0]["rig"], OTHER);
+    assert_eq!(incoming["value"]["outgoing"], json!([]));
 }
 
 #[test]
 fn discovery_preserves_concurrent_wait_snapshot() {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("pages.sqlite");
-    let db = setup(&path);
+    let (_core, db) = setup(&path);
     std::fs::create_dir_all(home.path().join("nodes/1")).unwrap();
     db.execute(
-        "INSERT INTO conversations(rig,page,cwd,account,root,session,provider)
-         VALUES(?,1,'nodes/1','Local','missing',?,'codex')",
+        "INSERT INTO conversations(rig,cwd,account,root,session,provider)
+         VALUES(?,'nodes/1','Local','missing',?,'codex')",
         [OTHER, &rig_pages::uuid().unwrap()],
     )
     .unwrap();
@@ -388,7 +462,7 @@ fn resolution_revokes_publication_and_quiet_progress_across_restart() {
     for body in [None, Some(TEXT)] {
         let dir = tempfile::tempdir().unwrap();
         let path = &dir.path().join("pages.sqlite");
-        setup(path);
+        let (_core, _) = setup(path);
         let failed = json!({"id":1,"error":true,"outcome":"unknown"});
         let check = |held: Option<&str>, count: usize| {
             // Each request opens the same profile in a fresh process.

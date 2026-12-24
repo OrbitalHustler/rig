@@ -1,6 +1,8 @@
 # Conversation foundations
 
-**0.2 is complete locally.** Keep the shared Codex independent of Rig and reuse a running daemon as it is. Wait for Mathieu before 0.3. No deployment or push.
+**0.5.** Give conversations an identity independent of their pages. First use that identity with version 7, then migrate every membership to version 8, then allow creation with zero or more nodes. Review, deploy, verify and push each release separately. Stop before 0.6.
+
+Work autonomously under [the operating rules](../AGENTS.md#iterate-quickly-on-the-personal-beta). Ask Mathieu only about user-visible design decisions. Local Rig deployments, restarts and GitHub pushes are authorized with the backup, verification, rollback and privacy checks there. Stop and report any failed or suspect deployment or push. Never delete user data or stop, move or restart shared Codex or Herdr.
 
 | Piece | Exit check |
 | --- | --- |
@@ -13,6 +15,20 @@
 
 ## Ledger
 
-- 2026-12-23. 0.2. A cold start now uses an independent Codex user service. The original turn and reply survived Core quit, SIGKILL and binary replacement in three private trials each. [Repeat the lifetime check](../experiments/codex/lifetime.py). No rollout. Stop before 0.3.
+- 2026-12-24. 0.5 B. A runs at `df84527` and is on origin. Version 8 keeps membership in `links`. Compared every retained column, membership, name and wait through private migration and reopen. Put-away chats stay folded until requested. Step 1 owns activity-based visibility.
+
+- 2026-12-24. 0.5 A. All conversations, peer navigation, delegation and journal sources use Rig IDs. Keep version 7 and its visibility rule for this release. Verify the version 8 migration on a private copy before release B.
+
+- 2026-12-24. Merged the rules, projection, listener and independent previews through `10e4c38` at `3a989f5`. Checked and pushed. Accepted 0.4 runs at `d56897e`. The 0.5 design check cleared.
+
+- 2026-12-23. 0.4 implemented. The [window](../src/core/list/window.rs) multiplexes reads, saves and change notifications. [Draft recovery](../desktop/drafts.ts) protects unconfirmed edits after about a second. Checked Core loss, rapid reopen, manual first install, backup, rollback, [saved terminal restore](LAUNCHER.md#start-and-check-core) and actionable CLI failures. Schema stays at 7.
+
+- 2026-12-23. 0.4 design cleared. Retain pending text, pause decisions and unresolved copies across restart. Reproduced an offline write and the loss of a stalled draft. Previous release median to a loaded title was 278 ms in seven headless launches.
+- 2026-12-23. Merged the rules crate and passive listener through `068cb07`, verified and pushed as `0b81d3c`. The installed release stayed at `16d4db5` after its verified 0.3 rollout.
+
+- 2026-12-23. 0.3. [Interruption tests](../deploy/test_activation.py) cover first install and eight upgrade boundaries. [Real Electron](../deploy/session.test.mjs) verified a vetoed close, a pending edit in both the backup and reopened profile, and an edit kept on rollback. [Private waits](../tests/wake/offline.mjs) stayed pending in the trial and delivered once after selection.
+- 2026-12-23. 0.3 design. Drain edits and Core, check the backup, then test a disposable profile with a held Core and hidden editor. Discard the entire trial before selecting once. The selected release opens the original database and runs its normal transactional migration. Keep explicit restore for a consented downgrade.
+- 2026-12-23. Deployed and pushed through `a60fc01`. Verified the backup, desktop, Core, schema 7 and conversation reads through the same running Codex.
+- 2026-12-23. 0.2. A cold start now uses an independent Codex user service. The original turn and reply survived Core quit, SIGKILL and binary replacement in three private trials each. [Repeat the lifetime check](../experiments/codex/lifetime.py).
 - 2026-12-23. [0.1](../experiments/codex/README.md) accepted at `c8062e5`. A second terminal pause sends an event even when the same second leaves the goal unchanged. A real reboot remains untested.
 - 2026-12-23. Deployed and pushed through `f28d309`. Verified backup integrity, schema 7, healthy desktop and Core, and Pause recovery on the installed build with disposable data.

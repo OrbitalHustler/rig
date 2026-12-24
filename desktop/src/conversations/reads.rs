@@ -19,7 +19,7 @@ pub enum Query {
         coordinator: String,
     },
     Activity {
-        page: i64,
+        page: Option<i64>,
         root: String,
     },
     Sidebar,
@@ -30,6 +30,7 @@ pub enum Snapshot {
     Binding(Bound),
     Caller {
         id: String,
+        nodes: Vec<i64>,
         source: Bound,
         worker: Option<Bound>,
     },
@@ -49,7 +50,7 @@ pub struct Target {
 #[derive(Serialize, Deserialize)]
 pub struct Attachment {
     number: i64,
-    page: i64,
+    page: Option<i64>,
     title: String,
     name: Option<String>,
     key: String,
@@ -108,15 +109,16 @@ impl Query {
                 let (source, worker) = match worker {
                     Some(key) => {
                         let [worker, source] = Bound::saved_pair(&tx, key, &id)?;
-                        ensure!(
-                            worker.same_page(&source),
-                            Refusal("Delegate within the same page".into())
-                        );
                         (source, Some(worker))
                     }
                     None => (cli::saved_bound(&tx, &id)?, None),
                 };
-                Snapshot::Caller { id, source, worker }
+                Snapshot::Caller {
+                    nodes: placement(&tx, &id)?.nodes,
+                    id,
+                    source,
+                    worker,
+                }
             }
             Self::Pair {
                 worker,
@@ -149,14 +151,13 @@ impl Bindings<'_> {
         let Snapshot::Pair(pair) = result else {
             bail!("Expected pair")
         };
-        for link in &pair {
-            link.check(store)?;
-        }
+        pair[0].check(store, worker)?;
+        pair[1].check(store, coordinator)?;
         Ok(pair)
     }
 }
 
-pub(super) fn helper(path: &Path) -> Result<Store> {
+pub(crate) fn helper(path: &Path) -> Result<Store> {
     let path = std::path::absolute(path)?;
     let store = Store::open(path.parent().context("Missing profile")?)?;
     ensure!(path == store.path.join("pages.sqlite"), "Wrong database");
@@ -172,12 +173,46 @@ fn charge(budget: &mut usize, fields: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn targets(db: &Connection, page: i64, root: &str) -> Result<Vec<Target>> {
-    ensure!(visible(db, page)?, "Missing page");
+// Read placement in the same snapshot as the identity. A deleted destination
+// still distinguishes an old put-away chat from a chat that never had a node.
+#[derive(Default)]
+pub(super) struct Placement {
+    pub nodes: Vec<i64>,
+    pub titles: Vec<String>,
+    pub put_away: bool,
+}
+
+pub(super) fn placement(db: &Connection, key: &str) -> Result<Placement> {
+    let mut q = db.prepare_cached(
+        "SELECT l.node,p.title FROM links l
+         LEFT JOIN pages p ON p.id=l.node AND p.deleted IS NULL
+         WHERE l.rig=? ORDER BY l.node",
+    )?;
+    let mut rows = q.query([key])?;
+    let mut place = Placement::default();
+    while let Some(row) = rows.next()? {
+        if let Some(title) = row.get::<_, Option<String>>(1)? {
+            place.nodes.push(row.get(0)?);
+            place.titles.push(title);
+        } else {
+            place.put_away = true;
+        }
+    }
+    place.put_away &= place.nodes.is_empty();
+    Ok(place)
+}
+
+pub(super) fn single<T>(items: &[T]) -> Option<&T> {
+    if let [one] = items { Some(one) } else { None }
+}
+
+fn targets(db: &Connection, page: Option<i64>, root: &str) -> Result<Vec<Target>> {
     let imported = IMPORTED;
     let mut query = db.prepare(&format!(
-        "SELECT rig,session,cwd,{imported} FROM conversations WHERE page=? AND provider='codex'
-         AND root=? AND session IS NOT NULL ORDER BY number"
+        "SELECT DISTINCT rig,session,cwd,{imported} FROM conversations
+         LEFT JOIN links USING(rig) LEFT JOIN pages ON pages.id=node
+         WHERE pages.deleted IS NULL AND (?1 IS NULL OR node=?1)
+         AND provider='codex' AND root=? AND session IS NOT NULL ORDER BY number"
     ))?;
     let mut rows = query.query(params![page, root])?;
     let mut result = Vec::new();
@@ -201,8 +236,8 @@ fn targets(db: &Connection, page: i64, root: &str) -> Result<Vec<Target>> {
 fn attachments(db: &rusqlite::Transaction<'_>) -> Result<Vec<Attachment>> {
     let source = NAMED_ROWS;
     let mut query = db.prepare(&format!(
-        "SELECT number,title,rig,nonce,pin,provider,session,root,page,name FROM {source} JOIN pages ON pages.id=page
-         WHERE session IS NOT NULL AND pin IS NOT NULL AND deleted IS NULL",
+        "SELECT number,name,rig,nonce,pin,provider,session,root FROM {source}
+         WHERE session IS NOT NULL AND pin IS NOT NULL",
     ))?;
     let mut rows = query.query([])?;
     let mut result = Vec::new();
@@ -216,8 +251,18 @@ fn attachments(db: &rusqlite::Transaction<'_>) -> Result<Vec<Attachment>> {
         let provider = row.get_ref(5)?.as_str()?;
         let session = row.get_ref(6)?.as_str()?;
         let root = row.get_ref(7)?.as_str()?;
-        let title = herdr::page_label(row.get_ref(1)?.as_str()?);
-        let name = row.get_ref(9)?.as_str_or_null()?.map(herdr::page_label);
+        let place = placement(db, key)?;
+        let title = if place.nodes.is_empty() {
+            "No node".into()
+        } else {
+            place
+                .titles
+                .iter()
+                .map(|s| herdr::page_label(s))
+                .collect::<Vec<_>>()
+                .join(" · ")
+        };
+        let name = row.get_ref(1)?.as_str_or_null()?.map(herdr::page_label);
         charge(
             &mut budget,
             &[
@@ -238,7 +283,7 @@ fn attachments(db: &rusqlite::Transaction<'_>) -> Result<Vec<Attachment>> {
         pin.ticket = None;
         result.push(Attachment {
             number: row.get(0)?,
-            page: row.get(8)?,
+            page: single(&place.nodes).copied(),
             title,
             name,
             key: key.into(),
@@ -269,7 +314,9 @@ pub(crate) fn sidebar(path: &Path) -> Result<Value> {
         let Ok(Some(launch)) = pin.launch_args(&args, row.provider == "codex") else {
             continue;
         };
-        display["pageId"] = row.page.to_string().into();
+        if let Some(page) = row.page {
+            display["pageId"] = page.to_string().into();
+        }
         if let Some(name) = row.name {
             display["name"] = name.into();
         }

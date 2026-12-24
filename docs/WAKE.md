@@ -43,7 +43,7 @@ On Linux, [opening the installed app](LAUNCHER.md#start-and-check-core) starts C
 
 The same Core checks [enabled journals](../README.md#keep-a-codex-journal-with-the-window-closed) even with no registered waits. This can use Codex. Pause in the desktop to stop new automatic reviews.
 
-The existing `"$rig" wake serve --profile "$profile"` replaces itself with the sibling `rig-core`, keeping the PID. Keep both executables together. After acquiring the owner lock, an installed foreground Core checks the release selection before opening storage. If a switch is pending, finish recovery with [the dispatcher](LAUNCHER.md#check-or-recover) first. A second start against the same directory fails. Foreground watches, list and reconcile remain available without a core.
+The existing `"$rig" wake serve --profile "$profile"` replaces itself with the sibling `rig-core`, keeping the PID. Keep both executables together. After acquiring the owner lock, an installed foreground Core checks the release selection before opening storage. If a restore is pending, finish recovery with [the dispatcher](LAUNCHER.md#check-or-recover) first. A second start against the same directory fails. Foreground watches, list and reconcile remain available without a core. After switching releases, repeat a pending foreground `rig wake` command with the selected CLI before the original deadline.
 
 From another shell, check the live owner.
 
@@ -53,7 +53,7 @@ From another shell, check the live owner.
 
 Exit 0 prints JSON with `pid` and `profile`. Status verifies the replying process and its exclusive directory lock through Linux procfs. Use the same PID namespace with readable peer descriptors and fdinfo. Exit 1 means ownership could not be confirmed. Status starts nothing and makes no provider request. Inspect individual waits separately.
 
-In desktop chat, choose **Notify on completion** on an active or completed user assignment. It needs one user input with text and a unique client UUID in history. Choose another bound Codex conversation on the same page and confirm **Notify once**. The first registration sets a 20 minute deadline. A repeat keeps the original recipient and deadline. To inspect a saved result even with the service offline, close chat, right-click the conversation and choose **Saved watches**. If registration is unknown, inspect before acting. The service can finish registering after a lost reply.
+In desktop chat, choose **Notify on completion** on an active or completed user assignment. It needs one user input with text and a unique client UUID in history. Choose another bound Codex conversation in this profile and confirm **Notify once**. The first registration sets a 20 minute deadline. A repeat keeps the original recipient and deadline. To inspect a saved result even with the service offline, close chat, right-click the conversation and choose **Saved watches**. If registration is unknown, inspect before acting. The service can finish registering after a lost reply.
 
 From another shell with the same variables, submit a new wait for an assignment you already sent. Use this in place of starting a foreground observer.
 

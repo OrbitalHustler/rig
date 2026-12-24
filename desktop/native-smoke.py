@@ -1,4 +1,5 @@
 """Opt-in Linux compatibility test. No host home, display, network or credentials."""
+import atexit
 import json
 from pathlib import Path
 import shutil
@@ -29,8 +30,27 @@ def until(check):
         time.sleep(0.05)
 
 
+def stop_core(core):
+    if core.poll() is None:
+        core.terminate()
+        assert core.wait(timeout=5) == 0
+
+
+def start_core(database=DB):
+    binary = Path("./rig-core").resolve()
+    args = ["--profile", database.parent]
+    core = sp.Popen([binary, "serve", *args, "--trial"], stdout=sp.DEVNULL)
+    atexit.register(stop_core, core)
+
+    def ready():
+        result = sp.run([binary.with_name("rig"), "core", "status", *args], capture_output=True, timeout=2)
+        return result.returncode == 0 and json.loads(result.stdout)["pid"] == core.pid
+
+    until(ready)
+    return core
+
+
 def request(*, database=DB, **op):
-    # A fresh process for each operation forces real recovery from disk.
     data = json.dumps(dict(id=1, **op))
     return json.loads(sp.check_output(["./rig-core", "bridge", database], input=data.encode(),
                                       timeout=18))["value"]
@@ -40,10 +60,15 @@ def conversation(action, page=1, **params):
     return request(op="conversation", page=page, request=dict(action=action, **params))
 
 
+def page_command(*args, body="", database=DB):
+    cli = Path("./rig-core").resolve().with_name("rig")
+    return json.loads(sp.check_output([cli, "page", *args, "--profile", database.parent],
+                                      input=body.encode(), timeout=5))
+
+
 def save(page, title, body="", *, revision=1, database=DB):
-    result = request(database=database, op="save",
-                     page=dict(id=page, revision=revision, title=title, body=body))
-    assert result["status"] == "saved", result
+    result = page_command("write", str(page), "--revision", str(revision), "--title", title,
+                          body=body, database=database)
     return result["revision"]
 
 
@@ -55,7 +80,7 @@ def parent_trust():
     output("ccam", "import", config, "--name", "beta", "-y")
     nodes = DB.parent / "nodes"
     for page in (1, 2):
-        request(op="create", token=str(page))
+        page_command("create")
         preview = conversation("preview", page)["preview"]
         assert preview["cwd"] == str(nodes / str(page))
         if page == 1:
@@ -78,7 +103,7 @@ def exercise():
         "hasCompletedOnboarding": True,
     }))
     output("ccam", "import", config, "--name", "beta", "-y")
-    request(op="create", token="root")
+    page_command("create")
     keys = []
     with sqlite3.connect(DB) as db:
         def terminal(key):
@@ -241,7 +266,7 @@ trust_level = "trusted"
         message = conversation("open", page, key=key)["message"]
         assert message.startswith("Pane selected"), message
         with sqlite3.connect(DB) as db:
-            pin, session = db.execute("SELECT pin,session FROM conversations WHERE rig=? AND page=?",
+            pin, session = db.execute("SELECT pin,session FROM conversations JOIN links USING(rig) WHERE rig=? AND node=?",
                                       (key, page)).fetchone()
         address = json.loads(pin)["terminal"]
         (space, term), = [(s, t) for s in spaces() for tab in s["tabs"]
@@ -256,7 +281,7 @@ trust_level = "trusted"
     title = "Rendering shaders in the Godot viewport at high resolution with dynamic lighting"
     keys, original = {}, {}
     for page in (1, 2):
-        request(op="create", token=str(page))
+        page_command("create")
         save(page, title, "Private note")
         preview = conversation("preview", page)["preview"]
         keys[page] = preview["key"]
@@ -266,7 +291,7 @@ trust_level = "trusted"
         if custom and page == 2:
             # Test the stock git tail without commits or touching a real checkout.
             output("git", "init", "-b", "shader", preview["cwd"])
-        assert next(s["name"] for s in spaces() if s["id"] == original[page][0]) == f"Rig #{page} · {title}"
+        assert next(s["name"] for s in spaces() if s["id"] == original[page][0]) == f"Rig #{page}"
     codex = command("space.new", name="Godot", folder=str(game), machine="",
                     argv=["codex", "--no-daemon", "Review the renderer"])
     assert working.wait(8), output("hc", "read", codex["terminal"])
@@ -359,14 +384,14 @@ trust_level = "trusted"
 
     # A personal label and a collision must not influence selection.
     command("space.rename", id=original[1][0], name="My review")
-    command("space.rename", id=codex["space"], name=f"Rig #1 · {title}")
+    command("space.rename", id=codex["space"], name="Rig #1")
     save(1, "Frame timing", "Private note", revision=2)
     for page in (2, 1):
         assert show(page) == original[page]
     assert [s["id"] for s in spaces()] == order
     names = {s["id"]: s["name"] for s in spaces()}
     assert names[original[1][0]] == "My review"
-    assert names[codex["space"]] == f"Rig #1 · {title}"
+    assert names[codex["space"]] == "Rig #1"
     if custom:
         time.sleep(2.4)
         capture("collision")
@@ -377,7 +402,7 @@ trust_level = "trusted"
     assert terminal != original[1][1] and session == original[1][2]
     assert [s["id"] for s in spaces() if s["id"] != new] == order
     names = {s["id"]: s["name"] for s in spaces()}
-    assert names[new] == "Rig #1 · Frame timing" and names[original[1][0]] == "My review"
+    assert names[new] == "Rig #1" and names[original[1][0]] == "My review"
     assert len(read("ccam", "run", "beta", "agents", "--json")) == 2
     if custom:
         time.sleep(2.5)
@@ -395,6 +420,13 @@ trust_level = "trusted"
         capture("scrolled")
         command("layout.switch", name="main")
         until(lambda: read(APP, "status")["layout"] == "main")
+    # The same pinned terminals survive a change of placement, one row per key.
+    with sqlite3.connect(DB) as db:
+        db.execute("UPDATE links SET rig=? WHERE node=2", (keys[1],))
+    attached = read("./rig-core", "--sidebar", DB)["rows"]
+    assert len(attached) == 2 and all("pageId" not in row for row in attached)
+    assert {row["key"]: row["page"] for row in attached} == {
+        keys[1]: f"Frame timing · {title}", keys[2]: "No node"}
     print("Labels, working Codex, manual order, collision, focus and reattach passed")
 
 
@@ -467,7 +499,7 @@ def codex():
     config.mkdir()
     (config / ".claude.json").write_text(json.dumps({"hasCompletedOnboarding": True}))
     output("ccam", "import", config, "--name", "beta", "-y")
-    request(op="create", token="root")
+    page_command("create")
     save(1, "Rendering", "Private note marker")
     cwd = ROOT / "nodes/1"
     db = sqlite3.connect(DB)
@@ -683,11 +715,10 @@ def isolated(scenario, drift=False, *, imported=False, binary="target/debug/rig-
             shutil.copytree(Path(__file__).resolve().with_name("sidebar"), fixture / "sidebar")
         if scenario != "restart":
             shutil.copy(binary, fixture / "rig-core")
-        if scenario in ("codex", "restore"):
             shutil.copy(Path(binary).with_name("rig"), fixture / "rig")
         # No fallback. The inner code is passed on stdin only inside bwrap.
         shutil.copy(__file__, fixture / "native.py")
-        if scenario == "restart":
+        if scenario in ("restart", "restore"):
             repo = Path(__file__).resolve().parents[1]
             shutil.copy(repo / "deploy/rig-deploy", tools)
             (tools / "rig").symlink_to("rig-deploy")
@@ -704,24 +735,22 @@ def isolated(scenario, drift=False, *, imported=False, binary="target/debug/rig-
                 binaries.mkdir()
                 shutil.copy(binary, binaries / "rig-core")
                 shutil.copy(Path(binary).with_name("rig"), binaries / "rig")
+                shutil.copy(tools / "rig-deploy", release / "launcher")
                 dist = "node_modules/electron/dist"
-                mounts.extend(["--ro-bind", repo / dist, ROOT / tree / dist])
+                (release / dist).mkdir(parents=True)
+                mounts.extend(["--ro-bind", release, ROOT / tree,
+                               "--ro-bind", repo / dist, ROOT / tree / dist])
+        if scenario == "restart":
             (fixture / "rig-core").symlink_to(".local/opt/rig/releases/A/target/debug/rig-core")
         if scenario == "restore":
-            for release in ("A", "B"):
-                tree = Path(".local/opt/rig/releases") / release
-                binaries = fixture / tree / "target/debug"
-                binaries.mkdir(parents=True)
-                for exe in ("rig", "rig-core"):
-                    shutil.copy(fixture / exe, binaries / exe)
-                mounts.extend(["--ro-bind", fixture / tree, ROOT / tree])
             shutil.copy(Path(__file__).with_name("restore.py"), fixture / "restore.py")
         module = {"restart": "sidebar.restart", "restore": "restore"}.get(scenario, "native")
-        inner = f"""from native import sp, until, Path
+        inner = f"""from native import sp, until, Path, start_core
 from {module} import {scenario}
 Path("/tmp/.X11-unix").mkdir(mode=0o700)
 display = sp.Popen(["Xvfb", ":91", "-screen", "0", "1280x768x24", "-nolisten", "tcp"])
 until(lambda: sp.run(["xdpyinfo"], check=False, capture_output=True, timeout=2).returncode == 0)
+{"start_core()" if scenario not in ("restore", "restart") else ""}
 {scenario}({"imported=True" if imported else ""})
 """
         if screenshots is not None:

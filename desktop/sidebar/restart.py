@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 def restart():
-    from native import APP, DB, ROOT, conversation, output, read, request, save, until
+    from native import APP, DB, ROOT, conversation, output, read, request, save, page_command, start_core, stop_core, until
     from sidebar.preview import clone
 
     def command(action, **args):
@@ -83,7 +83,8 @@ def restart():
     )
     output("codex", "app-server", "daemon", "start")
     app = launch()
-    request(op="create", token="root")
+    core = start_core()
+    page_command("create")
     save(1, "Rendering")
     keys = {}
     for provider in ("claude", "codex"):
@@ -106,7 +107,8 @@ def restart():
     # Give the competing default a real, independently verifiable terminal.
     default = ROOT / ".local/share/rig/pages.sqlite"
     default.parent.mkdir(parents=True)
-    request(database=default, op="create", token="default")
+    other = start_core(default)
+    page_command("create", database=default)
     save(1, "Default", database=default)
 
     def default_conversation(action, **params):
@@ -128,25 +130,20 @@ def restart():
     with sqlite3.connect(DB) as db:
         db.executemany("INSERT INTO conversation_names VALUES (?,?)",
                        [(keys["claude"], "Shader compiler"), (keys["codex"], "Review lighting")])
+    stop_core(other)
+    stop_core(core)
     labels = read("./rig-core", "--sidebar", DB)["rows"]
     assert {(r["pageId"], r["name"]) for r in labels} == {
         ("1", "Shader compiler"), ("1", "Review lighting")
     }
     # Keep process and launch checks in the helper while Core owns SQLite.
-    binaries = (ROOT / "rig-core").resolve().parent
-    with sp.Popen([binaries / "rig-core", "serve", "--profile", ROOT],
-                  stdout=sp.DEVNULL) as core:
-        try:
-            until(lambda: sp.run([binaries / "rig", "core", "status", "--profile", ROOT],
-                                 capture_output=True, timeout=2).returncode == 0)
-            assert read("./rig-core", "--sidebar", DB)["rows"] == labels
-            app = launch()
-            assert pins() == live
-            capture("named", 2)
-            assert core.poll() is None
-        finally:
-            core.terminate()
-            assert core.wait(timeout=5) == 0
+    core = start_core()
+    assert read("./rig-core", "--sidebar", DB)["rows"] == labels
+    app = launch()
+    assert pins() == live
+    capture("named", 2)
+    assert core.poll() is None
+    stop_core(core)
 
     def click(y):
         output("xdotool", "mousemove", "85", str(y), "click", "1")
@@ -212,6 +209,7 @@ def restart():
     close()
 
     # Desktop passes only the database to its core. No profile variable here.
+    start_core()
     assert conversation("open", key=keys["codex"])["message"].startswith("Pane selected")
     capture("automatic", 2)
 
@@ -220,6 +218,7 @@ def restart():
 
     started = Path("/proc") / app_pid()
     assert b"RIG_PROFILE_DIR=/fixture" in (started / "environ").read_bytes().split(b"\0")
+    start_core(default)
     assert default_conversation("open", key=preview["key"])["message"].startswith("Pane selected")
     # A second invocation may still be forwarding to the original window.
     until(lambda: app_pid() == started.name)

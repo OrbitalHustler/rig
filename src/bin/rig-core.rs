@@ -4,7 +4,7 @@ fn main() -> anyhow::Result<()> {
         .as_deref()
         .and_then(|s| s.to_str())
     {
-        Some("serve" | "--sidebar" | "verify-read" | "verify-write") => {
+        Some("serve" | "--sidebar" | "verify-read") => {
             rig_pages::install_cli_diagnostics();
             std::process::exit(rig::core_main())
         }

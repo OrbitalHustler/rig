@@ -10,22 +10,23 @@ use std::{
 
 // A foreground "rig wake serve" can be dispatched before rollback and obtain
 // the profile lock after it. Standalone development builds have no launcher.
-pub(super) fn check_foreground(profile: &Path) -> Result<()> {
+pub(super) fn checkout(profile: &Path) -> Result<bool> {
     let exe = env::current_exe()?;
-    if let Some(tree) = exe.ancestors().nth(3)
-        && tree.join("launcher").try_exists()?
-    {
+    if let Some(tree) = rig_pages::installed_release(&exe)? {
         ensure!(
             selected_tree(tree, profile)?,
             "Core release changed or activation is pending"
         );
+        return Ok(false);
     }
-    Ok(())
+    Ok(true)
 }
 
 fn selected_tree(tree: &Path, profile: &Path) -> Result<bool> {
     let root = tree.ancestors().nth(2).context("Missing release root")?;
     let active = fs::read_to_string(root.join("active"))?;
+    // The publishing launcher may have died between rename and directory sync.
+    fs::File::open(root)?.sync_all()?;
     let name = tree.file_name().unwrap().to_str().unwrap();
     if !active.ends_with('\n') {
         return Ok(false);

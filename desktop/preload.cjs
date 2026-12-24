@@ -10,7 +10,7 @@ contextBridge.exposeInMainWorld("pages", {
 	conversation: (request) => ipcRenderer.invoke("conversation", request),
 	notify: (request) => ipcRenderer.invoke("notify", request),
 	watches: () => ipcRenderer.invoke("watches"),
-	journalLinks: (page) => ipcRenderer.invoke("journalLinks", page),
+	journalLinks: (page, rig) => ipcRenderer.invoke("journalLinks", page, rig),
 	setJournalLink: (page, change) =>
 		ipcRenderer.invoke("journalLinks", page, change),
 	journalAuto: (id, change) => ipcRenderer.invoke("journalAuto", id, change),
@@ -26,7 +26,11 @@ contextBridge.exposeInMainWorld("pages", {
 	sendChat: (id, client, text) =>
 		ipcRenderer.invoke("chat", "send", id, client, text),
 	activity: (page) => ipcRenderer.invoke("activity", page),
+	checkpoint: (id, draft) => ipcRenderer.invoke("checkpoint", id, draft),
 	snapshot: () => ipcRenderer.invoke("snapshot"),
+	onConnection: (connected) => {
+		ipcRenderer.on("connection", (_event, ok) => connected(ok));
+	},
 	onChange: (changed) => {
 		ipcRenderer.on("change", (_event, sequence) => changed(sequence));
 	},

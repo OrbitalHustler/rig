@@ -126,16 +126,27 @@ pub fn core_main() -> i32 {
     command(|args| match *args {
         ["--sidebar"] => rig_pages::sidebar(None).map(Reply::Success),
         ["--sidebar", db] => rig_pages::sidebar(Some(db)).map(Reply::Success),
-        [mode @ ("verify-read" | "verify-write"), dev, ino] => {
-            core::admission::verify([dev.parse()?, ino.parse()?], mode == "verify-write")?;
+        ["verify-read", dev, ino, ref rest @ ..] => {
+            let grant = match rest {
+                [] => None,
+                [dev, ino] => Some([dev.parse()?, ino.parse()?]),
+                _ => bail!("Invalid descriptor proof"),
+            };
+            core::admission::verify([dev.parse()?, ino.parse()?], grant)?;
             Ok(Reply::Success(Value::Null))
         }
-        ["serve", "--profile", dir] => {
-            core::serve(Path::new(dir), None)?;
-            Ok(Reply::Success(json!({"status":"stopped"})))
-        }
-        ["serve", "--profile", dir, "--session", generation] => {
-            core::serve(Path::new(dir), Some(generation))?;
+        ["serve", "--profile", dir, ref tail @ ..] => {
+            let (parent, tail) = match tail {
+                ["--parent", pid, rest @ ..] => (Some(pid.parse()?), rest),
+                _ => (None, tail),
+            };
+            let mode = match tail {
+                [] => core::Start::Foreground,
+                ["--session", generation] => core::Start::Session(generation),
+                ["--trial"] => core::Start::Trial,
+                _ => bail!("rig-core serve --profile DIR"),
+            };
+            core::serve(Path::new(dir), mode, parent)?;
             Ok(Reply::Success(json!({"status":"stopped"})))
         }
         _ => bail!("rig-core serve --profile DIR"),

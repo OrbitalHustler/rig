@@ -43,28 +43,31 @@ pub(crate) fn set(
     Ok(json!(true))
 }
 
-pub(crate) fn list(db: &mut Connection, page: i64) -> Result<Value> {
+pub(crate) fn list(
+    db: &mut Connection,
+    page: Option<i64>,
+    selected: Option<String>,
+) -> Result<Value> {
     let tx = db.transaction()?;
     let mut incoming = Vec::new();
     let mut outgoing = Vec::new();
     {
         let mut query = tx.prepare(
-            "SELECT j.*,l.page AS target,c.page AS source
+            "SELECT j.*,l.page AS target
              FROM journal_pages l JOIN journal j USING(rig,stop)
              JOIN conversations c ON c.rig=j.rig AND c.session=j.thread AND c.provider='codex'
-             JOIN pages src ON src.id=c.page AND src.deleted IS NULL
              JOIN pages dst ON dst.id=l.page AND dst.deleted IS NULL
-             WHERE (l.page=?1 OR l.rig IN (SELECT rig FROM conversations WHERE page=?1)) AND j.body IS NOT NULL
-             ORDER BY j.timestamp_ms DESC,j.stop DESC,l.rig,l.page")?;
-        let mut rows = query.query([page])?;
+             WHERE (l.page=?1 OR l.rig=?2) AND j.body IS NOT NULL
+             ORDER BY j.timestamp_ms DESC,j.stop DESC,l.rig,l.page",
+        )?;
+        let mut rows = query.query(params![page, selected])?;
         while let Some(row) = rows.next()? {
             let rig = row.get::<_, String>("rig")?;
             let target = row.get::<_, i64>("target")?;
-            let source = row.get::<_, i64>("source")?;
-            if target == page {
-                incoming.push(json!({"rig":rig,"source":source,"entry":super::entry(row)?}));
+            if Some(target) == page {
+                incoming.push(json!({"rig":rig,"entry":super::entry(row)?}));
             }
-            if source == page {
+            if selected.as_ref() == Some(&rig) {
                 outgoing.push(json!({"rig":rig,"page":target,"to":row.get::<_,i64>("stop")?}));
             }
         }

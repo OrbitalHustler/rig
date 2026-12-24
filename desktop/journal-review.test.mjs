@@ -19,6 +19,7 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { promisify } from "node:util";
+import { serve } from "./fixture-core.mjs";
 import { coreScenarios } from "./journal-core.mjs";
 
 const electron = resolve("node_modules/electron/dist/electron");
@@ -60,11 +61,16 @@ async function setup(t) {
 		assert.ok(!reply.error);
 		return reply.value;
 	}
-	store("create", { token: "first" });
+	let owner = serve(home);
+	execFileSync("target/debug/rig", ["page", "create", "--profile", home], {
+		env: { HOME: home },
+		input: "",
+	});
 	const db = new DatabaseSync(file);
 	db.prepare(
-		"INSERT INTO conversations(rig,page,cwd,provider,root,session,account) VALUES(?,1,'nodes/1','codex',?,?,'Local')",
+		"INSERT INTO conversations(rig,cwd,provider,root,session,account) VALUES(?,'nodes/1','codex',?,?,'Local')",
 	).run(rig, root, threadId);
+	db.prepare("INSERT INTO links VALUES(?,1)").run(rig);
 	const http = createServer();
 	const { wsServer: Server } = createRequire(import.meta.url)(
 		"playwright-core/lib/utilsBundle",
@@ -122,7 +128,8 @@ async function setup(t) {
 			});
 		}),
 	);
-	t.after(() => {
+	t.after(async () => {
+		await owner.stop();
 		for (const socket of server.clients) socket.terminate();
 		server.close();
 		http.close();
@@ -165,6 +172,10 @@ async function setup(t) {
 		assert.equal(result.stdout, `${JSON.stringify({ outcome })}\n`);
 	}
 	return {
+		stopFixture: () => owner.stop(),
+		startFixture: () => {
+			owner = serve(home);
+		},
 		home,
 		threadId,
 		request,

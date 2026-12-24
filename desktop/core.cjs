@@ -1,107 +1,108 @@
 const childProcess = require("node:child_process");
-const { createInterface } = require("node:readline");
+const { statSync } = require("node:fs");
+const { createConnection } = require("node:net");
 const { resolve } = require("node:path");
 
-// Send values through Electron. Rejected IPC promises lose custom fields.
-function saveResult(reply) {
-	if (reply.value) return reply.value;
-	if (reply.outcome === "notDispatched" || reply.outcome === "rejected")
-		return reply.outcome;
-	return "unknown";
-}
+class Disconnected extends Error {}
 
-// Keep one request in flight. The bridge selects the profile Core per page
-// operation and keeps native actions local. Only the editor can retry a draft.
-function start(database, changed) {
-	const child = childProcess.spawn(
-		resolve(__dirname, "../target/debug/rig-core"),
-		["bridge", database, "--subscribe"],
-		{
-			env: {
-				RIG_EDITOR_PID: String(process.pid),
-				...Object.fromEntries(
-					[
-						"HOME",
-						"USER",
-						"LANG",
-						"SHELL",
-						"XDG_RUNTIME_DIR",
-						"XDG_CONFIG_HOME",
-						"XDG_STATE_HOME",
-						"XDG_DATA_HOME",
-						"DISPLAY",
-						"WAYLAND_DISPLAY",
-						"XAUTHORITY",
-						"DBUS_SESSION_BUS_ADDRESS",
-					].map((key) => [key, process.env[key]]),
-				),
-			},
-			// Terminal Ctrl+C belongs to Electron. Keep storage alive through
-			// the final writes, then close stdin and wait for exit in stop().
-			detached: true,
-			stdio: ["pipe", "pipe", "inherit"],
-		},
-	);
+function start(directory, changed) {
+	const { dev, ino } = statSync(directory, { bigint: true });
+	const socket = createConnection(`\0rig-read-${dev}-${ino}`);
+	socket.pause();
 	const ready = Promise.withResolvers();
-	// Bound startup even if subscription authorization stalls.
-	const timeout = setTimeout(() => child.kill("SIGKILL"), 4000);
-	let pending;
-	let nextId = 0;
-	const closed = new Promise((resolve) =>
-		child.once("close", () => {
-			clearTimeout(timeout);
-			ready.resolve(false);
-			pending?.reject(new Error("Page storage stopped"));
-			resolve();
-		}),
-	);
+	const closed = Promise.withResolvers();
+	const pending = new Map();
+	let next = 0;
+	let size;
+	let helper;
 	function abort() {
-		pending?.reject(new Error("Invalid page reply"));
-		pending = undefined;
-		child.kill();
+		socket.destroy();
 	}
-	child.on("error", abort);
-	child.stdin.on("error", abort);
-	child.stdout.on("error", abort);
-	createInterface({ input: child.stdout }).on("line", (line) => {
+	socket.once("error", abort);
+	socket.once("close", () => {
+		helper?.kill("SIGKILL");
+		ready.resolve(false);
+		for (const { reject, timeout } of pending.values()) {
+			clearTimeout(timeout);
+			reject(new Disconnected());
+		}
+		pending.clear();
+		closed.resolve();
+	});
+	// Only the greeting helper reads until it acknowledges the same socket.
+	socket.once("connect", () => {
+		helper = childProcess.spawn(
+			resolve(__dirname, "../target/debug/rig-core"),
+			["window", directory],
+			{
+				stdio: [socket, "ignore", "ignore"],
+				env: {},
+				timeout: 4500,
+				killSignal: "SIGKILL",
+			},
+		);
+		helper.on("error", abort);
+		helper.once("exit", (code) => {
+			helper = undefined;
+			if (code !== 0 || socket.destroyed) return abort();
+			socket.on("readable", receive);
+			ready.resolve(true);
+		});
+	});
+	function receive() {
 		try {
-			const reply = JSON.parse(line);
-			if (reply.event === "change") {
-				clearTimeout(timeout);
-				ready.resolve(true);
-				changed(reply.sequence);
-				return;
+			while (true) {
+				if (size === undefined) {
+					const prefix = socket.read(4);
+					if (!prefix) return;
+					size = prefix.readUInt32BE();
+					if (!size || size > 256 * 1024 * 1024) return abort();
+				}
+				const frame = socket.read(size);
+				if (!frame) return;
+				size = undefined;
+				const reply = JSON.parse(frame);
+				if (Number.isSafeInteger(reply.changed)) {
+					changed(reply.changed);
+					continue;
+				}
+				const call = pending.get(reply.id);
+				if (!call) return abort();
+				pending.delete(reply.id);
+				clearTimeout(call.timeout);
+				if (reply.error) call.reject(new Error("Page operation failed"));
+				else call.resolve(reply.value);
 			}
-			if (!pending || pending.id !== reply.id) return abort();
-			if (pending.save) pending.resolve(saveResult(reply));
-			else if (reply.error) pending.reject(new Error("Page operation failed"));
-			else pending.resolve(reply.value);
-			pending = undefined;
 		} catch {
 			abort();
 		}
-	});
+	}
 	return {
 		ready: ready.promise,
-		closed,
+		closed: closed.promise,
 		request(operation) {
-			if (pending) throw new Error("Page storage busy");
 			return new Promise((resolve, reject) => {
-				const id = ++nextId;
-				pending = { id, resolve, reject, save: operation.op === "save" };
-				child.stdin.write(`${JSON.stringify({ id, ...operation })}\n`);
+				if (socket.destroyed) throw new Disconnected();
+				const id = ++next;
+				const data = Buffer.from(JSON.stringify({ id, ...operation }));
+				if (data.length > 64 * 1024 * 1024)
+					throw new Error("Page request too large");
+				const prefix = Buffer.alloc(4);
+				prefix.writeUInt32BE(data.length);
+				pending.set(id, { resolve, reject, timeout: setTimeout(abort, 5000) });
+				socket.write(prefix);
+				socket.write(data);
 			});
 		},
 		stop() {
-			child.stdin.end();
-			return closed;
+			abort();
+			return closed.promise;
 		},
 	};
 }
 
-// Start on the first foreground request. Only a reaped child can be
-// replaced. Probes observe current without acquiring a new connection.
-function supervise(database, changed, launch = start) {
+// An outage before the first read and one between two edits use the same path.
+function supervise(directory, changed, launch = start, connected = () => {}) {
 	let current;
 	let timer;
 	let paused = false;
@@ -116,16 +117,20 @@ function supervise(database, changed, launch = start) {
 		timer = undefined;
 		if (paused || current) return current;
 		try {
-			const child = launch(database, changed);
-			current = child;
-			child.ready.then((ok) => {
-				if (ok) delay = 100;
+			const session = launch(directory, changed);
+			current = session;
+			session.ready.then((ok) => {
+				if (ok) {
+					delay = 100;
+					connected(true);
+				}
 			});
-			child.closed.then(() => {
+			session.closed.then(() => {
 				current = undefined;
+				connected(false);
 				schedule();
 			});
-			return child;
+			return session;
 		} catch {
 			schedule();
 		}
@@ -135,9 +140,10 @@ function supervise(database, changed, launch = start) {
 			return current;
 		},
 		async acquire() {
-			const child = current ?? connect();
-			if (child && (await child.ready) && child === current) return child;
-			throw new Error("Page storage unavailable");
+			const session = current ?? connect();
+			if (session && (await session.ready) && session === current)
+				return session;
+			throw new Disconnected();
 		},
 		pause() {
 			paused = true;
@@ -151,4 +157,4 @@ function supervise(database, changed, launch = start) {
 	};
 }
 
-module.exports = { supervise, start };
+module.exports = { supervise, start, Disconnected };

@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-from native import APP, DB, ROOT, conversation, output, read, request, scripted_model, sp, until
+from native import APP, DB, ROOT, conversation, output, read, page_command, scripted_model, sp, start_core, stop_core, until
 
 
 def link_fork(home, cwd):
@@ -44,10 +44,17 @@ def restore(imported=False):
     phase = sys.argv[1]
     origin, alternate = ("B", "A") if imported else ("A", "B")
 
+    core = None
+
     def select(release):
-        # Each request runs ./rig-core against the same absolute profile.
+        nonlocal core
+        if core:
+            stop_core(core)
+        # The saved terminal uses the installed dispatcher on each fresh boot.
+        (ROOT / ".local/opt/rig/active").write_text(release + "\n")
         os.chdir(ROOT / ".local/opt/rig/releases" / release / "target/debug")
         assert os.statvfs(".").f_flag & os.ST_RDONLY
+        core = start_core()
 
     select(origin if phase == "launch" else alternate)
     print("linked fork" if imported else "managed", phase, output("hc", "--version"), output(APP, "--version"), output("codex", "--version"), flush=True)
@@ -66,7 +73,7 @@ def restore(imported=False):
     if phase in ("launch", "open", "missing"):
         output("codex", "app-server", "daemon", "start")
     if phase == "launch":
-        request(op="create", token="root")
+        page_command("create")
         if imported:
             key, original = link_fork(home, cwd)
         else:
@@ -191,8 +198,17 @@ def restore(imported=False):
         db.execute("BEGIN IMMEDIATE")
         os.kill(daemon, signal.SIGCONT)
         try:
-            wait = Path(f"/proc/{helper}/wchan")
-            until(lambda: "nanosleep" in wait.read_text())
+            # The helper awaits its receipt. Only Core backs off on SQLite.
+            tasks = Path(f"/proc/{core.pid}/task")
+            def waiting():
+                for channel in tasks.glob("*/wchan"):
+                    try:
+                        if "nanosleep" in channel.read_text():
+                            return True
+                    except FileNotFoundError:
+                        continue
+                return False
+            until(waiting)
         finally:
             db.rollback()
         until(lambda: clients() == [helper])
