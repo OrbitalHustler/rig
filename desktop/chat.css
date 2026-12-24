@@ -19,7 +19,12 @@
 	border-left: 1px solid var(--line);
 	color: var(--muted);
 }
+.chat .reader,
+.chat .write-box {
+	background: inherit;
+}
 .chat .reader {
+	max-width: none;
 	display: flex;
 	flex-direction: column;
 	flex: 1;
@@ -79,6 +84,7 @@
 	width: 100%;
 	background: #111419;
 }
+.chat[data-middle="true"] > .reader,
 .chat[data-middle="true"] > .write-box {
 	width: 100%;
 	max-width: 860px;

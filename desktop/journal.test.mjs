@@ -1341,3 +1341,53 @@ for (const width of [1440, 900])
 		);
 		assert.deepEqual(errors, []);
 	});
+
+test("wide chat shares one column from its header to the message box", async (t) => {
+	const { page, errors } = await openRenderer(
+		t,
+		{ width: 2460, height: 960 },
+		fixture,
+		{ reader: true },
+	);
+	await page.locator("#page-1").click();
+	await page.locator(".session-open").first().click();
+	const chat = page.locator(".chat");
+	await expect(chat.locator(".write-box")).toBeVisible();
+	await page.evaluate(() => document.fonts.ready);
+	mkdirSync("artifacts/reader", { recursive: true });
+	for (const middle of [false, true]) {
+		if (middle)
+			await page
+				.getByRole("button", { name: "Open in middle", exact: true })
+				.click();
+		await expect(chat).toHaveAttribute("data-middle", String(middle));
+		const column = middle
+			? chat
+			: page.locator(".here .conversation-item[data-open=true]");
+		const head = middle ? ".chat-bar" : ".session-open";
+		await column.screenshot({ path: `artifacts/reader/column-${middle}.png` });
+		const dims = await column.evaluate(
+			(root, head) =>
+				[head, ".chat-views", ".read-log", ".write-box"].map((selector) => {
+					const element = root.querySelector(selector);
+					const rect = element.getBoundingClientRect();
+					let parent = element;
+					while (
+						getComputedStyle(parent).backgroundColor === "rgba(0, 0, 0, 0)"
+					)
+						parent = parent.parentElement;
+					return [
+						Math.round(rect.x),
+						Math.round(rect.right),
+						getComputedStyle(parent).backgroundColor,
+					];
+				}),
+			head,
+		);
+		assert.deepEqual(dims[1], dims[2]);
+		assert.deepEqual(dims[2], dims[3]);
+		if (middle) assert.deepEqual(dims[0], dims[1]);
+		else assert.ok(Math.abs(dims[0][0] - dims[1][0]) < 8);
+	}
+	assert.deepEqual(errors, []);
+});

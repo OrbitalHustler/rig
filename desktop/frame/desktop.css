@@ -329,6 +329,7 @@
 	border: 1px solid #35383e;
 }
 .node-related .chat[data-middle="false"] {
+	background: inherit;
 	position: static;
 	width: 100%;
 	flex: 1;

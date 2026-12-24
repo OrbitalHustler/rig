@@ -227,7 +227,7 @@ export function Chat({
 			{!journal && (
 				<Handover
 					reader={see.snapshot?.reader}
-					number={number}
+					number={String(row.number)}
 					jump={findTurn}
 				/>
 			)}
