@@ -6340,6 +6340,9 @@ test("close waits for a hidden Codex refusal", async (t) => {
 	await win.locator(".session-open").click();
 	await expect(win.locator(".history")).toContainText("No messages yet");
 	await button("When it has time").click();
+	// Let the initial read finish before gating the send's metadata request.
+	await win.locator(".composer textarea").fill("refused");
+	await expect(button("Send")).toBeEnabled();
 	let reject;
 	daemon.onMetadata = (thread, send) => {
 		if (reject) {
@@ -6349,7 +6352,6 @@ test("close waits for a hidden Codex refusal", async (t) => {
 		reject = () => send({ thread: { ...thread, canAcceptDirectInput: false } });
 		return true;
 	};
-	await win.locator(".composer textarea").fill("refused");
 	await button("Send").click();
 	await expect.poll(() => typeof reject).toBe("function");
 	await button("Close conversation").click();
