@@ -608,7 +608,7 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 		[...jobs.slice(0, -1), { ...last, cwd: home }],
 	]) {
 		writeFileSync(join(home, "inventory.json"), JSON.stringify(conflicting));
-		await rowAction(win, -1);
+		await rowAction(win, "Claude");
 		await expect(win.getByText(/Launch still uncertain/)).toBeVisible();
 		await expect(
 			win.getByRole("button", { name: /Claude .*Uncertain/ }),
@@ -618,7 +618,7 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 		await expect(win.getByText(/Launch still uncertain/)).toHaveCount(0);
 	}
 	writeFileSync(join(home, "inventory.json"), JSON.stringify(jobs));
-	await rowAction(win, -1);
+	await rowAction(win, "Claude");
 	await expect(win.getByText(/Live session found/)).toBeVisible();
 	await click("Refresh list");
 	await shot("claude-list");

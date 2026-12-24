@@ -110,7 +110,11 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 	t.after(() => db.close());
 	const sessions = win.locator(".session");
 	await expect(sessions.getByText("Session tests")).toHaveCount(2);
-	const open = (i) => sessions.nth(i).getByText("Session tests").click();
+	const open = (number) =>
+		win
+			.getByRole("group", { name: `Codex #${number}`, exact: true })
+			.getByRole("button", { name: /^Session tests Codex #/ })
+			.click();
 	const [a, b] = daemon.threads.values();
 	function turn(text, answer, clientId = crypto.randomUUID()) {
 		return {
@@ -135,7 +139,7 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 		daemon.calls
 			.filter((c) => c.method === "thread/queue/add")
 			.map((c) => c.params);
-	await open(0);
+	await open(1);
 	await expect(history).toContainText("<img src=x>");
 	await expect(history.locator("img")).toHaveCount(0);
 	await draft.fill(text);
@@ -143,13 +147,13 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 	await button("Journal").click();
 	await button("Chat").click();
 	await expect.poll(() => typeof daemon.release).toBe("function");
-	await open(1);
+	await open(2);
 	await expect(history).toContainText("Both tabs");
 	await draft.fill("Keep this draft");
 	daemon.hold = null;
 	a.turns = [...a.turns, turn("Try again", "Updated result")];
 	daemon.changed(a);
-	await open(0);
+	await open(1);
 	await expect(history).toContainText("Updated result");
 	daemon.release();
 	await expect(history).toContainText("Updated result");
@@ -163,7 +167,7 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 	await expect.poll(() => adds().length).toBe(1);
 	assert.equal(adds()[0].threadId, a.id);
 	assert.deepEqual(adds()[0].input, [{ type: "text", text }]);
-	await open(1);
+	await open(2);
 	await expect(draft).toHaveValue("Keep this draft");
 	await body().click();
 	await win.keyboard.insertText("Check token rotation");
@@ -178,13 +182,13 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 	await rows().getByText("Notes").click();
 	await expect(panel).toHaveCount(0);
 	await rows().getByText("Authentication").click();
-	await open(0);
+	await open(1);
 	await expect(draft).toBeEditable();
 	await expect(panel).toContainText("Sending");
-	await open(1);
+	await open(2);
 	finish();
 	await expect(draft).toHaveValue("Keep this draft");
-	await open(0);
+	await open(1);
 	await expect(panel).toContainText("Queued");
 	await expect(draft).toHaveValue("");
 	await expect(history).toContainText("Updated result");
