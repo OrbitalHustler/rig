@@ -68,8 +68,9 @@ async function setup(t) {
 	});
 	const db = new DatabaseSync(file);
 	db.prepare(
-		"INSERT INTO conversations(rig,page,cwd,provider,root,session,account) VALUES(?,1,'nodes/1','codex',?,?,'Local')",
+		"INSERT INTO conversations(rig,cwd,provider,root,session,account) VALUES(?,'nodes/1','codex',?,?,'Local')",
 	).run(rig, root, threadId);
+	db.prepare("INSERT INTO links VALUES(?,1)").run(rig);
 	const http = createServer();
 	const { wsServer: Server } = createRequire(import.meta.url)(
 		"playwright-core/lib/utilsBundle",

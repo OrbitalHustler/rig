@@ -38,8 +38,9 @@ test("discover and replay a verified inclusive turn range", async (t) => {
 	const db = new DatabaseSync(file);
 	db.exec("INSERT INTO pages(id,token,title) VALUES(1,'first','Page')");
 	db.prepare(
-		"INSERT INTO conversations(rig,page,cwd,provider,root,session,account) VALUES(?,1,'nodes/1','codex',?,?,'')",
+		"INSERT INTO conversations(rig,cwd,provider,root,session,account) VALUES(?,'nodes/1','codex',?,?,'')",
 	).run(id, root, threadId);
+
 	const original = readFileSync(file);
 	const http = createServer();
 	const { wsServer: Server } = createRequire(import.meta.url)(

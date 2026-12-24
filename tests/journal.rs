@@ -127,11 +127,12 @@ fn setup(path: &Path) -> (Core, Connection) {
     create(path);
     let db = Connection::open(path).unwrap();
     db.execute(
-        "INSERT INTO conversations(rig,page,cwd,account,root,session,provider)
-        VALUES(?,1,'nodes/1','Local','missing',?,'codex')",
+        "INSERT INTO conversations(rig,cwd,account,root,session,provider)
+        VALUES(?,'nodes/1','Local','missing',?,'codex')",
         [RIG, THREAD],
     )
     .unwrap();
+    db.execute("INSERT INTO links VALUES(?,1)", [RIG]).unwrap();
     (core, db)
 }
 
@@ -250,8 +251,8 @@ fn only_the_active_binding_owns_saved_history() {
     );
     let saved = send(path, list(RIG));
     db.execute(
-        "INSERT INTO conversations(rig,page,cwd,account,root,session,provider)
-        VALUES(?,1,'nodes/1','Local','missing',?,'codex')",
+        "INSERT INTO conversations(rig,cwd,account,root,session,provider)
+        VALUES(?,'nodes/1','Local','missing',?,'codex')",
         [OTHER, "dddddddd-dddd-dddd-dddd-dddddddddddd"],
     )
     .unwrap();
@@ -261,10 +262,14 @@ fn only_the_active_binding_owns_saved_history() {
         .unwrap();
     let (_owner, attempt) = claim(path, RIG, 1);
     db.execute("UPDATE pages SET deleted=1", []).unwrap();
-    assert_eq!(send(path, list(RIG)), failed);
-    assert_eq!(send(path, commit(&attempt, 1, 1, 2, None)), failed);
-    db.execute("UPDATE pages SET deleted=NULL", []).unwrap();
     assert_eq!(send(path, list(RIG)), saved);
+    assert_eq!(
+        send(path, commit(&attempt, 1, 1, 2, None))["value"]["observed"],
+        2
+    );
+    let progressed = send(path, list(RIG));
+    db.execute("UPDATE pages SET deleted=NULL", []).unwrap();
+    assert_eq!(send(path, list(RIG)), progressed);
 }
 
 #[test]
@@ -318,21 +323,24 @@ fn links_follow_only_live_pages_and_published_ranges() {
     db.execute_batch("UPDATE pages SET title='Same'; UPDATE pages SET parent_id=3 WHERE id=2;")
         .unwrap();
     assert_eq!(links(1), original);
-    for page in [1, 2] {
-        db.execute("UPDATE pages SET deleted=1 WHERE id=?", [page])
-            .unwrap();
-        assert_eq!(links(2), empty);
-        assert_eq!(set(2, 3, false), failed);
-        assert!(
-            !links(1)["outgoing"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|r| r["page"] == 2)
-        );
-        db.execute("UPDATE pages SET deleted=NULL", []).unwrap();
-        assert_eq!(links(1), original);
-    }
+    let incoming = links(2);
+    db.execute("UPDATE pages SET deleted=1 WHERE id=1", [])
+        .unwrap();
+    assert_eq!(links(2), incoming);
+    assert_eq!(links(1), original);
+    db.execute("UPDATE pages SET deleted=2 WHERE id=2", [])
+        .unwrap();
+    assert_eq!(links(2), empty);
+    assert_eq!(set(2, 3, false), failed);
+    assert!(
+        !links(1)["outgoing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["page"] == 2)
+    );
+    db.execute("UPDATE pages SET deleted=NULL", []).unwrap();
+    assert_eq!(links(1), original);
     set(2, 4, true);
     for _ in 0..2 {
         assert_eq!(set(2, 3, false)["value"], true);
@@ -352,8 +360,8 @@ fn identical_publications_from_distinct_sources_are_independent() {
     let (_core, db) = setup(path);
     let second = "dddddddd-dddd-dddd-dddd-dddddddddddd";
     db.execute(
-        "INSERT INTO conversations(rig,page,cwd,account,root,session,provider)
- VALUES(?,1,'nodes/1','Local','missing',?,'codex')",
+        "INSERT INTO conversations(rig,cwd,account,root,session,provider)
+ VALUES(?,'nodes/1','Local','missing',?,'codex')",
         [OTHER, second],
     )
     .unwrap();
@@ -405,8 +413,8 @@ fn discovery_preserves_concurrent_wait_snapshot() {
     let (_core, db) = setup(&path);
     std::fs::create_dir_all(home.path().join("nodes/1")).unwrap();
     db.execute(
-        "INSERT INTO conversations(rig,page,cwd,account,root,session,provider)
-         VALUES(?,1,'nodes/1','Local','missing',?,'codex')",
+        "INSERT INTO conversations(rig,cwd,account,root,session,provider)
+         VALUES(?,'nodes/1','Local','missing',?,'codex')",
         [OTHER, &rig_pages::uuid().unwrap()],
     )
     .unwrap();

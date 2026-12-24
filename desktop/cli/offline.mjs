@@ -203,8 +203,9 @@ await cli(["status", session, "--profile", profile], "", 1);
 // Linux syscall numbers for read(2) on the standalone Codex targets.
 const readNumber = { x64: "0", arm64: "63" }[process.arch];
 assert.ok(readNumber, `Unknown read syscall for ${process.arch}`);
-const slow = launch(sendArgs(), 1);
-slow.child.stdin.write("RIGslow");
+const input = 'RIGidle "hello"\nsecond line\n';
+const slow = launch(sendArgs());
+slow.child.stdin.write(input);
 // Commit deletion while the sender is blocked in read(fd=0), before EOF.
 await expect
 	.poll(() =>
@@ -213,20 +214,19 @@ await expect
 			.slice(0, 2),
 	)
 	.toEqual([readNumber, "0x0"]);
-db.exec("UPDATE pages SET deleted=1");
+db.exec(
+	"UPDATE pages SET deleted=1; BEGIN IMMEDIATE; UPDATE pages SET title='editing'",
+);
 slow.child.stdin.end();
-await slow.done;
+const idle = await slow.done;
 assert.deepEqual((await list()).conversations, []);
-db.exec("UPDATE pages SET deleted=NULL");
-db.exec("BEGIN EXCLUSIVE");
-await send("RIGlocked", 1);
-db.exec("ROLLBACK; BEGIN IMMEDIATE; UPDATE pages SET title='editing'");
-assert.equal((await list()).conversations[0].title, "Rendering");
-const input = 'RIGidle "hello"\nsecond line\n';
-const idle = await send(input);
 assert.equal(idle.delivery, "queued");
 assert.ok(idle.queueId);
 assert.equal(idle.threadId, session);
+db.exec("ROLLBACK; UPDATE pages SET deleted=NULL; BEGIN EXCLUSIVE");
+await send("RIGlocked", 1);
+db.exec("ROLLBACK; BEGIN IMMEDIATE; UPDATE pages SET title='editing'");
+assert.equal((await list()).conversations[0].title, "Rendering");
 db.exec("ROLLBACK");
 const answered = async (count) =>
 	expect
@@ -397,7 +397,11 @@ const create = (key, code = 0, page = 1) =>
 	cli(createArgs(key, page), "", code);
 const row = (n) => win.getByText(`Codex #${n}`, { exact: true });
 const saved = (id) =>
-	db.prepare("SELECT session,page,cwd FROM conversations WHERE rig=?").get(id);
+	db
+		.prepare(
+			"SELECT session,node AS page,cwd FROM conversations JOIN links USING(rig) WHERE rig=?",
+		)
+		.get(id);
 // Reusing a native thread UUID must never turn it into a selector
 // for a second conversation, even when both belong to the same page.
 const adds = () =>
@@ -588,7 +592,7 @@ await expect(win.locator(".session")).toHaveCount(0);
 await expect(win.getByRole("status")).toHaveText("Saved");
 await create(a, 1, 2);
 const deletedKey = crypto.randomUUID();
-const deleting = await pauseStart(deletedKey, 2, 2);
+const deleting = await pauseStart(deletedKey, 0, 2);
 await win.locator("#page-2").press("Delete");
 await win
 	.getByRole("dialog", { name: "Confirm deletion" })
@@ -596,9 +600,9 @@ await win
 	.click();
 await expect(win.locator("#page-2")).toHaveCount(0);
 deleting.release();
-assert.equal((await deleting.done).creation, "uncertain");
-assert.ok(saved(deletedKey).session);
-await create(deletedKey, 1, 2);
+const winner = await deleting.done;
+assert.equal(winner.threadId, saved(deletedKey).session);
+assert.deepEqual(await create(deletedKey, 0, 2), winner);
 await create(saved(deletedKey).session, 1);
 await create(crypto.randomUUID(), 1, 2);
 await expect(row(7)).toHaveCount(0);

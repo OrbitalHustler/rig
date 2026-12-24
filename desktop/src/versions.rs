@@ -33,18 +33,34 @@ const MIGRATIONS: &[(usize, Migration)] = &[
             "journal_auto",
             "journal_pages",
         ] {
-            for action in ["INSERT", "UPDATE", "DELETE"] {
-                db.execute_batch(&format!(
-                    "CREATE TRIGGER track_{table}_{action}
-                     AFTER {action} ON {table} BEGIN
-                        UPDATE versions SET sequence=sequence+1;
-                     END;"
-                ))?;
-            }
+            track(db, table)?;
         }
         Ok(())
     }),
+    (8, |db, _| {
+        db.execute_batch(include_str!("migrations/8.sql"))?;
+        db.query_one(
+            "SELECT 1 WHERE NOT EXISTS (SELECT rig,page FROM conversations EXCEPT SELECT rig,node FROM links)
+              AND NOT EXISTS (SELECT rig,node FROM links EXCEPT SELECT rig,page FROM conversations)",
+            [], |_| Ok(()),
+        )?;
+        db.execute_batch("ALTER TABLE conversations DROP COLUMN page")?;
+        track(db, "links")
+    }),
 ];
+
+fn track(db: &Connection, table: &str) -> rusqlite::Result<()> {
+    for action in ["INSERT", "UPDATE", "DELETE"] {
+        db.execute_batch(&format!(
+            "CREATE TRIGGER track_{table}_{action}
+             AFTER {action} ON {table} BEGIN
+                UPDATE versions SET sequence=sequence+1;
+             END;"
+        ))?;
+    }
+    Ok(())
+}
+
 pub(crate) const LATEST: usize = MIGRATIONS.last().unwrap().0;
 
 fn version(db: &Connection) -> Result<usize> {
@@ -119,6 +135,10 @@ pub(crate) fn startup(db: &mut Connection) -> Result<()> {
     }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     migrate(&tx)?;
+    ensure!(
+        !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
+        "Database references missing after migration"
+    );
     check(&tx)?;
     tx.commit()?;
     Ok(())
@@ -247,6 +267,49 @@ mod tests {
         Ok(())
     }
 
+    fn v7(db: &Connection) -> Result<()> {
+        let (version, apply) = MIGRATIONS[1];
+        apply(db, true)?;
+        db.pragma_update(None, "user_version", version as i64)?;
+        Ok(())
+    }
+
+    #[test]
+    fn hidden_links_migrate_without_moving_pages() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        baseline(&db)?;
+        v7(&db)?;
+        db.execute_batch("UPDATE pages SET deleted=1;
+            INSERT INTO pages(token) VALUES('other');
+            INSERT INTO conversations(rig,page,cwd,account,root) VALUES('pending',1,'nodes/1','Demo','root');
+            INSERT INTO conversation_names VALUES('key','kept')")?;
+        let before = (sequence(&db)?, topology(&db)?);
+        startup(&mut db)?;
+        assert_eq!(sequence(&db)?, before.0);
+        assert_eq!(
+            db.query_one("SELECT count(*) FROM links WHERE node=1", [], |r| r
+                .get::<_, i64>(0))?,
+            2
+        );
+        db.query_one(
+            "SELECT 1 FROM conversation_names WHERE rig='key' AND name='kept'",
+            [],
+            |_| Ok(()),
+        )?;
+        db.execute_batch(
+            "INSERT INTO links VALUES('key',2);
+            UPDATE links SET node=2 WHERE rig='pending';
+            DELETE FROM conversations WHERE rig='pending'",
+        )?;
+        assert!(
+            !db.prepare("SELECT 1 FROM links WHERE rig='pending'")?
+                .exists([])?
+        );
+        assert_eq!((sequence(&db)?, topology(&db)?), (before.0 + 4, before.1));
+        Ok(())
+    }
+
     #[test]
     fn upgrade_preserves_rows_and_is_idempotent() -> Result<()> {
         let mut db = Connection::open_in_memory()?;
@@ -259,7 +322,7 @@ mod tests {
         )?;
         assert!(rev > 1);
         db.query_one(
-            "SELECT 1 FROM conversations WHERE number=11 AND rig='key' AND page=1
+            "SELECT 1 FROM conversations JOIN links USING(rig) WHERE number=11 AND rig='key' AND node=1
              AND cwd='cwd' AND account='name' AND root='root' AND session='thread'
              AND nonce='nonce' AND pin='pin' AND provider='claude'",
             [],
@@ -296,12 +359,15 @@ mod tests {
             tx.cache_flush()?;
             std::process::exit(33);
         }
-        for n in [0, 6] {
+        for n in [0, 6, 7] {
             let temp = tempfile::tempdir()?;
             let file = temp.path().join("pages.sqlite");
             let db = Connection::open(&file)?;
             if n > 0 {
                 baseline(&db)?;
+                if n == 7 {
+                    v7(&db)?;
+                }
             }
             drop(db);
             let status = Command::new(std::env::current_exe()?)
@@ -346,12 +412,12 @@ mod tests {
             prepare_restore(&current, &backup)?,
             json!({"added":[2],"changed":[3,4,5,6,7],"removed":[3]})
         );
-        db.pragma_update(None, "user_version", 8)?;
+        db.pragma_update(None, "user_version", (LATEST + 1) as i64)?;
         assert!(prepare_restore(&current, &backup).is_err());
         assert!(startup(&mut db).is_err());
         assert_eq!(
             db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-            8
+            (LATEST + 1) as i64
         );
         Ok(())
     }

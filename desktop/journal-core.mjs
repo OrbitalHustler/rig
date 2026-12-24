@@ -255,7 +255,7 @@ export function coreScenarios(setup) {
 		assert.equal(f.status().held, false);
 	});
 
-	test("Core skips a deleted page and continues past an unavailable thread after undo", async (t) => {
+	test("Core keeps reviewing a put-away source exactly once through undo and restart", async (t) => {
 		const f = await setup(t);
 		batch(f, "later");
 		f.answer("Restored");
@@ -263,19 +263,21 @@ export function coreScenarios(setup) {
 		const unavailable = "00000000-0000-4000-8000-000000000001";
 		f.db
 			.prepare(
-				"INSERT INTO conversations(rig,page,cwd,provider,root,session,account) VALUES(?,1,'nodes/1','codex',?,?,'Local')",
+				"INSERT INTO conversations(rig,cwd,provider,root,session,account) VALUES(?,'nodes/1','codex',?,?,'Local')",
 			)
 			.run(unavailable, f.root, crypto.randomUUID());
+		f.db.prepare("INSERT INTO links VALUES(?,1)").run(unavailable);
 		const version = f.set("enable", unavailable);
 		f.db.exec("UPDATE pages SET deleted=1");
 		const first = await start(t, f);
-		await first.stop();
-		assert.deepEqual(f.inputs(), []);
-		f.db.exec("UPDATE pages SET deleted=NULL");
-		const second = await start(t, f);
 		await wait(t, () => f.journal().published === f.turns.length, {
 			timeout: 8000,
 		});
+		await first.stop();
+		assert.deepEqual(f.inputs(), [ids(f)]);
+		f.db.exec("UPDATE pages SET deleted=NULL");
+		const second = await start(t, f);
+		await wait(t, () => f.status(unavailable).failed);
 		const state = f.status(unavailable);
 		assert.equal(state.version, version);
 		assert.equal(state.online, true);

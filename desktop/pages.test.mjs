@@ -2668,7 +2668,7 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 	const rows = () =>
 		db
 			.prepare(
-				"SELECT rig,provider,session,cwd,page FROM conversations ORDER BY number",
+				"SELECT rig,provider,session,cwd,node AS page FROM conversations JOIN links USING(rig) ORDER BY number",
 			)
 			.all();
 	await click("New Codex");
@@ -2969,7 +2969,7 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 	const db = fixtureDatabase(database);
 	const data = db
 		.prepare(
-			"SELECT page,rig,session,account FROM conversations ORDER BY number",
+			"SELECT node AS page,rig,session,account FROM conversations JOIN links USING(rig) ORDER BY number",
 		)
 		.all();
 	db.close();
@@ -3600,7 +3600,7 @@ test("Rig sidebar selects an existing desktop profile without writes", async (t)
 	assert.deepEqual(readFileSync(db), snapshot);
 	for (const sql of [
 		"PRAGMA user_version=5",
-		"PRAGMA user_version=7; PRAGMA journal_mode=WAL",
+		"PRAGMA user_version=8; PRAGMA journal_mode=WAL",
 	]) {
 		const connection = fixtureDatabase(db);
 		connection.exec(sql);
@@ -4786,6 +4786,11 @@ test("notify once for the selected Codex assignment", async (t) => {
 	daemon.add = (params, reply) =>
 		reply({ queuedSubmission: { ...params, id: "accepted" } });
 	await resize(1120, 760);
+	await win.locator("#page-1").press("Delete");
+	await confirmDelete(win);
+	await button("All conversations").click();
+	await win.getByRole("button", { name: /put away.*1/i }).click();
+	await sessions().nth(1).click();
 	await select();
 	await shot("notify");
 	const before = Date.now();
@@ -4813,12 +4818,18 @@ test("notify once for the selected Codex assignment", async (t) => {
 	assert.equal(inspect().deadlineMs, initial.deadlineMs);
 	assert.equal(inspect().clientId, initial.clientId);
 	await expect(draft).toHaveValue("Keep draft");
+	await win.locator("#page-2").click();
 	await close();
 	win = await launch();
 	await sessions().first().click({ button: "right" });
 	await button("Saved watches").click();
 	await expect(win.locator(".watch")).toContainText(task);
 	await expect(win.locator(".watch")).toContainText("Notice queued");
+	await win.locator(".watch button").click();
+	await expect(win.locator(".chat-bar")).toContainText("Codex #1");
+	await win.getByRole("button", { name: /Undo deletion/ }).click();
+	await win.locator("#page-2").click();
+	await sessions().first().click({ button: "right" });
 	await button("Read in Rig").click();
 	await button("Notify on completion…").last().click();
 	await win.getByRole("combobox").selectOption(recipient);
@@ -5115,43 +5126,6 @@ test("lost binding receipt stops dispatch, buffered binding survives Core exit",
 	core.noReplay();
 });
 
-for (const kind of ["inspect", "load"])
-	test(`CLI creation replay detects page deletion after ${kind}`, async (t) => {
-		const d = await dispatchFixture(t);
-		const page = (...args) =>
-			JSON.parse(
-				execFileSync(
-					"target/debug/rig",
-					["page", ...args, "--profile", d.profile],
-					{ env: { HOME: d.home }, input: "" },
-				),
-			);
-		const parent = String(page("create", "--title", "Group").id);
-		const change = (...args) =>
-			page(...args, "--tree-version", String(page("tree").treeVersion));
-		change("move", "1", "--parent", parent);
-		const worker = await d.create();
-		assert.equal(worker.code, 0);
-		const core = coreFixture(t, d);
-		await core.startCore();
-		const calls = d.daemon.calls.length;
-		let replay;
-		await core.buffered(
-			kind,
-			() => {
-				replay = d.create(worker.id);
-			},
-			() => d.pid,
-			() => change("delete", parent),
-		);
-		const result = await replay;
-		core.noReplay();
-		assert.equal(result.code, 1, JSON.stringify(result));
-		assert.equal(result.outcome, "notDispatched");
-		assert.match(result.error, /Page 1 is deleted.*rig page restore 2/);
-		assert.equal(d.daemon.calls.length, calls);
-	});
-
 test("CLI checks creation input before preparing or replaying a launch", async (t) => {
 	const { daemon, profile, invoke, inspect } = await dispatchFixture(t);
 	const key = "aaaaaaaa-1111-2222-3333-444444444444";
@@ -5249,9 +5223,8 @@ for (const action of ["send", "delegate"]) {
 		["mismatch", 2],
 		["unavailable", 1],
 		["denied", 1],
-		["deleted", 1],
+		["deleted", 0],
 		["deleted after queue", 0],
-		...(delegate ? [["caller wait", 1]] : []),
 	])
 		test(`CLI dispatch ${action} / ${scenario}`, async (t) => {
 			const d = await dispatchFixture(t);
@@ -5293,10 +5266,9 @@ for (const action of ["send", "delegate"]) {
 			let checkpoint = false;
 			daemon.onMetadata = (thread) => {
 				if (scenario === "accepted") edit("UPDATE pages SET title=title||'x'");
-				if (thread.id === source.id && scenario !== "caller wait") return false;
+				if (thread.id === source.id) return false;
 				checkpoint = true;
 				switch (scenario) {
-					case "caller wait":
 					case "deleted":
 						edit("UPDATE pages SET deleted=1");
 						break;
@@ -5327,10 +5299,6 @@ for (const action of ["send", "delegate"]) {
 				delegate ? source : undefined,
 			);
 			assert.equal(result.code, code, JSON.stringify(result));
-			if (scenario === "deleted" || scenario === "caller wait") {
-				assert.equal(result.outcome, "notDispatched");
-				assert.match(result.error, /Page 1 is deleted.*rig page restore 1/);
-			}
 			assert.equal(checkpoint, scenario !== "denied");
 			assert.equal(
 				daemon.calls.slice(start).filter((c) => c.method === "thread/queue/add")
@@ -5349,7 +5317,7 @@ for (const action of ["send", "delegate"]) {
 							},
 						],
 			);
-			const saved = delegate && ["accepted", "online"].includes(scenario);
+			const saved = delegate && code === 0 && !scenario.endsWith("read-only");
 			if (code === 1) assert.ok(result.error);
 			else {
 				assert.equal(result.id, worker.id);
@@ -5550,6 +5518,12 @@ test("explicit delegation across pages records only confirmed receipts and opens
 	await expect(win.locator(".chat-bar")).toContainText("Codex #2");
 	await expect(win.locator(".composer textarea")).toHaveValue("");
 	await button("Back").click();
+	await expect(win.locator(".composer textarea")).toHaveValue(draft);
+	await win.locator("#page-1").press("Delete");
+	await confirmDelete(win);
+	await win.locator("#page-2").click();
+	await links().getByRole("button", { name: "#1 · Reviewer" }).click();
+	await expect(win.locator(".chat-bar")).toContainText("Codex #1");
 	await expect(win.locator(".composer textarea")).toHaveValue(draft);
 	assert.equal(adds().length, 8);
 	await close();
@@ -5810,7 +5784,77 @@ test("saved watches identify assignments without contacting workers", async (t) 
 	await close();
 });
 
-test("journal links survive restart and hide deleted sources until undo", async (t) => {
+test("folded chats cannot consume the activity budget", async (t) => {
+	const d = desktop(t);
+	const daemon = await sharedDaemon(t, d.home);
+	const win = await d.launch();
+	const click = (name) =>
+		win.getByRole("button", { name, exact: true }).click();
+	for (let i = 1; i <= 5; i++) {
+		if (i === 1 || i === 5) await d.create();
+		await click("New Codex");
+		await click("Start Codex");
+		await expect(win.getByText(`Codex #${i}`, { exact: true })).toBeVisible();
+	}
+	const ids = [...daemon.threads.keys()];
+	daemon.threads.get(ids[4]).status.type = "active";
+	await win.locator("#page-1").press("Delete");
+	await confirmDelete(win);
+	await click("All conversations");
+	await expect(win.locator(".session-open")).toHaveCount(1);
+	const sampled = () =>
+		daemon.calls
+			.filter((c) => c.activity && c.method === "thread/read")
+			.map((c) => c.params.threadId);
+	const before = sampled().length;
+	await expect(win.locator(".activity")).toHaveText("Working");
+	await expect.poll(() => sampled().length).toBeGreaterThan(before);
+	assert.deepEqual([...new Set(sampled().slice(before))], [ids[4]]);
+	await win.getByRole("button", { name: /Undo deletion/ }).click();
+	await win.locator("#page-1").click();
+	await expect(win.locator(".activity")).toHaveText(Array(4).fill("Idle"));
+	await d.close();
+});
+
+test("All conversations keeps put-away rows folded and shows each live chat once", async (t) => {
+	const d = desktop(t);
+	const db = seedTree(t, d.profile, d.database, [
+		[1, "a", "Rendering", "", null],
+		[2, "b", "Frame budget", "", null],
+		[3, "c", "Completed", "", null, 3, 1],
+	]);
+	const add = db.prepare(
+		"INSERT INTO conversations(rig,cwd,provider,root,session,account) VALUES(?,'nodes/1','codex','fixture',?,'Local')",
+	);
+	const link = db.prepare("INSERT INTO links VALUES(?,?)");
+	for (let n = 0; n < 85; n++) {
+		const key = crypto.randomUUID();
+		add.run(key, crypto.randomUUID());
+		for (const id of n === 0 ? [1, 2] : n === 1 ? [] : [3]) link.run(key, id);
+	}
+	const win = await d.launch();
+	const rows = win.locator(".session-open");
+	for (const id of [1, 2]) {
+		await win.locator(`#page-${id}`).click();
+		await expect(rows).toHaveCount(1);
+		await expect(rows.first()).toContainText("Codex #1");
+	}
+	await win.getByRole("button", { name: "All conversations" }).click();
+	await expect(rows).toHaveCount(2);
+	await expect(rows.first()).toContainText("Rendering · Frame budget");
+	await expect(rows.last()).toContainText("No node");
+	await d.shot("put-away");
+	await win.getByRole("button", { name: /put away.*83/i }).click();
+	await expect(rows).toHaveCount(85);
+	await expect(rows.last()).toContainText("Put away");
+	await win.locator("#page-1").click();
+	await win.getByRole("button", { name: /Undo deletion/ }).click();
+	await win.locator("#page-3").click();
+	await expect(rows).toHaveCount(83);
+	await d.close();
+});
+
+test("journal links survive restart and deletion of the source node", async (t) => {
 	const d = desktop(t);
 	const db = seedTree(t, d.profile, d.database, [
 		[1, "one", "Source", "", null],
@@ -5827,8 +5871,9 @@ test("journal links survive restart and hide deleted sources until undo", async 
 			}),
 		).value;
 	db.prepare(
-		"INSERT INTO conversations(rig,page,cwd,account,root,session,provider) VALUES(?,1,'nodes/1','Local',?,?,'codex')",
+		"INSERT INTO conversations(rig,cwd,account,root,session,provider) VALUES(?,'nodes/1','Local',?,?,'codex')",
 	).run(rig, join(d.home, ".codex"), threadId);
+	db.prepare("INSERT INTO links VALUES(?,1)").run(rig);
 	const attempt = crypto.randomUUID();
 	const owner = socketServer().listen(`\0rig-review-${attempt}`);
 	t.after(() => owner.close());
@@ -5895,11 +5940,11 @@ test("journal links survive restart and hide deleted sources until undo", async 
 	await page(1).press("Delete");
 	await confirmDelete(win);
 	await expect(page(1)).toHaveCount(0);
-	await expect(links()).toHaveCount(0);
-	assert.deepEqual(await win.evaluate(() => window.pages.journalLinks(2)), {
-		incoming: [],
-		outgoing: [],
-	});
+	await links().click();
+	await expect(win.getByRole("dialog")).toContainText(
+		"Both tabs share a lock.",
+	);
+	await button("Done").click();
 	await win.getByRole("button", { name: /Undo deletion/ }).click();
 	await page(2).click();
 	await links().click();
@@ -5915,13 +5960,15 @@ test("journal links survive restart and hide deleted sources until undo", async 
 });
 
 async function automaticJournal(t) {
+	const rig = crypto.randomUUID();
 	const d = desktop(t);
 	const db = seedTree(t, d.profile, d.database, [
 		[1, "one", "Notes", "", null],
 	]);
 	db.prepare(
-		"INSERT INTO conversations(rig,page,cwd,account,root,session,provider) VALUES(?,1,'nodes/1','Local',?,?,'codex')",
-	).run(crypto.randomUUID(), join(d.home, ".codex"), crypto.randomUUID());
+		"INSERT INTO conversations(rig,cwd,account,root,session,provider) VALUES(?,'nodes/1','Local',?,?,'codex')",
+	).run(rig, join(d.home, ".codex"), crypto.randomUUID());
+	db.prepare("INSERT INTO links VALUES(?,1)").run(rig);
 	async function journal() {
 		const win = await d.launch();
 		await win.locator(".session-open").click();

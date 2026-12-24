@@ -300,8 +300,11 @@ exec "$0" "$@"`);
 	await close();
 	assert.equal(owner(), recovered);
 	db.prepare(
-		"INSERT INTO conversations(rig,page,cwd,account,root,session,provider) VALUES(?,1,'nodes/1','Local',?,?,'codex')",
+		"INSERT INTO conversations(rig,cwd,account,root,session,provider) VALUES(?,'nodes/1','Local',?,?,'codex')",
 	).run(crypto.randomUUID(), join(home, ".codex"), crypto.randomUUID());
+	db.exec(
+		"INSERT INTO links SELECT rig,1 FROM conversations WHERE number=last_insert_rowid()",
+	);
 	win = await launch();
 	const body = () => win.getByRole("textbox", { name: "Markdown" });
 	await expect(body()).toHaveText("First save");

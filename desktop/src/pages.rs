@@ -614,7 +614,7 @@ fn move_pages(
 
 #[test]
 fn bootstrap_rejects_unsupported_versions() -> Result<()> {
-    for version in [-1, 8] {
+    for version in [-1, crate::versions::LATEST as i64 + 1] {
         let db = Connection::open_in_memory()?;
         db.pragma_update(None, "user_version", version)?;
         assert!(Pages::initialize(db).is_err());

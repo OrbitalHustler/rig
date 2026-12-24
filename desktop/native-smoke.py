@@ -266,7 +266,7 @@ trust_level = "trusted"
         message = conversation("open", page, key=key)["message"]
         assert message.startswith("Pane selected"), message
         with sqlite3.connect(DB) as db:
-            pin, session = db.execute("SELECT pin,session FROM conversations WHERE rig=? AND page=?",
+            pin, session = db.execute("SELECT pin,session FROM conversations JOIN links USING(rig) WHERE rig=? AND node=?",
                                       (key, page)).fetchone()
         address = json.loads(pin)["terminal"]
         (space, term), = [(s, t) for s in spaces() for tab in s["tabs"]
@@ -420,6 +420,13 @@ trust_level = "trusted"
         capture("scrolled")
         command("layout.switch", name="main")
         until(lambda: read(APP, "status")["layout"] == "main")
+    # The same pinned terminals survive a change of placement, one row per key.
+    with sqlite3.connect(DB) as db:
+        db.execute("UPDATE links SET rig=? WHERE node=2", (keys[1],))
+    attached = read("./rig-core", "--sidebar", DB)["rows"]
+    assert len(attached) == 2 and all("pageId" not in row for row in attached)
+    assert {row["key"]: row["page"] for row in attached} == {
+        keys[1]: f"Frame timing · {title}", keys[2]: "No node"}
     print("Labels, working Codex, manual order, collision, focus and reattach passed")
 
 

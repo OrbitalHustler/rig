@@ -36,8 +36,9 @@ function setup(t) {
 	});
 	const db = new DatabaseSync(path);
 	db.prepare(
-		"INSERT INTO conversations(rig,page,cwd,account,root,session,provider) VALUES(?,1,'nodes/1','Local','fixture',?,'codex')",
+		"INSERT INTO conversations(rig,cwd,account,root,session,provider) VALUES(?,'nodes/1','Local','fixture',?,'codex')",
 	).run(rig, threadId);
+
 	const f = {
 		turns: [turn("a")],
 		calls: [],

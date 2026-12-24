@@ -1,8 +1,8 @@
 use super::{
     Budget, Launch, Preview, Profile, Refusal, State, Store, check_schema,
     codex::{self, Operation, Outcome, ThreadKind},
-    load, managed_folder,
-    reads::{Bindings, Query, Snapshot},
+    load, managed_folder, nodes,
+    reads::{Bindings, Query, Snapshot, placement, single},
     start, valid_uuid,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -14,7 +14,7 @@ use std::{
     path::Path,
 };
 
-pub const USAGE: &str = "rig conversation list|status|read|usage|turns|send|delegate [RIG_UUID|NUMBER|rig:conversation/NUMBER] --profile DIR [--client-id UUID for send or delegate] or rig conversation range RIG_UUID|NUMBER|rig:conversation/NUMBER --profile DIR --from FIRST --through LAST [--fingerprint SAVED] or rig conversation create --profile DIR --page ID --request-id UUID [--name NAME]";
+pub const USAGE: &str = "rig conversation list --profile DIR [--all] or rig conversation status|read|usage|turns|send|delegate [RIG_UUID|NUMBER|rig:conversation/NUMBER] --profile DIR [--client-id UUID for send or delegate] or rig conversation range RIG_UUID|NUMBER|rig:conversation/NUMBER --profile DIR --from FIRST --through LAST [--fingerprint SAVED] or rig conversation create --profile DIR --page ID --request-id UUID [--name NAME]";
 pub const WHOAMI_USAGE: &str = "rig whoami [--profile DIR]";
 const MAX_INPUT: usize = 64 * 1024;
 
@@ -44,7 +44,8 @@ pub(super) fn unique_binding(db: &Connection, root: &str, thread: &str) -> Resul
 #[derive(serde::Serialize)]
 struct Caller {
     id: String,
-    page: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page: Option<i64>,
     nodes: Vec<i64>,
     profile: std::path::PathBuf,
     executable: String,
@@ -79,6 +80,7 @@ fn caller(store: &Store, worker: Option<&str>) -> Result<(Caller, Bound, Option<
     let Snapshot::Caller {
         id,
         source: link,
+        nodes,
         worker: target,
     } = (Query::Caller {
         root: root.clone(),
@@ -104,8 +106,8 @@ fn caller(store: &Store, worker: Option<&str>) -> Result<(Caller, Bound, Option<
     Ok((
         Caller {
             id,
-            page: link.page,
-            nodes: vec![link.page],
+            page: single(&nodes).copied(),
+            nodes,
             profile: store.path.clone(),
             executable: codex::executable(&env::current_exe()?)?,
         },
@@ -174,8 +176,15 @@ pub fn conversation_cli(
             ensure!(page > 0, "Invalid page ID");
             return create(Path::new(dir), page, key, name);
         }
-        ["list", "--profile", dir] if !dir.is_empty() => {
-            let list = list(Path::new(dir))?;
+        ["list", "--profile", dir]
+        | ["list", "--all", "--profile", dir]
+        | ["list", "--profile", dir, "--all"]
+            if !dir.is_empty() =>
+        {
+            let mut list = list(Path::new(dir))?;
+            if args.len() == 3 {
+                list.conversations.retain(|item| !item.put_away);
+            }
             return Ok(Outcome::Success(serde_json::to_value(list)?));
         }
         ["status", id, "--profile", dir] => (dir, id, Operation::Status),
@@ -303,7 +312,8 @@ fn dispatch(
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Bound {
-    page: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page: Option<i64>,
     cwd: String,
     root: String,
     thread: String,
@@ -369,7 +379,9 @@ pub(super) fn saved_bound(tx: &Connection, id: &str) -> Result<Bound> {
         bail!(Refusal("Expected a bound Codex conversation".into()));
     };
     Ok(Bound {
-        page: link.page,
+        // A rollback to schema 7 keeps the wait files. Its reader needs the
+        // original page, even when put away. Identity never compares it.
+        page: single(&nodes(tx, id)?).copied(),
         cwd: link.cwd,
         root,
         thread,
@@ -426,9 +438,17 @@ pub struct ConversationList {
 pub struct ListItem {
     pub id: String,
     pub number: i64,
-    pub page: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<i64>,
     nodes: Vec<i64>,
-    title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(
+        default,
+        rename = "putAway",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    put_away: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<String>,
 }
@@ -440,24 +460,26 @@ impl super::RollbackReader {
         check_schema(&tx)?;
         let source = super::NAMED_ROWS;
         let mut query = tx.prepare(&format!(
-            "SELECT rig,number,page,title,name FROM {source} JOIN pages ON pages.id=page
-         WHERE provider='codex' AND session IS NOT NULL AND deleted IS NULL ORDER BY number"
+            "SELECT rig,number,name FROM {source}
+         WHERE provider='codex' AND session IS NOT NULL ORDER BY number"
         ))?;
         let mut rows = query.query([])?;
         let mut conversations = Vec::new();
         while let Some(row) = rows.next()? {
             let id = row.get_ref(0)?.as_str()?;
-            let title = row.get_ref(3)?.as_str()?;
-            let name = row.get_ref(4)?.as_str_or_null()?;
+            let place = placement(&tx, id)?;
+            let title = single(&place.titles);
+            let name = row.get_ref(2)?.as_str_or_null()?;
             budget = budget
-                .checked_sub(id.len() + title.len() + name.map_or(0, str::len))
+                .checked_sub(id.len() + title.map_or(0, String::len) + name.map_or(0, str::len))
                 .context("Conversation list too large")?;
             conversations.push(ListItem {
                 id: id.to_owned(),
                 number: row.get(1)?,
-                page: row.get(2)?,
-                nodes: vec![row.get(2)?],
-                title: title.to_owned(),
+                page: single(&place.nodes).copied(),
+                nodes: place.nodes,
+                put_away: place.put_away,
+                title: title.cloned(),
                 name: name.map(str::to_owned),
             });
         }

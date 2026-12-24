@@ -245,31 +245,31 @@ async function rows(states, screenshot) {
 	await win.screenshot({ path: `/screens/${screenshot}.png` });
 }
 const node = `${profile}/nodes/${lead.page}`;
-async function rejectsIdentity(thread, session = thread, cwd = node) {
-	await assert.rejects(
-		execute(rig, ["whoami"], {
-			cwd,
-			timeout: 10000,
-			env: {
-				...process.env,
-				CODEX_THREAD_ID: thread,
-				CODEX_SESSION_ID: session,
-			},
-		}),
-		(e) => {
-			assert.equal(e.code, 1);
-			const result = JSON.parse(e.stdout);
-			assert.deepEqual(Object.keys(result), ["error", "outcome"]);
-			assert.equal(result.outcome, "notDispatched");
-			assert.ok(result.error);
-			assert.notEqual(result.error, "Rig Core process is not visible");
-			assert.notEqual(
-				result.error,
-				"Permission denied connecting to the Codex daemon socket",
-			);
-			return true;
+function identify(thread, session = thread, cwd = node) {
+	return execute(rig, ["whoami"], {
+		cwd,
+		timeout: 10000,
+		env: {
+			...process.env,
+			CODEX_THREAD_ID: thread,
+			CODEX_SESSION_ID: session,
 		},
-	);
+	});
+}
+async function rejectsIdentity(...args) {
+	await assert.rejects(identify(...args), (e) => {
+		assert.equal(e.code, 1);
+		const result = JSON.parse(e.stdout);
+		assert.deepEqual(Object.keys(result), ["error", "outcome"]);
+		assert.equal(result.outcome, "notDispatched");
+		assert.ok(result.error);
+		assert.notEqual(result.error, "Rig Core process is not visible");
+		assert.notEqual(
+			result.error,
+			"Permission denied connecting to the Codex daemon socket",
+		);
+		return true;
+	});
 }
 
 // Check refusals while both workers really are active in the same directory.
@@ -281,7 +281,10 @@ async function challengeIdentity() {
 	await rejectsIdentity(thread, thread, "/fixture");
 	const db = new DatabaseSync(`${profile}/pages.sqlite`);
 	db.prepare("UPDATE pages SET deleted=1 WHERE id=?").run(lead.page);
-	await rejectsIdentity(thread);
+	const caller = JSON.parse((await identify(thread)).stdout);
+	assert.equal(caller.id, batcher.id);
+	assert.deepEqual(caller.nodes, []);
+	assert.ok(!("page" in caller));
 	db.prepare("UPDATE pages SET deleted=NULL WHERE id=?").run(lead.page);
 	db.close();
 }

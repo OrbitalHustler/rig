@@ -73,8 +73,9 @@ async function create() {
 	await creator.call("thread/name/set", { threadId, name: `rig-${id}` });
 	await creator.call("thread/read", { threadId, includeTurns: true });
 	db.prepare(
-		"INSERT INTO conversations(rig,page,cwd,provider,root,session,account) VALUES(?,1,?,'codex',?,?,'')",
+		"INSERT INTO conversations(rig,cwd,provider,root,session,account) VALUES(?,?,'codex',?,?,'')",
 	).run(id, "nodes/1", home, threadId);
+	db.prepare("INSERT INTO links VALUES(?,1)").run(id);
 	return { id, threadId };
 }
 const worker = await create();
@@ -372,6 +373,8 @@ console.log(
 	"PASS busy queue, pending duplicate, external watcher and idle coordinator",
 );
 
+// Both sides have been put away since registration. The wait survives by ID.
+db.exec("UPDATE pages SET deleted=1 WHERE id=1");
 // No Rig process remains. Release the model and verify through Codex.
 const readSleeping = async () =>
 	(
@@ -417,9 +420,10 @@ assert.deepEqual(
 	],
 );
 console.log(
-	"PASS stopped watcher, input disabled, concurrent recovery",
+	"PASS put-away pair, stopped watcher, input disabled, concurrent recovery",
 	JSON.stringify(recovered[0]),
 );
+db.exec("UPDATE pages SET deleted=NULL WHERE id=1");
 const race = key(),
 	late = key(),
 	finalLate = key(),

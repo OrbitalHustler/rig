@@ -750,7 +750,12 @@ async function submitWatch(
 			)
 		)
 			return;
-		const { conversations } = await cli("conversation", "list", ...profile);
+		const { conversations } = await cli(
+			"conversation",
+			"list",
+			"--all",
+			...profile,
+		);
 		if (
 			closing() ||
 			![worker, coordinator].every((key) =>

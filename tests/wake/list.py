@@ -64,16 +64,18 @@ class Listing(unittest.TestCase):
         self.writer.executescript("""
             INSERT INTO pages(id,token,title,body,deleted)
                 VALUES(1,'a','Title','private',NULL),(2,'b','Deleted','private',1);
-            INSERT INTO conversations(number,rig,page,cwd,account,root,session,nonce,provider)
-                VALUES(1,'hidden',2,'','','','hidden',NULL,'codex'),
-                      (2,'pending',1,'','','',NULL,NULL,'codex'),
-                      (3,'other',1,'','','','other',NULL,'claude');
+            INSERT INTO conversations(number,rig,cwd,account,root,session,nonce,provider)
+                VALUES(1,'hidden','','','','hidden',NULL,'codex'),
+                      (2,'pending','','','',NULL,NULL,'codex'),
+                      (3,'other','','','','other',NULL,'claude');
+            INSERT INTO links VALUES('hidden',2),('pending',1),('other',1);
         """)
 
     def populate(self):
         with self.writer as db:
-            db.execute("""INSERT INTO conversations(number,rig,page,cwd,account,root,session,provider)
-                         VALUES(4,?,1,'','','',?,'codex')""", (KEY, THREAD))
+            db.execute("""INSERT INTO conversations(number,rig,cwd,account,root,session,provider)
+                         VALUES(4,?,'','','',?,'codex')""", (KEY, THREAD))
+            db.execute("INSERT INTO links VALUES(?,1)", (KEY,))
         return dict(conversations=[dict(number=4, id=KEY, page=1, nodes=[1], title="Title")])
 
     def listing(self, code=0):
@@ -156,17 +158,11 @@ class Listing(unittest.TestCase):
         self.assertFalse(db.exists())
 
     def prior_profile(self):
-        base = self.writer.execute("""
-            SELECT sql FROM sqlite_schema WHERE name IN
-            ('pages','siblings','workspace','conversations') ORDER BY rowid
-        """).fetchall()
         self.writer.close()
         self.db.unlink()
         with contextlib.closing(sqlite3.connect(self.db)) as db:
-            for (statement,) in base:
-                db.execute(statement)
+            db.executescript((Path(__file__).resolve().parents[2] / "desktop/src/migrations/6.sql").read_text())
             db.executescript("""
-                ALTER TABLE pages DROP COLUMN revision;
                 PRAGMA user_version=6;
                 INSERT INTO pages(id,token,title,body,deleted)
                     VALUES(7,'saved','Title','λ',NULL),(8,'hidden','Other','hidden',1);
@@ -217,7 +213,7 @@ class Listing(unittest.TestCase):
         self.assertEqual(reopened["sequence"], second["sequence"] + 1)
         self.assertEqual(reopened["tree"]["pages"][0], dict(page, body="edited", revision=page["revision"]+1))
         schema = [BIN / "rig-core", "schema"]
-        self.assertEqual(subprocess.check_output(schema, env=self.env), b"7\n")
+        self.assertEqual(subprocess.check_output(schema, env=self.env), b"8\n")
         before = self.db.read_bytes(), backup.read_bytes()
         copy = self.root / "restore-copy"
         shutil.copy(backup, copy)
@@ -245,7 +241,7 @@ class Listing(unittest.TestCase):
         self.assertEqual(self.db.read_bytes(), before)
         self.assertGreater(self.page("list")["value"]["tree"]["pages"][0]["revision"], 1)
         with contextlib.closing(sqlite3.connect(self.db)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (7,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (8,))
 
     def test_copy_retry_keeps_later_edits(self):
         version = self.page("snapshot")["value"]["tree"]["treeVersion"]
@@ -317,6 +313,19 @@ class Listing(unittest.TestCase):
         helpers(True)
         self.assertEqual(self.db.read_bytes(), original)
 
+    def test_link_count_changes_placement_only(self):
+        only = self.populate()
+        with self.writer as db:
+            db.execute("INSERT INTO links VALUES(?,2)", (KEY,))
+        self.assertEqual(self.listing(), only)
+        with self.writer as db:
+            db.execute("INSERT INTO pages(id,token,title) VALUES(3,'c','Third')")
+            db.execute("INSERT INTO links VALUES(?,3)", (KEY,))
+        self.assertEqual(self.listing(), {"conversations": [dict(id=KEY, number=4, nodes=[1, 3])]})
+        with self.writer as db:
+            db.execute("DELETE FROM links WHERE rig=?", (KEY,))
+        self.assertEqual(self.listing(), {"conversations": [dict(id=KEY, number=4, nodes=[])]})
+
     def test_offline_online_and_restart(self):
         self.assertEqual(self.listing(), {"conversations": []})
         with self.core() as self.pid:
@@ -333,7 +342,8 @@ class Listing(unittest.TestCase):
                 prove(peer, file.fileno())
                 reply = json.loads(peer.makefile("rb").read())
                 self.assertEqual(reply["owner"]["pid"], self.pid)
-                self.assertEqual(reply["result"]["Ok"], expected)
+                self.assertEqual(reply["result"]["Ok"]["conversations"],
+                                 [dict(id="hidden", number=1, nodes=[], putAway=True), *expected["conversations"]])
         self.assertEqual(self.listing(), expected)
         with self.core() as self.pid:
             self.assertEqual(self.listing(), expected)
@@ -529,8 +539,9 @@ class Listing(unittest.TestCase):
         with self.writer as db:
             db.execute("UPDATE conversations SET cwd='nodes/1' WHERE rig=?", (KEY,))
             db.execute("INSERT INTO pages(id,token,title) VALUES(3,'three','Other')")
-            db.execute("""INSERT INTO conversations(rig,page,cwd,account,root,session,provider)
-                       VALUES(?,3,'nodes/3','','',?,'codex')""", (other, second))
+            db.execute("""INSERT INTO conversations(rig,cwd,account,root,session,provider)
+                       VALUES(?,'nodes/3','','',?,'codex')""", (other, second))
+            db.execute("INSERT INTO links VALUES(?,3)", (other,))
         binary = self.root / "fixture-server"
         shutil.copy(BIN / "rig-core", binary)
         binding = dict(Binding=dict(key=KEY))
@@ -552,7 +563,7 @@ class Listing(unittest.TestCase):
             self.assertFalse(read(dict(op="create", token="wrong")))
             self.assertEqual(read(binding)["Binding"]["thread"], THREAD)
             pair = dict(Pair=dict(worker=other, coordinator=KEY))
-            self.assertEqual([link["page"] for link in read(pair)["Pair"]], [3, 1])
+            self.assertEqual([link["thread"] for link in read(pair)["Pair"]], [second, THREAD])
             caller = dict(root="", thread=THREAD, worker=None)
             self.assertEqual(read(dict(Caller=caller))["Caller"]["id"], KEY)
             delegated = read(dict(Caller=dict(caller, worker=other)))["Caller"]
@@ -573,8 +584,9 @@ class Listing(unittest.TestCase):
         (self.root / "nodes/1").mkdir(parents=True)
         with self.writer as db:
             db.execute("UPDATE conversations SET cwd='nodes/1' WHERE rig=?", (KEY,))
-            db.execute("""INSERT INTO conversations(rig,page,cwd,account,root,session,provider)
-                       VALUES(?,1,'nodes/1','','',?,'codex')""", (other, str(uuid.uuid4())))
+            db.execute("""INSERT INTO conversations(rig,cwd,account,root,session,provider)
+                       VALUES(?,'nodes/1','','',?,'codex')""", (other, str(uuid.uuid4())))
+            db.execute("INSERT INTO links VALUES(?,1)", (other,))
         return other
 
     def test_deleted_conversation_page_online_and_offline(self):
@@ -605,28 +617,21 @@ class Listing(unittest.TestCase):
 
         before = self.listing()
         self.assertEqual([c["id"] for c in before["conversations"]], [KEY, worker])
-        client = str(uuid.uuid4())
         for online in [False, True]:
             with self.subTest(online=online), self.core() if online else contextlib.nullcontext():
                 self.assertEqual(change("delete", 3), 3)
                 self.assertEqual(self.listing(), {"conversations": []})
                 self.assertEqual(change("delete", 4), 4)
-                for verb, extra in [
-                    ("turns", []), ("read", []), ("status", []), ("usage", []),
-                    ("range", ["--from", "first", "--through", "last"]),
-                    ("send", ["--client-id", client]), ("delegate", ["--client-id", client]),
-                ]:
-                    with self.subTest(verb=verb):
-                        reply = run("conversation", verb, worker, *self.args, *extra, code=1)
-                        self.assertIn("Page 1 is deleted", reply["error"])
-                        self.assertIn("rig page restore 3", reply["error"])
-                        self.assertIn("undo", reply["error"])
-                for request_id in [worker, str(uuid.uuid4())]:
-                    reply = run("conversation", "create", *self.args, "--page", "1",
-                                "--request-id", request_id, code=1)
-                    expected = "Page 1 is deleted" if online else "Rig Core is unavailable"
-                    self.assertIn(expected, reply["error"])
-                self.assertIn("deleted", run("whoami", *self.args, code=1)["error"])
+                items = run("conversation", "list", "--all", *self.args)["conversations"]
+                self.assertEqual([i["id"] for i in items], ["hidden", KEY, worker])
+                self.assertTrue(all(i["putAway"] and i["nodes"] == [] and "page" not in i for i in items))
+                for address in [worker, str(items[-1]["number"]), f"rig:conversation/{items[-1]['number']}"]:
+                    self.assertIn("Codex daemon", run("conversation", "turns", address, *self.args, code=1)["error"])
+                reply = run("conversation", "create", *self.args, "--page", "1",
+                            "--request-id", str(uuid.uuid4()), code=1)
+                expected = "Page 1 is deleted" if online else "Rig Core is unavailable"
+                self.assertIn(expected, reply["error"])
+                self.assertIn("Codex daemon", run("whoami", *self.args, code=1)["error"])
                 missing = run("conversation", "read", str(uuid.uuid4()), *self.args, code=1)
                 self.assertIn("No active conversation", missing["error"])
                 self.assertEqual(change("restore", 4), 3)
@@ -871,8 +876,8 @@ class Listing(unittest.TestCase):
         cwd = self.root / "nodes/1"
         cwd.mkdir(parents=True)
         with self.writer as writer:
-            writer.execute("""INSERT INTO conversations(rig,page,cwd,account,root,session,provider)
-                              VALUES(?,1,'nodes/1','Local','synthetic',?,'codex')""", (worker, session))
+            writer.execute("""INSERT INTO conversations(rig,cwd,account,root,session,provider)
+                              VALUES(?,'nodes/1','Local','synthetic',?,'codex')""", (worker, session))
         delegate = dict(coordinator=KEY, worker=worker, client=client)
         payload = dict(op="state", request=dict(Delegate=delegate))
         (self.root / "rig").unlink()
@@ -890,10 +895,8 @@ class Listing(unittest.TestCase):
             delegate["client"] = str(uuid.uuid4())
             with self.writer as writer:
                 writer.execute("UPDATE pages SET deleted=2 WHERE id=1")
-            refused = json.loads(self.submit(payload, db.fileno()))["result"]
-            self.assertEqual(set(refused), {"Err"})
-            self.assertIn("Page 1 is deleted", refused["Err"])
-        self.assertEqual(self.writer.execute("SELECT client FROM delegations").fetchall(), [(client,)])
+            self.assertIsNone(json.loads(self.submit(payload, db.fileno()))["result"]["Ok"])
+        self.assertEqual(self.writer.execute("SELECT client FROM delegations").fetchall(), [(delegate["client"],)])
 
     def test_pending_launch_ownership_across_restart(self):
         with self.writer as writer:
@@ -929,7 +932,7 @@ class Listing(unittest.TestCase):
 
         with peer("rig-core") as state:
             self.assertEqual(state(Inspect=dict(page=1, key=None)), {"Ok": False})
-            self.assertIsNone(state(Import=link(THREAD.upper())))
+            self.assertTrue(state(Import=link(THREAD.upper()))[1])
         with self.writer as writer:
             writer.execute("UPDATE pages SET deleted=1 WHERE id=2")
         with peer("rig") as state:
@@ -947,8 +950,8 @@ class Listing(unittest.TestCase):
             self.assertEqual(writer.execute("""SELECT session,name FROM conversations
                 JOIN conversation_names USING(rig) ORDER BY number""").fetchall(),
                 [(THREAD.upper(), "Original"), (None, "Worker")])
-            writer.executemany("""INSERT INTO conversations(rig,page,cwd,account,root,provider)
-                VALUES(?,2,'nodes/2','demo','fixture','claude')""", [(claude,), (refused,)])
+            writer.executemany("""INSERT INTO conversations(rig,cwd,account,root,provider)
+                VALUES(?,'nodes/2','demo','fixture','claude')""", [(claude,), (refused,)])
         with peer("rig") as state:
             self.assertEqual(state(**reserve), "Existing")
             for provider in ["claude", "codex"]:
@@ -957,7 +960,7 @@ class Listing(unittest.TestCase):
             writer.execute("UPDATE pages SET deleted=1 WHERE id=1")
         with peer("rig-core") as state:
             self.assertIsNone(state(**bind("codex", KEY, session)))
-            self.assertIs(state(Import=link(session)), False)
+            self.assertEqual(state(Import=link(session)), [KEY, False])
             self.assertIsNone(state(**bind("claude", claude, session)))
             self.assertIs(state(Discard=dict(key=claude)), False)
             self.assertIsNone(state(Discard=dict(key=refused)))

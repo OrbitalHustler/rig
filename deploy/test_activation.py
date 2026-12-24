@@ -433,8 +433,9 @@ test "$value" != invalid
         with closing(sqlite3.connect(database)) as db, db:
             db.executescript("""
                 INSERT INTO pages(id, token, body) VALUES (42, 'test', 'Original');
-                INSERT INTO conversations(number,rig,page,cwd,account,root,session)
-                    VALUES (7,'rig-id',42,'/work','test','/root','saved-session');
+                INSERT INTO conversations(number,rig,cwd,account,root,session)
+                    VALUES (7,'rig-id','/work','test','/root','saved-session');
+                INSERT INTO links VALUES('rig-id',42);
                 CREATE TABLE extension(value TEXT);
                 INSERT INTO extension VALUES ('unchanged');
             """)
@@ -511,8 +512,8 @@ test "$value" != invalid
         (self.profile / "nodes").mkdir()
         with closing(sqlite3.connect(self.profile / "pages.sqlite")) as db:
             db.executescript("""
-                INSERT INTO conversations(rig,page,cwd,account,root,session,provider)
-                    VALUES('task',42,'nodes/42','Local','/fixture','thread','codex');
+                INSERT INTO conversations(rig,cwd,account,root,session,provider)
+                    VALUES('task','nodes/42','Local','/fixture','thread','codex');
                 INSERT INTO journal_auto(rig,binding,version,enabled) VALUES('task','binding','v',1);
             """)
         failed = self.install("unconfirmed", "review", code=1)
@@ -970,21 +971,19 @@ exec "$0" "$@"
         # simulate the previous binary for the restore trial and interrupt at replacement.
         database = self.profile / "pages.sqlite"
         with closing(sqlite3.connect(database)) as db, db:
-            triggers = db.execute("SELECT name FROM sqlite_schema WHERE type='trigger'").fetchall()
-            for (name,) in triggers:
-                db.execute(f'DROP TRIGGER "{name}"')
             db.executescript("""
-                DROP TABLE versions;
-                ALTER TABLE pages DROP COLUMN revision;
+                DROP TABLE links;
+                ALTER TABLE conversations ADD COLUMN page INTEGER NOT NULL REFERENCES pages(id);
+                INSERT INTO conversations(rig,cwd,account,root,page) VALUES('old','nodes/42','a','r',42);
                 UPDATE pages SET body='Before λ' WHERE id=42;
                 INSERT INTO pages(id,token,title) VALUES(43,'keep','Retained');
-                PRAGMA user_version=6;
+                PRAGMA user_version=7;
             """)
-        (tree / "target/debug/rig-core").write_text('#!/bin/sh\nif [ "$1" = backup ]; then exec "$TEST_CORE" "$@"; fi\ntest "$1" = schema && echo 6\n')
+        (tree / "target/debug/rig-core").write_text('#!/bin/sh\nif [ "$1" = backup ]; then exec "$TEST_CORE" "$@"; fi\ntest "$1" = schema && echo 7\n')
         launcher = tree / "launcher"
         launcher.write_text(launcher.read_text().replace(
             '        prove(tree, int(args[1]))',
-            '        assert int(args[1]) == 6 and int.from_bytes(sys.stdin.buffer.read(64)[60:], "big") == 6'))
+            '        assert int(args[1]) == 7 and int.from_bytes(sys.stdin.buffer.read(64)[60:], "big") == 7'))
         return database
 
     def test_rollback_requires_consent_for_the_exact_backup(self):
@@ -1010,7 +1009,7 @@ exec "$0" "$@"
                         db.execute("SELECT id,body,deleted FROM pages ORDER BY id").fetchall())
 
         latest = contents(database)
-        self.assertEqual(latest, (7, [(42, "Dirty Ω", None), (43, "Unsent thought", 1), (44, "", None)]))
+        self.assertEqual(latest, (8, [(42, "Dirty Ω", None), (43, "Unsent thought", 1), (44, "", None)]))
         old = set(self.fixture.root.glob("backup-*.sqlite"))
         self.fixture.call("/usr/bin/python3", "-I", "-c", SWITCH, self.tool, "interrupt",
                           input="RESTORE " + backup.name + "\n", code=44)
@@ -1018,7 +1017,7 @@ exec "$0" "$@"
         denied = self.fixture.call(self.fixture.bin / "rig", "wake", "serve",
                                    "--profile", self.profile, code=1)
         self.assertIn("activation is pending", denied)
-        self.assertEqual(contents(database), (6, [(42, "Before λ", None), (43, "", None)]))
+        self.assertEqual(contents(database), (7, [(42, "Before λ", None), (43, "", None)]))
         self.assertEqual(contents(database), contents(backup))
         retained, = set(self.fixture.root.glob("backup-*.sqlite")) - old
         self.assertEqual(contents(retained), latest)
@@ -1032,7 +1031,8 @@ exec "$0" "$@"
         self.assertFalse(json.loads(self.record.read_bytes())["migration"])
         self.install("C")
         with closing(sqlite3.connect(database)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (7,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (8,))
+            self.assertEqual(db.execute("SELECT * FROM links").fetchall(), [("old", 42)])
             self.assertEqual(db.execute("SELECT body FROM pages WHERE id=42").fetchone(), ("Before λ",))
 
     def test_schema_and_profile(self):

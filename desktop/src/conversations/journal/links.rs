@@ -52,15 +52,14 @@ pub(crate) fn list(
     let mut incoming = Vec::new();
     let mut outgoing = Vec::new();
     {
-        let mut query = tx.prepare(&format!(
+        let mut query = tx.prepare(
             "SELECT j.*,l.page AS target
              FROM journal_pages l JOIN journal j USING(rig,stop)
-             JOIN {} c ON c.rig=j.rig AND c.session=j.thread AND c.provider='codex'
+             JOIN conversations c ON c.rig=j.rig AND c.session=j.thread AND c.provider='codex'
              JOIN pages dst ON dst.id=l.page AND dst.deleted IS NULL
              WHERE (l.page=?1 OR l.rig=?2) AND j.body IS NOT NULL
              ORDER BY j.timestamp_ms DESC,j.stop DESC,l.rig,l.page",
-            super::super::AVAILABLE
-        ))?;
+        )?;
         let mut rows = query.query(params![page, selected])?;
         while let Some(row) = rows.next()? {
             let rig = row.get::<_, String>("rig")?;

@@ -20,6 +20,10 @@ function label(row: Conversation) {
 	return row.number === null ? provider : `${provider} #${row.number}`;
 }
 
+function boundCodex(row: Conversation) {
+	return row.bound && row.provider === "codex";
+}
+
 function useActivity(page: number | null, enabled: boolean) {
 	const [states, setStates] = useState<Activity>();
 	useEffect(() => {
@@ -95,15 +99,15 @@ export function Conversations({
 	const titles = new Map(
 		workspace.pages.map((node) => [node.id, nameOf(node)]),
 	);
-	const live = workspace.conversations.filter((row) =>
-		row.nodes.some((id) => titles.has(id)),
+	const [showAll, expand] = useState(false);
+	const regular = workspace.conversations.filter(
+		(row) => !row.nodes.length || row.nodes.some((id) => titles.has(id)),
 	);
+	const away = workspace.conversations.length - regular.length;
+	const visible = page === null && showAll ? workspace.conversations : regular;
 	const rows =
-		page === null ? live : live.filter((row) => row.nodes.includes(page));
-	const activity = useActivity(
-		page,
-		!form && rows.some((row) => row.bound && row.provider === "codex"),
-	);
+		page === null ? visible : visible.filter((row) => row.nodes.includes(page));
+	const activity = useActivity(page, !form && rows.some(boundCodex));
 	const panel = workspace.navigation.panels.get(page);
 	const selected = panel?.key;
 	const select = (key?: string) =>
@@ -112,12 +116,12 @@ export function Conversations({
 			key,
 		);
 	const [actions, setActions] = useState<string>();
-	const available = live.filter((row) => row.bound && row.provider === "codex");
-	const here =
-		page === null
-			? available
-			: available.filter((row) => row.nodes.includes(page));
-	const chat = here.find((row) => row.key === selected);
+	// Folding affects browsing and new recipients, never a saved relationship.
+	const peers = workspace.conversations.filter(boundCodex);
+	const here = rows.filter(boundCodex);
+	const chat = (page === null ? peers : here).find(
+		(row) => row.key === selected,
+	);
 	const target = workspace.canManage && here.find((row) => row.key === actions);
 	// Losing eligibility ends the interaction, even if a save retry restores it.
 	if (actions && !target) setActions(undefined);
@@ -158,7 +162,7 @@ export function Conversations({
 		<div
 			className={page === null ? "conversations directory" : "conversations"}
 		>
-			{page === null && !rows.length && (
+			{page === null && !workspace.conversations.length && (
 				<p>No conversations yet. Start one on a page.</p>
 			)}
 			{!form && page !== null && (
@@ -307,6 +311,16 @@ export function Conversations({
 					</div>
 				</div>
 			)}
+			{page === null && !form && away > 0 && (
+				<button
+					type="button"
+					className="put-away"
+					aria-expanded={showAll}
+					onClick={() => expand(!showAll)}
+				>
+					<Icon name="chevron" /> Put away · {away}
+				</button>
+			)}
 			{!form &&
 				rows.map((row) => {
 					const identity = label(row);
@@ -359,7 +373,11 @@ export function Conversations({
 										<bdi>
 											{row.provider === "claude" && `${row.profile} · `}
 											{page === null
-												? row.nodes.map((id) => titles.get(id)).join(" · ")
+												? row.nodes
+														.map((id) => titles.get(id))
+														.filter(Boolean)
+														.join(" · ") ||
+													(row.nodes.length ? "Put away" : "No node")
 												: row.cwd}
 										</bdi>
 									</span>
@@ -437,7 +455,7 @@ export function Conversations({
 				<ConversationActions
 					key={target.key}
 					row={target}
-					rows={available}
+					rows={peers}
 					close={() => setActions(undefined)}
 					read={(key) => {
 						setActions(undefined);
@@ -456,7 +474,8 @@ export function Conversations({
 						journal={!!panel?.journal}
 						showJournal={(value) => workspace.panel(page, chat.key, value)}
 						key={chat.key}
-						rows={available}
+						rows={peers}
+						recipients={visible.filter(boundCodex)}
 						row={chat}
 						openPeer={select}
 						activity={activity?.[chat.key]}

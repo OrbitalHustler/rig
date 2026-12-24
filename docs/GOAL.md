@@ -15,6 +15,8 @@ Work autonomously under [the operating rules](../AGENTS.md#iterate-quickly-on-th
 
 ## Ledger
 
+- 2026-12-24. 0.5 B. A runs at `df84527` and is on origin. Version 8 keeps membership in `links`. Compared every retained column, membership, name and wait through private migration and reopen. Put-away chats stay folded until requested. Step 1 owns activity-based visibility.
+
 - 2026-12-24. 0.5 A. All conversations, peer navigation, delegation and journal sources use Rig IDs. Keep version 7 and its visibility rule for this release. Verify the version 8 migration on a private copy before release B.
 
 - 2026-12-24. Merged the rules, projection, listener and independent previews through `10e4c38` at `3a989f5`. Checked and pushed. Accepted 0.4 runs at `d56897e`. The 0.5 design check cleared.
