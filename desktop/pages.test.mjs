@@ -7878,6 +7878,19 @@ esac
 		win.evaluate(([r, s]) => window.fixture.answer(r, s), [result, next]);
 	await expect(done).toBeVisible();
 	assert.equal((await log()).reads[0], 1);
+	const fonts = await win.evaluate(async () => {
+		await document.fonts.ready;
+		return [...document.fonts]
+			.filter((f) => f.family === "DashboardInter")
+			.map((f) => f.status);
+	});
+	assert.deepEqual(
+		(await win.consoleMessages())
+			.filter((m) => /content security policy/i.test(m.text()))
+			.map((m) => m.text()),
+		[],
+	);
+	assert.deepEqual(fonts, ["loaded"]);
 	await d.shot("dashboard-wide");
 	await d.resize(760, 680);
 	await d.shot("dashboard-narrow");
