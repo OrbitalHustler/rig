@@ -2,6 +2,8 @@ body {
 	background: #0b0c0e;
 }
 .reader {
+	display: flex;
+	flex-direction: column;
 	container: reader / inline-size;
 	--faint: #9499a4;
 	--raised: #21242a;

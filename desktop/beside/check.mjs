@@ -11,7 +11,7 @@ export async function beside(visit, proof, width) {
 	const shot = (name) =>
 		p.screenshot({ path: join(proof, `beside-${name}-${width}.png`) });
 	const link = (root, name) =>
-		root.getByRole("link", { name: `Open ${name}`, exact: true });
+		root.getByRole("link", { name: new RegExp(`^Open ${name} #[^ ]+$`) });
 	const button = (root, name) =>
 		root.getByRole("button", { name, exact: true });
 	const event = (hash) =>

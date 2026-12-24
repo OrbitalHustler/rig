@@ -55,7 +55,7 @@ export function Inbox({ workspace, see }: { workspace: Workspace; see: See }) {
 		if (row.provider === "codex") {
 			if ("attempt" in target && typeof target.attempt === "string")
 				writing.for(row.key).target = target.attempt;
-			workspace.panel(null, row.key);
+			workspace.middle(row.key);
 			if (!workspace.navigation.dashboard) origin.current = from;
 		} else {
 			const reply = await workspace.conversation(null, {

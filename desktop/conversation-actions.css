@@ -61,33 +61,6 @@
 .conversation-actions button:hover {
 	background: #ffffff10;
 }
-.notify strong {
-	font-size: 15px;
-	color: var(--ink);
-}
-.notify .excerpt {
-	white-space: pre-wrap;
-	unicode-bidi: plaintext;
-	overflow: auto;
-	max-height: 15vh;
-	color: var(--ink);
-	margin: 8px 0;
-}
-.notify code {
-	display: block;
-	font-size: 11px;
-}
-.notify select {
-	background: #15181e;
-	color: var(--ink);
-	padding: 5px;
-	max-width: 84%;
-	margin: 8px 0;
-}
-.notify .actions {
-	justify-content: flex-end;
-	margin-bottom: 0;
-}
 .token-details {
 	display: grid;
 	grid-template-columns: 1fr auto;

@@ -10,7 +10,6 @@ const {
 const fs = require("node:fs");
 const { randomUUID } = require("node:crypto");
 const { createServer } = require("node:net");
-const { isDeepStrictEqual } = require("node:util");
 const { mkdirSync, realpathSync } = fs;
 const { join, dirname, basename } = require("node:path");
 const { pathToFileURL } = require("node:url");
@@ -170,6 +169,7 @@ function openWindow(diagnostics) {
 		undefined,
 		(ok) => announce("connection", ok),
 		() => announce("dashboardChanged"),
+		(event) => announce("talkNews", event),
 	);
 	async function readWindow(operation) {
 		if (stopping || !core.current) return;
@@ -409,16 +409,6 @@ function openWindow(diagnostics) {
 	}
 	// Keep daemon waits outside the storage queue and its health probe.
 	const jobs = new Map();
-	let submission;
-	ipcMain.handle("notify", async (event, request) => {
-		if (!trusted(event) || stopping || closing || submission) return;
-		try {
-			submission = submitWatch(request, () => stopping || closing);
-			return await submission;
-		} finally {
-			submission = undefined;
-		}
-	});
 	let inspection;
 	ipcMain.handle("watches", async (event) => {
 		if (!trusted(event) || stopping || closing || inspection) return;
@@ -451,6 +441,25 @@ function openWindow(diagnostics) {
 			return;
 		}
 	});
+	ipcMain.handle("talk", (event, rig, talk) => {
+		if (
+			!trusted(event) ||
+			stopping ||
+			closing ||
+			!valid(rig) ||
+			process.env.RIG_INSTALL_TRIAL
+		)
+			return;
+		const id = (s) => typeof s === "string" && s.length > 0 && s.length <= 1024;
+		if (
+			(talk?.kind === "page" && (talk.before === null || valid(talk.before))) ||
+			(talk?.kind === "detail" && valid(talk.turn) && id(talk.item)) ||
+			(talk?.kind === "follow" &&
+				valid(talk.view) &&
+				(talk.turn === null || valid(talk.turn)))
+		)
+			return readWindow({ op: "talk", rig, talk });
+	});
 	ipcMain.handle("chat", async (event, action, id) => {
 		if (
 			!trusted(event) ||
@@ -458,7 +467,7 @@ function openWindow(diagnostics) {
 			closing ||
 			jobs.size >= 4 ||
 			!valid(id) ||
-			!["read", "usage"].includes(action)
+			action !== "usage"
 		)
 			return { error: "Request unavailable" };
 		let closed;
@@ -473,11 +482,9 @@ function openWindow(diagnostics) {
 			const { code, stdout } = await closed;
 			if (code !== 0 && code !== 1) return {};
 			const reply = JSON.parse(stdout);
-			if (code === 1) return action === "usage" ? {} : { error: reply.error };
+			if (code === 1) return {};
 			if (reply.id !== id) return {};
-			return action === "usage"
-				? { usage: reply.usage }
-				: { turns: assignments(reply.turns) };
+			return { usage: reply.usage };
 		} catch {
 			return {};
 		} finally {
@@ -494,7 +501,6 @@ function openWindow(diagnostics) {
 		for (const reader of jobs.values()) reader?.kill("SIGKILL");
 		await Promise.allSettled([
 			inspection?.closed,
-			submission,
 			core.current?.stop(),
 			conversation?.closed,
 			journal.stop(),
@@ -640,92 +646,6 @@ function validAction(r) {
 
 function savedWatch({ worker, coordinator, task, state, deadlineMs }) {
 	return { worker, coordinator, task, state, deadlineMs };
-}
-
-// Match the executor's exact client ID semantics across the entire snapshot.
-function assignments(turns) {
-	const counts = new Map();
-	for (const { messages } of turns)
-		for (const { role, clientId } of messages)
-			if (role === "user")
-				counts.set(clientId, (counts.get(clientId) ?? 0) + 1);
-	return turns.map(({ id, status, messages }) => {
-		const users = messages.filter((m) => m.role === "user");
-		const user = users[0];
-		const eligible =
-			valid(id) &&
-			["inProgress", "completed"].includes(status) &&
-			users.length === 1 &&
-			valid(user.clientId) &&
-			counts.get(user.clientId) === 1 &&
-			user.texts.some((text) => text.trim());
-		const assignment = eligible
-			? { task: user.clientId, turn: id, texts: user.texts }
-			: undefined;
-		return { id, status, messages, assignment };
-	});
-}
-
-async function submitWatch(
-	{ worker, coordinator, task, turn, texts },
-	closing,
-) {
-	if (
-		![worker, coordinator, task, turn].every(valid) ||
-		worker.toLowerCase() === coordinator.toLowerCase()
-	)
-		return;
-	async function cli(...args) {
-		const { code, stdout } = await boundedJob("rig", args, 3000).closed;
-		if (code !== 0) throw new Error("Command failed");
-		return JSON.parse(stdout);
-	}
-	const profile = ["--profile", directory];
-	try {
-		const history = await cli("conversation", "read", worker, ...profile);
-		if (closing() || history.id !== worker) return;
-		if (
-			!assignments(history.turns).some((t) =>
-				isDeepStrictEqual(t.assignment, { task, turn, texts }),
-			)
-		)
-			return;
-		const { conversations } = await cli(
-			"conversation",
-			"list",
-			"--all",
-			...profile,
-		);
-		if (
-			closing() ||
-			![worker, coordinator].every((key) =>
-				conversations.some((c) => c.id === key),
-			)
-		)
-			return;
-	} catch {
-		return;
-	}
-	const key = [worker, "--client-id", task];
-	for (const action of ["submit", "inspect"]) {
-		if (closing()) break;
-		try {
-			const args =
-				action === "submit"
-					? ["--coordinator", coordinator, ...profile, "--timeout", "1200"]
-					: profile;
-			const wait = savedWatch(await cli("wake", action, ...key, ...args));
-			if (
-				wait.worker === worker &&
-				wait.task === task &&
-				(action === "inspect" || wait.coordinator === coordinator)
-			)
-				return wait;
-		} catch {
-			// A lost reply can hide a committed registration. Only inspect.
-		}
-	}
-	return "unknown";
 }
 
 // Only the profile lock holder reaches here. Keep the socket private even

@@ -1,39 +1,38 @@
-import {
-	useCallback,
-	useEffect,
-	useLayoutEffect,
-	useRef,
-	useState,
-} from "react";
-import { Notify } from "./conversation-actions";
+import { useCallback, useMemo } from "react";
+import { Conversation as Reader } from "./conversation/Conversation";
+import { project, useLog } from "./conversation/talk";
+import { Badge } from "./dashboard/Badge";
+import type { Conversation as Row } from "./dashboard/contract";
 import { SeeHistory } from "./dashboard/Inbox";
 import type { See } from "./dashboard/see";
 import { Icon } from "./icon";
-import type { Assignment, Conversation } from "./workspace";
+import type { Conversation } from "./workspace";
 import "./chat.css";
 
 import { Journal } from "./journal";
 import type { JournalSettings } from "./journal-settings";
-import { type Turn, Turns } from "./turns";
+
 import { Outgoing, useWriting, WriteBox } from "./writing/Panel";
 
 export function Chat({
+	middle,
+	expand,
 	settings,
 	journal,
 	showJournal,
 	rows,
-	recipients,
 	row,
 	openPeer,
 	see,
 	activity,
 	close,
 }: {
+	middle: boolean;
+	expand: () => void;
 	settings: JournalSettings;
 	journal: boolean;
 	showJournal: (value: boolean) => void;
 	rows: Conversation[];
-	recipients: Conversation[];
 	row: Conversation;
 	openPeer: (key: string) => void;
 	activity?: string;
@@ -42,7 +41,6 @@ export function Chat({
 }) {
 	const id = row.key;
 	const writer = useWriting(id, row.name ?? "Codex", see?.available ?? false);
-	const [selected, select] = useState<Assignment>();
 	const links = rows.flatMap((peer) => {
 		const outgoing = row.delegations?.[peer.key];
 		const incoming = peer.delegations?.[id];
@@ -51,63 +49,64 @@ export function Chat({
 			...(incoming ? [{ peer, direction: "from", client: incoming }] : []),
 		];
 	});
-	const [turns, setTurns] = useState<Turn[]>();
-	const [error, setError] = useState("");
-	const [loading, setLoading] = useState(true);
-
-	const atEnd = useRef(true);
-	const history = useRef<HTMLDivElement>(null);
-	const reading = useRef(false);
-	const refresh = useCallback(async () => {
-		if (reading.current) return;
-		reading.current = true;
-		setLoading(true);
-		const reply = await window.pages.readChat(id).catch(() => undefined);
-		reading.current = false;
-		setLoading(false);
-		if (reply?.turns) {
-			setTurns(reply.turns);
-			setError("");
-		} else setError(reply?.error ?? "Read failed");
-	}, [id]);
-	// The initial local snapshot supplies the first history key.
-	const waiting = see?.available && writer.editor.available === undefined;
-	const version = writer.history;
-	const readVersion = useRef<string>(undefined);
-	useEffect(() => {
-		if (waiting || (loading && reading.current)) return;
-		if (readVersion.current === version && !loading) return;
-		readVersion.current = version;
-		void refresh();
-	}, [refresh, version, loading, waiting]);
-	useLayoutEffect(() => {
-		if (journal || !turns || !history.current) return;
-		const editor = writer.editor;
-		if (editor.target && editor.snapshot) {
-			const item = history.current.querySelector<HTMLElement>(
-				`[data-attempt="${CSS.escape(editor.target)}"]`,
-			);
-			editor.target = undefined;
-			if (item) {
-				item.scrollIntoView({ block: "center" });
-				atEnd.current = false;
-				return;
-			}
-		}
-		if (atEnd.current) history.current.scrollTop = history.current.scrollHeight;
-	}, [turns, journal, writer]);
-	return (
-		<section aria-label="Codex conversation" className="chat">
-			<div className="chat-bar">
-				<div>
-					<strong title={row.name}>{row.name ?? "Codex"}</strong>
+	const log = useLog(id, !journal && see.available, writer.history);
+	const turns = useMemo(
+		() => project(log.page, log.partial),
+		[log.page, log.partial],
+	);
+	const number = String(row.number);
+	const current = see.snapshot?.rows.find((r) => r.id === number);
+	const badge: Row = current ?? {
+		id: number,
+		name: row.name ?? "Codex",
+		agent: "codex",
+		activity: "Idle",
+		section: "Member",
+		reason: "Earlier result",
+		since: null,
+		action: null,
+		watch: "current",
+		turn: null,
+		nodes: [],
+		questions: 0,
+		watches: [],
+		mail: [],
+	};
+	const detail = useCallback(
+		async (turn: string, item: string) => {
+			const data = await window.pages.talk(id, { kind: "detail", turn, item });
+			if (!data) throw Error("Output unavailable");
+			return data;
+		},
+		[id],
+	);
+	const header = (
+		<>
+			<div className="chat-bar read-header">
+				<button
+					type="button"
+					className="chat-fold"
+					aria-label="Close conversation"
+					onClick={close}
+				>
+					<Badge row={badge} />
 					<span>
-						Codex #{row.number} · {activity ?? "Unavailable"}
+						<strong title={row.name}>{row.name ?? "Codex"}</strong>
+						<span>
+							Codex #{row.number} · {activity ?? "Unavailable"}
+						</span>
 					</span>
-				</div>
-				<button type="button" aria-label="Close conversation" onClick={close}>
-					<Icon name="close" />
 				</button>
+				{!middle && (
+					<button
+						type="button"
+						className="chat-expand"
+						aria-label="Open in middle"
+						onClick={expand}
+					>
+						↗
+					</button>
+				)}
 			</div>
 			<div className="chat-views">
 				<button
@@ -123,13 +122,8 @@ export function Chat({
 					aria-pressed={!journal}
 					onClick={() => showJournal(false)}
 				>
-					Transcript
+					Chat
 				</button>
-				{!journal && (
-					<button type="button" disabled={loading} onClick={refresh}>
-						{loading ? "Reading…" : "Refresh"}
-					</button>
-				)}
 			</div>
 			{journal && (
 				<Journal
@@ -158,38 +152,41 @@ export function Chat({
 						))}
 					</div>
 				)}
-				{error && (
-					<div className="chat-error">
-						{turns ? "Showing earlier history" : "History unavailable"} ·{" "}
-						{error}
+				{(log.error || !see.available) && (
+					<div className="chat-error" role="status">
+						{log.page ? "Showing earlier history" : "History unavailable"}
 					</div>
 				)}
-				<div
-					className="history"
-					ref={history}
-					onScroll={({ currentTarget: node }) => {
-						atEnd.current =
-							node.scrollHeight - node.scrollTop - node.clientHeight < 40;
-					}}
-				>
-					{turns?.length === 0 && "No messages yet"}
-					<Turns
-						turns={turns ?? []}
-						notify={select}
-						disabled={loading || !!error}
-					/>
-					<Outgoing panel={writer} turns={turns ?? []} />
-				</div>
-				{selected && (
-					<Notify
-						row={row}
-						rows={recipients}
-						assignment={selected}
-						close={() => select(undefined)}
-					/>
-				)}
-				<WriteBox panel={writer} />
 			</div>
+		</>
+	);
+	return (
+		<section
+			aria-label="Codex conversation"
+			className="chat"
+			data-middle={middle}
+		>
+			<Reader
+				now={Math.floor(Date.now() / 1000)}
+				turns={turns}
+				links={{}}
+				open={() => {}}
+				conversation={badge}
+				detail={detail}
+				earlier={log.earlier}
+				panel={{
+					header,
+					hidden: journal,
+					middle,
+					outgoing: <Outgoing panel={writer} users={log.page?.users ?? []} />,
+					target: writer.editor.target,
+					reached: () => {
+						writer.editor.target = undefined;
+					},
+					empty: log.page ? "No messages yet" : log.error ? "" : "Reading…",
+				}}
+			/>
+			{!journal && <WriteBox panel={writer} />}
 		</section>
 	);
 }

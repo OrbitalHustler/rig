@@ -8,7 +8,7 @@ type Position = {
 	offset: number;
 };
 type Panel = { key: string; journal: boolean };
-type Destination = number | "all" | "dashboard";
+type Destination = number | "all" | "dashboard" | `chat:${string}`;
 type Resume = {
 	all?: boolean;
 	global?: Panel;
@@ -45,8 +45,24 @@ export class Navigation {
 	get dashboard() {
 		return this.selected === "dashboard";
 	}
+	get middle() {
+		return typeof this.selected === "string" &&
+			this.selected.startsWith("chat:")
+			? this.selected.slice(5)
+			: undefined;
+	}
+	// Expanding a panel changes only its width. Keep the page and
+	// its reader mounted until a different destination is selected.
+	get behindChat() {
+		const id = this.history.back.at(-1);
+		return this.middle &&
+			typeof id === "number" &&
+			this.panels.get(id)?.key === this.middle
+			? this.pages().find((page) => page.id === id)
+			: undefined;
+	}
 	get all() {
-		return this.selected === "all";
+		return this.selected === "all" || !!this.middle;
 	}
 	get active() {
 		return this.pages().find((page) => page.id === this.selected);

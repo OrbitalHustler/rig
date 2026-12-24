@@ -8,7 +8,6 @@ contextBridge.exposeInMainWorld("diagnostics", {
 });
 contextBridge.exposeInMainWorld("pages", {
 	conversation: (request) => ipcRenderer.invoke("conversation", request),
-	notify: (request) => ipcRenderer.invoke("notify", request),
 	watches: () => ipcRenderer.invoke("watches"),
 	journalLinks: (page, rig) => ipcRenderer.invoke("journalLinks", page, rig),
 	setJournalLink: (page, change) =>
@@ -19,7 +18,12 @@ contextBridge.exposeInMainWorld("pages", {
 	journalNow: (id) => ipcRenderer.invoke("journalNow", id),
 	usage: (id) => ipcRenderer.invoke("chat", "usage", id),
 	act: (id, request) => ipcRenderer.invoke("act", id, request),
-	readChat: (id) => ipcRenderer.invoke("chat", "read", id),
+	talk: (id, request) => ipcRenderer.invoke("talk", id, request),
+	onTalk: (listen) => {
+		const signal = (_, news) => listen(news);
+		ipcRenderer.on("talkNews", signal);
+		return () => ipcRenderer.off("talkNews", signal);
+	},
 	checkpoint: (id, draft) => ipcRenderer.invoke("checkpoint", id, draft),
 	dashboard: () => ipcRenderer.invoke("dashboard"),
 	onDashboard: (dirty) => {

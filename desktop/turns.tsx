@@ -1,26 +1,13 @@
-import type { Assignment } from "./workspace";
-
 type Message =
 	| { role: "user"; texts: string[]; clientId: string | null }
 	| { role: "assistant"; text: string; phase: string | null };
 export type Turn = {
-	assignment?: Assignment;
 	id: string;
 	status: string;
 	messages: Message[];
 };
 
-export function Turns({
-	turns,
-	from,
-	notify,
-	disabled,
-}: {
-	turns: Turn[];
-	from?: number;
-	notify?: (assignment?: Assignment) => void;
-	disabled?: boolean;
-}) {
+export function Turns({ turns, from }: { turns: Turn[]; from?: number }) {
 	return (
 		<>
 			{turns.map((turn, index) => (
@@ -40,15 +27,6 @@ export function Turns({
 										? "Codex · Update"
 										: "Codex"}
 							</b>
-							{m.role === "user" && notify && turn.assignment && (
-								<button
-									type="button"
-									disabled={disabled}
-									onClick={() => notify(turn.assignment)}
-								>
-									Notify on completion…
-								</button>
-							)}
 							<div>
 								{(m.role === "user" ? m.texts.join("\n") : m.text) || "No text"}
 							</div>

@@ -1932,9 +1932,23 @@ async function sharedDaemon(t, home) {
 	const server = new Server({ server: http });
 	const threads = new Map();
 	const calls = [];
-	const fixture = { threads, calls, fault: "" };
+	const fixture = {
+		threads,
+		calls,
+		fault: "",
+		changed(thread) {
+			for (const socket of server.clients)
+				socket.send(
+					JSON.stringify({
+						method: "thread/status/changed",
+						params: { threadId: thread.id, status: thread.status },
+					}),
+				);
+		},
+	};
 	server.on("connection", (socket) => {
-		let observer = false;
+		let observer = false,
+			metadataReads = 0;
 		socket.on("message", (bytes) => {
 			const { id, method, params } = JSON.parse(bytes);
 			if (method === "thread/read") observer = !("includeTurns" in params);
@@ -1983,18 +1997,75 @@ async function sharedDaemon(t, home) {
 					return send({});
 				case "thread/goal/get":
 					return send({ goal: null });
-				case "thread/turns/list":
-					assert.ok(["summary", "notLoaded"].includes(params.itemsView));
-					assert.equal(params.limit, 1);
-					assert.equal(params.sortDirection, "desc");
-					return send({ data: threads.get(params.threadId).turns.slice(-1) });
-				case "thread/items/list":
+				case "thread/turns/list": {
+					if (params.limit === 1) {
+						assert.ok(["summary", "notLoaded"].includes(params.itemsView));
+						assert.equal(params.sortDirection, "desc");
+					}
+					const thread = threads.get(params.threadId);
+					const offset = Number(params.cursor ?? 0);
+					const turns = thread.turns.toReversed();
+					const data = turns.slice(offset, offset + params.limit).map((t) => {
+						const { items, ...header } = t;
+						return params.itemsView === "notLoaded" ? header : t;
+					});
+					const next = offset + data.length;
+					const result = {
+						data,
+						nextCursor: next < turns.length ? String(next) : null,
+					};
+					if (params.limit === 12 && fixture.hold === thread.id) {
+						fixture.release = () => send(result);
+						return;
+					}
+					return send(result);
+				}
+				case "thread/items/list": {
+					const items = threads
+						.get(params.threadId)
+						.turns.filter((t) => !params.turnId || t.id === params.turnId)
+						.flatMap((t) =>
+							t.items.map((item, i) => ({
+								turnId: t.id,
+								item: { id: String(i), ...item },
+							})),
+						);
+					const start = Number(params.cursor ?? 0),
+						end = start + params.limit;
+					return send({
+						data: items.slice(start, end),
+						nextCursor: end < items.length ? String(end) : null,
+					});
+				}
+				case "thread/resume":
+					if (fixture.stallResume) {
+						socket.once("close", () => {
+							fixture.left = true;
+						});
+						return;
+					}
+					return send({ thread: threads.get(params.threadId) });
+				case "thread/items/read":
+					fixture.details.push(() => send({ data: [] }));
+					return;
 				case "thread/queue/list":
 					return send({ data: [], nextCursor: null });
 				case "thread/queue/add":
 					return fixture.add(params, send, () => socket.terminate());
 				case "thread/read": {
 					const thread = { ...threads.get(params.threadId) };
+					if (
+						!observer &&
+						!params.includeTurns &&
+						++metadataReads === 2 &&
+						fixture.holdStatus
+					) {
+						fixture.status = () => send({ thread });
+						socket.once("close", () => {
+							fixture.left = true;
+						});
+						return;
+					}
 					if (
 						!observer &&
 						!params.includeTurns &&
@@ -2142,7 +2213,8 @@ test("interrupt veto keeps a rejected draft editable until retry and normal clos
 
 function assignmentTurn(clientId, text) {
 	return {
-		id: crypto.randomUUID(),
+		id: crypto.randomUUID().replace(/^(.{14})./, "$17"),
+		completedAt: 15,
 		status: "completed",
 		items: [
 			{ type: "userMessage", clientId, content: [{ type: "text", text }] },
@@ -2172,126 +2244,8 @@ async function stopped(pid, timeout) {
 		.toMatch(/State:\s+T/);
 }
 
-// Register before the desktop fixture so the executor exits before profile removal.
-function executorFixture(t) {
-	let executor;
-	t.after(async () => {
-		if (executor?.kill("SIGKILL")) await once(executor, "exit");
-	});
-	return async (home, profile, worker, task) => {
-		const rig = resolve("target/debug/rig");
-		const env = { HOME: home };
-		await stopTrial(profile);
-		executor = spawn(
-			resolve("target/debug/rig-core"),
-			["serve", "--profile", profile],
-			{ env },
-		);
-		await expect.poll(() => inspect().error).toBe("Unknown wait");
-		function inspect() {
-			return JSON.parse(
-				spawnSync(
-					rig,
-					[
-						"wake",
-						"inspect",
-						worker,
-						"--client-id",
-						task,
-						"--profile",
-						profile,
-					],
-					{ env, encoding: "utf8" },
-				).stdout,
-			);
-		}
-		return { inspect };
-	};
-}
-
-async function holdWatch(
-	t,
-	win,
-	home,
-	profile,
-	db,
-	electron,
-	preflight,
-	storage,
-	gate,
-) {
-	await win.setViewportSize({ width: 1120, height: 760 });
-	const daemon = await sharedDaemon(t, home);
-	const button = (name) => win.getByRole("button", { name, exact: true });
-	for (let i = 1; i <= 2; i++) {
-		await button("New Codex").click();
-		await button("Start Codex").click();
-		await expect(
-			win.locator(".session-open").getByText(`Codex #${i}`, { exact: true }),
-		).toBeVisible();
-	}
-	const [worker, recipient] = db
-		.prepare("SELECT rig FROM conversations ORDER BY number")
-		.all()
-		.map((r) => r.rig);
-	const task = crypto.randomUUID();
-	const [source] = daemon.threads.values();
-	source.turns = [{ ...assignmentTurn(task, "Review"), status: "inProgress" }];
-	await win
-		.locator(".session-open")
-		.getByText("Codex #1", { exact: true })
-		.click();
-	await button("Notify on completion…").click();
-	await win.getByRole("combobox").selectOption(recipient);
-
-	// Only wake submit reads the pair. Pause its reply after preflight.
-	if (preflight) daemon.hold = source.id;
-	else writeFileSync(gate.CUT_RECEIPT, '"kind":"pair"');
-	await button("Notify once").click();
-	if (preflight)
-		await expect.poll(() => typeof daemon.release).toBe("function");
-	else {
-		// History, list and submit each have a three-second deadline.
-		await stopped(storage, 9000);
-		assert.equal(existsSync(gate.CUT_RECEIPT), false);
-	}
-	let pid;
-	await expect
-		.poll(() => {
-			try {
-				pid = childOf(electron, "rig");
-				return (
-					pid &&
-					readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").slice(1, 4)
-				);
-			} catch (error) {
-				// A preflight child may exit between enumeration and reading its argv.
-				if (error.code !== "ENOENT") throw error;
-				return undefined;
-			}
-		})
-		.toEqual(
-			preflight ? ["conversation", "read", worker] : ["wake", "submit", worker],
-		);
-	return {
-		pid,
-		verify() {
-			const path = join(profile, `.wait-${worker}-${task}.json`);
-			if (preflight) return assert.equal(existsSync(path), false);
-			const saved = JSON.parse(readFileSync(path));
-			assert.deepEqual(
-				[saved.worker, saved.task, saved.coordinator],
-				[worker, task, recipient],
-			);
-		},
-	};
-}
-
-for (const { scenario, recovery, send, watch, stalled } of [
+for (const { scenario, recovery, send, stalled } of [
 	{ scenario: "during layout save" },
-	{ scenario: "during watch preflight", watch: "preflight" },
-	{ scenario: "with an admitted watch", watch: "submit" },
-	{ scenario: "with a stalled watch", watch: "submit", stalled: true },
 	{ scenario: "after save veto and retry", recovery: true },
 	{ scenario: "with an edit and send", send: true },
 	{ scenario: "with a stalled sender", send: true, stalled: true },
@@ -2299,7 +2253,6 @@ for (const { scenario, recovery, send, watch, stalled } of [
 	test(`terminal Ctrl+C drains delayed storage ${scenario}`, async (t) => {
 		const home = mkdtempSync(join(tmpdir(), "rig-tty-"));
 		const profile = join(home, "profile");
-		const gate = watch ? receiptGate(home) : undefined;
 		// mise terminates its task on a second Ctrl+C. Exercise recovery
 		// with the same desktop command directly in the controlling terminal.
 		const launch = recovery
@@ -2317,7 +2270,6 @@ for (const { scenario, recovery, send, watch, stalled } of [
 					HOME: home,
 					PATH: process.env.PATH,
 					SHELL: "/bin/sh",
-					...gate,
 					MISE_CEILING_PATHS: resolve(".."),
 					MISE_TRUSTED_CONFIG_PATHS: process.cwd(),
 					MISE_OFFLINE: "true",
@@ -2331,10 +2283,10 @@ for (const { scenario, recovery, send, watch, stalled } of [
 			stream.on("data", (chunk) => {
 				output += chunk;
 			});
-		let storage, electron, db, sender;
+		let storage, electron, db;
 		t.after(async () => {
 			db?.close();
-			for (const pid of [sender, storage, electron]) {
+			for (const pid of [storage, electron]) {
 				if (pid && existsSync(`/proc/${pid}`)) process.kill(pid, "SIGKILL");
 			}
 			terminal.kill();
@@ -2427,22 +2379,6 @@ for (const { scenario, recovery, send, watch, stalled } of [
 				adds[0].clientUserMessageId,
 			);
 		}
-		let registration;
-		if (watch) {
-			registration = await holdWatch(
-				t,
-				win,
-				home,
-				profile,
-				db,
-				electron,
-				watch === "preflight",
-				storage,
-				gate,
-			);
-			sender = registration.pid;
-		}
-		if (stalled && sender) process.kill(sender, "SIGSTOP");
 		if (recovery) db.exec("BEGIN IMMEDIATE");
 		else process.kill(storage, "SIGSTOP");
 		if (send || recovery) await title.fill("Before interrupt");
@@ -2455,7 +2391,6 @@ for (const { scenario, recovery, send, watch, stalled } of [
 			await expect(win.locator(".outgoing")).toContainText("Sending");
 			if (!stalled) finish();
 		}
-		if (stalled && sender) assert.equal(childOf(electron, "rig"), sender);
 		// mise reports a terminal interrupt as 130.
 		await expect
 			.poll(() => terminal.exitCode, {
@@ -2464,9 +2399,7 @@ for (const { scenario, recovery, send, watch, stalled } of [
 			.toBe(recovery ? 0 : 130);
 		await exited;
 		// Inspect the durable result even when the window and Core exited together.
-		if (watch && !stalled) registration.verify();
 		if (send) assert.equal(adds.length, 1);
-		if (sender) assert.ok(!existsSync(`/proc/${sender}`));
 		assert.doesNotMatch(output, /Page storage stopped/);
 		for (const pid of [electron, storage])
 			await expect.poll(() => existsSync(`/proc/${pid}`)).toBe(false);
@@ -4349,6 +4282,57 @@ function nameConversations(database, name) {
 	return db;
 }
 
+for (const phase of ["status", "resume", "saturated", "disconnect"])
+	test(`Closing Chat releases the live socket during ${phase}`, async (t) => {
+		const d = desktop(t);
+		const daemon = await sharedDaemon(t, d.home);
+		fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
+		const win = await d.launch();
+		const click = (name) =>
+			win.getByRole("button", { name, exact: true }).click();
+		await d.create();
+		await click("New Codex");
+		await click("Start Codex");
+		await expect(win.locator(".session-open")).toBeVisible();
+		const [a] = daemon.threads.values();
+		a.status = { type: "active", activeFlags: [] };
+		a.turns = [
+			{
+				...assignmentTurn(crypto.randomUUID(), "Read this"),
+				status: "inProgress",
+				completedAt: null,
+			},
+		];
+		daemon.holdStatus = phase !== "resume";
+		daemon.stallResume = phase === "resume";
+		const resumed = () =>
+			daemon.calls.filter((c) => c.method === "thread/resume").length;
+		await win.locator(".session-open").first().click();
+		await expect
+			.poll(() => (daemon.holdStatus ? !!daemon.status : resumed() === 1))
+			.toBe(true);
+		daemon.details = [];
+		if (phase === "saturated" || phase === "disconnect") {
+			const db = fixtureDatabase(d.database);
+			const { rig } = db.prepare("SELECT rig FROM conversations").get();
+			db.close();
+			await win.evaluate(
+				({ rig, turn }) => {
+					for (const item of ["a", "b", "c"])
+						void window.pages.talk(rig, { kind: "detail", turn, item });
+				},
+				{ rig, turn: a.turns[0].id },
+			);
+			await expect.poll(() => daemon.details.length).toBe(3);
+		}
+		if (phase === "disconnect") await d.crash();
+		else await click("Journal");
+		await expect.poll(() => daemon.left, { timeout: 1800 }).toBe(true);
+		for (const release of daemon.details) release();
+		assert.equal(resumed(), daemon.holdStatus ? 0 : 1);
+		if (phase !== "disconnect") await d.close();
+	});
+
 test("Codex panel keeps drafts and receipts with their original conversation", async (t) => {
 	const {
 		home,
@@ -4406,7 +4390,7 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 	const panel = win.getByRole("region", { name: "Codex conversation" });
 	const history = panel.locator(".history");
 	const send = button("Send");
-	const refresh = button("Refresh");
+
 	const adds = () =>
 		daemon.calls
 			.filter((c) => c.method === "thread/queue/add")
@@ -4416,7 +4400,8 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 	await expect(history.locator("img")).toHaveCount(0);
 	await draft.fill(text);
 	daemon.hold = a.id;
-	await refresh.click();
+	await button("Journal").click();
+	await button("Chat").click();
 	await expect.poll(() => typeof daemon.release).toBe("function");
 	await open(1);
 	await expect(history).toContainText("Both tabs");
@@ -4463,7 +4448,8 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 	await expect(draft).toHaveValue("");
 	await expect(history).toContainText("Updated result");
 	daemon.fault = "id";
-	await refresh.click();
+	await button("Journal").click();
+	await button("Chat").click();
 	await expect(panel).toContainText("Showing earlier history");
 	await expect(panel).toContainText("Queued");
 	daemon.fault = "";
@@ -4474,7 +4460,7 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 			adds()[0].clientUserMessageId,
 		),
 	);
-	await refresh.click();
+	daemon.changed(a);
 	await expect(history).toContainText("Only one request");
 	await expect(panel.locator(".outgoing")).toHaveCount(0);
 	await draft.fill("What about expired sessions?");
@@ -4536,226 +4522,6 @@ test("Core refuses an unsaved claim without clearing the editor or calling Codex
 	await d.close();
 	assert.equal(db.prepare("SELECT text FROM draft").get().text, "save first");
 	assert.ok(!daemon.calls.some((c) => c.method === "thread/queue/add"));
-});
-
-test("notify once for the selected Codex assignment", async (t) => {
-	const startExecutor = executorFixture(t);
-	const {
-		home,
-		profile,
-		database,
-		launch,
-		create,
-		resize,
-		shot,
-		close,
-		evaluateHandle,
-	} = desktop(t);
-	const daemon = await sharedDaemon(t, home);
-	let win = await launch();
-	const button = (name) => win.getByRole("button", { name, exact: true });
-	for (let i = 1; i <= 4; i++) {
-		if (i <= 2) await create();
-		await button("New Codex").click();
-		await button("Start Codex").click();
-		await expect(
-			win.locator(".session-open").getByText(`Codex #${i}`, { exact: true }),
-		).toBeVisible();
-	}
-	const db = nameConversations(database, "Review");
-	await button("Refresh list").click();
-	const [recipient, worker, , other] = db
-		.prepare("SELECT rig FROM conversations ORDER BY number")
-		.all()
-		.map((r) => r.rig);
-	db.close();
-	const [target, source] = daemon.threads.values();
-	const task = crypto.randomUUID().toUpperCase();
-	const duplicate = crypto.randomUUID();
-	const text = "Review token expiry";
-	const first = assignmentTurn(task, text);
-	first.status = "inProgress";
-	const mixed = assignmentTurn(crypto.randomUUID(), "Mixed");
-	mixed.items.push(...assignmentTurn(crypto.randomUUID(), "Mixed again").items);
-	source.turns = [
-		first,
-		assignmentTurn(null, crypto.randomUUID()),
-		assignmentTurn("invalid", "Invalid"),
-		{ ...assignmentTurn(crypto.randomUUID(), "Failed"), status: "failed" },
-		assignmentTurn(duplicate, "One"),
-		assignmentTurn(duplicate, "Two"),
-		mixed,
-		assignmentTurn(crypto.randomUUID(), "Later"),
-	];
-	const sessions = () => win.locator(".session-open");
-	await expect(sessions().getByText("Review")).toHaveCount(3);
-	await sessions().first().click();
-	const draft = win.getByRole("textbox", { name: "Message" });
-	await draft.fill("Keep draft");
-	// Finish autosave before deliberately replacing the storage owner.
-	await expect(win.locator("footer").getByRole("status")).toHaveText("Saved");
-	const notify = button("Notify on completion…");
-	await expect(notify).toHaveCount(2);
-	const dialog = win.getByRole("dialog");
-	const confirm = button("Notify once");
-	async function select(id = recipient) {
-		await notify.first().click();
-		await expect(confirm).toBeDisabled();
-		await expect(dialog.getByRole("option")).toHaveCount(4);
-		await dialog.getByRole("combobox").selectOption(id);
-		await expect(dialog).toContainText(task);
-		await expect(dialog).toContainText(worker);
-		await expect(dialog).toContainText(id);
-	}
-	const records = () =>
-		readdirSync(profile).filter(
-			(f) => f.startsWith(".wait-") && f.endsWith(".json"),
-		);
-	await select();
-	await button("Cancel").click();
-	await resize(560, 360);
-	await select();
-	await expect(dialog).toContainText("20 minutes");
-	await expect(dialog).toContainText("recipient’s permissions");
-	await expect(confirm).toBeInViewport();
-	await shot("notify-narrow");
-	await stopTrial(profile);
-	await confirm.click();
-	await expect(dialog).toContainText("Registration unknown");
-	await button("Close").click();
-	assert.deepEqual(records(), []);
-	// Both operations ask for owner status. Observe the CLI arguments to
-	// distinguish a safe inspection from a second submission after reply loss.
-	const calls = await evaluateHandle(() => {
-		const actions = [];
-		process
-			.getBuiltinModule("diagnostics_channel")
-			.subscribe("tracing:child_process.spawn:start", ({ process: child }) => {
-				const [, command, action, ...args] = child.spawnargs;
-				if (command === "wake" && ["submit", "inspect"].includes(action))
-					actions.push([action, ...args]);
-			});
-		return actions;
-	});
-	const listener = socketServer((socket) => socket.resume());
-	const { dev, ino } = statSync(profile, { bigint: true });
-	listener.listen(`\0rig-wake-${dev}-${ino}`);
-	await once(listener, "listening");
-	try {
-		await select();
-		await confirm.click();
-		await expect(dialog).toContainText("Registration unknown");
-		await button("Close").click();
-		const key = [worker, "--client-id", task];
-		assert.deepEqual(await calls.jsonValue(), [
-			[
-				"submit",
-				...key,
-				"--coordinator",
-				recipient,
-				"--profile",
-				profile,
-				"--timeout",
-				"1200",
-			],
-			["inspect", ...key, "--profile", profile],
-		]);
-	} finally {
-		listener.close();
-		await once(listener, "close");
-	}
-	const { inspect } = await startExecutor(home, profile, worker, task);
-	await expect(win.locator("footer").getByRole("status")).toHaveText("Saved");
-	const request = {
-		worker,
-		coordinator: worker,
-		task,
-		turn: first.id,
-		texts: [text],
-	};
-	assert.equal(
-		await win.evaluate((req) => window.pages.notify(req), request),
-		undefined,
-	);
-	await select();
-	first.items[0].content[0].text = "Changed";
-	await confirm.click();
-	await expect(dialog).toContainText("Not submitted");
-	await button("Close").click();
-	first.items[0].content[0].text = text;
-	assert.deepEqual(records(), []);
-	const adds = () =>
-		daemon.calls
-			.filter((c) => c.method === "thread/queue/add")
-			.map((c) => c.params);
-	daemon.add = (params, reply) =>
-		reply({ queuedSubmission: { ...params, id: "accepted" } });
-	await resize(1120, 760);
-	await win.locator("#page-1").press("Delete");
-	await confirmDelete(win);
-	await button("All conversations").click();
-	await win.getByRole("button", { name: /put away.*1/i }).click();
-	await sessions().nth(1).click();
-	await select();
-	await shot("notify");
-	const before = Date.now();
-	await confirm.click();
-	await expect(dialog).toContainText("Saved watch · Pending");
-	const initial = inspect();
-	assert.equal(initial.coordinator, recipient);
-	assert.ok(
-		initial.deadlineMs >= before + 1200000 &&
-			initial.deadlineMs <= Date.now() + 1200000,
-	);
-	await button("Close").click();
-	await expect.poll(() => inspect().reason).toBe("active");
-	assert.equal(adds().length, 0);
-	first.status = "completed";
-	await expect.poll(() => inspect().state).toBe("queued");
-	for (const id of [recipient, other]) {
-		await select(id);
-		await confirm.click();
-		await expect(dialog).toContainText("Notice queued");
-		if (id === other) await expect(dialog).toContainText("another recipient");
-		await expect(dialog).toContainText(recipient);
-		await button("Close").click();
-	}
-	assert.equal(inspect().deadlineMs, initial.deadlineMs);
-	assert.equal(inspect().clientId, initial.clientId);
-	await expect(draft).toHaveValue("Keep draft");
-	await win.locator("#page-2").click();
-	await close();
-	win = await reopenTab(await launch());
-	await sessions().first().click({ button: "right" });
-	await button("Saved watches").click();
-	await expect(win.locator(".watch")).toContainText(task);
-	await expect(win.locator(".watch")).toContainText("Notice queued");
-	await win.locator(".watch button").click();
-	await expect(win.locator(".chat-bar")).toContainText("Codex #1");
-	await win.getByRole("button", { name: /Undo deletion/ }).click();
-	await win.locator("#page-2").click();
-	await sessions().first().click({ button: "right" });
-	await button("Read in Rig").click();
-	await button("Notify on completion…").last().click();
-	await win.getByRole("combobox").selectOption(recipient);
-	daemon.hold = source.id;
-	await button("Notify once").click();
-	await expect.poll(() => typeof daemon.release).toBe("function");
-	// Release valid history during close without a signal killing the reader.
-	const closing = close();
-	await expect(win.getByRole("navigation")).toHaveAttribute(
-		"aria-busy",
-		"true",
-	);
-	daemon.release();
-	await closing;
-	assert.deepEqual(records(), [`.wait-${worker}-${task}.json`]);
-	assert.equal(adds().length, 1);
-	assert.equal(adds()[0].threadId, target.id);
-	assert.equal(
-		adds()[0].input[0].text,
-		`RIGwake worker ${worker} request ${task} completed turn ${first.id}`,
-	);
 });
 
 async function dispatchFixture(t) {
@@ -5785,20 +5551,20 @@ test("saved watches identify assignments without contacting workers", async (t) 
 	await watches.last().getByRole("button", { name: /#3/ }).click();
 	await expect(win.locator(".delegations")).toHaveCount(0);
 	await expect(win.locator(".chat-bar")).toContainText("Codex #3");
-	await expect(button("Refresh")).toBeEnabled();
-	assert.deepEqual(
-		calls()
-			.slice(start)
-			.filter((c) => c.method === "thread/read")
-			.map((c) => c.params.threadId),
-		[threads[2].id, threads[2].id],
-	);
+	await expect(win.locator(".history")).toContainText("No messages yet");
+	// Act's first snapshot can trigger a refresh before or after paint.
+	const opened = calls()
+		.slice(start)
+		.filter((c) => c.method === "thread/read")
+		.map((c) => c.params.threadId);
+	assert.deepEqual([...new Set(opened)], [threads[2].id]);
+	assert.ok(opened.length <= 2);
 	await button("Close conversation").click();
 	await resize(1120, 760);
 	await sessions.first().click({ button: "right" });
 	await button("Read in Rig").click();
 	await expect(win.locator(".chat-bar")).toContainText("Codex #1");
-	await expect(button("Refresh")).toBeEnabled();
+	await expect(win.locator(".history")).toContainText("No messages yet");
 	const draft = win.getByRole("textbox", { name: "Message" });
 	await draft.fill("Keep draft");
 	daemon.fault = "id";
@@ -6747,7 +6513,7 @@ test("hidden Codex replies survive close veto, storage retry and journal reopen"
 	await d.close();
 	win = await reopenTab(await d.launch());
 	await expect(button("Journal")).toHaveAttribute("aria-pressed", "true");
-	await button("Transcript").click();
+	await button("Chat").click();
 	await expect(reply()).toHaveValue(texts[1]);
 	await expect(button("Send")).toBeDisabled();
 	await win.locator(".session-open").first().click();
@@ -8170,7 +7936,6 @@ test("See dashboard follows Core through lost replies, navigation and put-away U
 	await win.locator(".db-top").first().dblclick();
 	await expect(d.title()).toHaveValue("Coastal walks");
 	await button("All conversations").click();
-	await button("Close conversation").click();
 	await expect(win.locator(".activity").first()).toHaveText("Finished");
 	await win.getByRole("button", { name: /put away.*1/i }).click();
 	await answer("applied", { ...initial, putAwayUndo: [] });
@@ -8374,7 +8139,8 @@ test("Act panel sends once, keeps drafts and exposes the exact approval and unce
 	const [thread] = daemon.threads.values();
 	thread.turns = [
 		{
-			id: "old",
+			id: crypto.randomUUID().replace(/^(.{14})./, "$17"),
+			completedAt: 15,
 			status: "completed",
 			items: [
 				{
@@ -8412,7 +8178,7 @@ test("Act panel sends once, keeps drafts and exposes the exact approval and unce
 		clientId: steer.client,
 		content: [{ type: "text", text: steer.text }],
 	});
-	await button("Refresh").click();
+	daemon.changed(thread);
 	await expect(win.locator(".outgoing")).toHaveCount(0);
 	await expect(win.getByText(steer.text, { exact: true })).toHaveCount(1);
 	await publish({ attempts: [] });
@@ -8549,6 +8315,8 @@ test("Act panel sends once, keeps drafts and exposes the exact approval and unce
 		.poll(() => win.evaluate(() => window.actTrial.snapshot().draft))
 		.toBe("A");
 	assert.equal((await calls("send")).filter((r) => r.text === "AB").length, 1);
+	await button("Close conversation").click();
+	await button("All conversations").click();
 	await button("Close conversation").click();
 	await row.click();
 	await expect(field).toHaveValue("A");

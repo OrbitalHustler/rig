@@ -385,9 +385,7 @@ function App() {
 		const target = focus.startsWith("page-")
 			? document.getElementById(focus)
 			: focus === "reply"
-				? document.querySelector<HTMLElement>(
-						".transcript:not([hidden]) textarea",
-					)
+				? document.querySelector<HTMLElement>(".chat .composer textarea")
 				: focus === "title"
 					? document.querySelector<HTMLElement>('[aria-label="Page title"]')
 					: null;
@@ -418,6 +416,7 @@ function App() {
 	});
 
 	const { active, loaded, failure, busy } = workspace;
+	const documentPage = active ?? workspace.navigation.behindChat;
 	const offline = loaded && workspace.drafts.offline;
 	const journalFailure = workspace.journals.failure;
 	const { failed, conflicts } = workspace.drafts;
@@ -494,10 +493,14 @@ function App() {
 				<TabBar workspace={workspace} />
 				<section className="document" inert={workspace.frozen}>
 					{loaded && <Inbox workspace={workspace} see={workspace.see} />}
-					{workspace.navigation.dashboard ? null : workspace.navigation.all ? (
+					{workspace.navigation.dashboard ? null : documentPage ? (
+						<Editor
+							key={documentPage.id}
+							page={documentPage}
+							sessions={sessions}
+						/>
+					) : workspace.navigation.all ? (
 						<Conversations workspace={workspace} page={null} />
-					) : active ? (
-						<Editor key={active.id} page={active} sessions={sessions} />
 					) : (
 						<div className="empty">
 							{loaded ? (

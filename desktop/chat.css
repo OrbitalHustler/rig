@@ -19,35 +19,69 @@
 	border-left: 1px solid var(--line);
 	color: var(--muted);
 }
-.chat-bar {
+.chat .reader {
 	display: flex;
-	align-items: center;
-	gap: 6px;
-	font-size: 12px;
+	flex-direction: column;
+	flex: 1;
+	min-height: 0;
+	width: 100%;
+	height: auto;
+	margin: 0 auto;
+	border-inline: 0;
 }
-.chat-bar {
-	padding: 12px 14px;
-	border-bottom: 1px solid var(--line);
+.chat .chat-bar {
+	padding: 6px 12px;
+	gap: 4px;
+	--size: 39px;
 }
-.chat-bar > div {
+.chat-fold {
 	flex: 1;
 	min-width: 0;
+	display: flex;
+	gap: 12px;
+	align-items: center;
+	text-align: left;
+	font-size: 12px;
+	color: var(--muted);
+	padding: 5px;
 }
-.chat-bar strong {
+.chat-fold > span:last-child {
+	min-width: 0;
+}
+.chat-fold strong {
 	color: var(--ink);
-	font-size: 15px;
+	font-size: 16px;
 	display: block;
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
-.chat button {
-	color: var(--accent);
-	white-space: nowrap;
+.chat-expand {
+	font-size: 20px;
+	padding: 6px 10px;
+	color: var(--ink);
+}
+.chat .read-entry > .read-by {
+	text-align: right;
+}
+.chat .read-viewport {
+	min-height: 56px;
+}
+.chat[data-middle="true"] {
+	width: 100%;
+	background: #111419;
+}
+.chat[data-middle="true"] > .write-box {
+	width: 100%;
+	max-width: 860px;
+	margin-inline: auto;
+}
+.document:has(.chat[data-middle="true"]) > :not(.chat, dialog) {
+	visibility: hidden;
 }
 .delegations {
 	flex-shrink: 0;
-	max-height: 30%;
+	max-height: 30vh;
 	overflow: auto;
 	border-bottom: 1px solid var(--line);
 	font-size: 12px;
@@ -65,11 +99,6 @@
 .chat-error {
 	padding: 6px 14px;
 	color: #ffbe91;
-}
-.history {
-	flex: 1;
-	overflow: auto;
-	padding: 0 18px;
 }
 .turn {
 	padding: 16px 0;
@@ -122,12 +151,6 @@
 		max-height: 66px;
 		overflow: auto;
 	}
-}
-.turn .user button {
-	display: inline-flex;
-	font-size: 12px;
-	margin-left: 6px;
-	padding-block: 2px;
 }
 .chat button:disabled {
 	opacity: 0.55;

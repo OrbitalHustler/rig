@@ -43,7 +43,6 @@ export type Conversation = {
 	bound: boolean;
 	imported: boolean;
 };
-export type Assignment = { task: string; turn: string; texts: string[] };
 export type Usage = {
 	input: number;
 	cached: number | null;
@@ -103,12 +102,8 @@ declare global {
 				id: string,
 			): Promise<{ outcome: import("./journal").JournalResult }>;
 			usage(id: string): Promise<{ usage?: Usage }>;
-			readChat(
-				id: string,
-			): Promise<{ turns?: import("./turns").Turn[]; error?: string }>;
-			notify(
-				request: Assignment & Pick<Watch, "worker" | "coordinator">,
-			): Promise<Watch | "unknown" | undefined>;
+			talk: import("./conversation/talk").Bridge["talk"];
+			onTalk: import("./conversation/talk").Bridge["onTalk"];
 			watches(): Promise<Watch[] | undefined>;
 			onConnection(listener: (connected: boolean) => void): void;
 			checkpoint(id: number, draft: Draft | null): Promise<boolean>;
@@ -370,6 +365,11 @@ export class Workspace {
 	showDashboard() {
 		if (!this.canNavigate) return;
 		this.navigation.visit("dashboard");
+		this.render("commit");
+	}
+	middle(key: string) {
+		if (!this.canNavigate) return;
+		this.navigation.visit(`chat:${key}`);
 		this.render("commit");
 	}
 	showConversations() {

@@ -389,6 +389,7 @@ def replay():
         assert "Unsupported item" not in str(turns)
 
 
-live()
-replay()
-heavy()
+if __name__ == "__main__":
+    live()
+    replay()
+    heavy()

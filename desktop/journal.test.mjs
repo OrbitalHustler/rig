@@ -27,7 +27,6 @@ function fixture({ dashboard }) {
 		return {
 			id: String(n),
 			status: "completed",
-			assignment: { task: "task", turn: String(n), texts: ["Review"] },
 			messages: [
 				{ role: "user", texts: [`Question ${n}`] },
 				{ role: "assistant", text: `Answer ${n}` },
@@ -138,7 +137,41 @@ function fixture({ dashboard }) {
 				outcome: "applied",
 			};
 		},
-		readChat: async () => ({ turns: [turn(8)] }),
+		onTalk: () => () => {},
+		talk: async () => ({
+			turns: [
+				{
+					id: "8",
+					items: [
+						{
+							id: "q",
+							kind: "message",
+							from: "user",
+							atMs: null,
+							parts: [{ kind: "text", text: "Question 8" }],
+						},
+						{
+							id: "a",
+							kind: "message",
+							from: "agent",
+							atMs: null,
+							parts: [{ kind: "text", text: "Answer 8" }],
+						},
+					],
+				},
+			],
+			users: [
+				{
+					turn: "8",
+					item: "q",
+					client: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+					texts: ["Question 8"],
+				},
+			],
+			before: null,
+			revision: null,
+			running: null,
+		}),
 		journal: async (id) => {
 			if (window.fail) throw Error();
 			return id === "a"
@@ -227,8 +260,10 @@ test("two interrupted Pauses and a hidden draft each veto close independently", 
 		await click("Journal");
 		await click("Pause");
 	}
-	await click("Transcript");
-	await page.getByLabel("Message").fill("Preserve this reply");
+	await click("Chat");
+	await page
+		.getByRole("textbox", { name: "Message" })
+		.fill("Preserve this reply");
 	await click("Close conversation");
 	await page.evaluate(() => {
 		window.unreadable = true;
@@ -335,7 +370,7 @@ test("journal in the desktop renderer", async (t) => {
 			.getByRole("group", { name: `Codex #${n}` })
 			.getByRole("button", { name: /Two-tab/ })
 			.click();
-	const draft = page.getByLabel("Message");
+	const draft = page.getByRole("textbox", { name: "Message" });
 	const back = () => click("Back to journal");
 	const calls = () => page.evaluate(() => window.calls);
 	await open(1);
@@ -432,7 +467,6 @@ test("journal in the desktop renderer", async (t) => {
 		"Turn 3 · completed",
 		"Turn 4 · completed",
 	]);
-	await expect(button("Notify on completion…")).toBeHidden();
 	assert.deepEqual(await calls(), [["a", 4]]);
 	await shot("source");
 	await back();
@@ -470,9 +504,8 @@ test("journal in the desktop renderer", async (t) => {
 			),
 	);
 	await expect(button("Refresh")).toBeFocused();
-	await click("Transcript");
+	await click("Chat");
 	await expect(draft).toHaveValue("Keep this draft");
-	await expect(button("Notify on completion…")).toBeEnabled();
 	await page.evaluate(() => {
 		window.fail = true;
 	});
@@ -553,7 +586,7 @@ test("journal in the desktop renderer", async (t) => {
 	await click("Refresh");
 	await expect(button("Turns 2–4")).toBeVisible();
 	await generate();
-	await click("Transcript");
+	await click("Chat");
 	await click("Journal");
 	await expect(button("Generating…")).toBeDisabled();
 	await open(2);
@@ -617,26 +650,41 @@ test("journal in the desktop renderer", async (t) => {
 	});
 	await expect(page.getByText(/Exact source unavailable/)).toBeVisible();
 	await back();
-	await click("Transcript");
 	await page.evaluate(() => {
-		window.pages.readChat = () =>
+		window.pages.talk = () =>
 			new Promise((resolve) => {
-				window.finish = () =>
-					resolve({
-						turns: Array.from({ length: 30 }, (_, i) => ({
-							id: String(i),
-							messages: [],
-							status: "completed",
-						})),
-					});
+				const page = {
+					turns: Array.from({ length: 30 }, (_, i) => ({
+						id: String(i),
+						items: [
+							{
+								id: "a",
+								kind: "message",
+								from: "agent",
+								atMs: null,
+								parts: [{ kind: "text", text: `Update ${i}` }],
+							},
+						],
+					})),
+					users: [],
+					before: null,
+					running: null,
+					revision: null,
+				};
+				window.finish = () => {
+					window.pages.talk = async () => page;
+					resolve(page);
+				};
 			});
 	});
-	await click("Refresh");
+	await click("Chat");
+	await page.waitForFunction(() => !!window.finish);
 	await click("Journal");
 	await page.evaluate(() => window.finish());
-	await expect(panel.locator(".transcript .turn")).toHaveCount(30);
-	await click("Transcript");
-	await expect(panel.locator(".turn").last()).toBeInViewport();
+	await expect(panel.locator(".read-entry")).not.toHaveCount(30);
+	await click("Chat");
+	await expect(panel.locator(".read-entry")).toHaveCount(30);
+	await expect(panel.locator(".read-entry").last()).toBeInViewport();
 	await expect(draft).toHaveValue("Keep this draft");
 	await page.evaluate(() => {
 		window.entries = window.saved;
@@ -751,6 +799,272 @@ test("journal in the desktop renderer", async (t) => {
 	assert.deepEqual(await calls(), [
 		["a", 4],
 		["a", 4],
+	]);
+	assert.deepEqual(errors, []);
+});
+
+test("Chat follows one turn, preserves its anchor and ignores an old stream", async (t) => {
+	const { page, errors } = await openRenderer(
+		t,
+		{ width: 1440, height: 620 },
+		fixture,
+	);
+	await page.evaluate(() => {
+		const w = window;
+		w.feed = [];
+		w.subscriptions = [];
+		w.messages = 24;
+		w.pages.snapshot = async () => undefined;
+		w.cursors = new Set();
+		w.failed = true;
+		w.pages.onTalk = (listen) => {
+			w.listener = listen;
+			return () => {
+				w.listener = undefined;
+			};
+		};
+		w.pages.talk = async (_rig, r) => {
+			w.feed.push(r);
+			if (r.kind === "follow") {
+				w.subscriptions.push(r);
+				return true;
+			}
+			const end = r.before === null ? w.messages : Number(r.before);
+			if (r.before && w.failed) {
+				w.failed = false;
+				return;
+			}
+			if (r.before && !w.cursors.has(r.before)) return;
+			if (w.delay && r.before)
+				await new Promise((resolve) => {
+					w.release = resolve;
+				});
+			const from = Math.max(-12, end - 12);
+			w.cursors.add(String(from));
+			const turns = Array.from({ length: end - from }, (_, i) => ({
+				id: String(i + from),
+				items: [
+					{
+						kind: "message",
+						id: "a",
+						from: "agent",
+						atMs: null,
+						parts: [
+							{
+								kind: "text",
+								text: `Station ${i + from} on the north bank. The ferry stops here at noon.`,
+							},
+						],
+					},
+					...(w.complete && i + from === 23
+						? [
+								{
+									kind: "message",
+									id: "live",
+									from: "agent",
+									atMs: null,
+									parts: [{ kind: "text", text: "First landing" }],
+								},
+							]
+						: []),
+				],
+			}));
+			return {
+				turns,
+				users: [],
+				before: from > -12 ? String(from) : null,
+				revision: "1",
+				running: "23",
+			};
+		};
+		w.emit = (event) =>
+			w.listener({ view: w.subscriptions.at(-1).view, ...event });
+	});
+	const button = (name) => page.getByRole("button", { name, exact: true });
+	await page.locator("#page-1").click();
+	await page.locator(".session-open").first().click();
+	const log = page.locator(".read-log");
+	await expect
+		.poll(() => page.evaluate(() => window.subscriptions.length))
+		.toBe(1);
+	await page.evaluate(() => window.emit({ item: "live", delta: "First " }));
+	await expect(log.locator('[data-writing="true"]')).toHaveText("First");
+	await page.evaluate(() => {
+		window.emit({ item: "live", delta: "landing" });
+		window.complete = true;
+		window.emit({ refresh: true });
+	});
+	await expect(log.locator('[data-writing="true"]')).toHaveCount(0);
+	await expect(log.getByText("First landing")).toHaveCount(1);
+	await log.evaluate((el) => {
+		el.scrollTop = 0;
+	});
+	await expect(page.locator(".chat-error")).toContainText(
+		"Showing earlier history",
+	);
+	const anchor = log.getByText(/^Station 12 /);
+	const top = async () =>
+		anchor.evaluate((el) => el.getBoundingClientRect().top);
+	await page.evaluate(() => {
+		window.delay = true;
+	});
+	await button("Load earlier messages").click();
+	await page.waitForFunction(() => !!window.release);
+	await log.evaluate((el) => {
+		el.scrollTop = 175;
+	});
+	const y = await top();
+	await page.evaluate(() => {
+		window.delay = false;
+		window.release();
+	});
+	await expect(log.getByText(/^Station 0 /)).toHaveCount(1);
+	assert.ok(Math.abs((await top()) - y) < 1);
+	await page.evaluate(() => {
+		window.messages += 13;
+		window.emit({ refresh: true });
+	});
+	await expect(log.getByText(/^Station 36 /)).toHaveCount(1);
+	await expect(log.getByText(/^Station /)).toHaveCount(37);
+	assert.ok(Math.abs((await top()) - y) < 1);
+	assert.equal(await page.evaluate(() => window.subscriptions.length), 1);
+	await log.evaluate((el) => {
+		el.scrollTop -= 175;
+	});
+	await button("Open in middle").click();
+	await expect(page.locator('.chat[data-middle="true"]')).toBeVisible();
+	await expect(anchor).toBeInViewport();
+	await button("Back").click();
+	await expect(anchor).toBeInViewport();
+	assert.equal(await page.evaluate(() => window.subscriptions.length), 1);
+	await page.evaluate(() => window.connection(false));
+	await expect(page.locator(".chat-error")).toBeVisible();
+	await page.evaluate(() => {
+		window.cursors.clear();
+		window.connection(true);
+	});
+	await expect(page.locator(".chat-error")).toHaveCount(0);
+	await button("Load earlier messages").click();
+	await expect(log.getByText(/^Station -12 /)).toHaveCount(1);
+	await button("Journal").click();
+	await expect
+		.poll(() => page.evaluate(() => window.subscriptions.at(-1).turn))
+		.toBeNull();
+	await button("Chat").click();
+	await expect(log).toBeVisible();
+	await expect
+		.poll(() => page.evaluate(() => window.subscriptions.length))
+		.toBe(2);
+	await page.evaluate(() =>
+		window.listener({
+			view: window.subscriptions[0].view,
+			item: "x",
+			delta: "stale word",
+		}),
+	);
+	await expect(log).not.toContainText("stale word");
+	await log.getByText(/^Station 12 /).scrollIntoViewIfNeeded();
+	await expect(anchor).toBeInViewport();
+	await button("Open in middle").click();
+	await expect(page.locator('.chat[data-middle="true"]')).toBeVisible();
+	await button("Back").click();
+	await expect(anchor).toBeInViewport();
+	await button("Close conversation").click();
+	await expect
+		.poll(() => page.evaluate(() => window.subscriptions.at(-1).turn))
+		.toBeNull();
+	assert.deepEqual(errors, []);
+});
+
+test("Only proven senders label otherwise identical messages", async (t) => {
+	const { page, errors } = await openRenderer(
+		t,
+		{ width: 1260, height: 710 },
+		fixture,
+	);
+	await page.evaluate(() => {
+		const users = ["Window", "Command", "Wake", undefined].map((source, i) => ({
+			source,
+			turn: "a",
+			item: String(i),
+			texts: ["Hello"],
+			client: null,
+		}));
+		window.pages.talk = async () => ({
+			users,
+			turns: [
+				{
+					id: "a",
+					items: users.map((u) => ({
+						kind: "message",
+						id: u.item,
+						from: "user",
+						atMs: null,
+						parts: [{ kind: "text", text: "Hello" }],
+					})),
+				},
+			],
+			before: null,
+			revision: null,
+			running: null,
+		});
+	});
+	await page.getByRole("button", { name: "All conversations" }).click();
+	await page.locator(".session-open").first().click();
+	const entries = page.locator(".read-entry");
+	await expect(entries).toHaveText([
+		"WindowHello",
+		"CommandHello",
+		"WakeHello",
+		"Hello",
+	]);
+	assert.deepEqual(errors, []);
+});
+
+test("Chat samples completed messages only when its feed is unavailable", async (t) => {
+	const { page, errors } = await openRenderer(
+		t,
+		{ width: 1260, height: 710 },
+		fixture,
+	);
+	await page.evaluate(() => {
+		const read = window.pages.talk;
+		window.pages.onTalk = (listen) => {
+			window.news = listen;
+			return () => {};
+		};
+		window.joins = [];
+		window.reads = 0;
+		window.running = "8";
+		window.pages.talk = async (_id, request) => {
+			if (request.kind === "follow") {
+				if (request.turn) window.joins.push(request);
+				return request.turn === "8";
+			}
+			window.reads++;
+			return { ...(await read()), running: window.running };
+		};
+	});
+	await page.getByRole("button", { name: "All conversations" }).click();
+	await page.locator(".session-open").first().click();
+	await expect(page.getByText("Answer 8")).toBeVisible();
+	const reads = () => page.evaluate(() => window.reads);
+	const initial = await reads();
+	await page.evaluate(() => new Promise((done) => setTimeout(done, 1250)));
+	assert.equal(await reads(), initial);
+	await page.evaluate(() =>
+		window.news({ view: window.joins[0].view, end: true }),
+	);
+	await expect.poll(reads).toBeGreaterThan(initial + 1);
+	await page.evaluate(() => {
+		window.running = "9";
+	});
+	await expect.poll(() => page.evaluate(() => window.joins.length)).toBe(2);
+	const refused = await reads();
+	await expect.poll(reads).toBeGreaterThan(refused);
+	assert.deepEqual(await page.evaluate(() => window.joins.map((j) => j.turn)), [
+		"8",
+		"9",
 	]);
 	assert.deepEqual(errors, []);
 });

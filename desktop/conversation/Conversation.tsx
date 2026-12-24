@@ -47,6 +47,15 @@ function runs(turn: Turn) {
 	}
 	return groups;
 }
+type Embedded = {
+	header: React.ReactNode;
+	hidden: boolean;
+	middle: boolean;
+	outgoing: React.ReactNode;
+	target?: string;
+	reached: () => void;
+	empty: string;
+};
 type Content = { syncPosition: () => void } & Pick<
 	ReaderProps,
 	"writing" | "conversation" | "now" | "links" | "open" | "detail"
@@ -135,13 +144,18 @@ const Transcript = memo(function Transcript({
 										<div>{entry.text}</div>
 									)
 								) : entry.kind === "message" ? (
-									<Message
-										item={entry}
-										label={label}
-										first={!i}
-										links={links}
-										open={open}
-									/>
+									<>
+										{entry.source && (
+											<div className="read-by">{entry.source}</div>
+										)}
+										<Message
+											item={entry}
+											label={label}
+											first={!i}
+											links={links}
+											open={open}
+										/>
+									</>
 								) : (
 									<div className="read-note" data-error={entry.error}>
 										<Time at={entry.atMs} label={label} />
@@ -157,6 +171,7 @@ const Transcript = memo(function Transcript({
 	});
 });
 export function Conversation({
+	panel,
 	conversation,
 	now,
 	turns,
@@ -166,12 +181,12 @@ export function Conversation({
 	open,
 	links,
 	detail,
-}: ReaderProps) {
+}: ReaderProps & { panel?: Embedded }) {
 	const log = useRef<HTMLElement>(null);
 	const follow = useRef(true);
 	const [away, setAway] = useState(false);
 	const anchor = useRef<{ element: Element; top: number } | null>(null);
-	const loading = useRef(false);
+
 	const first = turns[0]?.id;
 	const latest = useCallback(() => {
 		const el = log.current;
@@ -184,27 +199,41 @@ export function Conversation({
 		if (!el) return;
 		follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 3;
 		setAway(!follow.current);
+		if (!follow.current && el.clientHeight) {
+			const top = el.getBoundingClientRect().top;
+			const entry = Array.from(el.querySelectorAll(".read-entry")).find(
+				(node) => node.getBoundingClientRect().bottom > top,
+			);
+			anchor.current = entry
+				? { element: entry, top: entry.getBoundingClientRect().top }
+				: null;
+		} else anchor.current = null;
 	}, []);
-	const load = useCallback(() => {
-		if (!earlier || loading.current) return;
-		const el = log.current?.querySelector(".read-entry");
-		if (el)
-			anchor.current = { element: el, top: el.getBoundingClientRect().top };
-		loading.current = true;
-		earlier();
-	}, [earlier]);
+	const load = useCallback(() => earlier?.(), [earlier]);
+	// Changing width reflows the visible entry.
+	const layout = panel?.hidden ? null : panel?.middle ? "middle" : "panel";
 	useLayoutEffect(() => {
-		if (!first) return;
+		if (!first || !layout || follow.current) return;
 		const point = anchor.current;
 		if (point?.element.isConnected && log.current)
 			log.current.scrollTop +=
 				point.element.getBoundingClientRect().top - point.top;
-		anchor.current = null;
-		loading.current = false;
-	}, [first]);
+	}, [first, layout]);
 	useLayoutEffect(() => {
-		if (turns.length && follow.current) latest();
-	}, [turns, latest]);
+		if (panel?.hidden) return;
+		const receipt =
+			panel?.target &&
+			log.current?.querySelector<HTMLElement>(
+				`[data-attempt="${CSS.escape(panel.target)}"]`,
+			);
+		if (receipt) {
+			receipt.scrollIntoView({ block: "center" });
+			syncPosition();
+			panel?.reached();
+			return;
+		}
+		if ((turns.length || panel) && follow.current) latest();
+	}, [turns, latest, panel, syncPosition]);
 	const { reason, name, since, watch } = conversation;
 	const [inbox, setInbox] = useState(false);
 	const [target, reveal] = useState<Moment | null>(null);
@@ -242,37 +271,41 @@ export function Conversation({
 	}
 
 	return (
-		<main className="reader">
-			<div className="read-header">
-				<Badge row={conversation} />
-				<div>
-					<h1>
-						{name}
-						<Marks
-							target={{ kind: "conversation", id: conversation.id, name }}
-						/>
-					</h1>
-					<WaitingFor row={conversation} open={open} links={links} />
-					<div className="read-status">
-						{conversation.questions ? (
-							<>
-								<span>{conversation.activity}</span>
-								<span className="read-alert">{reasonText(conversation)}</span>
-							</>
-						) : (
-							reason
-						)}{" "}
-						{since !== null && (
-							<Time at={since * 1000} label={age(now, since * 1000)} />
-						)}
-						{watch !== "current" && (
-							<span role="status">
-								{watch === "catching up" ? "Catching up" : "Not watching"}
-							</span>
-						)}
+		<div className="reader">
+			{panel ? (
+				panel.header
+			) : (
+				<div className="read-header">
+					<Badge row={conversation} />
+					<div>
+						<h1>
+							{name}
+							<Marks
+								target={{ kind: "conversation", id: conversation.id, name }}
+							/>
+						</h1>
+						<WaitingFor row={conversation} open={open} links={links} />
+						<div className="read-status">
+							{conversation.questions ? (
+								<>
+									<span>{conversation.activity}</span>
+									<span className="read-alert">{reasonText(conversation)}</span>
+								</>
+							) : (
+								reason
+							)}{" "}
+							{since !== null && (
+								<Time at={since * 1000} label={age(now, since * 1000)} />
+							)}
+							{watch !== "current" && (
+								<span role="status">
+									{watch === "catching up" ? "Catching up" : "Not watching"}
+								</span>
+							)}
+						</div>
 					</div>
 				</div>
-			</div>
+			)}
 			{cards && (
 				<div className="card-tabs">
 					<button type="button" aria-pressed={!inbox} onClick={chat}>
@@ -287,12 +320,13 @@ export function Conversation({
 					</button>
 				</div>
 			)}
-			<div className="read-viewport" hidden={inbox}>
+			<div className="read-viewport" hidden={inbox || panel?.hidden}>
 				<section
-					className="read-log"
+					className="read-log history"
 					aria-label="Messages"
 					ref={log}
 					onScroll={(e) => {
+						if (panel?.hidden) return;
 						syncPosition();
 						if (!follow.current && e.currentTarget.scrollTop < 100) load();
 					}}
@@ -302,7 +336,9 @@ export function Conversation({
 							Load earlier messages
 						</button>
 					)}
-					{!turns.length && <p className="read-note">No messages yet</p>}
+					{!turns.length && (
+						<p className="read-note">{panel?.empty ?? "No messages yet"}</p>
+					)}
 					{turns.map((turn) => (
 						<Transcript
 							syncPosition={syncPosition}
@@ -316,6 +352,7 @@ export function Conversation({
 							detail={detail}
 						/>
 					))}
+					{panel?.outgoing}
 				</section>
 				{away && (
 					<button type="button" className="read-latest" onClick={latest}>
@@ -343,6 +380,6 @@ export function Conversation({
 				/>
 			)}
 			<Tip />
-		</main>
+		</div>
 	);
 }

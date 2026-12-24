@@ -65,8 +65,10 @@ export function Conversations({
 		page === null ? visible : visible.filter((row) => row.nodes.includes(page));
 	const see = workspace.see;
 	const activity = (row: Conversation) => see.status(row.number);
+	const middle = workspace.navigation.middle;
 	const panel = workspace.navigation.panels.get(page);
-	const selected = panel?.key;
+	const [journalFor, showJournal] = useState<string>();
+	const selected = middle ?? panel?.key;
 	const select = (key?: string) =>
 		workspace.panel(
 			key && !rows.some((row) => row.key === key) ? null : page,
@@ -433,16 +435,23 @@ export function Conversations({
 				<LinkAction value={links.action}>
 					<Chat
 						settings={workspace.journals}
-						journal={!!panel?.journal}
-						showJournal={(value) => workspace.panel(page, chat.key, value)}
+						middle={!!middle}
+						expand={() => workspace.middle(chat.key)}
+						journal={middle ? journalFor === middle : !!panel?.journal}
+						showJournal={(value) =>
+							middle
+								? showJournal(value ? middle : undefined)
+								: workspace.panel(page, chat.key, value)
+						}
 						key={chat.key}
 						rows={peers}
-						recipients={visible.filter(boundCodex)}
 						row={chat}
 						openPeer={select}
 						activity={activity(chat)}
 						see={see}
-						close={() => select(undefined)}
+						close={() =>
+							middle ? workspace.travel("back") : select(undefined)
+						}
 					/>
 				</LinkAction>
 			)}

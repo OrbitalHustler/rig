@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { watch } from "../dashboard/see";
-import type { Turn } from "../turns";
+
 import { Composer, Delivery } from "./Composer";
 import type { Attempt, Writing } from "./contract";
 import type { DeliveryState } from "./generated";
@@ -83,17 +83,15 @@ export function WriteBox({ panel }: { panel: Panel }) {
 	return <Composer {...panel.props} loading={!panel.editor.snapshot} />;
 }
 
-export function Outgoing({ panel, turns }: { panel: Panel; turns: Turn[] }) {
+export function Outgoing({
+	panel,
+	users,
+}: {
+	panel: Panel;
+	users: { client: string | null; texts: string[] }[];
+}) {
 	const { editor, props } = panel;
-	const shown = new Map(
-		turns.flatMap((t) =>
-			t.messages.flatMap((m) =>
-				m.role === "user" && m.clientId
-					? [[m.clientId, m.texts.join("\n")] as const]
-					: [],
-			),
-		),
-	);
+	const shown = new Map(users.map((u) => [u.client, u.texts.join("\n")]));
 	return (
 		<>
 			{editor.snapshot?.attempts.map((a) =>

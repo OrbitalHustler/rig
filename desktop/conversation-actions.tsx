@@ -1,7 +1,7 @@
 import "./conversation-actions.css";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "./icon";
-import type { Assignment, Conversation, Usage, Watch } from "./workspace";
+import type { Conversation, Usage, Watch } from "./workspace";
 
 const status = {
 	pending: "Pending",
@@ -23,134 +23,6 @@ export function useDialog() {
 
 function Deadline({ watch }: { watch: Watch }) {
 	return <div>Deadline · {new Date(watch.deadlineMs).toLocaleString()}</div>;
-}
-
-export function Notify({
-	row,
-	rows,
-	assignment,
-	close,
-}: {
-	row: Conversation;
-	rows: Conversation[];
-	assignment: Assignment;
-	close: () => void;
-}) {
-	const dialog = useDialog();
-	const [key, choose] = useState("");
-	const [result, setResult] = useState<
-		Watch | "checking" | "unknown" | "unverified"
-	>();
-	const peers = rows.filter((peer) => peer.key !== row.key);
-	const recipient = peers.find((peer) => peer.key === key);
-	async function submit() {
-		if (!recipient || result) return;
-		setResult("checking");
-		const saved = await window.pages
-			.notify({
-				...assignment,
-				worker: row.key,
-				coordinator: recipient.key,
-			})
-			.catch(() => "unknown" as const);
-		setResult(saved ?? "unverified");
-	}
-	return (
-		<dialog
-			ref={dialog}
-			className="conversation-actions notify"
-			aria-label="Notify on completion"
-			onCancel={(e) => {
-				if (result === "checking") e.preventDefault();
-				else close();
-			}}
-		>
-			<div>
-				<strong>Notify on completion</strong>
-				<div className="excerpt">{assignment.texts.join("\n")}</div>
-				<code>Task {assignment.task}</code>
-				<code>
-					From #{row.number} · {row.key}
-				</code>
-				{!result && (
-					<label>
-						Notify{" "}
-						<select
-							value={recipient?.key ?? ""}
-							onChange={(e) => choose(e.target.value)}
-						>
-							<option value="" disabled>
-								{peers.length
-									? "Choose a Codex conversation"
-									: "No other linked Codex conversations"}
-							</option>
-							{peers.map((peer) => (
-								<option key={peer.key} value={peer.key}>
-									#{peer.number} · {peer.name ?? "Codex"}
-								</option>
-							))}
-						</select>
-					</label>
-				)}
-				{recipient && (
-					<code>
-						{typeof result === "object" && result.coordinator !== key
-							? "Requested"
-							: "To"}{" "}
-						#{recipient.number} · {recipient.key}
-					</code>
-				)}
-				{!result && (
-					<p>
-						Watch for 20 minutes from first registration. The recipient and
-						deadline stay fixed. One completion notice may start work with the
-						recipient’s permissions.
-					</p>
-				)}
-				<div aria-live="polite">
-					{result === "checking" && "Checking assignment and registering…"}
-					{result === "unverified" &&
-						"Not submitted. Refresh to verify the assignment and recipient."}
-					{result === "unknown" &&
-						"Registration unknown. The wake service may be offline. Check Saved watches before trying again."}
-					{typeof result === "object" && (
-						<>
-							{result.coordinator !== key && (
-								<code>
-									Already registered for another recipient ·{" "}
-									{result.coordinator}
-								</code>
-							)}
-							<p>
-								Saved watch · {status[result.state]}
-								{result.state === "pending" && " (may have expired)"}
-							</p>
-							<Deadline watch={result} />
-						</>
-					)}
-				</div>
-				<div className="actions">
-					<button
-						type="button"
-						disabled={result === "checking"}
-						onClick={close}
-					>
-						{result ? "Close" : "Cancel"}
-					</button>
-					{!result && (
-						<button
-							type="button"
-							className="start"
-							disabled={!recipient}
-							onClick={submit}
-						>
-							Notify once
-						</button>
-					)}
-				</div>
-			</div>
-		</dialog>
-	);
 }
 
 function TokenDetails({ usage }: { usage: Usage }) {
