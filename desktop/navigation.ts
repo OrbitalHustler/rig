@@ -88,6 +88,8 @@ async function fingerprint(body: string) {
 }
 type Side = { open?: string; extra: { target: Target; source: Target }[] };
 export type Layout = {
+	second?: { currentSpace: string; views: Layout[] };
+	history?: Pick<State, "back" | "forward">;
 	choice?: import("./frame/spaces").Choice;
 	sides?: [string, Side][];
 	spaces?: { choice: import("./frame/spaces").Choice; view: Layout }[];
@@ -110,7 +112,27 @@ export class Navigation {
 		back: [],
 		forward: [],
 	};
-	readonly names = new Map<Tab, string>();
+	private strip: {
+		names: Map<Tab, string>;
+		closed?: { tab: Tab; index: number; name?: string };
+	} = { names: new Map() };
+	private peer?: Navigation;
+	get names() {
+		return this.strip.names;
+	}
+	get closed() {
+		return this.strip.closed;
+	}
+	set closed(value) {
+		this.strip.closed = value;
+	}
+	pair(peer?: Navigation) {
+		this.peer = peer;
+		if (!peer) return;
+		peer.peer = this;
+		peer.strip = this.strip;
+		peer.state.tabs = this.state.tabs;
+	}
 	place = { tree: 0 } as { tree: number; focus?: string };
 	readonly rail: import("./frame/Rail").Sizing = {};
 	readonly collapsed = new Set<number>();
@@ -192,6 +214,9 @@ export class Navigation {
 		}
 		return {
 			...this.layout,
+			history: this.peer
+				? { back: this.state.back, forward: this.state.forward }
+				: undefined,
 			resume,
 			journals: [...this.journals],
 			rail: this.rail,
@@ -203,6 +228,7 @@ export class Navigation {
 		this.state.selected = "dashboard";
 		if (!layout) return;
 		Object.assign(this.rail, layout.rail);
+		if (restore && layout.history) Object.assign(this.state, layout.history);
 		for (const [k, v] of layout.sides ?? []) this.sides.set(k, v);
 		for (const [id, name] of layout.names ?? []) this.names.set(id, name);
 		if (
@@ -239,6 +265,11 @@ export class Navigation {
 	}
 	private send(action: Action) {
 		this.state = reduce(this.state, action);
+		if (this.peer) {
+			if (action.kind === "close")
+				this.peer.state = reduce(this.peer.state, action);
+			this.peer.state.tabs = this.state.tabs;
+		}
 		if (this.closed && this.state.tabs.includes(this.closed.tab)) {
 			if (this.closed.name) this.names.set(this.closed.tab, this.closed.name);
 			this.closed = undefined;
@@ -261,7 +292,7 @@ export class Navigation {
 	visit(to?: Destination) {
 		this.send({ kind: "visit", to });
 	}
-	closed?: { tab: Tab; index: number; name?: string };
+
 	undoClose() {
 		const slot = this.closed;
 		if (!slot) return;

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { watch } from "../dashboard/see";
 import type { Part, Turn } from "./contract";
 import type * as Saved from "./generated";
@@ -57,18 +57,44 @@ function merge(older: Page, newer: Page): Page {
 	};
 }
 
-// One serialized reader per visible Chat. Catch up to an overlap before publishing.
-// An earlier cursor belongs to this Core connection and its provider revision.
-export function useLog(id: string, visible: boolean, version: string) {
-	const [page, show] = useState<Page>();
-	const retained = useRef<Page>(undefined);
-	const joined = useRef<string | null>(null);
-	const [error, fail] = useState(false);
-	const [partial, write] = useState<PartialMessage>();
-	const refresh = useRef<() => void>(undefined);
-	const earlier = useRef<() => void>(undefined);
-	useEffect(() => {
-		if (!visible) return;
+// Both documents read through the primary's bridge. Keep one cursor chain
+// and one live join until the last visible reader leaves.
+type Log = { page?: Page; error: boolean; partial?: PartialMessage };
+function logs() {
+	const readers = new Map<string, ReturnType<typeof historyReader>>();
+	return (id: string) => {
+		let reader = readers.get(id);
+		if (!reader) {
+			reader = historyReader(id, () => readers.delete(id));
+			readers.set(id, reader);
+		}
+		return reader;
+	};
+}
+declare global {
+	interface Window {
+		rigLogs?: ReturnType<typeof logs>;
+	}
+}
+const readerFor: ReturnType<typeof logs> =
+	(typeof window !== "undefined" &&
+		window.location?.protocol === "file:" &&
+		window.opener?.rigLogs) ||
+	logs();
+if (typeof window !== "undefined") window.rigLogs = readerFor;
+
+function historyReader(id: string, dispose: () => void) {
+	let value: Log = { error: false };
+	let joined: string | null = null;
+	let refresh: (() => void) | undefined, earlier: (() => void) | undefined;
+	const listeners = new Set<() => void>();
+	function publish(update: Partial<Log>) {
+		value = { ...value, ...update };
+		for (const changed of listeners) changed();
+	}
+	let stop: (() => void) | undefined;
+	let viewers = 0;
+	function start() {
 		// Never reuse a continuation from a previous connection. Recover
 		// to the oldest retained message before publishing on reopen.
 		let saved: Page | undefined;
@@ -91,10 +117,10 @@ export function useLog(id: string, visible: boolean, version: string) {
 			if (turn === attempted) return;
 			leave();
 			attempted = turn;
-			write(undefined);
+			publish({ partial: undefined });
 			if (!turn) return;
-			if (joined.current === turn) return sample();
-			joined.current = turn;
+			if (joined === turn) return sample();
+			joined = turn;
 			const key = crypto.randomUUID();
 			view = key;
 			void window.pages.talk(id, { kind: "follow", turn, view }).then((ok) => {
@@ -107,12 +133,16 @@ export function useLog(id: string, visible: boolean, version: string) {
 			if (view !== event.view || !attempted) return;
 			const turn = attempted;
 			if ("delta" in event) {
-				write((previous) => ({
-					turn,
-					item: event.item,
-					text:
-						(previous?.item === event.item ? previous.text : "") + event.delta,
-				}));
+				const previous = value.partial;
+				publish({
+					partial: {
+						turn,
+						item: event.item,
+						text:
+							(previous?.item === event.item ? previous.text : "") +
+							event.delta,
+					},
+				});
 			} else {
 				if ("end" in event) {
 					view = "";
@@ -132,7 +162,7 @@ export function useLog(id: string, visible: boolean, version: string) {
 				return merge(await read(saved.before), saved);
 			}
 			let latest = await read(null);
-			const old = retained.current;
+			const old = value.page;
 			if (!old) return latest;
 			const overlap = saved && saved.revision === latest.revision;
 			const ids = new Set(old.turns.map((t) => t.id));
@@ -156,23 +186,24 @@ export function useLog(id: string, visible: boolean, version: string) {
 			() => () => {},
 			load,
 			(next) => {
-				fail(!next);
-				if (!next) return;
-				saved = retained.current = next;
-				show(next);
-				follow(next.running);
-				write((p) =>
+				if (!next) return publish({ error: true });
+				saved = next;
+				const p = value.partial;
+				const complete =
 					p &&
 					next.turns.some(
 						(t) => t.id === p.turn && t.items.some((i) => i.id === p.item),
-					)
-						? undefined
-						: p,
-				);
+					);
+				publish({
+					error: false,
+					page: next,
+					partial: complete ? undefined : p,
+				});
+				follow(next.running);
 			},
 		);
-		refresh.current = reader.refresh;
-		earlier.current = () => {
+		refresh = reader.refresh;
+		earlier = () => {
 			prepend = true;
 			void reader.refresh();
 		};
@@ -181,21 +212,40 @@ export function useLog(id: string, visible: boolean, version: string) {
 			reader.stop();
 			off();
 			leave();
-			refresh.current = undefined;
-			earlier.current = undefined;
+			refresh = earlier = undefined;
 		};
-	}, [id, visible]);
+	}
+	return {
+		snapshot: () => value,
+		subscribe(fn: () => void) {
+			listeners.add(fn);
+
+			return () => {
+				listeners.delete(fn);
+				if (!listeners.size) dispose();
+			};
+		},
+		view() {
+			if (++viewers === 1) stop = start();
+			return () => {
+				if (!--viewers) stop?.();
+			};
+		},
+		refresh: () => refresh?.(),
+		earlier: () => earlier?.(),
+	};
+}
+
+export function useLog(id: string, visible: boolean, version: string) {
+	const reader = readerFor(id);
+	const log = useSyncExternalStore(reader.subscribe, reader.snapshot);
+	useEffect(() => (visible ? reader.view() : undefined), [reader, visible]);
 	const last = useRef(version);
 	useEffect(() => {
-		if (last.current !== version) refresh.current?.();
+		if (visible && last.current !== version) reader.refresh();
 		last.current = version;
-	}, [version]);
-	return {
-		page,
-		error,
-		partial,
-		earlier: page?.before ? () => earlier.current?.() : undefined,
-	};
+	}, [version, reader, visible]);
+	return { ...log, earlier: log.page?.before ? reader.earlier : undefined };
 }
 
 export function project(

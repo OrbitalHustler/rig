@@ -22,6 +22,7 @@ import { CompanionChat, Companions, Neighbors } from "./frame/Companions";
 import { NodeList } from "./frame/NodeList";
 import { PinButtons } from "./frame/Pins";
 import { Side } from "./frame/Side";
+import { useEditor, Windows } from "./frame/windows";
 import { Icon } from "./icon";
 import { Incidents } from "./incidents";
 import { JournalRecovery } from "./journal-auto";
@@ -147,6 +148,7 @@ function NodeBody({
 		name: nameOf(page),
 	};
 	const [copy, report] = useState("");
+	const takeover = useEditor(`node/${page.id}`);
 	const initial = useRef(page);
 	const reset = workspace.resets.get(page.id);
 	const applied = useRef(reset);
@@ -161,7 +163,11 @@ function NodeBody({
 		const page = initial.current;
 		// An external save may have replaced the note since this view closed.
 		const cached = sessions.get(page.id);
-		const session = cached?.reset === applied.current ? cached : undefined;
+		const session =
+			cached?.reset === applied.current &&
+			cached?.state.doc.toString() === page.body
+				? cached
+				: undefined;
 		const { positions } = workspace.navigation;
 		const restore = positions.get(page.id);
 		// Text and undo history belong to the node. A space can have its
@@ -223,7 +229,11 @@ function NodeBody({
 	// conversation panel or sending the replacement through the edit listener.
 	useLayoutEffect(() => {
 		const editor = view.current;
-		if (!editor || reset === applied.current) return;
+		if (
+			!editor ||
+			(reset === applied.current && editor.state.doc.toString() === page.body)
+		)
+			return;
 		applied.current = reset;
 		if (title.current === document.activeElement && titleSelection.current)
 			title.current?.setSelectionRange(...titleSelection.current);
@@ -270,6 +280,7 @@ function NodeBody({
 					);
 				})}
 				<span>{nameOf(page)}</span>
+				{takeover}
 				<button
 					type="button"
 					className="copy-number"
@@ -288,7 +299,10 @@ function NodeBody({
 					{copy || `#${page.id}`}
 				</button>
 			</div>
-			<div className="side-middle" inert={workspace.frozen(page.id)}>
+			<div
+				className="side-middle"
+				inert={workspace.frozen(page.id) || !!takeover}
+			>
 				<NodePage
 					node={{ kind: "node", id: String(page.id), name: nameOf(page) }}
 					open={(target) => workspace.select(Number(target.id))}
@@ -645,7 +659,7 @@ function App() {
 				data-pages-loaded={loaded}
 			>
 				<div className="frame-brand">
-					<b>R</b>
+					<Windows workspace={workspace} />
 					<span title={workspace.current.choice.name}>
 						{workspace.current.choice.name}
 					</span>
@@ -868,9 +882,15 @@ const element = document.getElementById("root");
 if (!element) throw new Error("Missing root");
 const root = createRoot(element);
 const render = () => root.render(<App />);
-const workspace = new Workspace((mode) =>
-	mode === "commit" ? flushSync(render) : render(),
-);
+const paint = (mode?: "commit") =>
+	mode === "commit" ? flushSync(render) : render();
+const other: Workspace | undefined = window.opener?.rigWorkspace?.second;
+const workspace = other ?? new Workspace(paint);
+window.rigWorkspace = workspace;
+if (other) {
+	window.detachRig = () => root.unmount();
+	other.attach(paint);
+}
 
 workspace.capture = () => {
 	for (const capture of captures) capture();

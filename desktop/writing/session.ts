@@ -16,7 +16,7 @@ const listeners = new Set<() => void>();
 function publish() {
 	for (const fn of listeners) fn();
 }
-export const writing = {
+const local = {
 	for(id: string) {
 		let writer = sessions.get(id);
 		if (!writer) {
@@ -55,6 +55,17 @@ export const writing = {
 	},
 };
 
+declare global {
+	interface Window {
+		rigWriting?: typeof local;
+	}
+}
+export const writing: typeof local =
+	typeof window !== "undefined" && window.location?.protocol === "file:"
+		? (window.opener?.rigWriting ?? local)
+		: local;
+if (typeof window !== "undefined") window.rigWriting = writing;
+
 // The editor outlives its panel. Reads, autosaves and submission share one
 // lane per conversation, including the read resolving a lost receipt.
 export class Writer {
@@ -70,6 +81,7 @@ export class Writer {
 	private inspection?: { change: string };
 	// Read details only when the open conversation changes. A slow join
 	// cannot block edits or overwrite a newer snapshot.
+	viewers = 0;
 	disconnect() {
 		this.available = false;
 		this.inspect();

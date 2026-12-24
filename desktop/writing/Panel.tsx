@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { watch } from "../dashboard/see";
+import { useEditor } from "../frame/windows";
 
 import { Composer, Delivery } from "./Composer";
 import type { Attempt, Writing } from "./contract";
@@ -19,6 +20,7 @@ export function useWriting(id: string, name: string, connected: boolean) {
 	const editor = writing.for(id);
 	useEffect(() => {
 		if (!connected) return;
+		editor.viewers++;
 		const reader = watch(
 			window.pages.onDashboard,
 			() => editor.read(),
@@ -26,7 +28,7 @@ export function useWriting(id: string, name: string, connected: boolean) {
 		);
 		return () => {
 			reader.stop();
-			editor.disconnect();
+			if (!--editor.viewers) editor.disconnect();
 		};
 	}, [editor, connected]);
 
@@ -77,6 +79,14 @@ export function useWriting(id: string, name: string, connected: boolean) {
 type Panel = NonNullable<ReturnType<typeof useWriting>>;
 
 export function WriteBox({ panel }: { panel: Panel }) {
+	const takeover = useEditor(`chat/${panel.editor.id}`);
+	if (takeover)
+		return (
+			<div className="composer write-box">
+				{takeover}
+				<textarea aria-label="Message" readOnly value={panel.editor.draft} />
+			</div>
+		);
 	return <Composer {...panel.props} loading={!panel.editor.snapshot} />;
 }
 

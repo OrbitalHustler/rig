@@ -17,7 +17,13 @@
 	color: #f1f4fa;
 	white-space: nowrap;
 }
-.frame-brand b {
+.frame-brand .rig-menu {
+	display: grid;
+	place-items: center;
+	flex: none;
+	app-region: no-drag;
+	padding: 0;
+	font-size: 14px;
 	background: #edf0f6;
 	color: #14151a;
 	border-radius: 6px;
@@ -415,4 +421,37 @@
 	width: 125px;
 	padding: 2px 6px;
 	font-size: 13px;
+}
+
+.window-menu {
+	width: max-content;
+	min-width: 0;
+	max-width: 95vw;
+	app-region: no-drag;
+	position: fixed;
+	inset: 42px auto auto 12px;
+	margin: 0;
+	padding: 5px;
+	border: 1px solid #393d47;
+	background: #181a21;
+	color: #f1f4fa;
+	border-radius: 9px;
+}
+.window-menu :where(button) {
+	display: flex;
+	justify-content: space-between;
+	width: 100%;
+	padding: 7px 12px;
+	gap: 28px;
+	font-size: 13px;
+}
+.window-menu kbd {
+	color: #a9b2c3;
+	font: inherit;
+}
+.desktop .edit-here {
+	color: #9ec7ff;
+	font-size: 13px;
+	white-space: nowrap;
+	padding: 3px 7px;
 }

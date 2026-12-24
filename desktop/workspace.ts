@@ -83,7 +83,9 @@ declare global {
 	interface Window {
 		pages: SeeBridge & {
 			copyNodeNumber(id: number): Promise<void>;
-			frame(action: "minimize" | "maximize" | "close"): void;
+			frame(
+				action: "minimize" | "maximize" | "close" | "single" | "other",
+			): void;
 			act: import("./writing/session").ActBridge["act"];
 			pageHistory: import("./page-history").HistoryRequests;
 			journalLinks(
@@ -125,9 +127,101 @@ declare global {
 	}
 }
 
-export class Workspace {
-	readonly see: See;
+type Paint = (mode?: "commit") => void;
+class Desktop {
+	windows: Workspace[] = [];
 	pages: Page[] = [];
+	loaded = false;
+	error?: "open" | "layout" | "refresh";
+	operation?: Action["kind"];
+	notice?: { kind: Action["kind"]; stale: boolean; retry?: Command };
+	treeVersion = 0;
+	revisions = new Map<number, number>();
+	readonly resets = new Map<number, number>();
+	connected = true;
+	sequence = -1;
+	wanted = -1;
+	timer?: number;
+	reading?: Promise<void>;
+	delay = 100;
+	undo: number | null = null;
+	moving?: Promise<void>;
+	closing = false;
+	generation = 0;
+	replacing: readonly number[] = [];
+	conversations: Conversation[] = [];
+	readonly conversationNumbers = new Map<string, number>();
+	working = false;
+}
+export class Workspace {
+	private data: Desktop;
+	get pages() {
+		return this.data.pages;
+	}
+	get loaded() {
+		return this.data.loaded;
+	}
+	get operation() {
+		return this.data.operation;
+	}
+	get notice() {
+		return this.data.notice;
+	}
+	get treeVersion() {
+		return this.data.treeVersion;
+	}
+	get resets() {
+		return this.data.resets;
+	}
+	get undo() {
+		return this.data.undo;
+	}
+	get closing() {
+		return this.data.closing;
+	}
+	get conversations() {
+		return this.data.conversations;
+	}
+	get conversationNumbers() {
+		return this.data.conversationNumbers;
+	}
+	get working() {
+		return this.data.working;
+	}
+	private render(mode?: "commit") {
+		for (const w of this.data.windows) w.paint(mode);
+	}
+	get second() {
+		return this.data.windows[1] as Workspace | undefined;
+	}
+	get primary() {
+		return this.data.windows[0];
+	}
+	attach(paint: Paint) {
+		this.paint = paint;
+		paint();
+	}
+	newWindow() {
+		if (this.second || !this.canNavigate) return;
+		const other = new Workspace(() => {}, this);
+		other.current =
+			other.spaces.find((s) => s.choice !== this.current.choice) ??
+			other.spaces[0];
+		this.run(async () => {
+			await this.remember();
+		});
+	}
+	single() {
+		if (!this.canNavigate || !this.second) return;
+		this.data.windows.pop();
+		for (const { view } of this.primary.spaces) view.pair();
+		this.primary.run(async () => {
+			await this.primary.remember();
+		});
+	}
+
+	readonly see: See;
+
 	spaces = [
 		{
 			choice: choice("All", "All of this computer"),
@@ -221,18 +315,23 @@ export class Workspace {
 	}
 	editSpace(c: Choice, remove = false, node?: number) {
 		if (!this.canManage) return false;
-		const existing = this.spaces.find((s) => s.choice.id === c.id);
-		if (remove) {
-			if (this.current === existing) this.switchSpace("All");
-			this.spaces = this.spaces.filter((s) => s !== existing);
-			if (this.previous === c.id) this.previous = undefined;
-		} else {
-			if (existing) existing.choice = c;
+		let first: Navigation | undefined;
+		for (const w of this.data.windows) {
+			const existing = w.spaces.find((s) => s.choice.id === c.id);
+			if (remove) {
+				if (w.current === existing) w.switchSpace("All");
+				w.spaces = w.spaces.filter((s) => s !== existing);
+				if (w.previous === c.id) w.previous = undefined;
+			} else if (existing) existing.choice = c;
 			else {
 				const view = new Navigation(() => this.pages);
 				view.visit("dashboard");
-				this.spaces.push({ choice: c, view });
+				first?.pair(view);
+				first = view;
+				w.spaces.push({ choice: c, view });
 			}
+		}
+		if (!remove) {
 			this.switchSpace(c.id);
 			if (node !== undefined) this.navigation.visit(node);
 		}
@@ -333,76 +432,77 @@ export class Workspace {
 		});
 	}
 
-	readonly journals = new JournalSettings(
-		() => this.render(),
-		() => this.closing,
-	);
-	readonly drafts = new Drafts(
-		() => {
-			this.generation++;
-			this.schedule();
-			this.render();
-		},
-		(id, revision, adopted) => {
-			if (adopted) this.resetEditor(id);
-			this.pages = this.pages.map((page) =>
-				page.id === id ? { ...page, revision } : page,
-			);
-			this.revisions.set(id, revision);
-		},
-		() => !this.moving,
-	);
-	loaded = false;
-	private error?: "open" | "layout" | "refresh";
-	operation?: Action["kind"];
-	notice?: { kind: Action["kind"]; stale: boolean; retry?: Command };
-	treeVersion = 0;
-	// Keep the last known revision through deletion so restore can reuse
-	// an unchanged editor session, even when its tab was closed.
-	private revisions = new Map<number, number>();
-	readonly resets = new Map<number, number>();
-	private connected = true;
-	private sequence = -1;
-	private wanted = -1;
-	private timer?: number;
-	private reading?: Promise<void>;
-	private delay = 100;
-	undo: number | null = null;
+	readonly journals: JournalSettings;
+	readonly drafts: Drafts;
 	focusRow?: number | null;
 
-	private moving?: Promise<void>;
-	closing = false;
-	private generation = 0;
+	constructor(
+		private paint: Paint,
+		owner?: Workspace,
+	) {
+		this.data = owner?.data ?? new Desktop();
+		this.data.windows.push(this);
+		if (owner) {
+			this.drafts = owner.drafts;
+			this.journals = owner.journals;
+			this.see = owner.see;
+			this.spaces = owner.spaces.map(({ choice, view }) => {
+				const other = new Navigation(() => this.pages);
+				other.visit("dashboard");
+				view.pair(other);
+				return { choice, view: other };
+			});
+			this.current = this.spaces[0];
+			return;
+		}
+		this.journals = new JournalSettings(
+			() => this.render(),
+			() => this.closing,
+		);
+		this.drafts = new Drafts(
+			() => {
+				this.data.generation++;
+				this.schedule();
+				this.render();
+			},
+			(id, revision, adopted) => {
+				if (adopted) this.resetEditor(id);
+				this.data.pages = this.pages.map((page) =>
+					page.id === id ? { ...page, revision } : page,
+				);
+				this.data.revisions.set(id, revision);
+			},
+			() => !this.data.moving,
+		);
 
-	constructor(private render: (mode?: "commit") => void) {
 		this.see = new See(window.pages, () => this.render());
 		replies.subscribe(() => this.render());
 		window.pages.onConnection((connected) => {
-			if (this.connected === connected) return;
-			this.connected = connected;
+			if (this.data.connected === connected) return;
+			this.data.connected = connected;
 			this.see.connect(connected);
-			this.generation++;
+			this.data.generation++;
 			this.drafts.offline = true;
 			if (connected && !this.loaded && !this.busy) this.run(() => this.open());
 			else this.schedule();
 			this.render();
 		});
 		window.pages.onChange((sequence) => {
-			this.wanted = Math.max(this.wanted, sequence);
+			this.data.wanted = Math.max(this.data.wanted, sequence);
 			this.schedule();
 		});
 		window.pages.onClose(async () => {
 			// Until list and layout load, no editor can have accepted input.
 			// Closing cancels startup and leaves the last saved view intact.
 			if (!this.loaded) {
-				this.closing = true;
+				this.data.closing = true;
 				return true;
 			}
-			const view = this.capture();
+			for (const w of this.data.windows) w.navigation.place = w.capture();
 			const savedReplies = replies.close();
-			const inFlight = this.moving;
-			this.generation++;
-			this.closing = true;
+			const inFlight = this.data.moving;
+			this.data.generation++;
+			this.data.closing = true;
 			this.render();
 			await inFlight;
 			const [pagesSaved, repliesSaved, settingsSaved] = await Promise.all([
@@ -416,10 +516,10 @@ export class Workspace {
 				!(inFlight && (this.failure || this.notice)) &&
 				pagesSaved
 			) {
-				if (await this.remember(view)) return true;
+				if (await this.remember()) return true;
 			}
 			replies.resume();
-			this.closing = false;
+			this.data.closing = false;
 			this.schedule();
 			this.render();
 			return false;
@@ -427,60 +527,63 @@ export class Workspace {
 		this.run(() => this.open());
 	}
 	private get synchronized() {
-		return !this.drafts.offline && this.sequence >= this.wanted;
+		return !this.drafts.offline && this.data.sequence >= this.data.wanted;
 	}
 	private schedule(delay = 0) {
 		if (
 			!this.loaded ||
-			!this.connected ||
+			!this.data.connected ||
 			this.busy ||
 			this.drafts.saving ||
-			this.reading ||
-			this.timer !== undefined ||
+			this.data.reading ||
+			this.data.timer !== undefined ||
 			this.synchronized
 		)
 			return;
-		this.timer = window.setTimeout(() => {
-			this.timer = undefined;
+		this.data.timer = window.setTimeout(() => {
+			this.data.timer = undefined;
 			if (
 				this.busy ||
 				this.drafts.saving ||
-				!this.connected ||
+				!this.data.connected ||
 				this.synchronized
 			)
 				return;
-			this.reading = this.refresh().finally(() => {
-				this.reading = undefined;
-				this.schedule(this.delay);
+			this.data.reading = this.refresh().finally(() => {
+				this.data.reading = undefined;
+				this.schedule(this.data.delay);
 			});
 		}, delay);
 	}
 	private async refresh() {
-		const generation = this.generation;
+		const generation = this.data.generation;
 		const snapshot = await window.pages.snapshot().catch(() => undefined);
-		if (this.busy || this.drafts.saving || generation !== this.generation)
+		if (this.busy || this.drafts.saving || generation !== this.data.generation)
 			return;
-		if (snapshot && snapshot.sequence >= this.wanted) {
+		if (snapshot && snapshot.sequence >= this.data.wanted) {
 			this.accept(snapshot);
 			this.render("commit");
-			this.delay = 100;
-		} else this.delay = Math.min(2000, this.delay * 2);
+			this.data.delay = 100;
+		} else this.data.delay = Math.min(2000, this.data.delay * 2);
 	}
 	private accept(snapshot: Snapshot) {
-		this.sequence = snapshot.sequence;
+		this.data.sequence = snapshot.sequence;
 		this.setRows(snapshot.rows);
 		this.apply(snapshot.tree);
-		if (this.connected && this.drafts.offline) {
+		if (this.data.connected && this.drafts.offline) {
 			this.drafts.offline = false;
 			if (this.drafts.waiting) void this.drafts.flush();
 		}
-		if (this.error === "refresh") this.error = undefined;
+		if (this.data.error === "refresh") this.data.error = undefined;
 	}
 	private async reload(discard?: number) {
-		await this.reading;
+		await this.data.reading;
 		const snapshot = await window.pages.snapshot().catch(() => undefined);
-		if (!snapshot || snapshot.sequence < Math.max(this.wanted, this.sequence)) {
-			this.error = "refresh";
+		if (
+			!snapshot ||
+			snapshot.sequence < Math.max(this.data.wanted, this.data.sequence)
+		) {
+			this.data.error = "refresh";
 			return false;
 		}
 		if (discard !== undefined) this.release(discard);
@@ -488,25 +591,34 @@ export class Workspace {
 		return true;
 	}
 	capture: () => { tree: number; focus?: string } = () => ({ tree: 0 });
-	private async remember(view = this.capture()) {
+	private async remember() {
 		try {
-			this.navigation.place = view;
-			const [base, ...spaces] = await Promise.all(
-				this.spaces.map(async ({ choice, view }) => ({
-					choice,
-					view: await view.snapshot(view.place),
-				})),
+			const [first, second] = await Promise.all(
+				this.data.windows.map(async (w) => {
+					if (!this.closing) w.navigation.place = w.capture();
+					return {
+						currentSpace: w.current.choice.id,
+						views: await Promise.all(
+							w.spaces.map((s) => s.view.snapshot(s.view.place)),
+						),
+					};
+				}),
 			);
+			const [all, ...rest] = this.primary.spaces;
 			await window.pages.remember({
-				...base.view,
-				choice: base.choice,
-				spaces,
-				currentSpace: this.current.choice.id,
+				...first.views[0],
+				choice: all.choice,
+				spaces: rest.map(({ choice }, i) => ({
+					choice,
+					view: first.views[i + 1],
+				})),
+				currentSpace: first.currentSpace,
+				second,
 			});
-			this.error = undefined;
+			this.data.error = undefined;
 			return true;
 		} catch {
-			this.error = "layout";
+			this.data.error = "layout";
 			return false;
 		}
 	}
@@ -520,7 +632,7 @@ export class Workspace {
 		return this.drafts.dirty;
 	}
 	get busy() {
-		return !!this.moving || this.closing;
+		return !!this.data.moving || this.closing;
 	}
 	get canNavigate() {
 		return this.loaded && !this.busy;
@@ -534,24 +646,25 @@ export class Workspace {
 			? "save"
 			: replies.failed
 				? "reply"
-				: (this.error ?? (this.drafts.conflicts.size ? "conflict" : undefined));
+				: (this.data.error ??
+					(this.drafts.conflicts.size ? "conflict" : undefined));
 	}
 	// Serialize navigation while Core works. Text stays writable unless that
 	// operation can remove or replace this particular draft.
-	private replacing: readonly number[] = [];
+
 	frozen(id: number) {
-		return this.closing || this.replacing.includes(id);
+		return this.closing || this.data.replacing.includes(id);
 	}
 	edit(id: number, change: Partial<Pick<Page, "title" | "body">>) {
 		const active = this.pages.find((p) => p.id === id);
 		if (!active || this.frozen(id)) return;
 		const page = { ...active, ...change };
-		this.pages = this.pages.map((p) => (p.id === id ? page : p));
+		this.data.pages = this.pages.map((p) => (p.id === id ? page : p));
 		this.drafts.edit(page);
 		this.render();
 	}
 	dismissNotice() {
-		this.notice = undefined;
+		this.data.notice = undefined;
 		this.render();
 	}
 	retry() {
@@ -559,13 +672,13 @@ export class Workspace {
 		if (this.failure === "save" || this.failure === "checkpoint")
 			this.drafts.retry();
 		else if (this.failure === "reply") replies.retry();
-		else if (this.error === "refresh")
+		else if (this.data.error === "refresh")
 			this.run(async () => {
 				await this.drafts.flush();
 				await this.reload();
 			});
-		else if (this.error === "open") this.run(() => this.open());
-		else if (this.error === "layout")
+		else if (this.data.error === "open") this.run(() => this.open());
+		else if (this.data.error === "layout")
 			this.run(async () => {
 				if (await this.drafts.flush()) await this.remember();
 			});
@@ -707,7 +820,7 @@ export class Workspace {
 			const refreshed = await this.reload();
 			confirmed = refreshed && !!result && "id" in result && result.id === id;
 		}, [id]);
-		await this.moving;
+		await this.data.moving;
 		return confirmed;
 	}
 	private resetEditor(id: number) {
@@ -716,23 +829,34 @@ export class Workspace {
 	private release(id: number) {
 		this.drafts.remove(id);
 		this.resetEditor(id);
-		this.revisions.delete(id);
+		this.data.revisions.delete(id);
 	}
 	private apply(tree: Tree, action?: Change) {
-		const selected = this.active?.id;
-		const order = [...indexTree(this.pages, this.collapsed).visible()];
-		this.treeVersion = tree.treeVersion;
-		this.undo = tree.undo;
+		const previous = this.data.windows.map((w) => ({
+			w,
+			selected: w.active?.id,
+			order: [...indexTree(this.pages, w.collapsed).visible()],
+		}));
+		this.data.treeVersion = tree.treeVersion;
+		this.data.undo = tree.undo;
 		this.drafts.reconcile(tree.pages);
-		this.pages = tree.pages.map((page) => {
+		this.data.pages = tree.pages.map((page) => {
 			const draft = this.drafts.get(page.id);
 			if (draft) return { ...draft, parent: page.parent };
-			const prior = this.revisions.get(page.id);
+			const prior = this.data.revisions.get(page.id);
 			if (prior !== undefined && prior !== page.revision)
 				this.resetEditor(page.id);
-			this.revisions.set(page.id, page.revision);
+			this.data.revisions.set(page.id, page.revision);
 			return page;
 		});
+		for (const { w, selected, order } of previous)
+			w.reconcileView(selected, order, w === this ? action : undefined);
+	}
+	private reconcileView(
+		selected: number | undefined,
+		order: number[],
+		action?: Change,
+	) {
 		if (selected !== undefined && !this.active) {
 			const start = order.indexOf(
 				action?.kind === "delete" ? action.roots[0] : selected,
@@ -771,19 +895,18 @@ export class Workspace {
 			if (this.focusRow !== null) this.navigation.reveal(this.focusRow);
 		}
 	}
-	conversations: Conversation[] = [];
-	readonly conversationNumbers = new Map<string, number>();
+
 	private setRows(rows: Conversation[]) {
-		this.conversations = rows;
+		this.data.conversations = rows;
 		for (const row of rows)
 			if (row.number !== null)
 				this.conversationNumbers.set(row.key, row.number);
 	}
-	working = false;
+
 	async conversation(page: number | null, request: Request) {
 		if (!this.canManage || (this.active?.id ?? null) !== page) return;
 		let reply: Reply | undefined;
-		this.working = true;
+		this.data.working = true;
 		this.run(async () => {
 			try {
 				if (this.dirty && !(await this.drafts.flush())) return;
@@ -802,19 +925,19 @@ export class Workspace {
 					message: "Operation interrupted. Refresh the list before continuing.",
 				};
 			} finally {
-				this.working = false;
+				this.data.working = false;
 			}
 		});
-		await this.moving;
+		await this.data.moving;
 		return reply;
 	}
 	private run(task: () => Promise<void>, replacing: readonly number[] = []) {
-		this.replacing = replacing;
-		this.generation++;
-		this.moving = task().finally(() => {
-			this.replacing = [];
-			this.operation = undefined;
-			this.moving = undefined;
+		this.data.replacing = replacing;
+		this.data.generation++;
+		this.data.moving = task().finally(() => {
+			this.data.replacing = [];
+			this.data.operation = undefined;
+			this.data.moving = undefined;
 			// Reconcile the command's tree before dispatching edits made during it.
 			// Local recovery checkpoints keep running throughout.
 			if (this.drafts.waiting) void this.drafts.flush();
@@ -830,7 +953,7 @@ export class Workspace {
 			if (!result) {
 				window.setTimeout(() => {
 					if (!this.loaded && !this.closing) {
-						this.error = "open";
+						this.data.error = "open";
 						this.render();
 					}
 				}, 4000);
@@ -841,7 +964,10 @@ export class Workspace {
 			this.accept(result);
 			const layout = result.layout;
 			if (layout?.choice) this.spaces[0].choice = layout.choice;
-			await this.navigation.load(layout, !!layout?.spaces?.length);
+			await this.navigation.load(
+				layout,
+				!!layout?.spaces?.length || !!layout?.second,
+			);
 			for (const saved of layout?.spaces ?? []) {
 				const view = new Navigation(() => this.pages);
 				await view.load(saved.view, true);
@@ -856,10 +982,23 @@ export class Workspace {
 				if (rail.full !== undefined) rail.full++;
 				if (rail.sizes) rail.sizes.unshift(75);
 			}
-			this.loaded = true;
-			this.error = undefined;
+			if (layout?.second) {
+				const other = new Workspace(() => {}, this);
+				const { views, currentSpace } = layout.second;
+				for (const [i, s] of other.spaces.entries()) {
+					await s.view.load(views[i], true);
+					this.spaces[i].view.pair(s.view);
+					s.view.prune();
+				}
+				this.navigation.prune();
+				other.current =
+					other.spaces.find((s) => s.choice.id === currentSpace) ??
+					other.spaces[0];
+			}
+			this.data.loaded = true;
+			this.data.error = undefined;
 		} catch {
-			if (!this.closing) this.error = "open";
+			if (!this.closing) this.data.error = "open";
 		}
 	}
 	retryCommand() {
@@ -871,9 +1010,9 @@ export class Workspace {
 			async () => {
 				if (!(await this.drafts.flush())) return;
 				if (retry && !(await this.reload())) return;
-				this.notice = undefined;
+				this.data.notice = undefined;
 				if (command.treeVersion !== this.treeVersion) {
-					this.notice = { kind: command.kind, stale: true };
+					this.data.notice = { kind: command.kind, stale: true };
 					if (command.kind === "delete") this.focusRow = command.roots[0];
 					return;
 				}
@@ -884,7 +1023,7 @@ export class Workspace {
 	}
 	private async execute(command: Command, copy?: Page) {
 		const { kind } = command;
-		this.operation = kind;
+		this.data.operation = kind;
 		this.render();
 		try {
 			if (command.kind === "create") {
@@ -920,9 +1059,13 @@ export class Workspace {
 					return;
 				}
 			}
-			this.notice = { kind, stale: true };
+			this.data.notice = { kind, stale: true };
 		} catch {
-			this.notice = { kind, stale: false, retry: copy ? undefined : command };
+			this.data.notice = {
+				kind,
+				stale: false,
+				retry: copy ? undefined : command,
+			};
 		}
 		await this.reload();
 		if (
@@ -941,7 +1084,7 @@ export class Workspace {
 				return;
 			}
 			const previous = this.drafts.copy(id);
-			if ((previous || this.error === "refresh") && !(await this.reload()))
+			if ((previous || this.data.error === "refresh") && !(await this.reload()))
 				return;
 			const { title, body } = copy;
 			// A lost receipt must not turn a second explicit Keep into another insert.
@@ -950,7 +1093,7 @@ export class Workspace {
 					? previous.token
 					: crypto.randomUUID();
 			if (!(await this.drafts.prepareCopy(id, { token, title, body }))) return;
-			this.notice = undefined;
+			this.data.notice = undefined;
 			await this.execute(
 				{
 					kind: "create",

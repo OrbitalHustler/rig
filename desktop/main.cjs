@@ -124,7 +124,7 @@ function boundedJob(binary, args, timeout, input, signal) {
 function openWindow(diagnostics) {
 	Menu.setApplicationMenu(null);
 	const state = windowState(directory, screen);
-	const win = new BrowserWindow({
+	const options = {
 		title: "Rig",
 		frame: false,
 		icon: join(__dirname, "rig.png"),
@@ -137,18 +137,54 @@ function openWindow(diagnostics) {
 			nodeIntegration: false,
 			spellcheck: false,
 		},
-	});
+	};
+	const win = new BrowserWindow(options);
 	const contents = win.webContents;
 	const file = join(__dirname, "../target/desktop/index.html");
-	contents.setWindowOpenHandler(() => ({ action: "deny" }));
+	let second;
+	let bounds;
+	const url = pathToFileURL(file).href;
+	contents.setWindowOpenHandler(({ url: target, frameName }) => {
+		if (
+			second ||
+			stopping ||
+			closing ||
+			contents.mainFrame.url !== url ||
+			target !== url ||
+			frameName !== "rig-second"
+		)
+			return { action: "deny" };
+		bounds = windowState(directory, screen, true);
+		return {
+			action: "allow",
+			overrideBrowserWindowOptions: { ...options, ...bounds.options },
+		};
+	});
+	contents.on("did-create-window", (child) => {
+		second = child;
+		bounds.attach(app, child, () => closing || stopping);
+		child.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+		child.webContents.on("will-navigate", (event, target) => {
+			if (target !== url || child.webContents.getURL()) event.preventDefault();
+		});
+		child.webContents.on("render-process-gone", () => lost("renderer"));
+		child.webContents.on("did-fail-load", () => lost("load"));
+		child.on("close", (event) => {
+			event.preventDefault();
+			win.close();
+		});
+		child.on("closed", () => {
+			second = undefined;
+		});
+	});
 	contents.on("will-navigate", (event) => event.preventDefault());
 	contents.session.setPermissionRequestHandler(
 		(_contents, _permission, callback) => callback(false),
 	);
 	function trusted(event) {
 		return (
-			event.sender === contents &&
-			event.senderFrame === contents.mainFrame &&
+			(event.sender === contents || event.sender === second?.webContents) &&
+			event.senderFrame === event.sender.mainFrame &&
 			event.senderFrame.url === pathToFileURL(file).href
 		);
 	}
@@ -160,11 +196,20 @@ function openWindow(diagnostics) {
 	});
 	ipcMain.on("frame", (event, action) => {
 		if (!trusted(event) || stopping) return;
+		if (action === "single" && event.sender === contents && !closing)
+			second?.destroy();
+		const target = event.sender === contents ? win : second;
+		if (action === "other") {
+			const other = target === win ? second : win;
+			if (other?.isMinimized()) other.restore();
+			other?.show();
+			other?.focus();
+		}
 		if (action === "close") win.close();
-		if (action === "minimize") win.minimize();
+		if (action === "minimize") target.minimize();
 		if (action === "maximize") {
-			if (win.isMaximized()) win.unmaximize();
-			else win.maximize();
+			if (target.isMaximized()) target.unmaximize();
+			else target.maximize();
 		}
 	});
 
@@ -178,7 +223,9 @@ function openWindow(diagnostics) {
 	}
 	let stopping = false;
 	function announce(name, value) {
-		if (!stopping && !contents.isDestroyed()) contents.send(name, value);
+		if (stopping) return;
+		if (!contents.isDestroyed()) contents.send(name, value);
+		second?.webContents.send(name, value);
 	}
 	const core = supervise(
 		directory,
@@ -514,16 +561,17 @@ function openWindow(diagnostics) {
 		if (openFailed) diagnostics.fail("startup");
 		else diagnostics.stop();
 		if (drained) acknowledge?.("drained");
+		second?.destroy();
 		if (!win.isDestroyed()) win.destroy();
 		if (failed) app.exit(1);
 		else app.quit();
 	}
 	ipcMain.on("close-handler", (event) => {
-		if (trusted(event)) registered = Symbol();
+		if (event.sender === contents && trusted(event)) registered = Symbol();
 	});
 	let openFailed = false;
 	ipcMain.on("diagnostics:loaded", (event, ok) => {
-		if (!trusted(event) || stopping) return;
+		if (event.sender !== contents || !trusted(event) || stopping) return;
 		openFailed = !ok;
 		if (ok) diagnostics.ready();
 	});
@@ -531,7 +579,8 @@ function openWindow(diagnostics) {
 		if (details.isMainFrame && !details.isSameDocument) registered = undefined;
 	});
 	ipcMain.on("drained", (event, ok) => {
-		if (!closing || stopping || !trusted(event)) return;
+		if (event.sender !== contents || !closing || stopping || !trusted(event))
+			return;
 		if (ok === true) void stop(true);
 		else {
 			acknowledge?.("veto");

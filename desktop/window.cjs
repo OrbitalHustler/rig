@@ -38,8 +38,8 @@ function optionsFor(screen, bounds) {
 }
 
 // One writer under the desktop singleton. Only the renamed file is a preference.
-module.exports = function windowState(directory, screen) {
-	const file = join(directory, "window.json");
+module.exports = function windowState(directory, screen, second = false) {
+	const file = join(directory, second ? "window-second.json" : "window.json");
 	let saved;
 	try {
 		saved = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -60,7 +60,7 @@ module.exports = function windowState(directory, screen) {
 			win.show();
 			win.focus();
 		}
-		app.on("second-instance", activate);
+		if (!second) app.on("second-instance", activate);
 
 		let timer;
 		let pending;

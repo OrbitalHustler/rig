@@ -188,6 +188,10 @@ function desktop(t, main = "desktop/main.cjs") {
 		close,
 		pid,
 		electronPid: () => app.process().pid,
+		windows: () => app.windows(),
+		native: (page) => app.browserWindow(page),
+		windowShot: (w, name) =>
+			w.screenshot({ path: join(artifacts, `${name}.png`) }),
 		async crash() {
 			const child = app.process();
 			const exited = once(child, "exit", { signal: AbortSignal.timeout(6000) });
@@ -8931,3 +8935,192 @@ for (const volume of ["few", "many"])
 		await expect(d.title()).toHaveValue("Coastal walks");
 		await d.close();
 	});
+async function secondWindow(d) {
+	await expect.poll(() => d.windows().length).toBe(2);
+
+	const w = d.windows()[1];
+	w.setDefaultTimeout(4000);
+	w.on("pageerror", console.error);
+	await expect(w.locator("[data-pages-loaded=true]")).toBeVisible();
+	return w;
+}
+test("two windows share a node and restore independent places", async (t) => {
+	const d = desktop(t);
+	let a = await d.launch();
+	await d.create();
+	await d.title().fill("Northlight");
+	await d.body().fill("First");
+	await d.create();
+	await d.title().fill("Seas");
+	await d.saved();
+	await a.keyboard.press("Control+Shift+n");
+	let b = await secondWindow(d);
+	const tab = (w, name) => w.getByRole("tab", { name, exact: true });
+	const body = (w) => w.locator(".cm-content").first();
+	const take = (w) => w.getByRole("button", { name: "Edit here" });
+	await tab(b, "Seas").click();
+	await expect(take(b)).toBeVisible();
+	await d.body().fill("Tide");
+	await expect(body(b)).toHaveText("Tide");
+	await take(b).click();
+	await expect(take(a)).toBeVisible();
+	await body(b).press("Control+End");
+	await b.keyboard.type(" tables");
+	await expect(body(a)).toHaveText("Tide tables");
+	await tab(a, "Northlight").click();
+	await d.body().fill("On the coast");
+	await d.saved();
+	await d.shot("first");
+	await d.windowShot(b, "second");
+	await d.close();
+	a = await d.launch();
+	b = await secondWindow(d);
+	await expect(body(a)).toHaveText("On the coast");
+	await expect(body(b)).toHaveText("Tide tables");
+	await a.keyboard.press("Alt+ArrowLeft");
+	await expect(take(a)).toBeVisible();
+	await d.close();
+});
+
+test("two windows keep one live chat and one draft through takeover", async (t) => {
+	const d = desktop(t),
+		daemon = await sharedDaemon(t, d.home);
+	fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
+	const a = await d.launch();
+	const click = (w, name) =>
+		w.getByRole("button", { name, exact: true }).click();
+	await d.create();
+	await d.title().fill("Voyage");
+	await click(a, "New Codex");
+	await click(a, "Start Codex");
+	await expect(a.locator(".session-open")).toBeVisible();
+	const [thread] = daemon.threads.values();
+	thread.status = { type: "active", activeFlags: [] };
+	thread.turns = [
+		{
+			...assignmentTurn(crypto.randomUUID(), "Read this"),
+			status: "inProgress",
+			completedAt: null,
+		},
+	];
+	daemon.stallResume = true;
+	const joins = () =>
+		daemon.calls.filter((c) => c.method === "thread/resume").length;
+	await a.locator(".session-open").click();
+	await expect.poll(joins).toBe(1);
+	const draft = (w) => w.locator(".composer textarea");
+	await draft(a).fill("First");
+	await click(a, "Rig windows");
+	await d.shot("window-menu");
+	await a.getByRole("button", { name: /New window/ }).click();
+	const b = await secondWindow(d);
+	await b.getByRole("tab", { name: "Voyage" }).click();
+	await b.locator(".session-open").click();
+	await expect(draft(b)).toHaveValue("First");
+	await expect(draft(b)).not.toBeEditable();
+	await b.locator(".composer .edit-here").click();
+	await expect(draft(a)).not.toBeEditable();
+	await draft(b).fill("Last words");
+	await expect(draft(a)).toHaveValue("Last words");
+	await d.windowShot(b, "chat");
+	await click(a, "Journal");
+	await expect(draft(a)).toHaveCount(0);
+	assert.equal(joins(), 1);
+	assert.ok(!daemon.left);
+	await click(b, "Journal");
+	await expect.poll(() => daemon.left).toBe(true);
+	await d.close();
+	const db = fixtureDatabase(d.database);
+	try {
+		assert.equal(db.prepare("SELECT text FROM draft").get().text, "Last words");
+	} finally {
+		db.close();
+	}
+});
+
+test("two windows share spaces, names and closing tabs, then return to one", async (t) => {
+	const d = desktop(t);
+	seedTree(t, d.profile, d.database, [[1, "a", "Island", "Cliffs", null]]);
+	let a = await d.launch();
+	const click = (w, name) =>
+		w.getByRole("button", { name, exact: true }).click();
+	await click(a, "New space");
+	await a.getByLabel("Name of the space").fill("Coast");
+	await a.getByRole("checkbox", { name: "Island", exact: true }).check();
+	await click(a, "Done");
+	await a.locator("#page-1").click();
+	await a.keyboard.press("Control+Shift+n");
+	let b = await secondWindow(d);
+	await expect(b.locator(".frame-brand")).toContainText("All of this computer");
+	await click(b, "Coast");
+	await b.getByRole("tab", { name: "Island" }).dblclick();
+	await b.getByLabel("Tab name", { exact: true }).fill("Trip");
+	await b.keyboard.press("Enter");
+	await expect(a.getByRole("tab", { name: "Trip" })).toBeVisible();
+	await b.getByRole("tab", { name: "Trip" }).click();
+	await a.keyboard.press("Alt+w");
+	await expect(b.getByRole("tab", { name: "Trip" })).toHaveCount(0);
+	await expect(b.locator(".desk[aria-label=Conversations]")).toHaveAttribute(
+		"aria-current",
+		"true",
+	);
+	await click(b, "All of this computer");
+	await b.keyboard.press("Control+Shift+n");
+	await d.close();
+	a = await d.launch();
+	b = await secondWindow(d);
+	await expect(a.locator(".frame-brand")).toContainText("Coast");
+	await expect(b.locator(".frame-brand")).toContainText("All of this computer");
+	await click(a, "Rig windows");
+	await click(a, "Use one window");
+	await expect.poll(() => d.windows().length).toBe(1);
+	await d.close();
+	a = await d.launch();
+	await expect(a.locator("[data-pages-loaded=true]")).toBeVisible();
+	assert.equal(d.windows().length, 1);
+	await d.close();
+});
+
+test("two windows veto a failed child save, then survive a crash and launcher drain", async (t) => {
+	const d = desktop(t);
+	const db = seedTree(t, d.profile, d.database, [
+		[1, "a", "Route", "Clear", null],
+	]);
+	let a = await d.launch();
+	await a.locator("#page-1").click();
+	await a.keyboard.press("Control+Shift+n");
+	let b = await secondWindow(d);
+	await b.locator("#page-1").click();
+	await b.getByRole("button", { name: "Edit here" }).click();
+	const title = (w) => w.getByRole("textbox", { name: "Node title" });
+	await (await d.native(b)).evaluate((w) => w.setSize(830, 620));
+	await expect.poll(() => b.evaluate(() => innerWidth)).toBe(830);
+	db.exec(
+		"CREATE TRIGGER reject_save BEFORE UPDATE ON pages BEGIN SELECT RAISE(ABORT, 'save failed'); END",
+	);
+	await title(b).fill("Keep this");
+	await b.getByRole("button", { name: "Close window", exact: true }).click();
+	await expect(a.getByRole("alert")).toContainText("save");
+	await expect(title(b)).toHaveValue("Keep this");
+	db.exec("DROP TRIGGER reject_save");
+	await title(b).fill("Restored");
+	await d.retry();
+	await d.saved();
+	await d.close();
+	a = await d.launch();
+	b = await secondWindow(d);
+	await expect(title(a)).toHaveValue("Restored");
+	await expect(title(b)).toHaveValue("Restored");
+	await expect.poll(() => b.evaluate(() => innerWidth)).toBe(830);
+	await expect.poll(() => a.evaluate(() => innerWidth)).toBe(1120);
+	await b.getByRole("button", { name: "Edit here" }).click();
+	await title(b).fill("Before crash");
+	await d.saved();
+	await d.crash();
+	a = await d.launch();
+	b = await secondWindow(d);
+	await expect(title(b)).toHaveValue("Before crash");
+	const { instance } = d.probe();
+	assert.equal(d.probe(instance).status, "drained");
+	await expect.poll(() => d.windows().length).toBe(0);
+});
