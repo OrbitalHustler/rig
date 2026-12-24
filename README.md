@@ -8,7 +8,7 @@ The Linux app stores Markdown pages locally and opens Claude Code and Codex conv
 
 With the Linux tools below and a working Chromium sandbox, run `npm ci` once and `mise run desktop` to build and open Rig. The first build downloads the pinned Electron binary and Rust dependencies. Later launches can run offline. Rig stores notes in `pages.sqlite` under `$XDG_DATA_HOME/rig`, falling back to `$HOME/.local/share/rig` when XDG_DATA_HOME is unset, empty or relative. Keep these roots stable and outside the checkout. Use absolute paths without `..` components for the selected root or override.
 
-Use `RIG_PROFILE_DIR` to choose another physical directory. The desktop never searches the checkout. A managed conversation uses `nodes/<page-id>` inside that profile. Imported conversations keep their absolute working directories.
+Use `RIG_PROFILE_DIR` to choose another physical directory. The desktop never searches the checkout. Each new managed conversation has its own `conversations/<rig-uuid>/` folder in that profile, regardless of its page links. Existing conversations keep their folders, including `nodes/<page-id>/`. Imported conversations keep their absolute working directories.
 
 Do not modify, move or restore the [profile](docs/ARCHITECTURE.md#profile-location) while Rig runs.
 
@@ -36,9 +36,9 @@ With `script` from util-linux installed, run `mise run desktop-e2e` for real Ele
 
 ### Start a local Claude conversation
 
-Rig expects `ccam`, `claude`, `herdr-app` and `hc` under `~/.local/bin`. **RIG_PROFILE_DIR isolates Rig’s database and page files.** Launch and Open use your actual local tools and accounts. Choose **New Claude**, review the page directory and CCAM account, then **Start in background**. The first preview creates `nodes/<page-id>/` in the profile. New conversations on that page share this directory. Each child has its own. Moving, renaming, deleting and restoring a page leave files in place. Existing conversations keep their original locations. Notes stay in SQLite and Rig sends no note text.
+Rig expects `ccam`, `claude`, `herdr-app` and `hc` under `~/.local/bin`. **RIG_PROFILE_DIR isolates Rig’s database and page files.** Launch and Open use your actual local tools and accounts. Choose **New Claude** on a page or in **All conversations**. Review the proposed folder, trust root and CCAM account, then choose **Start in background**. Preview prepares the shared parent. Start creates the individual folder and checks the account again. Moving, renaming, deleting or restoring a page leaves the folder in place. Notes stay in SQLite and Rig sends no note text.
 
-**Start automatically trusts the profile’s entire `nodes/` directory for the selected CCAM account.** This covers all current and future pages. Only put files you trust there. Before each new launch Rig checks Claude’s config and sets the grant if missing or false. Removing the grant won’t prevent the next Start from restoring it. Preview, Check and Open do not grant trust. The grant can remain if launch fails.
+**Start automatically trusts the profile’s entire `conversations/` directory for the selected CCAM account.** This covers every current and future folder under that root. Only put files you trust there. Before each new launch Rig checks Claude’s config and sets the grant if missing or false. Removing the grant won’t prevent the next Start from restoring it. Preview, Check and Open do not grant trust. The grant can remain if launch fails.
 
 If the config is busy or invalid, Rig stops before launch. Let other writes finish and check the account configuration before trying again. For an uncertain launch, inspect the native list and use **Check** first.
 
