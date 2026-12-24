@@ -1,3 +1,5 @@
+import type { SeeBridge } from "./dashboard/contract";
+import { See } from "./dashboard/see";
 import { type Draft, Drafts, type Receipt } from "./drafts";
 import {
 	type Change as JournalChange,
@@ -81,7 +83,7 @@ type Request =
 	| { action: "start"; key: string; acknowledged: string[] };
 declare global {
 	interface Window {
-		pages: {
+		pages: SeeBridge & {
 			pageHistory: import("./page-history").HistoryRequests;
 			journalLinks(
 				page: number | null,
@@ -153,6 +155,7 @@ declare global {
 }
 
 export class Workspace {
+	readonly see?: See;
 	pages: Page[] = [];
 	readonly navigation = new Navigation(() => this.pages);
 	readonly journals = new JournalSettings(
@@ -196,10 +199,13 @@ export class Workspace {
 	private generation = 0;
 
 	constructor(private render: (mode?: "commit") => void) {
+		if (typeof window.pages.dashboard === "function")
+			this.see = new See(window.pages, () => this.render());
 		subscribe(() => this.render());
 		window.pages.onConnection((connected) => {
 			if (this.connected === connected) return;
 			this.connected = connected;
+			this.see?.connect(connected);
 			this.generation++;
 			this.drafts.offline = true;
 			if (connected && !this.loaded && !this.busy) this.run(() => this.open());
@@ -387,6 +393,11 @@ export class Workspace {
 			treeVersion: this.treeVersion,
 		});
 	}
+	showDashboard() {
+		if (!this.canNavigate) return;
+		this.navigation.visit("dashboard");
+		this.render("commit");
+	}
 	showConversations() {
 		if (!this.canNavigate) return;
 		this.navigation.visit("all");
@@ -401,7 +412,10 @@ export class Workspace {
 	}
 	select(id: number, background = false) {
 		if (!this.canNavigate || !this.pages.some((p) => p.id === id)) return;
-		if (background && (this.active || this.navigation.all))
+		if (
+			background &&
+			(this.active || this.navigation.all || this.navigation.dashboard)
+		)
 			this.navigation.open(id);
 		else this.navigation.visit(id);
 		this.render("commit");
@@ -494,6 +508,7 @@ export class Workspace {
 			this.loaded &&
 			!this.active &&
 			!this.navigation.all &&
+			!this.navigation.dashboard &&
 			this.navigation.tabs.length
 		)
 			this.navigation.visit(this.navigation.tabs[0].id);
@@ -518,7 +533,9 @@ export class Workspace {
 	async conversation(page: number | null, request: Request) {
 		if (
 			!this.canManage ||
-			(this.navigation.all ? null : this.active?.id) !== page
+			(this.navigation.all || this.navigation.dashboard
+				? null
+				: this.active?.id) !== page
 		)
 			return;
 		let reply: Reply | undefined;
@@ -565,7 +582,7 @@ export class Workspace {
 			this.drafts.restore(result.drafts);
 			this.drafts.offline = true;
 			this.accept(result);
-			await this.navigation.load(result.layout);
+			await this.navigation.load(result.layout, !!this.see);
 			this.loaded = true;
 			this.error = undefined;
 		} catch {

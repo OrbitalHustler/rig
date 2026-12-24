@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Chat } from "./chat";
 import { ConversationActions } from "./conversation-actions";
+import { AwayUndo } from "./dashboard/Inbox";
 import { Finder } from "./finder";
 import { Icon } from "./icon";
 import { LinkAction } from "./journal";
@@ -107,7 +108,10 @@ export function Conversations({
 	const visible = page === null && showAll ? workspace.conversations : regular;
 	const rows =
 		page === null ? visible : visible.filter((row) => row.nodes.includes(page));
-	const activity = useActivity(page, !form && rows.some(boundCodex));
+	const see = workspace.see;
+	const sampled = useActivity(page, !see && !form && rows.some(boundCodex));
+	const activity = (row: Conversation) =>
+		see?.status(row.number) ?? sampled?.[row.key];
 	const panel = workspace.navigation.panels.get(page);
 	const selected = panel?.key;
 	const select = (key?: string) =>
@@ -326,6 +330,11 @@ export function Conversations({
 					const identity = label(row);
 					const codex = row.provider === "codex";
 					const actionable = codex && row.bound && workspace.canManage;
+					const undo =
+						page === null &&
+						see?.snapshot?.putAwayUndo.find(
+							(click) => click.id === String(row.number),
+						);
 					const details = `conversation-${row.key}`;
 					return (
 						<fieldset
@@ -386,11 +395,8 @@ export function Conversations({
 									<span className="uncertain">Uncertain</span>
 								) : (
 									row.provider === "codex" && (
-										<small
-											className="activity"
-											data-state={activity?.[row.key]}
-										>
-											{activity?.[row.key] ?? "Unavailable"}
+										<small className="activity" data-state={activity(row)}>
+											{activity(row) ?? "Unavailable"}
 										</small>
 									)
 								)}
@@ -401,6 +407,9 @@ export function Conversations({
 									className="session-hint"
 									data-name={row.name}
 								/>
+							)}
+							{undo && see && (
+								<AwayUndo key={JSON.stringify(undo)} see={see} click={undo} />
 							)}
 							{codex && (
 								<button
@@ -478,7 +487,8 @@ export function Conversations({
 						recipients={visible.filter(boundCodex)}
 						row={chat}
 						openPeer={select}
-						activity={activity?.[chat.key]}
+						activity={activity(chat)}
+						see={see}
 						close={() => select(undefined)}
 					/>
 				</LinkAction>

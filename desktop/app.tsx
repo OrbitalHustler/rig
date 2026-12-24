@@ -11,6 +11,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { Conversations } from "./conversations";
+import { Inbox } from "./dashboard/Inbox";
 import { Icon } from "./icon";
 import { Incidents } from "./incidents";
 import { JournalRecovery } from "./journal-auto";
@@ -445,6 +446,17 @@ function App() {
 					<Icon name="rig" />
 					Rig
 				</header>
+				{workspace.see && (
+					<button
+						type="button"
+						className="all-conversations"
+						aria-current={workspace.navigation.dashboard || undefined}
+						disabled={!workspace.canNavigate}
+						onClick={() => workspace.showDashboard()}
+					>
+						<Icon name="rig" /> Conversations
+					</button>
+				)}
 				<button
 					type="button"
 					className="all-conversations"
@@ -483,7 +495,10 @@ function App() {
 			<main>
 				<TabBar workspace={workspace} />
 				<section className="document" inert={workspace.frozen}>
-					{workspace.navigation.all ? (
+					{workspace.see && loaded && (
+						<Inbox workspace={workspace} see={workspace.see} />
+					)}
+					{workspace.navigation.dashboard ? null : workspace.navigation.all ? (
 						<Conversations workspace={workspace} page={null} />
 					) : active ? (
 						<Editor key={active.id} page={active} sessions={sessions} />

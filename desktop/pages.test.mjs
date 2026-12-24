@@ -2496,7 +2496,7 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 	}
 	await click("New Claude");
 	await click("Start in background");
-	await click("Refresh list");
+	await expect(win.getByText("Claude #5", { exact: true })).toBeVisible();
 	const threads = [...daemon.threads.values()];
 	threads[0].status.type = "active";
 	threads[2].status.type = "notLoaded";
@@ -2524,6 +2524,7 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 		"INSERT INTO conversation_names SELECT rig,? FROM conversations WHERE number=3",
 	).run(name);
 	db.exec("COMMIT");
+	await click("Refresh list");
 	const rows = win.locator(".session");
 	const open = win.getByRole("button", { name: /Codex #3.*Linked/ });
 	const herdr = rows.nth(2).getByTitle(/^Open in Herdr App/);
@@ -7717,5 +7718,293 @@ test("Page history keeps the draft on failed flush and rereads a lost Bring back
 			.map((r) => r.operation),
 		["baseline", "edit", "revert", "edit"],
 	);
+	await d.close();
+});
+
+// Installed only in the disposable checkout's preload.
+function inventedSee(context, initial) {
+	const listeners = new Set();
+	let release;
+	const clicks = [],
+		histories = [],
+		reads = [];
+	let state = initial,
+		reply;
+	const publish = (next) => {
+		state = next;
+		for (const dirty of listeners) dirty();
+	};
+	context.exposeInMainWorld("fixture", {
+		publish,
+		release: () => release(),
+		answer: (result, next, hold) => {
+			reply = {
+				result,
+				next,
+				gate: hold
+					? new Promise((resolve) => {
+							release = resolve;
+						})
+					: undefined,
+			};
+		},
+		log: () => ({ clicks, histories, reads }),
+	});
+	return {
+		onDashboard: (callback) => {
+			listeners.add(callback);
+			return () => listeners.delete(callback);
+		},
+		dashboard: async () => {
+			reads.push(listeners.size);
+			return state;
+		},
+		dashboardAction: async (click) => {
+			clicks.push(click);
+			await reply.gate;
+			state = reply.next;
+			return reply.result;
+		},
+		seeHistory: async (id) => {
+			histories.push(id);
+			return [
+				{
+					history: "9",
+					at: 1798000000,
+					actor: "You",
+					event: "Undone",
+					turn: "b",
+				},
+			];
+		},
+	};
+}
+
+test("See dashboard follows Core through lost replies, navigation and put-away Undo", async (t) => {
+	const checkout = desktopCheckout(t);
+	symlinkSync(resolve("target"), join(checkout, "target"));
+	const d = desktop(t, join(checkout, "desktop/main.cjs"));
+	account(d.home);
+	writeFileSync(
+		join(d.home, ".local/bin/herdr-app"),
+		`#!/bin/sh
+case "$1 $2" in
+"ls ") echo '{"spaces":[]}' ;;
+"do space.new") echo "$3" >> "$HOME/creates"; echo '{"terminal":"t1"}' ;;
+esac
+`,
+		{ mode: 0o700 },
+	);
+	const db = seedTree(t, d.profile, d.database, [
+		[1, "a", "Coastal walks", "", null],
+		[2, "b", "Archives", "", null, 2, 1],
+		[3, "c", "Distances", "", 1],
+	]);
+	const add = db.prepare(
+		"INSERT INTO conversations(rig,cwd,provider,root,session,account) VALUES(?,'nodes/1','codex','fixture',?,'Local')",
+	);
+	const link = db.prepare("INSERT INTO links(rig,node) VALUES(?,?)");
+	const rows = [
+		"Map the cliffs",
+		"Find a walking route",
+		"Check train times",
+		"Verify the elevation",
+		"Plan the return",
+		"Compare sea views",
+		"Check the tides",
+		"Review the draft",
+		"Trace the old path",
+		"Find a picnic spot",
+	].map((name, i) => {
+		const id = String(i + 1);
+		const working = i > 3;
+		return {
+			id,
+			name,
+			turn: "a",
+			history: "7",
+			agent: "codex",
+			nodes: [[{ id: "1", name: "Coastal walks" }]],
+			section: working ? "Working" : "Your turn",
+			activity: working ? "Working" : i === 1 ? "Waiting" : "Finished",
+			reason: working ? "Working" : i === 1 ? "Asks permission" : "Finished",
+			questions: 0,
+			watches: [],
+			mail: [],
+			since: Math.floor(Date.now() / 1000) - 310,
+			watch: "current",
+			action: working || i === 1 ? null : "Done",
+			line: {
+				kind: working ? "task" : "reply",
+				text: working
+					? "Compare the two paths along the coast."
+					: "The route starts by the lighthouse.",
+			},
+		};
+	});
+	for (let n = 1; n <= 11; n++) {
+		const key = crypto.randomUUID();
+		add.run(key, crypto.randomUUID());
+		link.run(key, n === 11 ? 2 : 1);
+	}
+	const away = { id: "11", action: "Undo", turn: "b", history: "8" };
+	const initial = {
+		rows,
+		checked: 11,
+		total: 11,
+		failed: [],
+		terminal: [],
+		checkedIds: [...rows.map((r) => r.id), "11"],
+		putAwayUndo: [away],
+	};
+	const preload = join(checkout, "desktop/preload.cjs");
+	const marker = 'contextBridge.exposeInMainWorld("pages", {';
+	writeFileSync(
+		preload,
+		readFileSync(preload, "utf8").replace(
+			marker,
+			marker +
+				"\n...(" +
+				inventedSee.toString() +
+				")(contextBridge," +
+				JSON.stringify(initial) +
+				"),",
+		),
+	);
+	const win = await d.launch(d.profile, undefined, [1440, 850]);
+	const button = (name) => win.getByRole("button", { name, exact: true });
+	const done = button("Done Map the cliffs");
+	const log = () => win.evaluate(() => window.fixture.log());
+	const answer = (result, next) =>
+		win.evaluate(([r, s]) => window.fixture.answer(r, s), [result, next]);
+	await expect(done).toBeVisible();
+	assert.equal((await log()).reads[0], 1);
+	await d.shot("dashboard-wide");
+	await d.resize(760, 680);
+	await d.shot("dashboard-narrow");
+	const before = (await log()).reads.length;
+	await win.evaluate((s) => {
+		window.fixture.publish(s);
+		window.fixture.publish(s);
+		window.fixture.publish({
+			...s,
+			checked: 10,
+			checkedIds: s.checkedIds.slice(0, 10),
+			failed: [{ id: "11", name: "Archived" }],
+		});
+	}, initial);
+	await expect(win.getByText(/Checked 10 of 11/)).toBeVisible();
+	assert.equal((await log()).reads.length - before, 2);
+	await win.evaluate(() => window.fixture.publish());
+	await expect(win.getByText(/updates paused/)).toBeVisible();
+	await expect(done).toHaveCount(0);
+	await expect(win.locator(".db-row")).toHaveCount(10);
+	await win.evaluate((s) => window.fixture.publish(s), initial);
+	const recent = {
+		...initial,
+		rows: [
+			{
+				...rows[0],
+				history: "9",
+				section: "Done recently",
+				reason: "Done",
+				activity: "Done",
+				action: "Undo",
+			},
+			...rows.slice(1),
+		],
+	};
+	await answer("failed", initial);
+	await done.click();
+	await expect(win.locator(".db-warning[role=alert]")).toBeVisible();
+	await answer("unknown", recent);
+	await done.click();
+	const undo = button("Undo Map the cliffs");
+	await expect(undo).toBeVisible();
+	assert.deepEqual((await log()).clicks.slice(1), [
+		{ id: "1", turn: "a", history: "7", action: "Done" },
+	]);
+	await answer("stale", recent);
+	await undo.click();
+	await expect(win.getByText(/Undo was not applied/)).toBeVisible();
+	await answer("applied", initial);
+	await undo.click();
+	await expect(done).toBeVisible();
+	await win.evaluate((s) => window.fixture.answer("applied", s, true), recent);
+	await done.dblclick();
+	await win.evaluate(() => window.fixture.release());
+	await expect(undo).toBeVisible();
+	assert.equal((await log()).clicks.length, 5);
+	await expect(win.locator(".db-warning[role=alert]")).toHaveCount(0);
+	await win.evaluate((s) => window.fixture.publish(s), initial);
+	const last = win.locator('.db-name a[href="#conversation/10"]');
+	await last.focus();
+	const scroll = () => win.locator(".db-list").evaluate((e) => e.scrollTop);
+	const top = await scroll();
+	assert.ok(top > 0);
+	await last.click();
+	await button("Journal").click();
+	await expect(win.locator(".see-event")).toContainText("Undone · You");
+	assert.equal((await log()).histories.at(-1), "10");
+	await button("Back").click();
+	await expect(last).toBeFocused();
+	assert.equal(await scroll(), top);
+	await last.click();
+	await win.evaluate((s) => window.fixture.publish(s), {
+		...initial,
+		rows: [...rows.slice(0, 9), { ...rows[0], name: rows[9].name, id: "10" }],
+	});
+	await expect(win.locator('.db-row[data-id="10"]')).toHaveAttribute(
+		"data-section",
+		"Your turn",
+	);
+	await button("Back").click();
+	await expect(last).toBeVisible();
+	await expect(last).toBeFocused();
+	await expect(last).toBeInViewport();
+	const secondNode = win.locator('.db-list a[href="#node/1"]').last();
+	await expect(win.locator('.db-list a[href="#node/1"]')).toHaveCount(2);
+	await secondNode.focus();
+	const atNode = await scroll();
+	await secondNode.click();
+	await expect(d.title()).toHaveValue("Coastal walks");
+	await button("Back").click();
+	await expect(secondNode).toBeFocused();
+	assert.equal(await scroll(), atNode);
+	await win.locator(".db-top").first().dblclick();
+	await expect(d.title()).toHaveValue("Coastal walks");
+	await button("All conversations").click();
+	await button("Close conversation").click();
+	await expect(win.locator(".activity").first()).toHaveText("Finished");
+	await win.getByRole("button", { name: /put away.*1/i }).click();
+	await answer("applied", { ...initial, putAwayUndo: [] });
+	await button("Undo").click();
+	await expect(button("Undo")).toHaveCount(0);
+	assert.deepEqual((await log()).clicks.at(-1), away);
+	await win.locator("#page-3").click();
+	await button("Close Coastal walks").click();
+	await button("Conversations").click();
+	await button("Collapse Coastal walks").click();
+	await d.close();
+	const reopened = await d.launch();
+	await expect(reopened.locator(".db-row").first()).toBeVisible();
+	await expect(
+		reopened.getByRole("button", { name: "Expand Coastal walks" }),
+	).toBeVisible();
+	for (const name of [
+		"All conversations",
+		"New Claude",
+		"Start in background",
+		"Conversations",
+	])
+		await reopened.getByRole("button", { name, exact: true }).click();
+	await reopened.evaluate((s) => window.fixture.publish(s), {
+		...initial,
+		terminal: [{ id: "12", name: "Pack a lunch" }],
+	});
+	await reopened.getByRole("link", { name: "Open Pack a lunch" }).click();
+	const creates = join(d.home, "creates");
+	await expect.poll(() => existsSync(creates)).toBe(true);
+	assert.equal(readFileSync(creates, "utf8").trim().split("\n").length, 1);
 	await d.close();
 });

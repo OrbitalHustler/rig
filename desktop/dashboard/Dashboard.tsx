@@ -143,7 +143,7 @@ export function Dashboard({
 	const [warning, setWarning] = useState("");
 	const sets = useMemo(() => groups(rows), [rows]);
 	const pending = useRef<HTMLElement | null>(null);
-	const list = useRef<HTMLElement>(null);
+	const list = useRef<HTMLDivElement>(null);
 	useLayoutEffect(() => {
 		const next = pending.current;
 		if (!next || document.activeElement !== document.body) return;
@@ -222,7 +222,7 @@ export function Dashboard({
 			{sets.length || failed.length || terminal.length ? (
 				<div className="db-layout">
 					<Shortcuts sets={sets} complete={complete && !terminal.length} />
-					<main
+					<div
 						className="db-list"
 						ref={list}
 						tabIndex={-1}
@@ -321,7 +321,7 @@ export function Dashboard({
 						{terminal.length > 0 && (
 							<Names items={terminal} open={open} terminal />
 						)}
-					</main>
+					</div>
 				</div>
 			) : (
 				<div className="db-empty">

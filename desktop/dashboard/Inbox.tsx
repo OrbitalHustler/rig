@@ -1,0 +1,151 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { Workspace } from "../workspace";
+import type { Click, Navigate, SeeEvent } from "./contract";
+import { Dashboard } from "./Dashboard";
+import { type See, watch } from "./see";
+import "./inbox.css";
+
+const seconds = () => Math.floor(Date.now() / 1000);
+export function Inbox({ workspace, see }: { workspace: Workspace; see: See }) {
+	const [now, setNow] = useState(seconds);
+	const [notice, setNotice] = useState("");
+	const origin = useRef<{ element: Element | null; selector: string } | null>(
+		null,
+	);
+	const visible = workspace.navigation.dashboard;
+	useLayoutEffect(() => {
+		if (!visible) return;
+		if (origin.current) {
+			const { element, selector } = origin.current;
+			if (element instanceof HTMLElement && element.isConnected)
+				element.focus({ preventScroll: true });
+			else {
+				const link = document.querySelector<HTMLElement>(selector);
+				const target =
+					link ??
+					document.querySelector<HTMLElement>(".see-dashboard .db-list");
+				target?.focus({ preventScroll: true });
+				link?.scrollIntoView({ block: "nearest" });
+			}
+		}
+		origin.current = null;
+		setNow(seconds());
+		const tick = setInterval(() => setNow(seconds()), 30000);
+		return () => clearInterval(tick);
+	}, [visible]);
+	const open: Navigate = async (target, mode) => {
+		setNotice("");
+		origin.current = {
+			element: document.activeElement,
+			selector: `.see-dashboard a[href="#${target.kind}/${CSS.escape(target.id)}"]`,
+		};
+		if (target.kind === "node") {
+			const page = workspace.pages.find((p) => String(p.id) === target.id);
+			if (page) workspace.select(page.id, mode === "background");
+			else setNotice("Page unavailable. Check the page tree.");
+			return;
+		}
+		const row = workspace.conversations.find(
+			(r) => r.bound && String(r.number) === target.id,
+		);
+		if (!row) {
+			setNotice("Conversation unavailable. Check All conversations.");
+			return;
+		}
+		if (row.provider === "codex") workspace.panel(null, row.key);
+		else {
+			const reply = await workspace.conversation(null, {
+				action: "open",
+				key: row.key,
+			});
+			setNotice(
+				reply?.message ?? (reply ? "" : "Could not open the terminal."),
+			);
+		}
+	};
+	return (
+		<div className="see-dashboard" hidden={!visible}>
+			{notice && <div role="alert">{notice}</div>}
+			<Dashboard
+				snapshot={see.snapshot}
+				now={now}
+				open={open}
+				act={(click) => see.act(click)}
+				connected={see.available}
+			/>
+		</div>
+	);
+}
+
+export function AwayUndo({ see, click }: { see: See; click: Click }) {
+	const [message, setMessage] = useState("");
+	const [saving, setSaving] = useState(false);
+	return (
+		<>
+			<button
+				type="button"
+				disabled={saving || !see.available}
+				onClick={async () => {
+					setSaving(true);
+					const result = await see.act(click);
+					setMessage(
+						result === "applied"
+							? ""
+							: result === "stale"
+								? "Conversation changed."
+								: result === "failed"
+									? "Could not save Undo."
+									: "Undo unconfirmed. Check the refreshed list.",
+					);
+					setSaving(false);
+				}}
+			>
+				Undo
+			</button>
+			{message && (
+				<span className="undo-error" role="alert">
+					{message}
+				</span>
+			)}
+		</>
+	);
+}
+
+export function SeeHistory({
+	id,
+	connected,
+}: {
+	id: string;
+	connected: boolean;
+}) {
+	const [events, setEvents] = useState<SeeEvent[]>();
+	const [failed, setFailed] = useState(false);
+	useEffect(() => {
+		if (!connected) return;
+		const reader = watch(
+			window.pages.onDashboard,
+			() => window.pages.seeHistory(id),
+			(next) => {
+				if (next) setEvents(next);
+				setFailed(!next);
+			},
+		);
+		return reader.stop;
+	}, [connected, id]);
+	return (
+		<>
+			{(!connected || failed) && (
+				<p role="status">
+					Conversation history unavailable.{" "}
+					{events?.length ? "Showing earlier events." : ""}
+				</p>
+			)}
+			{events?.map((e) => (
+				<div key={e.history} className="see-event">
+					<strong>{e.event}</strong> · {e.actor} ·{" "}
+					{new Date(e.at * 1000).toLocaleString()}
+				</div>
+			))}
+		</>
+	);
+}

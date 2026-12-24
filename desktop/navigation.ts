@@ -8,7 +8,7 @@ type Position = {
 	offset: number;
 };
 type Panel = { key: string; journal: boolean };
-type Destination = number | "all";
+type Destination = number | "all" | "dashboard";
 type Resume = {
 	all?: boolean;
 	global?: Panel;
@@ -42,6 +42,9 @@ export class Navigation {
 		forward: [],
 	};
 	constructor(private pages: () => Page[]) {}
+	get dashboard() {
+		return this.selected === "dashboard";
+	}
 	get all() {
 		return this.selected === "all";
 	}
@@ -83,36 +86,46 @@ export class Navigation {
 		}
 		return { ...this.layout, resume };
 	}
-	async load(layout: Layout | null) {
-		if (layout) {
-			this.slots = [...new Set(layout.tabs)];
-			for (const id of layout.collapsed) this.collapsed.add(id);
-			const tabs = this.tabs;
-			const resume = layout.resume;
-			if (resume) {
-				if (resume.global) this.panels.set(null, resume.global);
-				this.initial = {
-					tree: resume.tree,
-					focus:
-						resume.all || tabs.some((p) => p.id === layout.selected)
-							? resume.focus
-							: "markdown",
-				};
-				for (const { id, body } of tabs) {
-					const panel = resume.panels[id];
-					if (panel) this.panels.set(id, panel);
-					const position = resume.positions[id];
-					if (position && (await fingerprint(body)) === position.hash)
-						this.positions.set(id, { ...position, body });
-				}
+	async load(layout: Layout | null, dashboard = false) {
+		if (!layout) {
+			this.show(
+				dashboard
+					? "dashboard"
+					: this.pages().find((p) => p.parent === null)?.id,
+			);
+			return;
+		}
+		this.slots = [...new Set(layout.tabs)];
+		for (const id of layout.collapsed) this.collapsed.add(id);
+		const tabs = this.tabs;
+		const resume = layout.resume;
+		if (resume) {
+			if (resume.global) this.panels.set(null, resume.global);
+			this.initial = {
+				tree: resume.tree,
+				focus:
+					resume.all || tabs.some((p) => p.id === layout.selected)
+						? resume.focus
+						: "markdown",
+			};
+			for (const { id, body } of tabs) {
+				const panel = resume.panels[id];
+				if (panel) this.panels.set(id, panel);
+				const position = resume.positions[id];
+				if (position && (await fingerprint(body)) === position.hash)
+					this.positions.set(id, { ...position, body });
 			}
+		}
+		if (dashboard) {
+			this.initial = { tree: resume?.tree ?? 0 };
+			this.show("dashboard");
+		} else
 			this.show(
 				resume?.all
 					? "all"
 					: (tabs.find((page) => page.id === layout.selected)?.id ??
 							tabs[0]?.id),
 			);
-		} else this.show(this.pages().find((p) => p.parent === null)?.id);
 	}
 	reveal(id: number) {
 		for (const parent of indexTree(this.pages(), this.collapsed).ancestors(id))
@@ -169,10 +182,10 @@ export class Navigation {
 	prune() {
 		const live = new Set(this.pages().map((p) => p.id));
 		this.history.back = this.history.back.filter(
-			(id) => id === "all" || live.has(id),
+			(id) => typeof id !== "number" || live.has(id),
 		);
 		this.history.forward = this.history.forward.filter(
-			(id) => id === "all" || live.has(id),
+			(id) => typeof id !== "number" || live.has(id),
 		);
 		this.skipCurrent();
 	}

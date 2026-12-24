@@ -713,3 +713,36 @@ for (const cached of [true, false])
 		await expect(body).toHaveText("Keep typing");
 		assert.deepEqual(errors, []);
 	});
+
+test("See retries a silent outage and ignores an earlier connection's reply", async (t) => {
+	const delayed = Promise.withResolvers();
+	const listeners = new Set();
+	const saved = { rows: [], checkedIds: ["1"] };
+	const fresh = { rows: [], checkedIds: ["2"] };
+	const reads = [undefined, saved, delayed.promise, fresh];
+	const { workspace, api, tick } = await fixture(t, {
+		onDashboard: (fn) => {
+			listeners.add(fn);
+			return () => listeners.delete(fn);
+		},
+		dashboard: async () => reads.shift(),
+	});
+	const see = workspace.see;
+	assert.equal(see.available, false);
+	await tick();
+	assert.equal(see.snapshot, saved);
+	for (const dirty of listeners) dirty();
+	api.connection(false);
+	assert.equal(see.available, false);
+	assert.equal(see.snapshot, saved);
+	assert.equal(listeners.size, 0);
+	api.connection(true);
+	await settle();
+	assert.equal(see.available, true);
+	assert.equal(see.snapshot, fresh);
+	delayed.resolve(saved);
+	await settle();
+	assert.equal(see.snapshot, fresh);
+	assert.equal(listeners.size, 1);
+	assert.equal(reads.length, 0);
+});

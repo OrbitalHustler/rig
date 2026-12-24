@@ -8,7 +8,7 @@ import type {
 	NodeRef,
 	Target,
 } from "./contract";
-import { attention, type Line, type Team } from "./groups";
+import { attention, type Line, reasonText, type Team } from "./groups";
 import "./team.css";
 
 const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" });
@@ -132,12 +132,9 @@ function Paths({
 type Actions = Pick<DashboardProps, "now" | "open"> & {
 	act?: (click: Click) => void;
 };
-export function reasonText(row: Pick<Conversation, "reason" | "questions">) {
-	const count = row.questions;
-	if (!count) return row.reason;
-	const words = `${count} question${count === 1 ? "" : "s"}`;
-	return row.reason === "Needs an answer" ? words : `${words} · ${row.reason}`;
-}
+
+export { reasonText } from "./groups";
+
 function ConversationLine({
 	line,
 	tops,
