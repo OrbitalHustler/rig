@@ -18,46 +18,46 @@ export function inside(
 	rows: Conversation[],
 	now: number,
 ) {
-	const here = (r: Conversation) =>
-		r.nodes.some((path) => path.at(-1)?.id === node.id);
-	const moved = (r: Conversation) => ended.includes(r.id) && !here(r);
-	const { roots, visit } = branches(rows);
-	const order = roots.flatMap((root) => visit(root, [])).map((l) => l.row);
-	const shown = new Set<string>();
+	const here: Conversation[] = [];
+	const recent: Conversation[] = [];
+	const moved: Conversation[] = [];
+	const older: Conversation[] = [];
+	const { roots, children } = branches(rows);
+	const departed = new Set(ended);
+	// Only a worker without its own visit inherits its pilot's section.
+	function place(row: Conversation, section?: Conversation[]) {
+		const done = row.activity === "Done";
+		if (row.nodes.some((path) => path.at(-1)?.id === node.id)) {
+			if (!done) section = here;
+			else
+				section =
+					row.since !== null && now - row.since < 3 * 86400 ? recent : older;
+		} else if (departed.has(row.id)) section = done ? older : moved;
+		section?.push(row);
+		for (const child of children.get(row.id) ?? []) place(child, section);
+	}
+	for (const root of roots) place(root);
+
 	const groups: Group[] = [];
 	function add(name: string, list: Conversation[], form?: Group["form"]) {
-		const cards = [];
-		for (const row of list) {
-			if (shown.has(row.id)) continue;
-			const lines = visit(row, []).filter((l) => !shown.has(l.row.id));
-			for (const line of lines) shown.add(line.row.id);
-			cards.push({ target: chat(row), lines });
-		}
-		if (cards.length)
-			groups.push({
-				name,
-				cards: cards.sort((a, b) => rank(a) - rank(b)),
-				limit: 4,
-				form,
-			});
+		if (!list.length) return;
+		const { roots, visit } = branches(list);
+		const cards = roots.map((row) => ({
+			target: chat(row),
+			lines: visit(row, []),
+		}));
+		groups.push({
+			name,
+			cards: cards.sort((a, b) => rank(a) - rank(b)),
+			limit: 4,
+			form,
+		});
 	}
-	const live = order.filter((r) => r.activity !== "Done");
-	const done = order
-		.filter((r) => r.activity === "Done")
-		.sort((a, b) => (b.since ?? 0) - (a.since ?? 0));
-	const recent = (r: Conversation) =>
-		r.since !== null && now - r.since < 3 * 86400;
-	add("Here now", live.filter(here));
-	add(
-		"Finished lately",
-		done.filter((r) => here(r) && recent(r)),
-		"line",
-	);
-	add("Moved elsewhere", live.filter(moved));
-	add(
-		"Older",
-		done.filter((r) => here(r) || moved(r)),
-		"older",
-	);
+	const newest = (a: Conversation, b: Conversation) =>
+		(b.since ?? 0) - (a.since ?? 0);
+	add("Here now", here);
+	add("Finished lately", recent.sort(newest), "line");
+	add("Moved elsewhere", moved);
+	add("Older", older.sort(newest), "older");
 	return groups;
 }

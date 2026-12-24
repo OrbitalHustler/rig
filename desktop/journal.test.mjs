@@ -136,11 +136,11 @@ function fixture({ inside, dashboard, extra = 0, reader, large }) {
 		}),
 		dashboard: async () => dashboard,
 		onDashboard: (listener) => {
-			window.publish = () => {
-				listener();
-			};
+			window.publish = () =>
+				window.dispatchEvent(new Event("dashboardChanged"));
 			window.board = dashboard;
-			return () => {};
+			window.addEventListener("dashboardChanged", listener);
+			return () => window.removeEventListener("dashboardChanged", listener);
 		},
 		summaries: async (enabled) => {
 			dashboard.reader.enabled = enabled;
@@ -149,7 +149,7 @@ function fixture({ inside, dashboard, extra = 0, reader, large }) {
 		},
 		seeHistory: async () => [],
 		onChange(listener) {
-			window.refreshList = () => listener(1);
+			window.refreshList = (sequence = 1) => listener(sequence);
 		},
 		onConnection(listener) {
 			window.connection = listener;
@@ -309,10 +309,11 @@ function fixture({ inside, dashboard, extra = 0, reader, large }) {
 				]) {
 					const id = String(number);
 					const key = number === 102 ? request.key : id;
-					const pilot = number === 103 ? request.key : undefined;
+					const pilot =
+						number === 103 || number === 106 ? request.key : undefined;
 					const doneAt =
 						activity === "Done"
-							? now - (number === 105 ? 2 : 3) * 86400
+							? now - (number === 105 ? 3600 : 3 * 86400)
 							: undefined;
 					const moved = number === 106;
 					if (doneAt) dashboard.settled[String(number)] = doneAt;
@@ -328,12 +329,12 @@ function fixture({ inside, dashboard, extra = 0, reader, large }) {
 						stretches: [{ node: 1, ended: moved ? Date.now() : null }],
 					});
 					dashboard.checkedIds.push(id);
-					if (line)
+					if (line || number === 105)
 						dashboard.rows.push({
 							id,
 							name,
 							turn: null,
-							section: activity,
+							section: doneAt ? "Done recently" : activity,
 							activity,
 							reason: activity,
 							nodes: [],
@@ -342,10 +343,10 @@ function fixture({ inside, dashboard, extra = 0, reader, large }) {
 							mail: [],
 							watches: [],
 							watch: "current",
-							since: now - 360,
+							since: now - (doneAt ? 4 * 86400 : 360),
 							action: null,
 							pilot: pilot ? "102" : undefined,
-							line: { kind: "reply", text: line },
+							line: line ? { kind: "reply", text: line } : undefined,
 						});
 				}
 				dashboard.total = dashboard.checked = dashboard.checkedIds.length;
@@ -2050,6 +2051,51 @@ for (const width of [1440, 760])
 		assert.equal(await p.evaluate(() => window.writes), 1);
 		await list.evaluate((el) => (el.scrollTop = 0));
 		await shot("groups");
+		await list.locator(".older button").click();
+		const moved = list.locator("h2").filter({ hasText: "Moved elsewhere" });
+		const firstMoved = list
+			.locator("h2 + .conversation-item")
+			.filter({ hasText: "Island guide" });
+		await expect(firstMoved).toHaveCount(1);
+		// Undo expires after a day. The node still has the same Done receipt.
+		await p.evaluate(() => {
+			window.board.rows = window.board.rows.filter((r) => r.id !== "105");
+			window.board.settled["105"] = Date.now() / 1000 - 86400;
+			window.publish();
+		});
+		const latest = list.locator("h2").filter({ hasText: "Finished lately" });
+		await expect(latest).toBeVisible();
+		await p.evaluate(() => {
+			window.board.settled["105"] = Date.now() / 1000 - 3 * 86400;
+			window.publish();
+		});
+		await expect(latest).toHaveCount(0);
+		await expect(list.locator(".older button")).toHaveText(/Older · 3/);
+
+		// Return the worker, then move its pilot. The new link wins over the old visit.
+		for (const pilotHere of [true, false]) {
+			await p.evaluate(async (here) => {
+				const snapshot = await window.pages.list();
+				const pilot = snapshot.rows.find((r) => r.number === 102);
+				const worker = snapshot.rows.find((r) => r.number === 106);
+				worker.nodes = [1];
+				if (!here) {
+					pilot.nodes = [2];
+					pilot.stretches = [{ node: 1, ended: Date.now() }];
+				}
+				const sequence = here ? 2 : 3;
+				window.pages.snapshot = async () => ({ ...snapshot, sequence });
+				window.refreshList(sequence);
+			}, pilotHere);
+			await expect(moved).toHaveCount(pilotHere ? 0 : 1);
+			await expect(
+				list.getByRole("group", { name: "Codex #106", exact: true }),
+			).toHaveCount(1);
+			if (!pilotHere)
+				await expect(moved.locator("+ .conversation-item")).toContainText(
+					"Check the winter ferry timetable",
+				);
+		}
 		assert.deepEqual(errors, []);
 	});
 

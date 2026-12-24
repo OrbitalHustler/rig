@@ -19,13 +19,20 @@ export function linked(workspace: Workspace, page: number) {
 	for (const [id, r] of byId) {
 		const state = states.get(id);
 		const here = r.nodes.includes(page);
-		if (!here && r.stretches?.some((s) => s.node === page && s.ended !== null))
-			ended.push(id);
+		const moved =
+			!here && r.stretches?.some((s) => s.node === page && s.ended !== null);
+		if (moved) ended.push(id);
 		const nodes = here ? [[node]] : [];
-		if (state) projected.push({ ...state, nodes });
-		else {
-			const since = snapshot?.settled?.[id];
-			const settled = !here || since !== undefined;
+		const since = snapshot?.settled?.[id];
+		if (state) {
+			// Dashboard ages measure activity. Only the receipt dates Done.
+			projected.push({
+				...state,
+				nodes,
+				since: state.activity === "Done" ? (since ?? null) : state.since,
+			});
+		} else {
+			const settled = (!here && !moved) || since !== undefined;
 			projected.push({
 				id,
 				name: r.name ?? "",
