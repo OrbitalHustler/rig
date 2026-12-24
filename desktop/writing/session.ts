@@ -110,6 +110,15 @@ export class Writer {
 	get words() {
 		return [this.pending?.text, this.draft].filter(Boolean).join("\n\n");
 	}
+	get ready() {
+		return (
+			!!this.snapshot &&
+			!!this.available &&
+			!this.busy &&
+			!this.pending &&
+			!frozen
+		);
+	}
 	get sending() {
 		return this.pending?.text;
 	}
@@ -197,7 +206,7 @@ export class Writer {
 			return;
 		}
 		const s = this.snapshot;
-		if (!s?.current || !this.available || this.busy || this.pending) return;
+		if (!s || !this.ready || (action.kind !== "send" && !s.current)) return;
 		const change = shown ?? s.change;
 		let request: ActRequest;
 		switch (action.kind) {

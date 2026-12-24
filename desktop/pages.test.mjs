@@ -2099,10 +2099,16 @@ async function sharedDaemon(t, home) {
 					return;
 				case "thread/queue/list":
 					return send({ data: [], nextCursor: null });
+				case "turn/start":
+					return fixture.start(params, send);
 				case "thread/queue/add":
 					return fixture.add(params, send, () => socket.terminate());
 				case "thread/read": {
 					const thread = { ...threads.get(params.threadId) };
+					if (observer && fixture.holdSee) {
+						fixture.releaseSee = () => send({ thread });
+						return;
+					}
 					if (
 						!observer &&
 						!params.includeTurns &&
@@ -6292,6 +6298,61 @@ test("hidden Codex replies survive close veto, storage retry and journal reopen"
 	await d.close();
 });
 
+test("Send starts one message while See is checking", async (t) => {
+	const d = desktop(t);
+	const daemon = await sharedDaemon(t, d.home);
+	fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
+	const win = await d.launch();
+	const button = (name) => win.getByRole("button", { name, exact: true });
+	await d.create();
+	await button("New Codex").click();
+	await button("Start Codex").click();
+	await win.locator(".session-open").click();
+	const draft = win.locator(".composer textarea");
+	await draft.fill("Start here");
+	const [thread] = daemon.threads.values();
+	const current = () =>
+		win.evaluate(
+			async (id) =>
+				(await window.pages.act(id, { kind: "read", client: null })).snapshot
+					.current,
+			thread.name.slice(4),
+		);
+	await expect.poll(current, { timeout: 15000 }).toBe(true);
+	daemon.holdSee = true;
+	daemon.changed(thread);
+	await expect.poll(() => typeof daemon.releaseSee).toBe("function");
+	await expect.poll(current).toBe(false);
+	daemon.start = (params, reply) => {
+		const turn = {
+			id: crypto.randomUUID(),
+			status: "completed",
+			completedAt: 12,
+			items: [
+				{
+					type: "userMessage",
+					clientId: params.clientUserMessageId,
+					content: params.input,
+				},
+			],
+		};
+		thread.turns.push(turn);
+		reply({ turn });
+	};
+	await expect(button("Send")).toBeEnabled({ timeout: 1000 });
+	await button("Send").click();
+	await expect.poll(() => thread.turns.length, { timeout: 1500 }).toBe(1);
+	assert.equal(await current(), false);
+	daemon.holdSee = false;
+	daemon.releaseSee();
+	await expect(draft).toHaveValue("");
+	await d.close();
+	assert.equal(daemon.calls.filter((c) => c.method === "turn/start").length, 1);
+	assert.deepEqual(thread.turns[0].items[0].content, [
+		{ type: "text", text: "Start here" },
+	]);
+});
+
 test("close refuses a racing send but saves its exact editable reply", async (t) => {
 	const d = desktop(t);
 	const daemon = await sharedDaemon(t, d.home);
@@ -6305,8 +6366,7 @@ test("close refuses a racing send but saves its exact editable reply", async (t)
 	const text = "  pending ✓\n";
 	await win.locator(".composer textarea").fill(text);
 	await button("When it has time").click();
-	// A newly bound conversation can take one See repair interval (10 s).
-	await expect(button("Send")).toBeEnabled({ timeout: 15000 });
+	await expect(button("Send")).toBeEnabled();
 	await win.locator(".composer textarea").focus();
 	// Main has closed admission, but the renderer hasn't received close yet.
 	await d.evaluateHandle(({ BrowserWindow }) => {
@@ -6348,8 +6408,7 @@ test("close waits for a hidden Codex refusal", async (t) => {
 	await button("When it has time").click();
 	// Let the initial read finish before gating the send's metadata request.
 	await win.locator(".composer textarea").fill("refused");
-	// A newly bound conversation can take one See repair interval (10 s).
-	await expect(button("Send")).toBeEnabled({ timeout: 15000 });
+	await expect(button("Send")).toBeEnabled();
 	let reject;
 	daemon.onMetadata = (thread, send) => {
 		if (reject) {
@@ -8078,6 +8137,9 @@ test("Act panel sends once, keeps drafts and exposes the exact approval and unce
 	);
 	await win.evaluate(() => window.actTrial.news(false));
 	await expect(button("Allow")).toBeDisabled();
+	await win.locator(".composer textarea").fill("New instruction");
+	await expect(button("Send")).toBeEnabled();
+	await win.locator(".composer textarea").fill("");
 	await win.evaluate(() => window.actTrial.news(true));
 	await expect(button("Allow")).toBeEnabled();
 	for (let i = 0; i < 90; i++) await win.evaluate(() => window.actTrial.news());

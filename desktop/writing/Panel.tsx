@@ -31,14 +31,11 @@ export function useWriting(id: string, name: string, connected: boolean) {
 	}, [editor, connected]);
 
 	const s = editor.snapshot;
-	const current =
-		connected &&
-		editor.available &&
-		s?.current &&
-		!editor.busy &&
-		!editor.sending;
+	const canSend = connected && editor.ready;
+	const current = canSend && s?.current;
 	const controls: Writing = {
 		draft: editor.draft,
+		canSend,
 		sending: !!editor.sending,
 		change: s?.change,
 		queued: s?.attempts.filter((a) => a.state === "queued").length ?? 0,

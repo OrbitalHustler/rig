@@ -42,6 +42,7 @@ export type Action =
 export type Writing = {
 	change?: string;
 	draft: string;
+	canSend?: boolean;
 	sending?: boolean;
 	queued: number;
 	requests: Request[];

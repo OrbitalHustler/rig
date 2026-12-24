@@ -7,7 +7,7 @@ type Props = {
 	conversation: Pick<Conversation, "id" | "name" | "turn" | "watch">;
 	writing: Writing;
 };
-function ready({ conversation, writing }: Props) {
+function targetReady({ conversation, writing }: Props) {
 	return conversation.watch === "current" && writing.work?.kind !== "stopping";
 }
 
@@ -29,7 +29,7 @@ export function Delivery({ attempt, ...props }: Props & { attempt: Attempt }) {
 				<button
 					className="remove-queued"
 					type="button"
-					disabled={!ready(props) || attempt.removing}
+					disabled={!targetReady(props) || attempt.removing}
 					onClick={() =>
 						props.writing.act(props.conversation.id, {
 							kind: "remove",
@@ -54,7 +54,7 @@ export function Delivery({ attempt, ...props }: Props & { attempt: Attempt }) {
 						)}
 						<button
 							type="button"
-							disabled={!ready(props)}
+							disabled={!targetReady(props)}
 							onClick={() => {
 								if (uncertain && !confirm) {
 									setConfirm(true);
@@ -153,13 +153,18 @@ export function Composer(props: Props & { loading?: boolean }) {
 	const { work, draft, requests } = writing;
 	const [mode, setMode] = useState<Mode>("Now");
 	const field = useRef<HTMLTextAreaElement>(null);
-	const disabled = !ready(props);
+	const disabled = !targetReady(props);
 	const act = (action: Action) => writing.act(conversation.id, action);
 	const turn = conversation.turn;
 	const waiting = writing.queued;
 	const tooLong = new TextEncoder().encode(draft).length > 65536;
+	const sendDisabled =
+		!(writing.canSend ?? !disabled) ||
+		writing.sending ||
+		tooLong ||
+		!draft.trim();
 	function send() {
-		if (disabled || writing.sending || tooLong || !draft.trim()) return;
+		if (sendDisabled) return;
 		act({ kind: "send", turn, text: draft, mode });
 		setMode("Now");
 		field.current?.focus();
@@ -246,7 +251,7 @@ export function Composer(props: Props & { loading?: boolean }) {
 						type="button"
 						className="write-send"
 						key={JSON.stringify([mode, draft])}
-						disabled={disabled || writing.sending || tooLong || !draft.trim()}
+						disabled={sendDisabled}
 						onClick={send}
 					>
 						Send
