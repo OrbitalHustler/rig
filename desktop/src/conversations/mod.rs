@@ -7,6 +7,7 @@ pub(crate) mod reads;
 pub(crate) use reads::sidebar;
 mod herdr;
 pub(crate) mod journal;
+pub(crate) mod see;
 pub(crate) mod state;
 use crate::{
     profile,
@@ -847,6 +848,7 @@ pub struct RollbackReader {
 
 pub struct CoreStore {
     pub reader: std::sync::Arc<RollbackReader>,
+    pub(crate) see: see::See,
     _owner: fs::File,
 }
 
@@ -872,6 +874,7 @@ impl CoreStore {
         }
         Ok(Self {
             reader: std::sync::Arc::new(reader),
+            see: see::See::default(),
             _owner: owner,
         })
     }

@@ -185,8 +185,15 @@ export function coreScenarios(setup) {
 	test("Core drains window-free publication across pause and service handoff", async (t) => {
 		const f = await setup(t);
 		batch(f, "first");
+		const first = "019abc00-0000-7000-8000-000000000001";
+		const next = "019abc00-0000-7000-8000-000000000002";
+		f.turns.at(-1).id = first;
+		f.turns.at(-1).completedAt = 1700000001;
+		const batchIds = ids(f);
+		const observed = f.db.prepare("SELECT turn FROM see WHERE rig=?");
 		f.set("enable");
 		const { service, answer } = await gatedReview(t, f);
+		await wait(t, () => observed.get(f.rig)?.turn === first);
 		assert.equal(
 			cli(f, "wake", "inspect", f.rig, "--client-id", crypto.randomUUID())
 				.error,
@@ -200,10 +207,15 @@ export function coreScenarios(setup) {
 			spawnSync(core, ["serve", "--profile", f.home], options(f)).status,
 			1,
 		);
+		// The admitted editor can still read and act during drain. Even
+		// a lost connection must not freeze the previous result as current.
+		f.turns.push({ id: next, status: "inProgress", completedAt: null });
+		f.disconnect();
+		await wait(t, () => observed.get(f.rig)?.turn === next);
 		await answer.writeFile(JSON.stringify("No window"));
 		await answer.close();
 		await stopped;
-		assert.deepEqual(f.inputs(), [ids(f)]);
+		assert.deepEqual(f.inputs(), [batchIds]);
 		assert.deepEqual(
 			f.journal().entries.map((e) => e.body),
 			["No window"],

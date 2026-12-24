@@ -69,6 +69,16 @@ enum Purpose {
     Activity,
 }
 
+fn result(mut reply: Value) -> Result<Value> {
+    ensure!(
+        reply.get("method").is_none()
+            && reply.get("error").is_none()
+            && reply["result"].is_object(),
+        "Unexpected daemon response"
+    );
+    Ok(reply["result"].take())
+}
+
 impl Client {
     pub fn connect(b: &Budget, root: &str) -> Result<Self> {
         Self::open(b, root, Purpose::Verify)
@@ -128,12 +138,7 @@ impl Client {
     }
 
     async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
-        let mut msg = self.exchange(method, params).await?;
-        ensure!(
-            msg.get("error").is_none() && msg["result"].is_object(),
-            "Unexpected daemon response"
-        );
-        Ok(msg["result"].take())
+        result(self.exchange(method, params).await?)
     }
 
     async fn exchange(&mut self, method: &str, params: Value) -> Result<Value> {
@@ -223,8 +228,7 @@ impl Client {
         let metadata = b
             .wait(self.read(kind, cwd, thread, false))
             .context("Cannot verify Codex thread")?;
-        let path = rollout_path(root, thread, &metadata)?;
-        verify_file(path).context("Missing saved history")?;
+        verify_history(root, thread, &metadata)?;
         Ok(metadata)
     }
 
@@ -302,6 +306,10 @@ fn rollout_path<'a>(root: &str, id: &str, t: &'a Value) -> Result<&'a Path> {
     );
 
     Ok(path)
+}
+
+fn verify_history(root: &str, thread: &str, metadata: &Value) -> Result<()> {
+    verify_file(rollout_path(root, thread, metadata)?).context("Missing saved history")
 }
 
 fn verify_file(path: &Path) -> Result<()> {

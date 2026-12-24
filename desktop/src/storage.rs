@@ -27,6 +27,13 @@ pub enum PageOperation {
     },
     JournalCommit(journal::Commit),
     List,
+    Dashboard,
+    DashboardAction {
+        click: conversations::see::Selection,
+    },
+    SeeHistory {
+        number: u64,
+    },
     Snapshot,
     Command {
         command: PageCommand,
@@ -69,6 +76,9 @@ impl PageOperation {
             Self::Journal { .. } => "journal",
             Self::JournalCommit(_) => "journalCommit",
             Self::List => "list",
+            Self::Dashboard => "dashboard",
+            Self::DashboardAction { .. } => "dashboardAction",
+            Self::SeeHistory { .. } => "seeHistory",
             Self::Snapshot => "snapshot",
             Self::Command { .. } => "command",
             Self::PageHistory { .. } => "pageHistory",
@@ -137,6 +147,9 @@ impl PageOperation {
                         ),
                 Self::List
                 | Self::Snapshot
+                | Self::Dashboard
+                | Self::DashboardAction { .. }
+                | Self::SeeHistory { .. }
                 | Self::Remember { .. }
                 | Self::Change { .. }
                 | Self::Create { .. }
@@ -150,7 +163,18 @@ impl PageOperation {
         }
         let pages = &mut store.writer()?;
         let value = match self {
-            Self::State { request } => request.apply(&mut pages.0)?,
+            Self::Dashboard => return store.see.dashboard(&mut pages.0),
+            Self::DashboardAction { click } => return store.see.act(&mut pages.0, click),
+            Self::SeeHistory { number } => return store.see.history(&pages.0, number),
+            Self::State { request } => {
+                use conversations::state::Request;
+                let binding = matches!(request, Request::Bind { .. } | Request::Import { .. });
+                let result = request.apply(&mut pages.0)?;
+                if binding && pages.0.total_changes() > 0 {
+                    store.see.reload();
+                }
+                result
+            }
             Self::JournalLinks { page, rig } => journal::links::list(&mut pages.0, page, rig)?,
             Self::SetJournalLink(change) => journal::links::set(&mut pages.0, change)?,
             Self::JournalAuto(request) => journal::auto::handle(&mut pages.0, request, failed)?,

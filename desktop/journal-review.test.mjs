@@ -104,9 +104,10 @@ async function setup(t) {
 						turns: [],
 					},
 				});
+			if (method === "thread/goal/get") return reply({ goal: null });
 			if (method === "thread/turns/list")
 				return reply({
-					data: turns,
+					data: params.itemsView === "summary" ? turns.slice(-1) : turns,
 					itemsRevision: "same",
 					nextCursor: null,
 				});
@@ -172,6 +173,9 @@ async function setup(t) {
 		assert.equal(result.stdout, `${JSON.stringify({ outcome })}\n`);
 	}
 	return {
+		disconnect() {
+			for (const socket of server.clients) socket.terminate();
+		},
 		stopFixture: () => owner.stop(),
 		startFixture: () => {
 			owner = serve(home);

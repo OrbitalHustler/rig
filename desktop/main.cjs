@@ -172,6 +172,7 @@ function openWindow(diagnostics) {
 		(sequence) => announce("change", sequence),
 		undefined,
 		(ok) => announce("connection", ok),
+		() => announce("dashboardChanged"),
 	);
 	let probe;
 	ipcMain.handle("activity", async (event, page) => {
@@ -197,16 +198,51 @@ function openWindow(diagnostics) {
 			probe = undefined;
 		}
 	});
-	async function snapshot() {
+	async function readWindow(operation) {
 		if (stopping || !core.current) return;
 		try {
-			return await (await core.acquire()).request({ op: "snapshot" });
+			return await (await core.acquire()).request(operation);
 		} catch {
 			return;
 		}
 	}
+	const snapshot = () => readWindow({ op: "snapshot" });
 	ipcMain.handle("snapshot", (event) => {
 		if (trusted(event)) return snapshot();
+	});
+	ipcMain.handle("dashboard", (event) => {
+		if (trusted(event)) return readWindow({ op: "dashboard" });
+	});
+	const decimal = (id) =>
+		typeof id === "string" &&
+		/^[1-9][0-9]*$/.test(id) &&
+		Number.isSafeInteger(Number(id));
+	ipcMain.handle("seeHistory", (event, id) => {
+		if (trusted(event) && decimal(id))
+			return readWindow({ op: "seeHistory", number: Number(id) });
+	});
+	ipcMain.handle("dashboardAction", async (event, click) => {
+		if (
+			!trusted(event) ||
+			stopping ||
+			!decimal(click?.id) ||
+			!valid(click.turn) ||
+			!decimal(click.history) ||
+			!["Done", "Undo"].includes(click.action)
+		)
+			return "failed";
+		const session = core.current;
+		if (!session || !(await session.ready) || core.current !== session)
+			return "failed";
+		const { id, turn, history, action } = click;
+		try {
+			return await session.request({
+				op: "dashboardAction",
+				click: { id, turn, history, action },
+			});
+		} catch (error) {
+			return error instanceof Disconnected ? "unknown" : "failed";
+		}
 	});
 
 	let conversation;

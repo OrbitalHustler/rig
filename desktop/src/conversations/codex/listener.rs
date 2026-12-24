@@ -1,12 +1,12 @@
 //! Passive reader. Notifications invalidate a snapshot, never supply its contents.
-#![allow(dead_code)] // Core integration follows the isolated listener proof.
-use super::{Budget, Client, Purpose};
+use super::{Budget, Client, Purpose, ThreadKind, verify_history};
+use crate::conversations::reads::Target;
 use anyhow::{Result, bail, ensure};
 use futures_util::{SinkExt, StreamExt};
-use rig_rules::{Input, Time, Watch};
+use rig_rules::{Snapshot, Time, Watch};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio_tungstenite::tungstenite::Message;
@@ -16,7 +16,7 @@ pub(crate) mod history;
 #[cfg(test)]
 mod proof;
 
-#[derive(Debug, PartialEq, serde::Serialize)]
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", content = "text", rename_all = "camelCase")]
 pub(crate) enum TurnLine {
     Task(String),
@@ -24,40 +24,135 @@ pub(crate) enum TurnLine {
     Reply(String),
 }
 
-fn now() -> Time {
+pub(crate) fn now() -> Time {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
 }
 
-struct Session<'a> {
-    budget: Budget,
-    client: Client,
-    threads: &'a BTreeSet<String>,
-    dirty: &'a mut VecDeque<String>,
+pub(crate) struct Reading {
+    pub snapshot: Snapshot,
+    pub started: Option<Time>,
+    pub line: Option<TurnLine>,
 }
 
-impl<'a> Session<'a> {
-    fn open(
-        root: &str,
-        threads: &'a BTreeSet<String>,
-        dirty: &'a mut VecDeque<String>,
-    ) -> Result<Self> {
-        // Bound each operation independently, not the lifetime of the reader.
+pub(crate) enum Update {
+    Checking,
+    Lost,
+    Read(Reading),
+}
+
+impl Update {
+    pub fn watch(&self, previous: Watch) -> Watch {
+        match self {
+            Self::Read(_) => Watch::Current,
+            _ if matches!(previous, Watch::NotWatching { .. }) => previous,
+            Self::Checking => Watch::CatchingUp,
+            Self::Lost => Watch::NotWatching { since: now() },
+        }
+    }
+}
+
+const TICK: Duration = Duration::from_millis(200);
+const REPAIR: Duration = Duration::from_secs(10);
+const DEADLINE: Duration = Duration::from_secs(5);
+// Private Codex rejected simultaneous reads at 200. Keep room for other
+// clients and let stalled replies occupy only their own places in the queue.
+const MAX_PENDING: usize = 32;
+
+/// Core drives this on a dedicated blocking worker. Bindings are immutable.
+/// A newly bound thread joins the existing socket without disturbing other reads.
+#[derive(Default)]
+pub(crate) struct Listener {
+    threads: BTreeMap<String, Target>,
+    session: Option<Session>,
+}
+
+impl Listener {
+    pub fn add(&mut self, target: Target) {
+        if let std::collections::btree_map::Entry::Vacant(slot) =
+            self.threads.entry(target.thread.clone())
+        {
+            if let Some(session) = &mut self.session {
+                session.ready.push_back(target.thread.clone());
+            }
+            slot.insert(target);
+        }
+    }
+
+    pub fn poll(&mut self, root: &str, mut emit: impl FnMut(&Target, Update)) {
+        if self.threads.is_empty() {
+            std::thread::sleep(TICK);
+            return;
+        }
+        let result = (|| -> Result<()> {
+            if self.session.is_none() {
+                self.session = Some(Session::open(root)?);
+            }
+            self.session
+                .as_mut()
+                .unwrap()
+                .step(root, &self.threads, &mut emit)
+        })();
+        if result.is_err() {
+            self.session = None;
+            for t in self.threads.values() {
+                emit(t, Update::Lost);
+            }
+            std::thread::sleep(TICK);
+        }
+    }
+}
+
+// One RPC at a time per conversation. Request IDs, not turn IDs, order replies.
+// A revert can legitimately make an earlier turn the latest again.
+enum Stage {
+    Metadata,
+    Goal(Value),
+    Latest(Value, Value),
+    Invalidated,
+}
+
+struct Pending {
+    thread: String,
+    stage: Stage,
+    deadline: Instant,
+}
+
+struct Session {
+    budget: Budget,
+    client: Client,
+    pending: BTreeMap<u32, Pending>,
+    ready: VecDeque<String>,
+    repair: Instant,
+}
+
+impl Session {
+    fn open(root: &str) -> Result<Self> {
+        // Bound the local handshake and socket writes separately from provider replies.
         let budget =
-            Budget::with_limits(Duration::from_secs(u32::MAX.into()), Duration::from_secs(5))?;
+            Budget::with_limits(Duration::from_secs(u32::MAX.into()), Duration::from_secs(1))?;
         let client = Client::open(&budget, root, Purpose::Messaging)?;
         Ok(Self {
             budget,
             client,
-            threads,
-            dirty,
+            pending: BTreeMap::new(),
+            ready: VecDeque::new(),
+            repair: Instant::now(),
         })
     }
 
-    // Client::call skips notifications. Here coalesce them even during a read.
-    fn read(&mut self, method: &str, params: Value) -> Result<Value> {
+    fn send(&mut self, thread: String, stage: Stage) -> Result<()> {
+        let (method, params) = match stage {
+            Stage::Metadata => ("thread/read", json!({"threadId":thread})),
+            Stage::Goal(_) => ("thread/goal/get", json!({"threadId":thread})),
+            Stage::Latest(..) => (
+                "thread/turns/list",
+                json!({"threadId":thread,"sortDirection":"desc","limit":1,"itemsView":"summary"}),
+            ),
+            Stage::Invalidated => unreachable!(),
+        };
         let client = &mut self.client;
         client.next += 1;
         let id = client.next;
@@ -67,138 +162,145 @@ impl<'a> Session<'a> {
                 .socket
                 .send(Message::text(request.to_string()))
                 .await?;
-            loop {
-                let mut msg = receive(client).await?;
-                if msg["method"].is_string() {
-                    invalidate(&msg, self.threads, self.dirty);
-                    continue;
-                }
-                ensure!(msg["id"] == id, "Unexpected reply");
-                return Ok(msg["result"].take());
-            }
-        })
+            Ok(())
+        })?;
+        self.pending.insert(
+            id,
+            Pending {
+                thread,
+                stage,
+                deadline: Instant::now() + DEADLINE,
+            },
+        );
+        Ok(())
     }
 
-    fn follow(
+    fn step(
         &mut self,
-        emit: &mut impl FnMut(&str, Input, Option<TurnLine>),
-        stop: &impl Fn() -> bool,
-        failed: &mut BTreeMap<String, Time>,
+        root: &str,
+        threads: &BTreeMap<String, Target>,
+        emit: &mut impl FnMut(&Target, Update),
     ) -> Result<()> {
-        let mut refresh = Instant::now();
-        while !stop() {
-            if Instant::now() >= refresh {
-                for t in self.threads {
-                    enqueue(self.dirty, t);
-                }
-                refresh = Instant::now() + Duration::from_secs(10);
+        let now = Instant::now();
+        // Deadlines and repairs run even if other chats send events continuously.
+        self.pending.retain(|_, read| {
+            if now < read.deadline {
+                return true;
             }
-            if self.dirty.is_empty() {
-                let event = self.budget.wait(async {
-                    tokio::time::timeout(Duration::from_millis(250), receive(&mut self.client))
-                        .await
-                        .ok()
-                        .transpose()
-                })?;
-                if let Some(msg) = event {
-                    invalidate(&msg, self.threads, self.dirty);
+            emit(&threads[&read.thread], Update::Lost);
+            false
+        });
+        if now >= self.repair {
+            for thread in threads.keys() {
+                if !self.pending.values().any(|read| &read.thread == thread)
+                    && !self.ready.contains(thread)
+                {
+                    self.ready.push_back(thread.clone());
                 }
             }
-            // Pop before I/O. On reconnect unfinished peers remain ahead
-            // of the timed-out thread when we enqueue the full set again.
-            if let Some(t) = self.dirty.pop_front() {
-                let metadata = self.read("thread/read", json!({"threadId":t}))?;
-                let goal = self.read("thread/goal/get", json!({"threadId":t}))?;
-                // The first message can appear just after the active notification.
-                let history = self.read(
-                    "thread/turns/list",
-                    json!({"threadId":t,"sortDirection":"desc","limit":1,"itemsView":"summary"}),
-                )?;
-                // Discard a mixed snapshot if Codex changed during any of the three reads.
-                if self.dirty.contains(&t) {
-                    continue;
+            self.repair = now + REPAIR;
+        }
+        while self.pending.len() < MAX_PENDING
+            && let Some(t) = self.ready.pop_front()
+        {
+            self.send(t, Stage::Metadata)?;
+        }
+        let Some(msg) = self.budget.wait(async {
+            tokio::time::timeout(TICK, receive(&mut self.client))
+                .await
+                .ok()
+                .transpose()
+        })?
+        else {
+            return Ok(());
+        };
+        if let Some(method) = msg["method"].as_str() {
+            if matches!(
+                method,
+                "thread/status/changed" | "thread/goal/updated" | "thread/goal/cleared"
+            ) && let Some(t) = msg["params"]["threadId"].as_str()
+                && let Some(target) = threads.get(t)
+            {
+                emit(target, Update::Checking);
+                if let Some(read) = self.pending.values_mut().find(|read| read.thread == t) {
+                    read.stage = Stage::Invalidated;
+                } else if !self.ready.iter().any(|other| other == t) {
+                    self.ready.push_back(t.to_owned());
                 }
-                match facts::snapshot(&t, metadata, history, goal) {
-                    Ok((snapshot, words)) => {
-                        emit(&t, Input::Read(snapshot), words);
-                        failed.remove(&t);
-                        emit(&t, Input::Observe(Watch::Current), None);
-                    }
-                    Err(_) => {
-                        let since = *failed.entry(t.clone()).or_insert_with(now);
-                        emit(&t, Input::Observe(Watch::NotWatching { since }), None);
-                    }
-                }
+            }
+            return Ok(());
+        }
+        self.reply(root, threads, emit, msg)
+    }
+
+    fn reply(
+        &mut self,
+        root: &str,
+        threads: &BTreeMap<String, Target>,
+        emit: &mut impl FnMut(&Target, Update),
+        msg: Value,
+    ) -> Result<()> {
+        let Some(Pending {
+            thread,
+            stage,
+            deadline,
+        }) = msg["id"]
+            .as_u64()
+            .and_then(|id| u32::try_from(id).ok())
+            .and_then(|id| self.pending.remove(&id))
+        else {
+            // Retired ID. Never let a late response complete a newer request.
+            return Ok(());
+        };
+        let target = &threads[&thread];
+        let Ok(result) = super::result(msg) else {
+            emit(target, Update::Lost);
+            return Ok(());
+        };
+        match stage {
+            _ if Instant::now() >= deadline => emit(target, Update::Lost),
+            Stage::Invalidated => self.ready.push_back(thread),
+            Stage::Metadata if verify(root, target, &result["thread"]).is_ok() => {
+                self.send(thread, Stage::Goal(result))?;
+            }
+            Stage::Metadata => emit(target, Update::Lost),
+            Stage::Goal(meta) => self.send(thread, Stage::Latest(meta, result))?,
+            Stage::Latest(meta, goal) => {
+                let started = result["data"][0]["startedAt"].as_u64();
+                emit(
+                    target,
+                    match facts::snapshot(&thread, meta, result, goal) {
+                        Ok((snapshot, line)) => Update::Read(Reading {
+                            snapshot,
+                            started,
+                            line,
+                        }),
+                        Err(_) => Update::Lost,
+                    },
+                );
             }
         }
         Ok(())
     }
 }
 
-fn enqueue(dirty: &mut VecDeque<String>, t: &str) {
-    if !dirty.iter().any(|queued| queued == t) {
-        dirty.push_back(t.to_owned());
-    }
-}
-
-fn invalidate(msg: &Value, threads: &BTreeSet<String>, dirty: &mut VecDeque<String>) {
-    if matches!(
-        msg["method"].as_str(),
-        Some("thread/status/changed" | "thread/goal/updated" | "thread/goal/cleared")
-    ) && let Some(t) = msg["params"]["threadId"].as_str()
-        && threads.contains(t)
-    {
-        enqueue(dirty, t);
-    }
+fn verify(root: &str, target: &Target, metadata: &Value) -> Result<()> {
+    let id = ThreadKind::for_link(target.imported).validate(metadata, &target.cwd)?;
+    ensure!(id == target.thread, "Unexpected thread");
+    verify_history(root, id, metadata)
 }
 
 async fn receive(client: &mut Client) -> Result<Value> {
     while let Some(frame) = client.socket.next().await {
         match frame? {
-            Message::Text(text) => return Ok(serde_json::from_str(&text)?),
+            Message::Text(text) => {
+                if let Ok(msg) = serde_json::from_str(&text) {
+                    return Ok(msg);
+                }
+            }
             Message::Close(_) => break,
             _ => (),
         }
     }
     bail!("Codex disconnected")
-}
-
-/// Run on a dedicated blocking worker. The caller routes each thread to its Rig
-/// conversation and consumes inputs synchronously in the order supplied. Replace the
-/// line on each Read (including None). Observe changes only watch status.
-pub(crate) fn listen(
-    root: &str,
-    threads: &BTreeSet<String>,
-    mut connected: impl FnMut(u32, &str),
-    mut emit: impl FnMut(&str, Input, Option<TurnLine>),
-    stop: impl Fn() -> bool,
-) {
-    let mut failed = BTreeMap::new();
-    let mut dirty = VecDeque::new();
-    let mut peer = None;
-    while !stop() {
-        if let Ok(mut session) = Session::open(root, threads, &mut dirty) {
-            if peer.as_ref() != Some(&session.client.daemon) {
-                connected(session.client.daemon.pid, &session.client.daemon.start);
-                peer = Some(session.client.daemon.clone());
-            }
-            for t in threads {
-                if !failed.contains_key(t) {
-                    emit(t, Input::Observe(Watch::CatchingUp), None);
-                }
-            }
-            let _ = session.follow(&mut emit, &stop, &mut failed);
-        }
-        if stop() {
-            return;
-        }
-        for t in threads {
-            if !failed.contains_key(t) {
-                let since = now();
-                failed.insert(t.clone(), since);
-                emit(t, Input::Observe(Watch::NotWatching { since }), None);
-            }
-        }
-        std::thread::sleep(Duration::from_millis(250));
-    }
 }

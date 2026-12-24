@@ -88,7 +88,7 @@ pub enum Status {
     Stop(Stop),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS, serde::Deserialize)]
 pub enum Action {
     Done,
     Undo,

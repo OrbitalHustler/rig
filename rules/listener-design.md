@@ -4,7 +4,9 @@ Three private Codex 0.179.0 trials heard all nine fast terminal turns become act
 In all three, a fresh passive thread/read saw waitingOnApproval, and thread/goal/updated arrived both on a terminal pause during work and on an idle goal change without a status change.
 A status read could still say active while the next history read already showed completion. Use the turn for activity.
 
-One connection rereads status, latest turn and goal on startup, reconnect and status or goal changes.
+One connection reads metadata, goal and the latest turn for each conversation on startup, reconnect, status or goal changes and a ten-second sweep.
+Core matches replies by request ID. Each chat has at most one outstanding request. Up to 32 chats progress at a time, in arrival order. Private Codex rejected some requests on all four unbounded starts at 200 chats. All four bounded starts completed.
+A timeout retires that ID and leaves only its chat unchecked. Late replies are ignored. A broken socket invalidates all outstanding requests.
 Notifications only mark threads for another read. No subscription, resume, request handling or settings change.
 Only the serialized reader publishes snapshots. The rules use UUIDv7 for identity and Done, and a single permission or answer flag for a running turn.
 Request details and question counts wait for Act. A failed read leaves the conversation visibly stale.

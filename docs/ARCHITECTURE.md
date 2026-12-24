@@ -11,6 +11,7 @@ Start with the [desktop](#desktop-beta-decision) for pages, the [profile runtime
 | [Desktop](../desktop/main.cjs) and [workspace](../desktop/workspace.ts) | Pages, editing, tabs, drafts and links to Claude Code and Codex | [Desktop scenarios](../desktop/pages.test.mjs) |
 | [Core](../src/core.rs) | One profile owner, storage, watches, journal scheduling and tray | [Ownership](../tests/wake/status.py), [tray](../tests/wake/tray.py), [journal](../tests/journal.rs) |
 | [Storage](../desktop/src/storage.rs) and [window connection](../src/core/list/window.rs) | Core commits changes and publishes their sequence. Clients keep unconfirmed edits. | [Concurrent clients](../tests/wake/list.py) |
+| [See](../desktop/src/conversations/see.rs) | Passive Codex observations, dashboard rows and versioned Done and Undo | [Storage tests](../desktop/src/conversations/see/tests.rs), [private terminal trials](../rules/prove.py) |
 | [CLI](../src/main.rs) | Commands, worker coordination and provider calls | [Offline workflow](../tests/workflow/run.py) |
 | [Herdr App sidebar](../desktop/sidebar/associations.js) | Group verified conversations and focus their terminals | [Native checks](../desktop/native-smoke.py) |
 | [Launcher](../deploy/rig-deploy) | Stage, drain, back up, activate and roll back | [Activation](../deploy/test_activation.py), [installed session](../deploy/session.test.mjs) |
@@ -114,6 +115,14 @@ Core can expose just the shell command after recovery. Only a restored pin skips
 **Observed with CLI 0.177.3 and managed daemon 0.179.0.** A separate offline probe tested both fresh creation and an orderly replacement of 0.157.1 between Start and Open. Native resume kept both thread IDs and repeated Open focused the same terminals without adding spaces. In a legacy fixture a named, idle thread with no file had a rollout after replacement. A second fixture first reproduced the native `-32600` failure on 0.157.1. Its file remained absent across replacement. Check and three Opens reported unavailable history and left the link and space IDs intact. The probe used local packages in a disposable home. It did not exercise the automatic updater or establish that replacement always saves idle threads.
 
 **Limits.** Codex denied access to the process executable link and hc omitted foreground metadata. The original helper PID survives exec, but even its full command stays unchanged on `/new`. The per-client title followed the new thread. The adapter accepts the tested 29-character prefix plus three dots or the full ID only as corroboration. This assumes cooperative native clients and timely title updates. A concurrent switch can race focus. Custom title changes can prevent verification. No live account or other CLI version was tested.
+
+### Watching Codex in Core
+
+Except in a deployment trial, Core owns one [passive listener](../desktop/src/conversations/codex/listener.rs) for all bound Codex conversations, including those put away. Its thread holds the profile lock with Core until process exit. It only reads from Codex. Notifications invalidate the affected observation. Reconnect and a ten-second sweep catch missed changes. Each chat has one request in flight and an independent deadline. Only connection loss invalidates every chat.
+
+[Schema 10](../desktop/src/migrations/10.sql) stores the latest facts and short excerpt separately from observation and receipt history. Page versions describe edits to text. See history describes changes in turn state and the user's acknowledgement. Existing and imported chats settle old endings on the first successful read. A new managed chat enrolls when bound so its first finish counts even if Core restarts.
+
+One transaction applies the [rules](../rules/src/lib.rs) and records the change before Core publishes it. Watch state lives in memory. A failed read or write leaves the old facts visible but disables actions until a successful read. Only an admitted [window](../src/core/list/window.rs) can request the dashboard, history, Done or Undo. A click must still match the Rig number, turn and latest history ID. After a lost response, read the new state without repeating the click.
 
 ### Journal generation
 

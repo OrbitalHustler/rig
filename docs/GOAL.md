@@ -1,6 +1,6 @@
 # Conversation foundations
 
-**0.5.** Give conversations an identity independent of their pages. First use that identity with version 7, then migrate every membership to version 8, then allow creation with zero or more nodes. Review, deploy, verify and push each release separately. Stop after C. The other worker owns 0.6 on a separate branch.
+**Step 1. See.** Core watches bound Codex conversations and saves observations, receipts and history in schema 10. Ship the observer with the current screen first. Check it against the terminal. Switch the dashboard and retire the old sampler together in the following release.
 
 Work autonomously under [the operating rules](../AGENTS.md#iterate-quickly-on-the-personal-beta). Ask Mathieu only about user-visible design decisions. Local Rig deployments, restarts and GitHub pushes are authorized with the backup, verification, rollback and privacy checks there. Stop and report any failed or suspect deployment or push. Never delete user data or stop, move or restart shared Codex or Herdr.
 
@@ -12,8 +12,15 @@ Work autonomously under [the operating rules](../AGENTS.md#iterate-quickly-on-th
 | 0.4 One writer | The desktop has its own connection. Only Core saves pages. Drafts survive an outage. |
 | 0.5 Independent conversations | Chat, journal and Herdr work without a linked page. |
 | 0.6 Page history | Save previous text, author and reason. Restore a chosen version. |
+| 1 See | A slow conversation leaves the others and page saves responsive. First load is quiet. Done and Undo apply only to the displayed result. |
 
 ## Ledger
+
+- 2026-12-24. Observer corrections. Integrated the rules delta from `874e705`. A provisional cut can finish during a missed turn. Reproduced stale acknowledgements during shutdown on a private Codex. The observer shares Core’s lock until process exit, including journal work and the last queued click. Keep the three screen changes through `58b63f2` for the next release. Migration 11 is separate.
+
+- 2026-12-24. Step 1 observer. Design reviewed. The [window contract](../desktop/dashboard/contract.ts) is shared with the dashboard. Interleaved reads on one socket isolate a five-second stall. In three private runs at 200 chats, all checked in 236 to 251 ms with no historical alerts. A stalled handshake left saves under 2 ms and shutdown under 1.3 s. Verify the observer on the current screen before switching to the dashboard.
+
+- 2026-12-24. 0.6 installed and pushed at `e5b2c87`. Rehearsed 8 to 9 privately and verified backup, installed page history, unchanged page text, conversations and links. Restored the initial closed state. 0.5 C shipped at `78bff89`.
 
 - 2026-12-24. 0.5 C. B is installed and pushed at `fd2fccd`. New conversations have independent folders and zero or more links. The desktop can start and import without a page. Replayed a B launch and reopened C’s zero, one and two links with B on an isolated profile. Schema stays at 8. B can read waits without a page, so C drops that field.
 

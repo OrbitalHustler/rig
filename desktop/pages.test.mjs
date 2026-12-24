@@ -1953,6 +1953,13 @@ async function sharedDaemon(t, home) {
 					threads.get(params.threadId).name = params.name;
 					if (fixture.fault === "lost-name") return socket.terminate();
 					return send({});
+				case "thread/goal/get":
+					return send({ goal: null });
+				case "thread/turns/list":
+					assert.equal(params.itemsView, "summary");
+					assert.equal(params.limit, 1);
+					assert.equal(params.sortDirection, "desc");
+					return send({ data: threads.get(params.threadId).turns.slice(-1) });
 				case "thread/queue/list":
 					return send({ data: [], nextCursor: null });
 				case "thread/queue/add":
@@ -3610,10 +3617,8 @@ test("Rig sidebar selects an existing desktop profile without writes", async (t)
 	run({ XDG_DATA_HOME: home });
 	run({ RIG_PROFILE_DIR: join(home, "rig") });
 	assert.deepEqual(readFileSync(db), snapshot);
-	for (const sql of [
-		"PRAGMA user_version=5",
-		"PRAGMA user_version=9; PRAGMA journal_mode=WAL",
-	]) {
+	for (const sql of ["PRAGMA user_version=5", "PRAGMA journal_mode=WAL"]) {
+		writeFileSync(db, snapshot);
 		const connection = fixtureDatabase(db);
 		connection.exec(sql);
 		connection.close();
@@ -6211,26 +6216,14 @@ function coreFixture(t, d) {
 		if (db.isTransaction) db.exec("ROLLBACK");
 		db.close();
 	});
-	// An IMMEDIATE transaction permits reads. Only a writer backs off.
+	// Hold a reader so the writer can journal the change but cannot commit.
+	// Sleeping background threads say nothing about a particular write.
 	async function blocked(action) {
-		db.exec("BEGIN IMMEDIATE");
+		db.exec("BEGIN; SELECT id FROM pages LIMIT 1");
+		const journal = `${d.database}-journal`;
+		assert.ok(!existsSync(journal));
 		await action();
-		const tasks = `/proc/${service.pid}/task`;
-		await expect
-			.poll(
-				() =>
-					readdirSync(tasks).some((id) => {
-						try {
-							return readFileSync(`${tasks}/${id}/wchan`, "utf8").includes(
-								"nanosleep",
-							);
-						} catch {
-							return false;
-						}
-					}),
-				{ intervals: [10, 20, 40], timeout: 2500 },
-			)
-			.toBe(true);
+		await expect.poll(() => existsSync(journal)).toBe(true);
 	}
 	function arm(kind) {
 		// Window frames carry a saved or changed receipt. The one-shot
@@ -7346,6 +7339,8 @@ test("checkout owner follows a killed window and a rapid reopen preserves edits"
 	await d.close();
 	await expect.poll(d.pid).toBeUndefined();
 
+	// Status stops before the owner has drained and released its lock.
+	execFileSync("flock", ["-w", "5", d.profile, "true"]);
 	// A checkout alongside a separately started Core must leave it alone.
 	await d.launch();
 	const other = d.pid();
@@ -7857,17 +7852,12 @@ esac
 		putAwayUndo: [away],
 	};
 	const preload = join(checkout, "desktop/preload.cjs");
-	const marker = 'contextBridge.exposeInMainWorld("pages", {';
+	const marker = "onClose: (drain) => {";
 	writeFileSync(
 		preload,
 		readFileSync(preload, "utf8").replace(
 			marker,
-			marker +
-				"\n...(" +
-				inventedSee.toString() +
-				")(contextBridge," +
-				JSON.stringify(initial) +
-				"),",
+			`...(${inventedSee.toString()})(contextBridge,${JSON.stringify(initial)}),\n${marker}`,
 		),
 	);
 	const win = await d.launch(d.profile, undefined, [1440, 850]);
@@ -8153,12 +8143,12 @@ test("Act panel sends once, keeps drafts and exposes the exact approval and unce
 	const d = desktop(t, join(checkout, "desktop/main.cjs"));
 	const daemon = await sharedDaemon(t, d.home);
 	const preload = join(checkout, "desktop/preload.cjs");
-	const marker = 'contextBridge.exposeInMainWorld("pages", {';
+	const marker = "onClose: (drain) => {";
 	writeFileSync(
 		preload,
 		readFileSync(preload, "utf8").replace(
 			marker,
-			`${marker}\n...(${inventedAct.toString()})(contextBridge),`,
+			`...(${inventedAct.toString()})(contextBridge),\n${marker}`,
 		),
 	);
 	const win = await d.launch(d.profile, undefined, [1440, 850]);

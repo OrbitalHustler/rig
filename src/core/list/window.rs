@@ -17,6 +17,8 @@ impl Storage {
         // on the previous one, even if their receipts were lost.
         let _session = self.window.lock().await;
         let mut changes = self.changes.subscribe();
+        let mut dashboard = self.store.dashboard_changes();
+        let mut observing = false;
         timeout(IO, socket.write_u8(b'W')).await??;
         let (read, write) = socket.into_split();
         let mut input = LengthDelimitedCodec::builder()
@@ -30,20 +32,29 @@ impl Storage {
             loop {
                 let bytes = tokio::select! {
                     _ = self.stop.cancelled() => break,
-                    Some(reply) = calls.join_next(), if !calls.is_empty() => reply??,
+                    Some(reply) = calls.join_next(), if !calls.is_empty() => {
+                        let (frame, subscribe) = reply??;
+                        observing |= subscribe;
+                        frame
+                    },
                     next = input.next(), if calls.len() < 4 => {
                         let Some(frame) = next else { break };
                         let frame = frame?;
                         let server = self.clone();
-                        calls.spawn_blocking(move || -> Result<Vec<u8>> {
+                        calls.spawn_blocking(move || -> Result<_> {
                             let Call { id, operation } = serde_json::from_slice(&frame)?;
+                            let subscribe = matches!(operation, PageOperation::Dashboard);
                             let reply = match server.execute(operation, StoragePeer::Window) {
                                 Ok(value) => json!({"id":id,"value":value}),
                                 Err(_) => json!({"id":id,"error":true}),
                             };
-                            Ok(serde_json::to_vec(&reply)?)
+                            Ok((serde_json::to_vec(&reply)?, subscribe))
                         });
                         continue;
+                    }
+                    changed = dashboard.changed(), if observing => {
+                        changed?;
+                        br#"{"dashboardChanged":true}"#.to_vec()
                     }
                     changed = changes.changed() => {
                         changed?;

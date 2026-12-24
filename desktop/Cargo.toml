@@ -10,12 +10,12 @@ anyhow = "1"
 base64 = "0.22"
 sha2 = "0.11"
 libc = "0.2"
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled", "fallible_uint"] }
 rustix = { version = "1", features = ["net", "process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 tempfile = "3"
-tokio = { version = "1", features = ["process", "rt", "time", "io-util", "net", "macros"] }
+tokio = { version = "1", features = ["process", "rt", "time", "io-util", "net", "macros", "sync"] }
 futures-util = { version = "0.3", features = ["sink"] }
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 shlex = "2"
