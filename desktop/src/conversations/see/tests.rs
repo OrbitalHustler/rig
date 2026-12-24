@@ -30,6 +30,7 @@ fn target(key: &str) -> Target {
         thread: format!("thread-{key}"),
         cwd: String::new(),
         imported: false,
+        previous: Default::default(),
     }
 }
 fn bind(key: &str) -> Request {
@@ -38,6 +39,9 @@ fn bind(key: &str) -> Request {
         key: key.into(),
         session: format!("thread-{key}"),
     }
+}
+fn observe(db: &mut Connection, target: &Target, reading: Reading, at: Time) -> Result<bool> {
+    record::observe(db, target, reading, at, &mut Live::default())
 }
 fn reading(id: &str, phase: Phase) -> Reading {
     Reading {
@@ -50,6 +54,10 @@ fn reading(id: &str, phase: Phase) -> Reading {
         },
         line: None,
         started: Some(1),
+        earlier: vec![],
+        requests: Default::default(),
+        goal_started: None,
+        gap: false,
     }
 }
 
@@ -124,27 +132,27 @@ fn same_turn_resumes_and_same_second_receipts_require_new_clicks() -> Result<()>
     let t = target("new");
     let mut live = Live::default();
     live.watches.insert(t.key.clone(), Watch::Current);
-    let snapshot = |db: &mut Connection| -> Result<Value> {
-        Ok(view::dashboard(&db.transaction()?, &live, 42)?.0["rows"][0].clone())
+    let snapshot = |db: &mut Connection, live: &Live| -> Result<Value> {
+        Ok(view::dashboard(&db.transaction()?, live, 42)?.0["rows"][0].clone())
     };
-    record::observe(&mut db, &t, reading(FIRST, Phase::Abandoned), 42)?;
-    let cut = snapshot(&mut db)?;
+    observe(&mut db, &t, reading(FIRST, Phase::Abandoned), 42)?;
+    let cut = snapshot(&mut db, &live)?;
     assert_eq!(cut["reason"], "Cut off");
-    record::observe(&mut db, &t, reading(FIRST, Phase::Running(None)), 42)?;
-    record::observe(&mut db, &t, reading(FIRST, Phase::Completed(42)), 42)?;
-    assert!(!record::act(&mut db, &live, selection(&cut), 42)?);
-    let finished = snapshot(&mut db)?;
-    assert!(record::act(&mut db, &live, selection(&finished), 42)?);
-    assert!(!record::act(&mut db, &live, selection(&finished), 42)?);
-    let undo = snapshot(&mut db)?;
-    assert!(record::act(&mut db, &live, selection(&undo), 42)?);
-    let next = snapshot(&mut db)?;
-    assert!(record::act(&mut db, &live, selection(&next), 42)?);
-    assert!(!record::act(&mut db, &live, selection(&undo), 42)?);
-    let latest = snapshot(&mut db)?;
+    observe(&mut db, &t, reading(FIRST, Phase::Running(None)), 42)?;
+    observe(&mut db, &t, reading(FIRST, Phase::Completed(42)), 42)?;
+    assert!(!record::act(&mut db, &mut live, selection(&cut), 42)?);
+    let finished = snapshot(&mut db, &live)?;
+    assert!(record::act(&mut db, &mut live, selection(&finished), 42)?);
+    assert!(!record::act(&mut db, &mut live, selection(&finished), 42)?);
+    let undo = snapshot(&mut db, &live)?;
+    assert!(record::act(&mut db, &mut live, selection(&undo), 42)?);
+    let next = snapshot(&mut db, &live)?;
+    assert!(record::act(&mut db, &mut live, selection(&next), 42)?);
+    assert!(!record::act(&mut db, &mut live, selection(&undo), 42)?);
+    let latest = snapshot(&mut db, &live)?;
     assert!(!record::act(
         &mut db,
-        &live,
+        &mut live,
         selection(&latest),
         42 + RECENT
     )?);
@@ -207,14 +215,14 @@ fn put_away_undo_and_goal_deadlines_need_no_provider_event() -> Result<()> {
     let t = target("hidden");
     let mut live = Live::default();
     live.watches.insert(t.key.clone(), Watch::Current);
-    record::observe(&mut db, &t, reading(FIRST, Phase::Completed(1)), 1)?;
+    observe(&mut db, &t, reading(FIRST, Phase::Completed(1)), 1)?;
     let mut r = reading(SECOND, Phase::Completed(8));
     r.line = Some(TurnLine::Reply("Last reply".into()));
     r.snapshot.goal = Some(GoalSnapshot {
         status: Goal::Active,
         updated: 10,
     });
-    record::observe(&mut db, &t, r, 11)?;
+    observe(&mut db, &t, r, 11)?;
     let (d, due) = view::dashboard(&db.transaction()?, &live, 11)?;
     assert_eq!(d["rows"][0]["reason"], "Waiting for next goal turn");
     assert_eq!(d["rows"][0]["line"]["text"], "Last reply");
@@ -222,12 +230,270 @@ fn put_away_undo_and_goal_deadlines_need_no_provider_event() -> Result<()> {
     let at = due.unwrap();
     let (d, _) = view::dashboard(&db.transaction()?, &live, at)?;
     assert_eq!(d["rows"][0]["reason"], "Goal stalled");
-    assert!(record::act(&mut db, &live, selection(&d["rows"][0]), at)?);
+    assert!(record::act(
+        &mut db,
+        &mut live,
+        selection(&d["rows"][0]),
+        at
+    )?);
     let (d, next) = view::dashboard(&db.transaction()?, &live, at)?;
     assert_eq!(d["rows"], json!([]));
     assert_eq!(d["putAwayUndo"][0]["id"], "4");
     assert_eq!(next, Some(at + RECENT));
     let (expired, _) = view::dashboard(&db.transaction()?, &live, at + RECENT)?;
     assert_eq!(expired["putAwayUndo"], json!([]));
+    Ok(())
+}
+
+fn watched_worker() -> Result<Connection> {
+    let mut db = fixture()?;
+    bind("new").apply(&mut db)?;
+    db.execute_batch(
+        "
+       INSERT INTO team_request VALUES('wait',1,'caller-turn',1,'{}','{}');
+       INSERT INTO team_wait(caller,request) VALUES(1,'wait');
+       INSERT INTO team_target VALUES(1,2);
+       INSERT INTO team_look VALUES(1,2,0);",
+    )?;
+    Ok(db)
+}
+
+fn parent_notice(db: &Connection) -> Result<Option<String>> {
+    Ok(db.query_one(
+        "SELECT json_extract(notice,'$.results[0].turn') FROM team_wait WHERE caller=1",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+#[test]
+fn catch_up_retains_the_first_result_through_new_work_and_restart() -> Result<()> {
+    let mut db = watched_worker()?;
+    let t = target("new");
+    observe(&mut db, &t, reading(FIRST, Phase::Running(None)), 1)?;
+    let next = "019abc00-0000-7000-8000-000000000003";
+    let caught = || Reading {
+        earlier: vec![
+            (
+                Turn {
+                    id: TurnId::parse_str(FIRST).unwrap(),
+                    phase: Phase::Completed(2),
+                },
+                Some(super::super::codex::listener::TurnLine::Reply(
+                    "Built it".into(),
+                )),
+            ),
+            (
+                Turn {
+                    id: TurnId::parse_str(SECOND).unwrap(),
+                    phase: Phase::Failed(3),
+                },
+                None,
+            ),
+        ],
+        ..reading(next, Phase::Running(None))
+    };
+    observe(&mut db, &t, caught(), 4)?;
+    assert_eq!(parent_notice(&db)?.as_deref(), Some(FIRST));
+    assert_eq!(
+        db.query_one("SELECT words FROM team_stop WHERE turn=?", [FIRST], |r| {
+            r.get::<_, String>(0)
+        })?,
+        "Built it"
+    );
+    assert_eq!(
+        db.query_one("SELECT through FROM team_look", [], |r| r.get::<_, u64>(0))?,
+        0
+    );
+    observe(&mut db, &target("new"), caught(), 5)?;
+    assert_eq!(
+        db.query_one(
+            "SELECT group_concat(reason,',') FROM (SELECT reason FROM team_stop ORDER BY id)",
+            [],
+            |r| r.get::<_, String>(0)
+        )?,
+        "Finished,Failed"
+    );
+    assert_eq!(
+        db.query_one("SELECT turn FROM see WHERE rig='new'", [], |r| r
+            .get::<_, String>(0))?,
+        next
+    );
+    Ok(())
+}
+
+#[test]
+fn no_stop_is_inferred_from_goal_continuation_or_from_a_pilot_going_to_sleep() -> Result<()> {
+    let mut db = fixture()?;
+    bind("new").apply(&mut db)?;
+    let t = target("new");
+    let mut r = reading(SECOND, Phase::Completed(10));
+    r.earlier.push((
+        Turn {
+            id: TurnId::parse_str(FIRST)?,
+            phase: Phase::Completed(3),
+        },
+        None,
+    ));
+    r.snapshot.goal = Some(GoalSnapshot {
+        status: Goal::Active,
+        updated: 10,
+    });
+    observe(&mut db, &t, r, 11)?;
+    let count = |db: &Connection| {
+        db.query_one("SELECT COUNT(*) FROM team_stop", [], |r| r.get::<_, u64>(0))
+    };
+    assert_eq!(count(&db)?, 0);
+    let mut r = reading(SECOND, Phase::Completed(10));
+    r.snapshot.goal = Some(GoalSnapshot {
+        status: Goal::Active,
+        updated: 10,
+    });
+    observe(&mut db, &t, r, 10 + GOAL_GAP)?;
+    assert_eq!(count(&db)?, 1);
+    db.execute(
+        "INSERT INTO team_request VALUES('wait',1,?,1,'{}',json_object('waiting',json('true')))",
+        [FIRST],
+    )?;
+    db.execute("INSERT INTO team_wait(caller,request) VALUES(1,'wait')", [])?;
+    observe(
+        &mut db,
+        &target("old"),
+        reading(FIRST, Phase::Completed(10)),
+        12,
+    )?;
+    assert_eq!(count(&db)?, 1);
+    Ok(())
+}
+
+#[test]
+fn a_goal_cannot_hide_an_earlier_result_across_a_gap() -> Result<()> {
+    for finished_goal in [false, true] {
+        let mut db = fixture()?;
+        bind("new").apply(&mut db)?;
+        let t = target("new");
+        let mut start = reading(FIRST, Phase::Running(None));
+        let active = GoalSnapshot {
+            status: Goal::Active,
+            updated: 2,
+        };
+        if finished_goal {
+            start.snapshot.goal = Some(active);
+        }
+        observe(&mut db, &t, start, 1)?;
+        let mut now = reading(SECOND, Phase::Running(None));
+        let first = TurnId::parse_str(FIRST)?;
+        now.earlier.push((
+            Turn {
+                id: first,
+                phase: Phase::Completed(2),
+            },
+            Some(TurnLine::Reply("Result".into())),
+        ));
+        if finished_goal {
+            now.requests.insert(TurnId::parse_str(SECOND)?);
+            now.snapshot.goal = Some(GoalSnapshot {
+                status: Goal::Complete,
+                updated: 2,
+            });
+        } else {
+            now.requests.insert(first);
+            now.snapshot.goal = Some(active);
+            now.goal_started = Some(2);
+        }
+        observe(&mut db, &t, now, 2)?;
+        assert_eq!(
+            db.query_one("SELECT words FROM team_stop WHERE turn=?", [FIRST], |r| {
+                r.get::<_, String>(0)
+            })?,
+            "Result"
+        );
+    }
+    Ok(())
+}
+
+fn next_goal(start: Time) -> Result<Reading> {
+    let mut next = reading(SECOND, Phase::Running(None));
+    next.snapshot.goal = Some(GoalSnapshot {
+        status: Goal::Active,
+        updated: 3,
+    });
+    next.goal_started = Some(start);
+    next.earlier.push((
+        Turn {
+            id: TurnId::parse_str(FIRST)?,
+            phase: Phase::Completed(2),
+        },
+        Some(TurnLine::Reply("Earlier words".into())),
+    ));
+    Ok(next)
+}
+
+#[test]
+fn catch_up_separates_a_new_goal_from_a_continuation_of_the_paused_goal() -> Result<()> {
+    for (previous, current, start) in [
+        (Goal::Paused, Goal::Active, 1),
+        (Goal::Paused, Goal::Complete, 1),
+        (Goal::Active, Goal::Active, 3),
+    ] {
+        let mut db = watched_worker()?;
+        let t = target("new");
+        let mut wake = reading(FIRST, Phase::Running(None));
+        wake.snapshot.goal = Some(GoalSnapshot {
+            status: previous,
+            updated: 1,
+        });
+        observe(&mut db, &t, wake, 1)?;
+        let mut next = next_goal(start)?;
+        next.snapshot.goal.as_mut().unwrap().status = current;
+        observe(&mut db, &t, next, 3)?;
+        if start == 3 {
+            assert_eq!(parent_notice(&db)?.as_deref(), Some(FIRST));
+        } else {
+            assert_eq!(parent_notice(&db)?, None);
+            let mut end = reading(SECOND, Phase::Completed(4));
+            end.snapshot.goal = Some(GoalSnapshot {
+                status: Goal::Complete,
+                updated: 4,
+            });
+            observe(&mut db, &t, end, 4)?;
+            assert_eq!(parent_notice(&db)?.as_deref(), Some(SECOND));
+        }
+        assert_eq!(
+            db.query_one("SELECT count(*) FROM team_stop", [], |r| r.get::<_, u64>(0))?,
+            1
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn catch_up_distinguishes_a_consumed_wait_from_a_deferred_wake_finish() -> Result<()> {
+    for slept in [false, true] {
+        let mut db = watched_worker()?;
+        // Identical persisted completion. Only the sleeper asked to wait.
+        db.execute(
+            "UPDATE see SET turn=?,phase=?,goal=? WHERE rig='new'",
+            rusqlite::params![
+                FIRST,
+                serde_json::to_string(&Phase::Completed(2))?,
+                serde_json::to_string(&GoalSnapshot {
+                    status: Goal::Paused,
+                    updated: 1
+                })?
+            ],
+        )?;
+        if slept {
+            db.execute(
+                "INSERT INTO team_request VALUES('sleep',2,?,1,'{}',json_object('waiting',json('true')))",
+                [FIRST],
+            )?;
+        }
+        let mut next = next_goal(1)?;
+        next.snapshot.goal.as_mut().unwrap().status = Goal::Paused;
+        next.requests.insert(TurnId::parse_str(SECOND)?);
+        observe(&mut db, &target("new"), next, 3)?;
+        assert_eq!(parent_notice(&db)?.as_deref(), (!slept).then_some(FIRST));
+    }
     Ok(())
 }

@@ -78,9 +78,11 @@ async function draft(win) {
 	await body.press("Control+End");
 	await win.keyboard.insertText(" and continued");
 	await close();
-	await expect(
-		(await launch()).getByRole("textbox", { name: "Markdown" }),
-	).toHaveText("Pending and continued");
+	const reopened = await launch();
+	await reopened.locator("button.page").filter({ hasText: "Untitled" }).click();
+	await expect(reopened.getByRole("textbox", { name: "Markdown" })).toHaveText(
+		"Pending and continued",
+	);
 	await close();
 }
 try {

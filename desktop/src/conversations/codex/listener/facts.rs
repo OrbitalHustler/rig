@@ -81,7 +81,7 @@ pub(super) fn snapshot(
     Ok((Snapshot { turn, goal }, words))
 }
 
-fn turn_line(turn: &Value, goal: &Value) -> Option<TurnLine> {
+pub(super) fn turn_line(turn: &Value, goal: &Value) -> Option<TurnLine> {
     let items = turn["items"].as_array()?;
     if turn["status"] != "inProgress" {
         let reply = items.iter().rfind(|item| item["type"] == "agentMessage")?;

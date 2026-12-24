@@ -47,12 +47,28 @@ pub(crate) fn execute(
                 .context("Cannot read Codex queue")?;
         }
         Operation::Read => {
-            let history = b
-                .wait(daemon.read(kind, cwd, thread, true))
-                .context("Cannot read Codex history")?;
-            ensure!(history["path"] == metadata["path"], "Thread changed");
+            let mut turns = vec![];
+            let (_, earlier) = super::listener::history::visit(
+                thread,
+                None,
+                |method, args| b.wait(daemon.call(method, args)),
+                |header, entries, _| {
+                    let items = entries
+                        .into_iter()
+                        .map(|mut entry| entry["item"].take())
+                        .collect::<Vec<_>>();
+                    turns.push(project(
+                        header["id"].as_str().context("Missing turn ID")?,
+                        header["status"].as_str().context("Missing status")?,
+                        &items,
+                    )?);
+                    Ok(())
+                },
+            )
+            .context("Cannot read Codex history")?;
             verify_file(rollout_path(root, thread, &metadata)?)?;
-            output["turns"] = turns(&history).context("Invalid Codex history")?;
+            output["turns"] = Value::Array(turns);
+            output["earlier"] = json!(earlier.is_some());
         }
         Operation::Usage | Operation::Turns | Operation::Range { .. } => {
             let source = history::Source::open(rollout_path(root, thread, &metadata)?)?;
@@ -141,24 +157,6 @@ impl Client {
     }
 }
 
-pub(super) fn turns(history: &Value) -> Result<Value> {
-    let mut turns = Vec::new();
-    for turn in history["turns"].as_array().context("Missing turns")? {
-        let id = turn["id"].as_str().context("Missing turn ID")?;
-        let status = turn["status"].as_str().context("Missing status")?;
-        ensure!(
-            turn.get("itemsView").is_none_or(|v| v == "full"),
-            "Partial turn"
-        );
-        turns.push(project(
-            id,
-            status,
-            turn["items"].as_array().context("Missing items")?,
-        )?);
-    }
-    Ok(Value::Array(turns))
-}
-
 fn project(id: &str, status: &str, items: &[Value]) -> Result<Value> {
     let mut messages = Vec::new();
     let mut users = 0;
@@ -206,7 +204,13 @@ mod tests {
         let user = json!({"type":"userMessage","clientId":"same","content":[{"type":"text","text":"question"}]});
         let answer = json!({"type":"agentMessage","phase":"final_answer","text":"done"});
         let turn = json!({"id":"one","status":"completed","items":[user,answer]});
-        let project = |t: &Value| turns(&json!({"turns":[t]}));
+        let project = |t: &Value| -> Result<Value> {
+            Ok(json!([super::project(
+                "one",
+                t["status"].as_str().unwrap(),
+                t["items"].as_array().unwrap()
+            )?]))
+        };
         assert_eq!(project(&turn)?[0]["answered"], true);
         for status in ["failed", "interrupted", "inProgress"] {
             let mut t = turn.clone();
@@ -229,9 +233,6 @@ mod tests {
         let result = project(&t)?;
         assert_eq!(result[0]["answered"], false);
         assert_eq!(result[0]["messages"].as_array().unwrap().len(), 3);
-        t["itemsView"] = json!("summary");
-        assert!(project(&t).is_err());
-        assert!(turns(&json!({})).is_err());
         Ok(())
     }
 

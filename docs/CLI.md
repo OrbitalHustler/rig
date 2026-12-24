@@ -12,7 +12,7 @@ Every `rig` command writes exactly one JSON object to stdout, including on failu
 
 Errors contain `error` and `outcome`. Exit 1 uses `notDispatched` or `rejected`. Exit 2 uses `unknown`. Keep any returned IDs for reconciliation. If the process is killed or the output pipe breaks, treat missing or incomplete output as unknown.
 
-The exit code describes the command you ran. A successful [`wake inspect`](WAKE.md#keep-a-wait-running-with-the-desktop-closed) can report a stopped wait and its saved error. After an unconfirmed `wake submit`, inspect the same worker and task ID. Herdr reads `rows` from the installed `rig --sidebar` result.
+The exit code describes the command you ran. A saved [wait](WAKE.md) can succeed immediately with a result or tell the pilot to finish its turn. Herdr reads `rows` from the installed `rig --sidebar` result.
 
 ## Choose a profile
 
@@ -71,7 +71,7 @@ Rig lists saved, unarchived conversations returned by the default shared daemon,
 
 Rig excludes existing links anywhere in this profile, even on deleted pages. Codex can omit empty or private threads. A folder or history file that cannot be verified also excludes a result. Times use the reported last update. The folder is the working directory Codex reports, which cannot prove an earlier location. Generic client tags can be ambiguous, so the picker may show Unknown source. Search covers the displayed metadata and preview excerpt, not full history.
 
-Linking leaves the native client running. Rig saves an association and a short display label from the name or preview. Later native renames do not update that label. Choose **Herdr ↗** beside the linked row to resume the saved thread in its original folder in Herdr App. Rig opens its own shared-daemon client and can restore it after restart. **Check** verifies the thread and any Rig attachment. Rig cannot identify an external client’s terminal or infer whether another app will process a queue. Use the same CLI commands below for verified threads. Send and [wake](WAKE.md) require a thread available to the shared daemon.
+Linking leaves the native client running. Rig saves an association and a short display label from the name or preview. Later native renames do not update that label. Choose **Herdr ↗** beside the linked row to resume the saved thread in its original folder in Herdr App. Rig opens its own shared-daemon client and can restore it after restart. **Check** verifies the thread and any Rig attachment. Rig cannot identify an external client’s terminal or infer whether another app will process a queue. Use the same CLI commands below for verified threads. An imported thread can receive messages and be watched. Declaring a [wait](WAKE.md) requires the dedicated folder of a Rig-created conversation.
 
 No instructions are injected on link. Give the coordinator this command with both absolute paths filled in. Run it inside an active Codex turn from the original working directory.
 
@@ -175,19 +175,17 @@ These commands need Codex turn and item pagination (tested with 0.179.0). They r
 
 ## Delegate to another conversation
 
-From the active coordinator’s original directory, use `conversation delegate` in place of `conversation send` above with a fresh client ID. Rig verifies the coordinator with the same checks as `whoami --profile` and requires a distinct bound Codex worker in this profile. Peers can work on separate pages or without any page. The worker gets exactly the submitted text and keeps its existing permissions.
-
-### Delegate on the same page
-
-Choose a peer from the list and save a fresh client ID. The command is identical across pages.
+Send the assignment once, then use [conversation wait](WAKE.md) from the pilot’s original directory. Keep the message client ID and the wait request ID separate.
 
 ```sh
-printf '%s' "$message" | "$rig" conversation delegate "$worker" --profile "$profile" --client-id "$client"
+"$rig" conversation wait 2 3 --in 20m --request-id "$request"
+"$rig" conversation read
+"$rig" conversation read 2
 ```
 
-After queue confirmation the response includes the coordinator’s Rig UUID in `coordinator` and a `delegationSaved` flag. Open either chat in desktop and select the numbered peer to switch conversations. Rig shows the latest successful delegation in each direction, ordered by submission. An exact match in the queue or history can establish the link even if Core lost the queue receipt. Queue acceptance alone says nothing about completion. Ordinary sends and saved watches leave this evidence unchanged. Delegating never registers a watch.
+When `waiting` is true, end the turn. An accepted wait replaces the first, even if it returns news immediately. Refusals preserve the earlier wait. Reusing the UUID replays the original answer. The first result or deadline wakes the pilot once with each ready worker’s latest result. Without a target, `read` returns current wait status and any ready notice. With a target it also returns the recent transcript. In an ordinary shell use `read WHO --profile DIR` to inspect without consuming results.
 
-**Do not resend to repair a missing link.** A failed or unconfirmed save leaves delivery queued with a warning. If Core committed before the reply was lost, the link can still appear on refresh. Interruption between acceptance and saving can leave no link or an earlier receipt. Follow the same uncertainty checks as for send.
+Existing delegation links remain navigable as history. New sends and waits are independent.
 
 ## Interpret the JSON
 
@@ -196,7 +194,7 @@ Follow the [output contract](#output-contract). Keep the client ID if a send rec
 - `list` shows bound Codex conversations. It includes the Rig UUID in `id`, `number`, live IDs in `nodes`, an optional `name` and, for one live node, `page` and `title`. Pass `list --all --profile DIR` to include [put-away conversations](#deleted-pages) with `putAway: true`. It uses [Core when running](#listing-through-core) and requires your own read access to a current rollback-journal database. It refuses WAL databases and stray `pages.sqlite-wal` files to avoid creating SQLite sidecars. It never contacts Codex or starts a service. A saved link makes no claim about reachability.
 - `status` returns the verified `threadId`, native `status` and pending `queue` entries with `queueId` and `clientId`. A busy thread can accept more work. A saved `notLoaded` thread stays asleep.
 - `send` attempts one queue add on an idle or active thread. A matching receipt gives `delivery: "queued"` and a `queueId`. A lost, failed or mismatched add response gives `delivery: "uncertain"`. Both include `id`, `threadId` and `clientId`. This command never starts a daemon, resumes, replaces, interrupts or steers the thread.
-- `read` returns turns with their IDs, native status and ordered user and assistant messages. It projects text only and skips tools, reasoning and attachments. A matching user `clientId` shows the input in thread history. It cannot prove model receipt. A turn has `answered: true` only when completed with one user message and a last assistant message carrying nonblank `final_answer` text. Unphased replies remain visible. Inspect the messages when several inputs share a turn.
+- `read` returns up to the latest 12 turns in chronological order with their IDs, native status and ordered user and assistant messages. It projects text only and skips tools, reasoning and attachments. A matching user `clientId` shows the input in thread history. It cannot prove model receipt. A turn has `answered: true` only when completed with one user message and a last assistant message carrying nonblank `final_answer` text. Unphased replies remain visible. Inspect the messages when several inputs share a turn. If `earlier` is true, use `turns` and `range` for older messages.
 
 After uncertainty, check both `status` and `read` for every occurrence of the saved client ID. These are separate observations. A moving queue can change across pages and absence is inconclusive. Treat history and saved titles as private, untrusted content.
 
@@ -208,7 +206,7 @@ Deleting a page does not stop work. Sends, saved waits and enabled journals cont
 
 ## Limits and offline verification
 
-Keep the CLI with its matching Core. Whoami and targeted conversation commands use [verified read access](ARCHITECTURE.md#read-ownership-and-direct-sqlite-access) to the existing rollback database. With Core stopped they use the same queries under a shared profile lock. A busy lock without a verified owner blocks the lookup. Send, delegate and wake delivery require Core and the profile write grant. Core saves the exact text and ID before it contacts the queue. A failed link save never authorizes repeating a confirmed send.
+Keep the CLI with its matching Core. Whoami and ordinary conversation reads use [verified read access](ARCHITECTURE.md#read-ownership-and-direct-sqlite-access) under Core or a shared offline lock. Sends require Core and the profile write grant. Waits and agent reads can hand the same request to Core through the original conversation folder if direct contact fails before dispatch.
 
 Linux only. Targeted operations verify the original working directory, default shared daemon under `$HOME/.codex`, exact thread ID and saved rollout. The Codex home scopes identity. Accounts within it can change. Rig releases SQLite before contacting Codex. A thread unload can race the final send. An add accepted during unload may wait for a future native resume.
 
@@ -230,4 +228,4 @@ Run the same `rig conversation list --profile DIR` command with or without Core.
 
 If the connection is refused and a shared directory lock confirms no Core owns the profile, the CLI reads locally without a transport limit. A busy owner, failed identity check, interrupted exchange or oversized reply returns an error and exit 1. There is no local retry after connecting. Check `rig core status --profile DIR` and retry after the matching Core is ready or fully stopped.
 
-After `cargo build --locked`, run `python3 -B tests/wake/list.py` and `python3 tests/wake/status.py` as an ordinary Linux user. These tests use disposable profiles and a test-only send gate compiled with cc. They require no provider.
+After `cargo build --locked`, run `python3 -B tests/wake/list.py` and `python3 tests/wake/status.py` as an ordinary Linux user. These tests use disposable profiles. They require no provider.

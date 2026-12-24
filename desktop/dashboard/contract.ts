@@ -21,6 +21,7 @@ export type DashboardProps = {
 	hasIssues?: boolean;
 	now: number;
 	open: Navigate;
+	pausedGoal?: (id: string) => React.ReactNode;
 	act: (click: Click) => Promise<"applied" | "stale" | "failed" | "unknown">;
 };
 
@@ -28,6 +29,11 @@ export type DashboardProps = {
 // for quiet rows in All and page panels. Conversation IDs are decimal Rig numbers.
 export type DashboardSnapshot = Dashboard & {
 	checkedIds: string[];
+	wakesPaused: boolean;
+	pausedGoals?: Record<
+		string,
+		{ rig: string; goal: string; objective: string }
+	>;
 	issues?: import("../writing/generated").DeliveryIssue[];
 	putAwayUndo: Click[];
 };
@@ -36,7 +42,8 @@ export type SeeEvent = {
 	history: string;
 	at: number; // Unix seconds
 	actor: "Rig" | "You";
-	event: "Interrupted" | "Cut" | "Resumed" | "Done" | "Undone";
+	event: "Interrupted" | "Cut" | "Resumed" | "Done" | "Undone" | "Goal";
+	message?: string;
 	turn: string;
 	previous?: string;
 };
@@ -47,5 +54,6 @@ export type SeeBridge = {
 	dashboard(): Promise<DashboardSnapshot | undefined>;
 	onDashboard(dirty: () => void): () => void;
 	dashboardAction: DashboardProps["act"];
+	pauseWakes(paused: boolean): Promise<"applied" | "failed" | "unknown">;
 	seeHistory(id: string): Promise<SeeEvent[] | undefined>; // newest first
 };

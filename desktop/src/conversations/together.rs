@@ -1,0 +1,574 @@
+//! The first event wins in the transaction that observes it. Act owns proof
+//! of delivery. Merely scheduling a wake never advances a watcher's look.
+use super::{
+    CoreStore, Refusal,
+    codex::{self, listener::now},
+    see::{
+        Live,
+        record::{Record, SOURCE},
+    },
+};
+use anyhow::{Context, Result, ensure};
+use rig_rules::{Phase, State, Watch, team::wait_cycle};
+use serde_json::Value;
+use std::collections::BTreeMap;
+pub(crate) mod delivery;
+pub(crate) mod door;
+pub(crate) mod folder;
+pub(super) mod goals;
+#[cfg(test)]
+mod tests;
+use rig_rules::{Rows, Stop, Time, TurnId, team::Id};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ResultAt {
+    id: u64,
+    subject: Id,
+    turn: String,
+    reason: String,
+    at: Time,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    words: Option<String>,
+}
+
+impl ResultAt {
+    fn read(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: r.get(0)?,
+            subject: r.get(1)?,
+            turn: r.get(2)?,
+            reason: r.get(3)?,
+            at: r.get(4)?,
+            words: r.get(5)?,
+        })
+    }
+
+    fn latest(db: &Connection, subject: Id) -> Result<Option<Self>> {
+        Ok(db
+            .query_row(
+                "SELECT id,subject,turn,reason,at,words FROM team_stop
+            WHERE subject=? ORDER BY id DESC LIMIT 1",
+                [subject],
+                Self::read,
+            )
+            .optional()?)
+    }
+}
+
+pub(super) fn remember(tx: &Transaction<'_>, subject: Id, rows: &Rows, at: Time) -> Result<bool> {
+    let Some(result) = rows.result(at) else {
+        return Ok(false);
+    };
+    let reason = match result.reason {
+        Stop::Finished => "Finished",
+        Stop::Failed => "Failed",
+        Stop::GoalStalled => "Goal stalled",
+        _ => return Ok(false),
+    };
+    record(tx, subject, result.turn_id, reason, at)
+}
+
+pub(super) fn record(
+    tx: &Transaction<'_>,
+    subject: Id,
+    turn: TurnId,
+    reason: &str,
+    at: Time,
+) -> Result<bool> {
+    if reason == "Finished" && pending_turn(tx, subject, turn)? {
+        return Ok(false);
+    }
+    let turn = turn.to_string();
+    let inserted = tx.execute(
+        "INSERT INTO team_stop(subject,turn,reason,at,words)
+         VALUES(?1,?2,?3,?4,(SELECT json_extract(s.line,'$.text') FROM see s
+                 JOIN conversations c USING(rig) WHERE c.number=?1 AND s.turn=?2
+                 AND json_extract(s.line,'$.kind')='reply'))
+         ON CONFLICT(subject,turn) DO NOTHING",
+        params![subject, turn, reason, at],
+    )?;
+    if inserted == 0 {
+        return Ok(false);
+    }
+    let result = ResultAt::latest(tx, subject)?.unwrap();
+    tx.execute(
+        "UPDATE team_wait SET notice=CASE WHEN deadline<=?1 THEN json_object('reason','Deadline')
+                                          ELSE ?2 END, ready=?1
+         WHERE notice IS NULL AND caller IN (SELECT caller FROM team_target WHERE subject=?3)",
+        params![at, json!({"results":[result]}).to_string(), subject],
+    )?;
+    Ok(true)
+}
+
+// NULL means an actual first look. A zero cursor records a look at an empty
+// history and can therefore pick up a result even after the next turn starts.
+fn look(db: &Connection, caller: Id, subject: Id) -> Result<Option<u64>> {
+    Ok(db
+        .query_row(
+            "SELECT through FROM team_look WHERE caller=? AND subject=?",
+            [caller, subject],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+fn advance(tx: &Transaction<'_>, caller: Id, subject: Id, through: u64) -> Result<()> {
+    tx.execute(
+        "INSERT INTO team_look VALUES(?,?,?)
+        ON CONFLICT(caller,subject) DO UPDATE SET through=max(through,excluded.through)",
+        [caller, subject, through],
+    )?;
+    Ok(())
+}
+
+fn news(db: &Connection, caller: Id, subject: Id, rows: &Rows) -> Result<Option<ResultAt>> {
+    if let Some(through) = look(db, caller, subject)? {
+        return Ok(db
+            .query_row(
+                "SELECT id,subject,turn,reason,at,words FROM team_stop
+            WHERE subject=? AND id>? ORDER BY id DESC LIMIT 1",
+                [subject, through],
+                ResultAt::read,
+            )
+            .optional()?);
+    }
+    let Some(turn) = rows.latest().turn else {
+        return Ok(None);
+    };
+    Ok(db
+        .query_row(
+            "SELECT id,subject,turn,reason,at,words FROM team_stop WHERE subject=? AND turn=?",
+            params![subject, turn.id.to_string()],
+            ResultAt::read,
+        )
+        .optional()?)
+}
+
+// Binding, request time and UUID survive a delayed file delivery. The
+// timestamp is not part of intent when a CLI replays an explicit UUID.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Request {
+    id: String,
+    rig: String,
+    root: String,
+    thread: String,
+    created: u64,
+    command: Command,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+enum Command {
+    Wait {
+        targets: Vec<String>,
+        after: Option<Time>,
+    },
+    Read {
+        target: Option<String>,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Notice {
+    #[serde(default)]
+    results: Vec<ResultAt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+fn number(db: &Connection, who: &str) -> Result<Id> {
+    let short = who.strip_prefix("rig:conversation/").unwrap_or(who);
+    let binding: Option<(Id, String, bool)> = db.query_row(
+        "SELECT number,provider,session IS NOT NULL FROM conversations WHERE rig=?1 OR number=?2",
+        params![who,short.parse::<i64>().ok()],
+        |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
+    ).optional()?;
+    let (id, provider, bound) = binding.context(Refusal(
+        "That conversation isn’t in this profile. Wait works only here.".into(),
+    ))?;
+    ensure!(
+        provider == "codex",
+        Refusal("Rig can open Claude but cannot tell when it finishes.".into())
+    );
+    ensure!(bound, Refusal("Conversation has not started yet".into()));
+    Ok(id)
+}
+
+fn subject(db: &Connection, id: Id) -> Result<(String, Rows)> {
+    let mut stmt = db.prepare_cached(&format!("{SOURCE} AND c.number=?"))?;
+    let mut rows = stmt.query([id])?;
+    let row = rows.next()?.context("Missing binding")?;
+    Ok((row.get("rig")?, Record::read(row)?.rows))
+}
+
+fn ready(tx: &Transaction<'_>, caller: Id, now: Time) -> Result<Option<Notice>> {
+    let waiting = tx
+        .query_row(
+            "SELECT notice, deadline, client IS NOT NULL OR withdrawn FROM team_wait WHERE caller=?",
+            [caller],
+            |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, Option<Time>>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    let mut notice: Notice = match waiting {
+        // A claim freezes the batch. It can still be read directly if the
+        // provider never confirmed delivery. That is not a provider receipt.
+        Some((Some(s), _, true)) => return Ok(Some(serde_json::from_str(&s)?)),
+        Some((Some(s), _, false)) => serde_json::from_str(&s)?,
+        Some((_, Some(at), _)) if at <= now => Notice {
+            results: vec![],
+            reason: Some("Deadline".into()),
+        },
+        _ => return Ok(None),
+    };
+    // The first event wins the race. Collect every observed ending at the
+    // instant of the claim (or the synchronous reply), then freeze that set.
+    let mut stops = tx.prepare_cached(
+        "SELECT s.id,s.subject,s.turn,s.reason,s.at,s.words FROM team_target t
+           JOIN team_look l USING(caller,subject)
+           JOIN team_stop s ON s.subject=t.subject AND s.id>l.through
+           WHERE t.caller=? AND s.id=(SELECT max(id) FROM team_stop WHERE subject=t.subject)
+           ORDER BY s.id",
+    )?;
+    notice.results = stops
+        .query_map([caller], ResultAt::read)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Some(notice))
+}
+
+fn consume(tx: &Transaction<'_>, caller: Id, notice: &Notice) -> Result<()> {
+    for r in &notice.results {
+        advance(tx, caller, r.subject, r.id)?;
+    }
+    tx.execute("DELETE FROM team_wait WHERE caller=?", [caller])?;
+    Ok(())
+}
+
+fn cycle(db: &Connection, caller: Id, targets: &[Id]) -> Result<bool> {
+    let mut edges = BTreeMap::<Id, Vec<Id>>::new();
+    let mut stmt = db.prepare_cached(
+        "SELECT caller,subject FROM team_target JOIN team_wait USING(caller)
+        WHERE caller!=? AND notice IS NULL",
+    )?;
+    let mut rows = stmt.query([caller])?;
+    while let Some(row) = rows.next()? {
+        edges.entry(row.get(0)?).or_default().push(row.get(1)?);
+    }
+    edges.insert(caller, targets.to_vec());
+    Ok(wait_cycle(caller, |id| {
+        edges.get(&id).into_iter().flatten().copied()
+    }))
+}
+
+pub(super) fn sleeping(db: &Connection, number: Id, rows: &Rows) -> Result<bool> {
+    match rows.latest().turn {
+        Some(turn) if matches!(turn.phase, Phase::Completed(_)) => {
+            pending_turn(db, number, turn.id)
+        }
+        _ => Ok(false),
+    }
+}
+
+// Once a wake enters there is no pending row. The last accepted answer
+// still says whether that turn ended asleep. Refusals have no turn.
+pub(super) fn ended_asleep(db: &Connection, caller: Id, turn: TurnId) -> Result<bool> {
+    Ok(db.query_one(
+        "SELECT coalesce((SELECT json_extract(answer,'$.waiting') FROM team_request
+         WHERE caller=? AND turn=? ORDER BY rowid DESC LIMIT 1),0)",
+        params![caller, turn.to_string()],
+        |r| r.get(0),
+    )?)
+}
+
+fn pending_turn(db: &Connection, caller: Id, turn: TurnId) -> Result<bool> {
+    Ok(db.query_one(
+        "SELECT EXISTS(SELECT 1 FROM team_wait w JOIN team_request r ON w.request=r.id
+       WHERE w.caller=? AND r.turn=? AND NOT w.withdrawn)",
+        params![caller, turn.to_string()],
+        |r| r.get(0),
+    )?)
+}
+
+impl Request {
+    fn replay(&self, db: &Connection, caller: Id) -> Result<Option<Value>> {
+        let saved: Option<(Id, String, Option<String>)> = db
+            .query_row(
+                "SELECT caller,command,answer FROM team_request WHERE id=?",
+                [&self.id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((who, command, answer)) = saved else {
+            return Ok(None);
+        };
+        ensure!(
+            who == caller && command == serde_json::to_string(&self.command)?,
+            Refusal("That request ID has already been used for another command".into())
+        );
+        Ok(Some(match answer {
+            Some(s) => serde_json::from_str(&s)?,
+            None => json!({"requestId":self.id,"pending":true}),
+        }))
+    }
+
+    // The unsuccessful command has rolled back. Record the refusal before
+    // replying so a replay never re-evaluates it against different work.
+    fn refused(&self, db: &mut Connection, caller: Id, mut message: String) -> Result<Value> {
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(saved) = self.replay(&tx, caller)? {
+            return Ok(saved);
+        }
+        if matches!(self.command, Command::Wait { .. })
+            && let Some((targets, timer)) = tx
+                .query_row(
+                    "SELECT group_concat('#'||subject,' or '),deadline IS NOT NULL
+                 FROM team_wait w LEFT JOIN team_target USING(caller)
+                 WHERE caller=? AND NOT withdrawn GROUP BY caller",
+                    [caller],
+                    |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, bool>(1)?)),
+                )
+                .optional()?
+        {
+            let target = match targets {
+                None => "the timer".into(),
+                Some(ids) if timer => format!("{ids} or the timer"),
+                Some(ids) => ids,
+            };
+            if !message.ends_with(['.', '!', '?']) {
+                message.push('.');
+            }
+            message.push_str(&format!(" Your earlier wait for {target} still stands."));
+        }
+        let answer = json!({"error":message});
+        tx.execute(
+            "INSERT INTO team_request(id,caller,created,command,answer) VALUES(?,?,?,?,?)",
+            params![
+                self.id,
+                caller,
+                self.created,
+                serde_json::to_string(&self.command)?,
+                answer.to_string()
+            ],
+        )?;
+        tx.commit()?;
+        Ok(answer)
+    }
+
+    fn decide(
+        &self,
+        db: &mut Connection,
+        live: &mut Live,
+        turn: TurnId,
+        active_goal: bool,
+        transcript: Value,
+        at: Time,
+    ) -> Result<Value> {
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let caller = number(&tx, &self.rig)?;
+        if let Some(saved) = self.replay(&tx, caller)? {
+            return Ok(saved);
+        }
+        let (_, rows) = subject(&tx, caller)?;
+        ensure!(
+            live.watch(&self.rig) == Watch::Current
+                && rows
+                    .latest()
+                    .turn
+                    .is_some_and(|t| t.id == turn && matches!(t.phase, Phase::Running(_))),
+            Refusal("Rig cannot confirm your current turn. Check the conversation.".into())
+        );
+        tx.execute(
+            "INSERT INTO team_request(id,caller,turn,created,command) VALUES(?,?,?,?,?)",
+            params![
+                self.id,
+                caller,
+                turn.to_string(),
+                self.created,
+                serde_json::to_string(&self.command)?
+            ],
+        )?;
+        let mut answer = match &self.command {
+            Command::Wait { targets, after } => {
+                self.declare(&tx, live, caller, targets, *after, at)?
+            }
+            Command::Read { target } => {
+                self.read(&tx, caller, target.as_deref(), transcript, at)?
+            }
+        };
+        answer["requestId"] = json!(self.id);
+        let pause = active_goal
+            && matches!(self.command, Command::Wait { .. })
+            && answer["waiting"] == true;
+        if pause {
+            ensure!(
+                !delivery::paused(&tx)?,
+                Refusal("Automatic wakes are paused. Leave the goal running.".into())
+            );
+            tx.execute(
+                "INSERT INTO team_pause(caller) VALUES(?)
+                ON CONFLICT(caller) DO UPDATE SET goal=NULL",
+                [caller],
+            )?;
+        } else {
+            self.save(&tx, &answer)?;
+        }
+        tx.commit()?;
+        if pause {
+            live.permit
+                .insert(self.rig.clone(), goals::Permission::new(turn));
+        }
+        Ok(answer)
+    }
+
+    fn save(&self, tx: &Transaction<'_>, answer: &Value) -> Result<()> {
+        tx.execute(
+            "UPDATE team_request SET answer=? WHERE id=?",
+            params![answer.to_string(), self.id],
+        )?;
+        Ok(())
+    }
+
+    fn declare(
+        &self,
+        tx: &Transaction<'_>,
+        live: &Live,
+        caller: Id,
+        targets: &[String],
+        after: Option<Time>,
+        at: Time,
+    ) -> Result<Value> {
+        let mut ids = Vec::new();
+        for name in targets {
+            let id = number(tx, name)?;
+            ensure!(id != caller, Refusal("You can’t wait for yourself.".into()));
+            if !ids.contains(&id) {
+                ids.push(id)
+            }
+        }
+        if let Some(notice) = ready(tx, caller, at)? {
+            consume(tx, caller, &notice)?;
+            return Ok(json!({"waiting":false,"notice":notice}));
+        }
+        ensure!(
+            !cycle(tx, caller, &ids)?,
+            Refusal("That wait would create a cycle".into())
+        );
+        // A successful declaration always replaces the earlier one. Every
+        // refusal rolls this transaction back, including the deletion.
+        tx.execute("DELETE FROM team_wait WHERE caller=?", [caller])?;
+        let deadline = after.map(|s| self.created.div_ceil(1000).saturating_add(s));
+        let mut reachable = deadline.is_some();
+        let mut cursors = BTreeMap::new();
+        let mut results = Vec::new();
+        for &id in &ids {
+            let (key, mut rows) = subject(tx, id)?;
+            rows.watch = live.watch(&key);
+            ensure!(
+                rows.watch == Watch::Current,
+                Refusal(format!(
+                    "Still checking #{id}. Try again once Rig can see it."
+                ))
+            );
+            if !live.permit.contains_key(&key) {
+                remember(tx, id, &rows, at)?;
+            }
+            if let Some(result) = news(tx, caller, id, &rows)? {
+                results.push(result);
+                continue;
+            }
+            if rows.held() {
+                return Ok(
+                    json!({"waiting":false,"held":id,"reason":"Only Mathieu can resume this conversation or mark it Done."}),
+                );
+            }
+            if look(tx, caller, id)?.is_none() {
+                cursors.insert(id, ResultAt::latest(tx, id)?.map_or(0, |s| s.id));
+            }
+            reachable |= live.permit.contains_key(&key)
+                || matches!(rows.view(at).state, State::Working(_) | State::NeedsYou(_))
+                || sleeping(tx, id, &rows)?;
+        }
+        if !results.is_empty() {
+            results.sort_by_key(|r| r.id);
+            let notice = Notice {
+                results,
+                reason: None,
+            };
+            consume(tx, caller, &notice)?;
+            return Ok(json!({"waiting":false,"notice":notice}));
+        }
+        ensure!(
+            reachable,
+            Refusal("Nothing is running. Start work or add --in 20m.".into())
+        );
+        if deadline.is_some_and(|d| d <= at) {
+            return Ok(json!({"waiting":false,"notice":{"reason":"Deadline"}}));
+        }
+        tx.execute(
+            "INSERT INTO team_wait(caller,request,deadline) VALUES(?,?,?)",
+            params![caller, self.id, deadline],
+        )?;
+        for id in &ids {
+            tx.execute("INSERT INTO team_target VALUES(?,?)", params![caller, id])?;
+        }
+        for (id, n) in cursors {
+            advance(tx, caller, id, n)?;
+        }
+        Ok(json!({"waiting":true,"targets":ids,"deadline":deadline,
+            "instruction":"End this turn now. Rig will wake you with the first result or deadline."}))
+    }
+
+    fn read(
+        &self,
+        tx: &Transaction<'_>,
+        caller: Id,
+        target: Option<&str>,
+        mut answer: Value,
+        at: Time,
+    ) -> Result<Value> {
+        if let Some(notice) = ready(tx, caller, at)? {
+            consume(tx, caller, &notice)?;
+            answer["notice"] = json!(notice);
+        }
+        if let Some(name) = target {
+            let id = number(tx, name)?;
+            let (_, rows) = subject(tx, id)?;
+            if let Some(result) = news(tx, caller, id, &rows)? {
+                advance(tx, caller, id, result.id)?;
+                answer["result"] = json!(result);
+            } else if look(tx, caller, id)?.is_none() {
+                advance(
+                    tx,
+                    caller,
+                    id,
+                    ResultAt::latest(tx, id)?.map_or(0, |s| s.id),
+                )?;
+            }
+        } else if let Some(previous) = tx
+            .query_row(
+                "SELECT answer FROM team_request WHERE caller=? AND turn IS NOT NULL AND answer IS NOT NULL
+                AND json_type(command,'$.Wait') IS NOT NULL ORDER BY rowid DESC LIMIT 1",
+                [caller],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            // Also available when the CLI that declared it lost its reply.
+            answer["lastWait"] = serde_json::from_str(&previous)?;
+        }
+        answer["waiting"] = json!(tx.query_one(
+            "SELECT EXISTS(SELECT 1 FROM team_wait WHERE caller=? AND NOT withdrawn)",
+            [caller],
+            |r| r.get::<_, bool>(0)
+        )?);
+        Ok(answer)
+    }
+}

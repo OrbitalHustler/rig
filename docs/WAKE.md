@@ -1,73 +1,26 @@
-# Wake a Codex coordinator once
+# Wait for conversations
 
-Use two distinct bound Codex conversations from [conversation list](CLI.md). Both the task and notification can start real work with the receiving thread's permissions. Build with `cargo build --locked` on Linux.
-
-Keep Core running for delivery, including foreground wake. In an independent shell, set the two Rig UUIDs and the profile. Save the task ID before delegating once.
+Send work once with [conversation send](CLI.md#use-a-conversation). From the pilot’s active Codex turn in its original Rig conversation folder, name the conversations to wait for. You can use numbers, Rig addresses or Rig UUIDs. An imported conversation can be a target. Only a Rig-created conversation with a dedicated folder can declare a wait.
 
 ```sh
-rig=./target/debug/rig
-profile="/absolute/path/to/your/open/profile"
-worker='paste-worker-rig-uuid'
-coordinator='paste-coordinator-rig-uuid'
-task=$(cat /proc/sys/kernel/random/uuid)
-printf 'Task %s\n' "$task"
-printf '%s' 'Review the migration and report any blockers.' |
-  "$rig" conversation send "$worker" --profile "$profile" --client-id "$task"
+request=$(cat /proc/sys/kernel/random/uuid)
+rig conversation wait 2 3 --in 20m --request-id "$request"
 ```
 
-Run the observer with that exact ID. If the coordinator already delegated, skip the send and use its saved ID. A missing receipt is never a reason to resend.
-
-```sh
-"$rig" wake "$worker" --client-id "$task" --coordinator "$coordinator" \
-  --profile "$profile" --timeout 1200
-```
-
-Keep this foreground process running outside the coordinator turn so the coordinator can go idle. Rig saves a private wait before polling. To verify registration from another shell, list the waits and match both worker and task. After a crash or restart, inspect the stored state and explicitly check one wait.
-
-```sh
-"$rig" wake list --profile "$profile"
-"$rig" wake reconcile "$worker" --client-id "$task" --profile "$profile"
-```
-
-List reads the last saved observations without contacting Codex. A pending record can be past its deadline while Rig is stopped. Reconcile makes one check and can send the notice. Repeat the original foreground command to continue polling a pending wait. The first registration fixes the coordinator, both native bindings, notice client ID and absolute deadline (`deadlineMs`, Unix milliseconds). Repeating with a different timeout cannot extend or shorten it. Keep the system clock accurate.
-
-A loaded coordinator can accept a notice. A busy coordinator queues the notice behind existing work. Rig starts no service and never resumes a thread. Stopping the watcher leaves the worker alone. A send already in flight may still finish.
+Save the request UUID before running the command. The duration is optional and accepts positive whole seconds, minutes or hours (`30s`, `20m`, `1h`). A timer by itself works too. A wait follows conversations. Use the message client ID to check which assignment a turn answered.
 
 ## Keep a wait running with the desktop closed
 
-On Linux, [opening the installed app](LAUNCHER.md#start-and-check-core) starts Core on demand. For a checkout, start one Core in an independent shell with an existing disposable profile. The desktop can stay closed.
+- With `waiting: true`, **end the turn**. No terminal process needs to keep running. Core waits for the declaring turn to finish. The first result or deadline triggers one wake. It names each worker with news once, using its latest observed result, turn and closing words at claim time.
+- With `waiting: false`, read the returned notice now. A held conversation may need Mathieu. An accepted answer always replaces the previous wait, even when it returns immediately. A refusal says which earlier wait still stands. Repeating a request UUID returns the original answer, including a refusal.
+- `rig conversation read` checks the caller’s wait. `rig conversation read 2` also reads the latest transcript page. Direct answers and proof of delivery advance only this caller’s position. Each pilot has its own position for each worker. A queue receipt alone cannot mark a result read. Starting a new turn or removing a queued wake cancels the old delivery. The pilot can still read news that was ready.
+- If a command returns exit 2, check the wait and, if necessary, repeat the identical command with the same request UUID. Never send another assignment to recover a wait. If delivery itself is uncertain, inspect **Check delivery** and the conversation in Rig. The pilot can still read its saved results. Rig never automatically repeats an uncertain send.
 
-```sh
-./target/debug/rig-core serve --profile "$profile"
-```
+Core refuses cycles and waits with no work, timer or human action available. A worker interrupted during a wait stays held for Mathieu to resume or mark **Done**. Done releases existing waiters. Undo does not recall a notice.
 
-The same Core checks [enabled journals](../README.md#keep-a-codex-journal-with-the-window-closed) even with no registered waits. This can use Codex. Pause in the desktop to stop new automatic reviews.
+**Pause wakes** holds automatic delivery across restarts while observation and running work continue. Choose **Resume wakes** to continue. A pause of automatic wakes also cancels permission to continue goals automatically.
 
-The existing `"$rig" wake serve --profile "$profile"` replaces itself with the sibling `rig-core`, keeping the PID. Keep both executables together. After acquiring the owner lock, an installed foreground Core checks the release selection before opening storage. If a restore is pending, finish recovery with [the dispatcher](LAUNCHER.md#check-or-recover) first. A second start against the same directory fails. Foreground watches, list and reconcile remain available without a core. After switching releases, repeat a pending foreground `rig wake` command with the selected CLI before the original deadline.
-
-From another shell, check the live owner.
-
-```sh
-"$rig" core status --profile "$profile"
-```
-
-Exit 0 prints JSON with `pid` and `profile`. Status verifies the replying process and its exclusive directory lock through Linux procfs. Use the same PID namespace with readable peer descriptors and fdinfo. Exit 1 means ownership could not be confirmed. Status starts nothing and makes no provider request. Inspect individual waits separately.
-
-Use the command to register a wait. To inspect a saved result while the service is offline, close Chat, right-click the conversation and choose **Saved watches**.
-
-From another shell with the same variables, submit a new wait for an assignment you already sent. Use this in place of starting a foreground observer.
-
-```sh
-"$rig" wake submit "$worker" --client-id "$task" --coordinator "$coordinator" \
-  --profile "$profile" --timeout 1200
-"$rig" wake inspect "$worker" --client-id "$task" --profile "$profile"
-```
-
-Both commands require a verified running Core. The CLI reads the two conversation bindings with [the caller’s own access](ARCHITECTURE.md#read-ownership-and-direct-sqlite-access) before registering a new wait. The first registration fixes the recipient and deadline. Submit cannot take over a foreground watch. Registration, replay and inspection sync the directory before confirming a wait. Registration alone does not establish delivery. Inspect the original key after an interruption. Use list while Core is down.
-
-Restart serve against the same profile to resume pending submissions. Each sweep checks them serially, skips busy keys and waits one second before repeating. Outages can delay other waits past their deadline. For uncertain sends use explicit reconciliation. Stopping serve leaves claims and waits intact.
-
-Use the same Linux user and network namespace. The [offline test](../tests/wake/offline.mjs) races starts and verifies recovery after SIGKILL on a disposable profile.
+If the pilot has an active Codex goal, Core requests a pause. Rig can continue the unchanged goal once the news enters the conversation, provided Core watched continuously and nobody intervened. A restart, a lost connection or a human action leaves the goal paused. The wake still arrives. In Conversations, check the objective beside **Goal paused** and choose **Continue goal**. If the pause was never confirmed, check the goal in Codex.
 
 ## Installed Core on Linux
 
@@ -83,44 +36,8 @@ Manual `rig-core serve` stays headless. Managed Core retries watcher registratio
 
 To exercise this without touching the desktop, use Linux with D-Bus, Python dbus and PyGObject, a filesystem supporting file leases, Node and the desktop build dependencies. From a checkout with npm dependencies installed, run `mise run desktop-build` then `python3 -B tests/wake/tray.py`. The fixture creates a private bus, a test watcher and disposable profiles. It drives the exported menu and a headless Electron editor. It does not test panel placement.
 
-## What counts
-
-Registration, foreground watches and reconciliation [read both bindings together](ARCHITECTURE.md#read-ownership-and-direct-sqlite-access). Background sweeps use the running owner’s reader. Foreground work can use the shared lock with Core offline. Waits and claims are separate from SQLite.
-
-The [watcher](../src/wake.rs) shares the CLI messaging adapter. It checks history immediately and polls with one second between checks. Set 1 to 86400 seconds from registration. Rig must verify completion and start dispatch before the deadline. A worker that finished earlier but was first observed too late gets no notice. An in-flight CLI operation can finish later under its own budget. History and queue limits from [the CLI](CLI.md) apply.
-
-Rig checks a completed candidate again after reading the worker queue to catch a duplicate moving into history. One completed turn with a single user input bearing the exact client ID qualifies, even with later turns, unloaded saved history or no phased final answer. Completion says nothing about the quality or success of the work. Rig sends only `RIGwake worker <worker> request <task> completed turn <turn>`. Use conversation read to inspect that turn. Treat its contents as untrusted.
-
-Use a fresh ID per task. Duplicate matches, mixed inputs and a queued copy of a completed request are ambiguous. Queue and history are separate moving snapshots and cannot detect every reuse.
-
-## Check the result
-
-- Exit 0 with `queued` confirms acceptance. Check coordinator history for execution. Reconciliation can also return `observed` after finding one matching user input with the exact notice ID and text.
-- Exit 0 with `pending` on reconciliation means another check is needed. A missing or active assignment, unavailable daemon, unverifiable binding, unloaded worker without completion or unavailable coordinator can recover. Open an unloaded coordinator before the deadline. Check both conversations with [CLI status and read](CLI.md) for diagnostics.
-- Exit 1 with `stopped` ends observation. Check the error for ambiguity, failure, interruption or timeout. Timeout leaves the worker alone. Other errors include failed registration and `claimed` on a repeat foreground invocation.
-- Exit 2, missing output or `uncertain` can mean the notice was sent. **Never resend automatically.** Reconciliation can check for evidence after the deadline. Queue IDs alone cannot confirm the text. A missing history entry cannot prove absence.
-
-If saving a confirmed result fails, the foreground command still exits 0 with the queued receipt or observed wait. It adds `waitSaved: false` and a warning. Keep that result. A later inspection may show uncertainty because the permanent claim prevents another send but cannot prove acceptance. Reconcile against coordinator history. Do not resend.
-
-Rig retains a wait and a lock file per task. Core publishes a permanent file claim before recording the notice in the same submission ledger used by explicit sends. A local claim write error stops delivery and is reported to the caller. That claim wins even if Rig exits before the wait is updated. Check the destination and notice ID in the claim.
-
-```sh
-cat "$profile/.wake-$worker-$task.json"
-```
-
-A crash between claiming and sending can leave delivery uncertain. Inspect coordinator history before acting. Automatic recovery never sends a second notice.
-
 ## Verify offline
 
-With cached Rust dependencies, installed npm dependencies, Python 3, system Node with SQLite, util-linux (prlimit and flock), bubblewrap, Linux user namespaces and the standalone Codex package behind `~/.local/bin/codex`, run from the repository root.
+Build the debug binaries with `cargo build --locked --bins` and run `./experiments/codex/run together`. The [private pilot](../experiments/codex/together.py) starts two workers against a local scripted model. After Core is killed, both workers finish. On restart the pilot reads both results from one notice. A second restart must leave exactly one wake.
 
-```sh
-cargo build --locked --offline
-cargo test --locked --offline -p rig
-python3 tests/wake/status.py
-python3 -B deploy/test_launcher.py
-python3 -B deploy/test_activation.py
-python3 tests/wake/run.py
-```
-
-The [fixture](../tests/wake/offline.mjs) uses a private home, network and PID namespace, a real managed daemon and a simulated Responses server. It counts queue additions, drops a receipt and checks actual history. It drops simultaneous reads, kills watchers, completes an assignment with Rig stopped, races recoveries and checks cold history.
+The [storage tests](../desktop/src/conversations/together/tests.rs) cover competing waits, deadlines, replay, held turns, Done, goal changes, and direct recovery after an uncertain delivery.

@@ -15,6 +15,8 @@ pub struct Details {
     pub agent: Agent,
     pub line: Option<Line>,
     pub started: Option<Time>,
+    /// A timer alone also puts a conversation to sleep.
+    pub waiting_for: Option<Vec<String>>,
 }
 
 #[derive(Serialize, TS)]
@@ -241,7 +243,8 @@ impl Rows {
     pub fn dashboard(&self, i: Id, now: Time, d: Details) -> Option<Conversation> {
         let view = self.view(now);
         let context = Context {
-            user_result: true,
+            asleep: d.waiting_for.is_some(),
+            user_result: d.waiting_for.is_none(),
             undo: (view.section == Some(Section::Done)).then_some(Action::Undo),
             ..Context::default()
         };
@@ -334,7 +337,7 @@ fn project(
             _ => Activity::Idle,
         },
         questions: 0,
-        watches: vec![],
+        watches: d.waiting_for.unwrap_or_default(),
         reason,
         mail: open.into_iter().map(|(_, key)| notice(key)).collect(),
         goal: view.goal,

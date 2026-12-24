@@ -17,6 +17,7 @@ pub mod talk;
 mod tests;
 pub(crate) mod window;
 pub(crate) use lane::Lanes;
+pub(crate) mod notice;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 struct Binding {
@@ -47,10 +48,19 @@ struct Stop {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 enum Source {
     Window,
-    Again { view: View, parent: i64 },
-    Resume { view: View },
-    Agent { coordinator: Option<String> },
-    Wake { coordinator: String, deadline: i64 },
+    Again {
+        view: View,
+        parent: i64,
+    },
+    Resume {
+        view: View,
+    },
+    Agent {},
+    // Receipts from the previous delivery system still label the Chat history.
+    Wake {
+        #[serde(default)]
+        request: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -174,7 +184,7 @@ struct Permit {
 // Only new requests need a binding and a freshly checked, current See view.
 fn claim(
     db: &mut Connection,
-    request: Send,
+    mut request: Send,
     now: i64,
     authority: impl FnOnce(&Connection, &Send) -> Result<()>,
     current: impl FnOnce(&Connection) -> Result<Current>,
@@ -184,6 +194,9 @@ fn claim(
     if let Some(saved) = lookup(&tx, &request.client)? {
         ensure!(saved.request == request, "Conflicting submission");
         return Ok(Claim::Replay(saved));
+    }
+    if let Source::Wake { request: wait } = &request.source {
+        request.text = crate::conversations::together::delivery::freeze(&tx, wait)?;
     }
     request.validate()?;
     let state = current(&tx)?;
@@ -211,14 +224,17 @@ fn claim(
                 && state.resume == Some(request.text.as_str()),
             "Cannot resume"
         ),
-        Source::Agent { .. } | Source::Wake { .. } => {
+        Source::Wake { .. } => {
+            ensure!(
+                request.mode == Mode::Later && !state.running && !state.held,
+                "Cannot wake this conversation"
+            );
+        }
+        Source::Agent { .. } => {
             ensure!(
                 request.mode == Mode::Later && !state.held,
                 "Held conversation"
             );
-            if let Source::Wake { deadline, .. } = request.source {
-                ensure!(now < deadline, "Wake expired");
-            }
         }
     }
     tx.execute(
@@ -234,6 +250,9 @@ fn claim(
             retry
         ],
     )?;
+    if let Source::Wake { request: wait } = &request.source {
+        crate::conversations::together::delivery::claimed(&tx, wait, &request.client)?;
+    }
     tx.commit()?;
     Ok(Claim::New(Permit {
         request,
@@ -301,19 +320,11 @@ fn record(db: &mut Connection, client: &str, binding: &Binding, proof: Proof) ->
         "UPDATE attempt SET queue=?,confirmed=?,diagnostic=?,conflict=? WHERE id=?",
         params![a.queue, a.confirmed, diagnostic, a.conflict, a.id],
     )?;
-    if let Source::Agent {
-        coordinator: Some(coordinator),
-    } = &a.request.source
+    if let Source::Wake { .. } = &a.request.source
+        && matches!(a.evidence, Evidence::Read(_))
         && a.conflict.is_none()
-        && matches!(a.evidence, Evidence::Queued | Evidence::Read(_))
-        && let Err(error) = tx.execute(
-            "INSERT INTO delegations(coordinator,worker,client) VALUES(?,?,?)
-            ON CONFLICT(coordinator,worker) DO UPDATE SET client=excluded.client
-            WHERE COALESCE((SELECT id FROM attempt WHERE client=delegations.client),0) < ?",
-            params![coordinator, a.request.rig, client, a.id],
-        )
     {
-        eprintln!("Could not save delegation: {error}");
+        crate::conversations::together::delivery::entered(&tx, client)?;
     }
     tx.commit()?;
     Ok(())

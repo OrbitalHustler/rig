@@ -408,18 +408,10 @@ fn identical_publications_from_distinct_sources_are_independent() {
 }
 
 #[test]
-fn discovery_preserves_concurrent_wait_snapshot() {
+fn discovery_preserves_an_open_read_transaction() {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("pages.sqlite");
     let (_core, db) = setup(&path);
-    std::fs::create_dir_all(home.path().join("nodes/1")).unwrap();
-    db.execute(
-        "INSERT INTO conversations(rig,cwd,account,root,session,provider)
-         VALUES(?,'nodes/1','Local','missing',?,'codex')",
-        [OTHER, &rig_pages::uuid().unwrap()],
-    )
-    .unwrap();
-    let profile = rig_pages::transport::Profile::open(home.path()).unwrap();
     let discovery = rig_pages::RollbackReader::open(home.path()).unwrap();
     // SQLite record locks are process-wide. Only another process can test them.
     let writer = || {
@@ -447,10 +439,6 @@ except sqlite3.OperationalError as exc:
     db.execute_batch("BEGIN; SELECT * FROM pages;").unwrap();
     assert_eq!(writer(), 2);
     assert_eq!(discovery.next("").unwrap(), None);
-    assert_eq!(writer(), 2);
-    rig_pages::Bindings::Core(&profile, &discovery)
-        .pair(RIG, OTHER)
-        .unwrap();
     assert_eq!(writer(), 2);
     discovery.conversation_list(1024).unwrap();
     assert_eq!(writer(), 2);

@@ -1,6 +1,6 @@
 # Conversation foundations
 
-**Step 1. See.** Core watches bound Codex conversations and saves observations, receipts and history in schema 10. The desktop opens Conversations. One subscription supplies the dashboard and the existing conversation panels.
+**Step 3. Together, release A.** A pilot can name workers or a timer, end its turn and receive one notice. Core collects every available result when claiming the notice. Verify on private Codex, then check the installed build in new test conversations only. Stop after this release.
 
 Work autonomously under [the operating rules](../AGENTS.md#iterate-quickly-on-the-personal-beta). Ask Mathieu only about user-visible design decisions. Local Rig deployments, restarts and GitHub pushes are authorized with the backup, verification, rollback and privacy checks there. Stop and report any failed or suspect deployment or push. Never delete user data or stop, move or restart shared Codex or Herdr.
 
@@ -13,8 +13,15 @@ Work autonomously under [the operating rules](../AGENTS.md#iterate-quickly-on-th
 | 0.5 Independent conversations | Chat, journal and Herdr work without a linked page. |
 | 0.6 Page history | Save previous text, author and reason. Restore a chosen version. |
 | 1 See | A slow conversation leaves the others and page saves responsive. First load is quiet. Done and Undo apply only to the displayed result. |
+| 2 Act | Core owns sends, approvals and ambiguous outcomes in schema 11. |
+| 3A Together | [Wait and read](WAKE.md) survive interruption. One notice carries the stopped workers, each with its state and last words. |
+| 4 Chat | Read saved and live conversation turns through the shared paged reader. |
 
 ## Ledger
+
+- 2026-12-24. Together A uses migration 13 on the released frame `ac03701`. A wait and its saved news survive restart. Permission to continue a goal lasts only through uninterrupted observation. After a gap the dashboard offers Continue goal. An unexpired old wait that could still send stops the upgrade. No old waits are imported.
+- 2026-12-24. Frame 6a ships the new navigation and workspace layout in migration 12.
+- 2026-12-24. Chat shipped at `5622f6f` after Act at `a7e3894`. Use the same paged history for agent reads and the window.
 
 - 2026-12-24. Dashboard integrates the screen through `58b63f2` and removes the desktop sampler. In isolated Electron, 92 conversations with 83 put away yielded no historical alerts and one new turn yielded one result. Checked Done, Undo, lost launches, duplicate names, history, reconnect and return navigation. Migration 11 and sending belong to step 2.
 - 2026-12-24. Observer deployed and pushed at `aa536f3`. Schema 10 retained all 92 conversations and links. Real test turns showed Working within 121 and 27 ms, completion within 60 ms and interruption within 14 ms. Only the test chats were archived.
@@ -38,7 +45,7 @@ Work autonomously under [the operating rules](../AGENTS.md#iterate-quickly-on-th
 - 2026-12-23. 0.4 design cleared. Retain pending text, pause decisions and unresolved copies across restart. Reproduced an offline write and the loss of a stalled draft. Previous release median to a loaded title was 278 ms in seven headless launches.
 - 2026-12-23. Merged the rules crate and passive listener through `068cb07`, verified and pushed as `0b81d3c`. The installed release stayed at `16d4db5` after its verified 0.3 rollout.
 
-- 2026-12-23. 0.3. [Interruption tests](../deploy/test_activation.py) cover first install and eight upgrade boundaries. [Real Electron](../deploy/session.test.mjs) verified a vetoed close, a pending edit in both the backup and reopened profile, and an edit kept on rollback. [Private waits](../tests/wake/offline.mjs) stayed pending in the trial and delivered once after selection.
+- 2026-12-23. 0.3. [Interruption tests](../deploy/test_activation.py) cover first install and eight upgrade boundaries. [Real Electron](../deploy/session.test.mjs) verified a vetoed close, a pending edit in both the backup and reopened profile, and an edit kept on rollback. Private waits stayed pending in the trial and delivered once after selection.
 - 2026-12-23. 0.3 design. Drain edits and Core, check the backup, then test a disposable profile with a held Core and hidden editor. Discard the entire trial before selecting once. The selected release opens the original database and runs its normal transactional migration. Keep explicit restore for a consented downgrade.
 - 2026-12-23. Deployed and pushed through `a60fc01`. Verified the backup, desktop, Core, schema 7 and conversation reads through the same running Codex.
 - 2026-12-23. 0.2. A cold start now uses an independent Codex user service. The original turn and reply survived Core quit, SIGKILL and binary replacement in three private trials each. [Repeat the lifetime check](../experiments/codex/lifetime.py).

@@ -4,7 +4,6 @@ pub(super) mod list;
 mod journal;
 mod session;
 mod tray;
-use crate::wake::background;
 use anyhow::{Context, Result, ensure};
 pub(crate) use rig_pages::transport::Profile;
 use rig_pages::transport::{self, Owner, peer};
@@ -29,7 +28,7 @@ use tokio_util::sync::CancellationToken;
 async fn read<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> Result<T> {
     let mut bytes = Vec::new();
     stream.take(65537).read_to_end(&mut bytes).await?;
-    ensure!(bytes.len() <= 65536, "Oversize wake message");
+    ensure!(bytes.len() <= 65536, "Oversize Core message");
     Ok(serde_json::from_slice(&bytes)?)
 }
 
@@ -53,7 +52,7 @@ async fn query_owner(profile: &Profile) -> Result<(Option<i32>, Owner)> {
         Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
             return Err(transport::unavailable());
         }
-        result => result.context("Cannot reach wait executor")?,
+        result => result.context("Cannot reach Rig Core")?,
     };
     let pid = peer(&stream)?;
     stream.write_all(&serde_json::to_vec(&request)?).await?;
@@ -116,11 +115,11 @@ fn acquire(owner: &fs::File, parent: Option<i32>) -> Result<()> {
             Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
                 owner
                     .try_lock_shared()
-                    .context("Cannot acquire wait executor lock")?;
+                    .context("Cannot acquire Core owner lock")?;
                 owner.unlock()?;
                 std::thread::sleep(Duration::from_millis(20));
             }
-            Err(error) => return Err(error).context("Cannot acquire wait executor lock"),
+            Err(error) => return Err(error).context("Cannot acquire Core owner lock"),
         }
     }
 }
@@ -211,12 +210,9 @@ async fn run_executor(
     // It exits before selection and can never be promoted to a session.
     let jobs = async {
         if trial {
-            return (Ok(()), Ok(()));
+            return Ok(());
         }
-        tokio::join!(
-            run(&stop, background::poll(&owner.profile, store, &stop)),
-            run(&stop, checks.poll(&owner.profile, reader, &stop)),
-        )
+        run(&stop, checks.poll(&owner.profile, reader, &stop)).await
     };
     // This thread keeps the profile lock until process exit. It watches even
     // the last admitted click and never delays shutdown for a provider reply.
@@ -231,18 +227,14 @@ async fn run_executor(
         storage_stop.cancel();
         result
     };
-    let (((), accepted, (swept, polled)), listed) = tokio::join!(
+    let (((), accepted, polled), listed) = tokio::join!(
         background,
         run(
             &stop,
             list::listen(reads, &owner, store, &checks, &stop, &storage_stop)
         ),
     );
-    accepted
-        .and(listed)
-        .and(swept)
-        .and(polled)
-        .context(crate::Unconfirmed(
-            "Core stopped after startup. Check pending work before retrying",
-        ))
+    accepted.and(listed).and(polled).context(crate::Unconfirmed(
+        "Core stopped after startup. Check pending work before retrying",
+    ))
 }

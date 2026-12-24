@@ -64,22 +64,36 @@ impl Team {
 
     fn eligible(&self, who: Id) -> Option<&Chat> {
         let c = self.chats.get(&who)?;
-        (!self.paused && !c.held() && self.chats.values().all(|x| x.see.watch == Watch::Current))
-            .then_some(c)
+        (!self.paused
+            && !c.held()
+            && c.see.watch == Watch::Current
+            && self.unsent(who).all(|(key, _)| match key {
+                Cause::Result(subject, _) => self
+                    .chats
+                    .get(&subject)
+                    .is_some_and(|c| c.see.watch == Watch::Current),
+                _ => true,
+            })
+            && c.wait.as_ref().is_none_or(|(_, w)| {
+                w.targets.keys().all(|id| {
+                    self.chats
+                        .get(id)
+                        .is_some_and(|x| x.see.watch == Watch::Current)
+                })
+            }))
+        .then_some(c)
     }
 
     /// Preview only. Core commits claim() before it sends anything.
     pub fn due(&self, who: Id, now: Time) -> Option<Attempt> {
         let chat = self.eligible(who)?;
-        if self.goal_action(who).is_some()
-            || matches!(
-                chat.see.state(now),
-                State::Working(Work::WaitingForGoalTurn)
-            )
-            || self
-                .attempts
-                .values()
-                .any(|a| a.who == who && a.evidence == Evidence::Pending)
+        if matches!(
+            chat.see.state(now),
+            State::Working(Work::WaitingForGoalTurn)
+        ) || self
+            .attempts
+            .values()
+            .any(|a| a.who == who && a.evidence == Evidence::Pending)
         {
             return None;
         }
@@ -102,17 +116,6 @@ impl Team {
             mail: mail.into_iter().map(|(k, _)| k).collect(),
             evidence: Evidence::Pending,
         })
-    }
-
-    pub fn goal_action(&self, who: Id) -> Option<GoalAction> {
-        let chat = self.eligible(who)?;
-        let (turn, wait) = chat.wait.as_ref()?;
-        let goal = chat.see.latest().goal?;
-        if self.cards.contains_key(&Cause::Wake(who, *turn)) {
-            (wait.paused == Some(goal) && goal.status == Goal::Paused).then_some(GoalAction::Start)
-        } else {
-            (goal.status == Goal::Active).then_some(GoalAction::Pause)
-        }
     }
 
     pub fn claim(&mut self, id: u64, who: Id, now: Time) -> Option<&Attempt> {
@@ -186,10 +189,4 @@ impl Team {
             self.put(key, Some(who), holder, Content::Delivery(evidence), now);
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GoalAction {
-    Pause,
-    Start,
 }

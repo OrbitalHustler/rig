@@ -5,6 +5,7 @@ use super::{
         self,
         listener::{Listener, Target, Update, now},
     },
+    together::folder::Mailboxes,
     working_directory,
 };
 use anyhow::Result;
@@ -29,8 +30,9 @@ mod view;
 pub(crate) use record::Selection;
 
 #[derive(Default)]
-struct Live {
+pub(crate) struct Live {
     watches: HashMap<String, Watch>,
+    pub(super) permit: HashMap<String, super::together::goals::Permission>,
     deadline: Option<Time>,
 }
 
@@ -60,7 +62,12 @@ impl CoreStore {
     /// The worker owns its connection. No SQLite transaction or watch lock
     /// spans provider I/O. An unavailable provider never stops the editor.
     pub fn observe_conversations(self: &std::sync::Arc<Self>) {
+        let mut changes = self.dashboard_changes();
+        let mut due = Some(0);
         let mut listener = Listener::default();
+        let mut mail = Mailboxes::start(self.clone())
+            .map_err(|e| eprintln!("Cannot watch agent commands: {e}"))
+            .ok();
         loop {
             let Ok(mut pages) = self.writer() else {
                 eprintln!("Cannot open conversation storage");
@@ -70,7 +77,9 @@ impl CoreStore {
             let db = &mut pages.0;
             let root = codex::home();
             if self.see.bindings.swap(false, Ordering::AcqRel)
-                && let Err(error) = self.see.load(db, root.as_deref().ok(), &mut listener)
+                && let Err(error) =
+                    self.see
+                        .load(db, root.as_deref().ok(), &mut listener, mail.as_mut())
             {
                 self.see.reload();
                 eprintln!("Cannot read conversation bindings: {error}");
@@ -82,6 +91,18 @@ impl CoreStore {
             let root = root.unwrap_or_default();
             while !self.see.bindings.load(Ordering::Acquire) {
                 self.see.expire();
+                if changes.has_changed().unwrap_or(false) || due.is_some_and(|t| t <= now()) {
+                    changes.borrow_and_update();
+                    due = super::together::delivery::due(self, db, now()).unwrap_or_else(|e| {
+                        eprintln!("Cannot settle waits: {e}");
+                        Some(now() + 1)
+                    });
+                }
+                if let Some(m) = &mut mail
+                    && let Err(e) = self.see.observing(|live| m.collect(live))
+                {
+                    eprintln!("Cannot read agent commands: {e}");
+                }
                 listener.poll(&root, |target, update| {
                     let read = matches!(update, Update::Read(_));
                     self.see.receive(db, target, update);
@@ -95,6 +116,14 @@ impl CoreStore {
 }
 
 impl See {
+    pub(crate) fn deciding<T>(&self, f: impl FnOnce(&mut Live) -> Result<T>) -> Result<T> {
+        f(&mut self.live.lock().unwrap())
+    }
+
+    pub(crate) fn observing<T>(&self, f: impl FnOnce(&Live) -> Result<T>) -> Result<T> {
+        f(&self.live.lock().unwrap())
+    }
+
     pub(crate) fn watched<T>(&self, rig: &str, f: impl FnOnce(Watch) -> Result<T>) -> Result<T> {
         let live = self.live.lock().unwrap();
         f(live.watch(rig))
@@ -116,12 +145,18 @@ impl See {
         }
     }
 
-    fn load(&self, db: &Connection, home: Option<&str>, listener: &mut Listener) -> Result<()> {
+    fn load(
+        &self,
+        db: &Connection,
+        home: Option<&str>,
+        listener: &mut Listener,
+        mut mail: Option<&mut Mailboxes>,
+    ) -> Result<()> {
         // As for clicks and snapshots, take the watch lock before SQLite.
         let mut live = self.live.lock().unwrap();
         let mut query = db.prepare(&format!(
-            "SELECT rig,session,cwd,{IMPORTED},root FROM conversations
-             WHERE provider='codex' AND session IS NOT NULL"
+            "SELECT c.rig,c.session,c.cwd,c.{IMPORTED},c.root,s.rig,s.turn FROM conversations c
+             LEFT JOIN see s ON s.rig=c.rig WHERE c.provider='codex' AND c.session IS NOT NULL"
         ))?;
         let mut rows = query.query([])?;
         while let Some(row) = rows.next()? {
@@ -136,11 +171,29 @@ impl See {
                 self.publish(&mut live, &key, state, false);
                 continue;
             }
+            let previous = if row.get_ref(5)?.as_str_or_null()?.is_some() {
+                Some(
+                    row.get_ref(6)?
+                        .as_str_or_null()?
+                        .map(rig_rules::TurnId::parse_str)
+                        .transpose()?,
+                )
+            } else {
+                None
+            };
+            if !imported
+                && row.get_ref(2)?.as_str()?.starts_with("conversations/")
+                && let Some(m) = &mut mail
+                && let Err(e) = m.add(&key, std::path::Path::new(&cwd))
+            {
+                eprintln!("Cannot watch conversation folder: {e}");
+            }
             listener.add(Target {
                 key,
                 thread: row.get(1)?,
                 cwd,
                 imported,
+                previous: previous.into(),
             });
         }
         Ok(())
@@ -148,11 +201,11 @@ impl See {
 
     fn receive(&self, db: &mut Connection, target: &Target, update: Update) {
         let mut live = self.live.lock().unwrap();
-        let mut changed = false;
+        let mut changed = live.intent(&target.key, &update);
         let status = match update {
-            Update::Read(read) => match record::observe(db, target, read, now()) {
+            Update::Read(read) => match record::observe(db, target, read, now(), &mut live) {
                 Ok(saved) => {
-                    changed = saved;
+                    changed |= saved;
                     Watch::Current
                 }
                 Err(error) => {
@@ -166,6 +219,9 @@ impl See {
     }
 
     fn publish(&self, live: &mut Live, key: &str, status: Watch, changed: bool) {
+        if matches!(status, Watch::NotWatching { .. }) {
+            live.revoke(key);
+        }
         if live.watches.insert(key.to_owned(), status) != Some(status) || changed {
             self.changed.send_replace(());
         }
@@ -180,13 +236,23 @@ impl See {
     }
 
     pub fn act(&self, db: &mut Connection, selection: Selection) -> Result<serde_json::Value> {
-        let live = self.live.lock().unwrap();
-        if record::act(db, &live, selection, now())? {
+        let mut live = self.live.lock().unwrap();
+        if record::act(db, &mut live, selection, now())? {
             self.changed.send_replace(());
             Ok(serde_json::json!("applied"))
         } else {
             Ok(serde_json::json!("stale"))
         }
+    }
+
+    pub fn pause_wakes(&self, db: &Connection, paused: bool) -> Result<serde_json::Value> {
+        let mut live = self.live.lock().unwrap();
+        db.execute("UPDATE team_control SET paused=?", [paused])?;
+        if paused {
+            live.permit.clear();
+        }
+        self.changed();
+        Ok(serde_json::json!("applied"))
     }
 
     pub fn history(&self, db: &Connection, id: u64) -> Result<serde_json::Value> {
@@ -195,7 +261,17 @@ impl See {
 }
 
 impl Live {
-    fn watch(&self, key: &str) -> Watch {
+    #[cfg(test)]
+    pub(crate) fn checked(keys: &[&str]) -> Self {
+        Self {
+            watches: keys
+                .iter()
+                .map(|k| (k.to_string(), Watch::Current))
+                .collect(),
+            ..Default::default()
+        }
+    }
+    pub(crate) fn watch(&self, key: &str) -> Watch {
         self.watches.get(key).copied().unwrap_or_default()
     }
 }

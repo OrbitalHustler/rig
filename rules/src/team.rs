@@ -5,6 +5,24 @@ use std::collections::{BTreeMap, BTreeSet};
 pub type Id = u64;
 pub type Party = Option<Id>; // None is the user.
 
+/// Include the proposed replacement in the snapshot. Only the caller's
+/// outgoing edges changed, so any new cycle must lead back to it.
+pub fn wait_cycle<I: IntoIterator<Item = Id>>(who: Id, targets: impl Fn(Id) -> I) -> bool {
+    let mut stack = vec![who];
+    let mut seen = BTreeSet::new();
+    while let Some(i) = stack.pop() {
+        if seen.insert(i) {
+            for next in targets(i) {
+                if next == who {
+                    return true;
+                }
+                stack.push(next);
+            }
+        }
+    }
+    false
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Chat {
     pub pilot: Party,
@@ -355,7 +373,6 @@ pub struct Wait {
     pub targets: BTreeMap<Id, Option<TurnId>>,
     pub request: Option<Cause>,
     pub until: Option<Time>,
-    pub paused: Option<GoalSnapshot>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -374,13 +391,13 @@ impl Team {
     pub fn wait(&mut self, who: Id, turn: TurnId, wait: Wait, now: Time) -> Result<(), Refusal> {
         let chat = self.chats.get_mut(&who).ok_or(Refusal::Missing)?;
         if !matches!(chat.see.latest().turn,Some(Turn{id,phase:Phase::Running(_)}) if id==turn)
-            || chat.wait.is_some()
+            || chat.wait.as_ref().is_some_and(|(old, _)| *old != turn)
         {
             return Err(Refusal::Stale);
         }
-        chat.wait = Some((turn, wait));
+        let prior = chat.wait.replace((turn, wait));
         if let Some(reason) = self.reason(who, now, true) {
-            self.chats.get_mut(&who).unwrap().wait = None;
+            self.chats.get_mut(&who).unwrap().wait = prior;
             return Err(Refusal::Wait(reason));
         }
         Ok(())
@@ -452,34 +469,26 @@ impl Team {
                 _ => (),
             }
         }
-        // Other waits settle independently. Follow their edges only for cycles.
-        let mut stack = vec![who];
-        let mut seen = BTreeSet::new();
-        while let Some(i) = stack.pop() {
-            if !seen.insert(i) {
-                continue;
-            }
-            let Some((_, wait)) = self.chats.get(&i).and_then(|c| c.wait.as_ref()) else {
-                continue;
-            };
-            let holder = wait.request.and_then(|k| self.cards.get(&k)?.holder);
-            for next in wait.targets.keys().copied().chain(holder) {
-                if next == who {
-                    return Some(Reason::Cycle(who));
-                }
-                stack.push(next);
-            }
-        }
-        None
+        wait_cycle(who, |i| {
+            self.chats
+                .get(&i)
+                .and_then(|c| c.wait.as_ref())
+                .into_iter()
+                .flat_map(|(_, wait)| {
+                    let holder = wait.request.and_then(|k| self.cards.get(&k)?.holder);
+                    wait.targets.keys().copied().chain(holder)
+                })
+        })
+        .then_some(Reason::Cycle(who))
     }
 
     fn refresh_waits(&mut self, now: Time) {
         let waiting: Vec<_> = self
             .chats
             .iter()
-            .filter_map(|(&i, c)| c.wait.as_ref().map(|(turn, w)| (i, *turn, w.paused)))
+            .filter_map(|(&i, c)| c.wait.as_ref().map(|(turn, _)| (i, *turn)))
             .collect();
-        for (i, turn, proof) in waiting {
+        for (i, turn) in waiting {
             let latest = self.chats[&i].see.latest();
             let valid = matches!(latest.turn,Some(Turn{id,phase:Phase::Running(_)|Phase::Completed(_)}) if id==turn);
             let key = Cause::Wake(i, turn);
@@ -488,13 +497,6 @@ impl Team {
                     continue;
                 };
                 self.put(key, None, Some(i), Content::Woke(reason), now);
-            }
-            if latest.goal.is_some_and(|g| g.status == Goal::Paused) {
-                if valid && self.open(key) && latest.goal == proof {
-                    continue;
-                }
-                let review = Cause::GoalReview(i, turn);
-                self.put(review, Some(i), None, Content::GoalUnclear, now);
             }
             self.chats.get_mut(&i).unwrap().wait = None;
         }
@@ -511,6 +513,14 @@ impl Chat {
 }
 
 impl Rows {
+    /// Unlike a dashboard alert, a first explicit look can see an old result.
+    pub fn result(&self, now: Time) -> Option<Attention> {
+        match self.current(now) {
+            State::Finished(a) => Some(a),
+            _ => None,
+        }
+    }
+
     fn user_stopped(&self) -> bool {
         matches!(
             self.latest().turn.map(|t| t.phase),

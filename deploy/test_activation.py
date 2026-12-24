@@ -990,7 +990,8 @@ exec "$0" "$@"
 
     def test_rollback_requires_consent_for_the_exact_backup(self):
         database = self.previous_release()
-        current = self.dispatcher["schema"](self.install("B"))
+        active = self.install("B")
+        current = self.dispatcher["schema"](active)
         with closing(sqlite3.connect(database)) as db, db:
             db.execute("UPDATE pages SET body='Unsent thought',deleted=1 WHERE id=43")
             db.execute("INSERT INTO pages(id,token,title) VALUES(44,'new','New')")
@@ -1016,7 +1017,7 @@ exec "$0" "$@"
         self.fixture.call("/usr/bin/python3", "-I", "-c", SWITCH, self.tool, "interrupt",
                           input="RESTORE " + backup.name + "\n", code=44)
         self.assertIn("Pending: A rollback", self.manage("status", code=1))
-        denied = self.fixture.call(self.fixture.bin / "rig", "wake", "serve",
+        denied = self.fixture.call(active / "target/debug/rig-core", "serve",
                                    "--profile", self.profile, code=1)
         self.assertIn("activation is pending", denied)
         self.assertEqual(contents(database), (6, [(42, "Before λ", None), (43, "", None)]))

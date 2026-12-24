@@ -8,7 +8,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-// A foreground "rig wake serve" can be dispatched before rollback and obtain
+// Core may be launched before rollback and obtain
 // the profile lock after it. Standalone development builds have no launcher.
 pub(super) fn checkout(profile: &Path) -> Result<bool> {
     let exe = env::current_exe()?;

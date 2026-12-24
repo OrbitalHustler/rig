@@ -2,7 +2,7 @@ use super::{
     Budget, Launch, Preview, Profile, Refusal, Store, check_schema,
     codex::{self, Operation, Outcome, ThreadKind},
     load,
-    reads::{Access, Bindings, Query, Snapshot, placement, single},
+    reads::{Access, Query, Snapshot, placement, single},
     start, valid_uuid,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -14,7 +14,7 @@ use std::{
     path::Path,
 };
 
-pub const USAGE: &str = "rig conversation list --profile DIR [--all] or rig conversation status|read|usage|turns|send|delegate [RIG_UUID|NUMBER|rig:conversation/NUMBER] --profile DIR [--client-id UUID for send or delegate] or rig conversation range RIG_UUID|NUMBER|rig:conversation/NUMBER --profile DIR --from FIRST --through LAST [--fingerprint SAVED] or rig conversation create --profile DIR [--node ID]... --request-id UUID [--name NAME]";
+pub const USAGE: &str = "rig conversation wait WHO... [--in 20m] [--request-id UUID] or rig conversation read [WHO] [--request-id UUID] or rig conversation list --profile DIR [--all] or rig conversation status|read|usage|turns|send [RIG_UUID|NUMBER|rig:conversation/NUMBER] --profile DIR [--client-id UUID for send] or rig conversation range RIG_UUID|NUMBER|rig:conversation/NUMBER --profile DIR --from FIRST --through LAST [--fingerprint SAVED] or rig conversation create --profile DIR [--node ID]... --request-id UUID [--name NAME]";
 pub const WHOAMI_USAGE: &str = "rig whoami [--profile DIR]";
 const MAX_INPUT: usize = 64 * 1024;
 
@@ -53,12 +53,13 @@ struct Caller {
 
 fn whoami(explicit: Option<&Path>) -> Result<Outcome> {
     let store = Store::open(&caller_profile(explicit)?)?;
-    let (caller, link, _) = caller(&store, None)?;
+    let (caller, link) = origin(&store, Access::AllowOffline)?
+        .with_context(|| Refusal("Expected one matching Rig conversation".into()))?;
     verify_caller(&link)?;
     Ok(Outcome::Success(serde_json::to_value(caller)?))
 }
 
-fn caller_profile(explicit: Option<&Path>) -> Result<std::path::PathBuf> {
+pub(super) fn caller_profile(explicit: Option<&Path>) -> Result<std::path::PathBuf> {
     if let Some(path) = explicit {
         return Ok(path.to_owned());
     }
@@ -70,25 +71,18 @@ fn caller_profile(explicit: Option<&Path>) -> Result<std::path::PathBuf> {
         .to_owned())
 }
 
-type Origin = (Caller, Bound, Option<Bound>);
-
 pub(crate) fn page_author(store: &Store) -> Result<Option<(String, Bound)>> {
     if env::var_os("CODEX_THREAD_ID").is_none() {
         return Ok(None);
     }
-    let Some((caller, link, _)) = origin(store, None, Access::CoreRequired)? else {
+    let Some((caller, link)) = origin(store, Access::CoreRequired)? else {
         return Ok(None);
     };
     verify_caller(&link)?;
     Ok(Some((caller.id, link)))
 }
 
-fn caller(store: &Store, worker: Option<&str>) -> Result<Origin> {
-    origin(store, worker, Access::AllowOffline)?
-        .with_context(|| Refusal("Expected one matching Rig conversation".into()))
-}
-
-fn origin(store: &Store, worker: Option<&str>, access: Access) -> Result<Option<Origin>> {
+fn origin(store: &Store, access: Access) -> Result<Option<(Caller, Bound)>> {
     let thread = env::var("CODEX_THREAD_ID").context("Run inside a Rig Codex thread")?;
     ensure!(
         valid_uuid(&thread) && env::var("CODEX_SESSION_ID").as_ref() == Ok(&thread),
@@ -98,7 +92,6 @@ fn origin(store: &Store, worker: Option<&str>, access: Access) -> Result<Option<
     let result = (Query::Caller {
         root: root.clone(),
         thread: thread.clone(),
-        worker: worker.map(str::to_owned),
     })
     .read_with(store, access)?;
     if matches!(result, Snapshot::Unbound) {
@@ -108,7 +101,6 @@ fn origin(store: &Store, worker: Option<&str>, access: Access) -> Result<Option<
         id,
         source: link,
         nodes,
-        worker: target,
     } = result
     else {
         bail!("Expected caller")
@@ -118,13 +110,6 @@ fn origin(store: &Store, worker: Option<&str>, access: Access) -> Result<Option<
         link.root == root && link.thread == thread && Path::new(&link.cwd) == env::current_dir()?,
         "Invalid Codex link"
     );
-    match (worker, &target) {
-        (Some(key), Some(w)) => {
-            w.check(store, key)?;
-        }
-        (None, None) => (),
-        _ => bail!("Unexpected worker"),
-    }
     Ok(Some((
         Caller {
             id,
@@ -134,7 +119,6 @@ fn origin(store: &Store, worker: Option<&str>, access: Access) -> Result<Option<
             executable: codex::executable(&env::current_exe()?)?,
         },
         link,
-        target,
     )))
 }
 
@@ -157,9 +141,15 @@ pub fn conversation_cli(
     let args = match args {
         ["whoami"] => return whoami(None),
         ["whoami", "--profile", dir] if !dir.is_empty() => return whoami(Some(Path::new(dir))),
+        ["conversation", "delegate", ..] => bail!(
+            "Use rig conversation send, then rig conversation wait from the pilot’s running turn."
+        ),
         ["conversation", args @ ..] => args,
         _ => bail!(WHOAMI_USAGE),
     };
+    if let Some(reply) = super::together::door::agent(args)? {
+        return Ok(reply);
+    }
     let resolve = |dir: &str, target: &str| -> Result<String> {
         if valid_uuid(target) {
             return Ok(target.to_owned());
@@ -241,14 +231,9 @@ pub fn conversation_cli(
         }
         ["usage", id, "--profile", dir] => (dir, id, Operation::Usage),
         ["read", id, "--profile", dir] => (dir, id, Operation::Read),
-        [
-            action @ ("send" | "delegate"),
-            id,
-            "--profile",
-            dir,
-            "--client-id",
-            client,
-        ] if valid_uuid(client) && !dir.is_empty() => {
+        ["send", id, "--profile", dir, "--client-id", client]
+            if valid_uuid(client) && !dir.is_empty() =>
+        {
             let id = resolve(dir, id)?;
             let store = Store::open(Path::new(dir))?;
             let mut text = String::new();
@@ -260,7 +245,8 @@ pub fn conversation_cli(
                 text.len() <= MAX_INPUT && !text.trim().is_empty(),
                 "Expected nonblank text up to 64 KiB"
             );
-            return dispatch(&store, &id, client, text, *action == "delegate");
+            let link = binding(&store, &id)?;
+            return codex::act::command::Delivery::agent(&store, &id, client, text, link);
         }
         _ => bail!(USAGE),
     };
@@ -279,39 +265,11 @@ fn binding(store: &Store, id: &str) -> Result<Bound> {
     Ok(link)
 }
 
-fn dispatch(
-    store: &Store,
-    worker: &str,
-    client: &str,
-    text: String,
-    delegate: bool,
-) -> Result<Outcome> {
-    let (link, coordinator) = if delegate {
-        let (caller, source, target) = caller(store, Some(worker))?;
-        (target.context("Missing worker")?, Some((caller, source)))
-    } else {
-        (binding(store, worker)?, None)
-    };
-    if let Some((_, source)) = &coordinator {
-        verify_caller(source)?;
-    }
-    let thread = link.thread.clone();
-    codex::act::command::Delivery::agent(
-        store,
-        worker,
-        client,
-        text,
-        link,
-        coordinator.map(|(caller, b)| (caller.id, b)),
-        &thread,
-    )
-}
-
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Bound {
     cwd: String,
     root: String,
-    thread: String,
+    pub(super) thread: String,
     imported: bool,
 }
 
@@ -322,38 +280,6 @@ impl Bound {
 
     pub(super) fn check(&self, store: &Store, key: &str) -> Result<()> {
         super::check_path(&store.path, key, &self.cwd, self.imported)
-    }
-
-    // Directory availability is checked outside the SQLite transaction.
-    pub(super) fn saved_pair(
-        tx: &Connection,
-        worker: &str,
-        coordinator: &str,
-    ) -> Result<[Self; 2]> {
-        let pair = [saved_bound(tx, worker)?, saved_bound(tx, coordinator)?];
-        ensure!(
-            !pair[0].thread.eq_ignore_ascii_case(&pair[1].thread),
-            Refusal("Expected two distinct Codex threads".into())
-        );
-        Ok(pair)
-    }
-}
-
-impl Bindings<'_> {
-    pub fn execute(
-        self,
-        worker: &str,
-        coordinator: &str,
-        target_worker: bool,
-        op: Operation<'_>,
-    ) -> Result<Outcome> {
-        let pair = self.pair(worker, coordinator)?;
-        let (id, link) = if target_worker {
-            (worker, &pair[0])
-        } else {
-            (coordinator, &pair[1])
-        };
-        codex::execute(&link.root, &link.cwd, id, &link.thread, link.kind(), op)
     }
 }
 

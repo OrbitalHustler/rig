@@ -2,7 +2,7 @@ use super::{
     Live,
     record::{Record, SOURCE, Selection},
 };
-use crate::conversations::codex::act::window;
+use crate::conversations::{codex::act::window, together};
 use crate::{conversations::codex::listener::TurnLine, pages::read_outline};
 use anyhow::Result;
 use rig_rules::{
@@ -20,6 +20,9 @@ struct View {
     #[serde(flatten)]
     dashboard: Dashboard,
     checked_ids: Vec<String>,
+    wakes_paused: bool,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    paused_goals: HashMap<String, Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     issues: Vec<window::DeliveryIssue>,
     put_away_undo: Vec<Selection>,
@@ -80,9 +83,12 @@ pub(super) fn dashboard(
     let mut query = tx.prepare(&format!("{SOURCE} ORDER BY c.number"))?;
     let mut rows = query.query([])?;
     let mut chats = Vec::new();
-    let mut next = None;
+    let mut next = tx.query_one(
+        "SELECT min(a.created+120) FROM attempt a JOIN team_wait w ON w.client=a.client WHERE a.created+120>?",
+        [now], |r|r.get::<_,Option<Time>>(0))?;
     let mut view = View {
-        issues: window::issues(tx)?,
+        issues: window::issues(tx, now)?,
+        wakes_paused: together::delivery::paused(tx)?,
         ..View::default()
     };
     while let Some(r) = rows.next()? {
@@ -109,6 +115,19 @@ pub(super) fn dashboard(
         }
         if rows.watch == Watch::Current {
             view.checked_ids.push(id.clone());
+            if rows
+                .latest()
+                .goal
+                .is_some_and(|goal| goal.status == rig_rules::Goal::Paused)
+                && !live.permit.contains_key(key)
+                && let Some(goal) = together::goals::paused_goal(tx, number)?
+            {
+                let value: Value = serde_json::from_str(&goal)?;
+                view.paused_goals.insert(
+                    id.clone(),
+                    serde_json::json!({"rig":key, "goal":goal, "objective":value["objective"]}),
+                );
+            }
             if hidden
                 && rows.view(now).section == Some(Section::Done)
                 && let Some((turn, _)) = rows.done
@@ -123,8 +142,20 @@ pub(super) fn dashboard(
         }
         let mut indices = places.unwrap_or_default();
         indices.sort_unstable();
+        let waiting_for = if together::sleeping(tx, number, rows)? {
+            let mut stmt = tx.prepare_cached(
+                "SELECT subject FROM team_target WHERE caller=? ORDER BY subject",
+            )?;
+            Some(
+                stmt.query_map([number], |r| Ok(r.get::<_, u64>(0)?.to_string()))?
+                    .collect::<rusqlite::Result<_>>()?,
+            )
+        } else {
+            None
+        };
         let details = Details {
             history: record.history,
+            waiting_for,
             put_away: hidden,
             order: indices.first().copied().unwrap_or(usize::MAX),
             name: name.unwrap_or_else(|| format!("Codex #{number}")),

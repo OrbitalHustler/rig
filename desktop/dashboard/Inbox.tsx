@@ -87,6 +87,10 @@ export function Inbox({ workspace, see }: { workspace: Workspace; see: See }) {
 			<Dashboard
 				snapshot={snapshot}
 				hasIssues={!!snapshot?.issues?.length}
+				pausedGoal={(id) => {
+					const paused = snapshot?.pausedGoals?.[id];
+					return paused && <ContinueGoal key={paused.goal} {...paused} />;
+				}}
 				checkLaunch={
 					workspace.directory.some((row) => !row.bound)
 						? () => workspace.panel(null)
@@ -97,6 +101,72 @@ export function Inbox({ workspace, see }: { workspace: Workspace; see: See }) {
 				act={(click) => see.act(click)}
 				connected={see.available}
 			/>
+			{see.snapshot && (
+				<WakeControl see={see} paused={see.snapshot.wakesPaused} />
+			)}
+		</div>
+	);
+}
+
+function ContinueGoal({
+	rig,
+	goal,
+	objective,
+}: {
+	rig: string;
+	goal: string;
+	objective: string;
+}) {
+	const [state, setState] = useState("");
+	return (
+		<div className="db-continue">
+			<span>{objective}</span>
+			<button
+				type="button"
+				disabled={!!state}
+				onClick={async () => {
+					setState("Continuing…");
+					const reply = await window.pages
+						.act(rig, { kind: "continueGoal", goal })
+						.catch(() => undefined);
+					if (reply?.outcome !== "applied")
+						setState(reply?.message ?? "Check the goal in Codex.");
+				}}
+			>
+				Continue goal
+			</button>
+			{state && <span role="status">{state}</span>}
+		</div>
+	);
+}
+
+function WakeControl({ see, paused }: { see: See; paused: boolean }) {
+	const [saving, setSaving] = useState(false);
+	const [message, setMessage] = useState("");
+	return (
+		<div className="wake-control" data-paused={paused}>
+			<span role="status">
+				{message || (paused ? "Automatic wakes paused" : "")}
+			</span>
+			<button
+				type="button"
+				disabled={saving || !see.available}
+				title="Applies to all automatic wakes. Running work continues."
+				onClick={async () => {
+					setSaving(true);
+					const reply = await see.pauseWakes(!paused);
+					setMessage(
+						reply === "applied"
+							? ""
+							: reply === "failed"
+								? "Could not save. Try again."
+								: "Change unconfirmed. Check the refreshed state.",
+					);
+					setSaving(false);
+				}}
+			>
+				{paused ? "Resume wakes" : "Pause wakes"}
+			</button>
 		</div>
 	);
 }
@@ -167,7 +237,7 @@ export function SeeHistory({
 			)}
 			{events?.map((e) => (
 				<div key={`${e.history}:${e.event}`} className="see-event">
-					<strong>{e.event}</strong> · {e.actor} ·{" "}
+					<strong>{e.message ?? e.event}</strong> · {e.actor} ·{" "}
 					{new Date(e.at * 1000).toLocaleString()}
 				</div>
 			))}

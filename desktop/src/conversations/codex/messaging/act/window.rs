@@ -29,6 +29,9 @@ pub enum ActRequest {
         client: String,
         mode: SendMode,
     },
+    ContinueGoal {
+        goal: String,
+    },
     Stop {
         turn: String,
         change: String,
@@ -207,6 +210,18 @@ impl ActRequest {
             Self::Read { .. } | Self::Edit { .. } | Self::Inspect { .. }
         );
         let mut requests = Vec::new();
+        // Invalidate on intent, even if a Later has not entered Codex yet.
+        if matches!(
+            self,
+            Self::Send { .. }
+                | Self::ContinueGoal { .. }
+                | Self::Stop { .. }
+                | Self::Resume { .. }
+                | Self::Retry { .. }
+                | Self::Remove { .. }
+        ) {
+            see.deciding(|live| Ok(live.revoke(rig)))?;
+        }
         let result = if targeted && watch != Watch::Current {
             Err(anyhow::anyhow!("Conversation unavailable"))
         } else {
@@ -258,7 +273,9 @@ impl ActRequest {
                 attempts,
                 permission,
                 requests,
-                warning: None,
+                warning: tx.query_row("SELECT 1 FROM team_wait w JOIN conversations c ON c.number=w.caller
+                     WHERE c.rig=? AND w.withdrawn AND w.client IS NOT NULL", [rig], |_| Ok(
+                       "Wake removed. Ask the pilot to run rig conversation read for the saved result.".to_owned())).optional()?,
             };
             Ok(serde_json::to_value(ActReply {
                 outcome,
@@ -354,6 +371,11 @@ impl ActRequest {
                     ),
                 )?;
             }
+            Self::ContinueGoal { goal } => {
+                if !notice::continue_goal(db, rig, c, &goal)? {
+                    return Ok(Outcome::Unconfirmed);
+                }
+            }
             Self::Stop { turn, change } => {
                 let view = shown(turn, change)?;
                 ensure!(
@@ -370,14 +392,15 @@ impl ActRequest {
             Self::Remove { attempt, queue } => {
                 let a = lane::by_id(db, rig, attempt.parse()?)?;
                 let mut s = lane::session(&c.binding)?;
-                s.remove(
+                if !s.remove(
                     db,
                     Remove {
                         client: a.request.client,
                         queue,
                     },
-                )
-                .context("Removal unconfirmed")?;
+                )? {
+                    return Ok(Outcome::Unconfirmed);
+                }
             }
             Self::Answer { key, decision } => approval::respond(state, db, rig, key, decision)?,
         }
@@ -429,15 +452,16 @@ fn outgoing(db: &Connection, rig: &str, latest: Option<&str>) -> anyhow::Result<
     Ok(out)
 }
 
-pub(crate) fn issues(db: &Connection) -> anyhow::Result<Vec<DeliveryIssue>> {
+pub(crate) fn issues(db: &Connection, now: u64) -> anyhow::Result<Vec<DeliveryIssue>> {
     let mut q = db.prepare(
         "SELECT c.number, n.name, a.id FROM attempt a JOIN conversations c USING(rig)
         LEFT JOIN conversation_names n USING(rig) WHERE a.removal IS NOT 'deleted'
         AND (a.evidence IN ('unknown','refused') OR a.conflict IS NOT NULL OR a.removal='requested'
-        OR (a.evidence='pending' AND a.diagnostic IS NOT NULL))
+        OR (a.evidence='pending' AND a.diagnostic IS NOT NULL)
+        OR (a.created+120<=? AND a.client IN (SELECT client FROM team_wait)))
         AND NOT EXISTS(SELECT 1 FROM attempt child WHERE child.retry_of=a.id) ORDER BY a.id",
     )?;
-    Ok(q.query_map([], |r| {
+    Ok(q.query_map([now], |r| {
         let id = r.get::<_, i64>(0)?.to_string();
         Ok(DeliveryIssue {
             name: r
