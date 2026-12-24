@@ -2878,7 +2878,6 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 		assert.equal(row.cwd, `conversations/${row.rig}`);
 		assert.notEqual(row.rig, row.session);
 	}
-	await click("Refresh list");
 	await shot("codex-list");
 	await resize(560, 360);
 	await shot("codex-narrow");
@@ -4527,7 +4526,7 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 	} = desktop(t);
 	const daemon = await sharedDaemon(t, home);
 	fixtures.set(profile, serve(profile, { HOME: home }, false));
-	const win = await launch();
+	let win = await launch();
 	const button = (name) => win.getByRole("button", { name, exact: true });
 	await create();
 	await title().fill("Notes");
@@ -4542,8 +4541,9 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 				.locator(".session-open"),
 		).toBeVisible();
 	}
+	await close();
 	const db = nameConversations(database, "Session tests");
-	await button("Refresh list").click();
+	win = await reopenTab(await launch(), 1);
 	t.after(() => db.close());
 	const sessions = win.locator(".session");
 	await expect(sessions.getByText("Session tests")).toHaveCount(2);
@@ -5299,7 +5299,7 @@ test("Usage reads only the selected Codex snapshot and clears stale totals", asy
 test("conversation actions keep the current draft and dismiss on a save failure", async (t) => {
 	const { home, database, launch, create, close, title } = desktop(t);
 	const daemon = await sharedDaemon(t, home);
-	const win = await launch();
+	let win = await launch();
 	const button = (name) => win.getByRole("button", { name, exact: true });
 	await create();
 	await title().fill("Authentication");
@@ -5312,8 +5312,9 @@ test("conversation actions keep the current draft and dismiss on a save failure"
 				.locator(".session-open"),
 		).toBeVisible();
 	}
+	await close();
 	const db = nameConversations(database, "Review");
-	await button("Refresh list").click();
+	win = await reopenTab(await launch(), 0);
 	t.after(() => db.close());
 	const threads = [...daemon.threads.values()];
 	const sessions = win.locator(".session-open");
@@ -5947,7 +5948,7 @@ test("CLI and desktop share launch authority across Core replacement", async (t)
 		start(second),
 		cli(second.key).result,
 	]);
-	assert.match(desktopResult.message, /added|pending/);
+	assert.match(desktopResult.message, /^$|pending/);
 	assert.ok([0, 2].includes(concurrent.code));
 	const replay = await cli(second.key).result;
 	assert.equal(replay.threadId, saved(second.key).session);
@@ -5987,7 +5988,8 @@ test("CLI and desktop share launch authority across Core replacement", async (t)
 		preview: next,
 		acknowledged: [third.key],
 	});
-	assert.match(approved.message, /added/);
+	assert.equal(approved.message, "");
+	assert.ok(approved.rows.some((row) => row.key === next.key && row.bound));
 	assert.equal(starts(), 5);
 	const id = crypto.randomUUID();
 	const root = join(d.home, ".codex");

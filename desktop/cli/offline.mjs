@@ -112,7 +112,6 @@ await title.fill("Rendering");
 await button("New Codex").click();
 await button("Start Codex").click();
 await expect(win.locator(".session-open")).toBeVisible();
-await button("Refresh list").click();
 const database = `${profile}/pages.sqlite`;
 const db = new DatabaseSync(database, { timeout: 1000 });
 const { rig, session } = db
