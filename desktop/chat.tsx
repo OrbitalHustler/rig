@@ -4,7 +4,6 @@ import {
 	useLayoutEffect,
 	useRef,
 	useState,
-	useSyncExternalStore,
 } from "react";
 import { Notify } from "./conversation-actions";
 import { SeeHistory } from "./dashboard/Inbox";
@@ -15,101 +14,8 @@ import "./chat.css";
 
 import { Journal } from "./journal";
 import type { JournalSettings } from "./journal-settings";
-import {
-	discard,
-	drafts,
-	loading,
-	recover,
-	replies,
-	send,
-	subscribe,
-} from "./replies";
 import { type Turn, Turns } from "./turns";
 import { Outgoing, useWriting, WriteBox } from "./writing/Panel";
-
-function Composer({ id, turns }: { id: string; turns?: Turn[] }) {
-	useEffect(() => {
-		void recover(id);
-	}, [id]);
-	const draft = useSyncExternalStore(
-		subscribe,
-		() => drafts.get(id) ?? loading,
-	);
-	const locked = draft.state !== "editing" && draft.state !== "queued";
-	const oversized = new TextEncoder().encode(draft.text).length > 65536;
-	function feedback() {
-		switch (draft.state) {
-			case "loading":
-				return "Checking for an interrupted send…";
-			case "blocked":
-				return "Cannot check for an interrupted send. Reopen Rig to try again.";
-			case "editing":
-				if (oversized) return "Reply exceeds 64 KiB";
-				return draft.error
-					? `Not sent · ${draft.error}`
-					: "Draft for this conversation";
-			case "sending":
-				return "Sending…";
-			case "queued":
-			case "uncertain": {
-				const matches = turns?.some(
-					({ assignment }) =>
-						assignment?.task === draft.client &&
-						assignment.texts.length === 1 &&
-						assignment.texts[0] === draft.text,
-				);
-				// History projects text only. Other input parts may have been omitted.
-				const hint = "History has a matching ID and text.";
-				if (draft.state === "queued")
-					return matches ? `Queued · ${hint}` : "Queued · Refresh for replies";
-				return (
-					<>
-						Receipt unknown.{" "}
-						{matches ? hint : "Check CLI status and history before resending."}{" "}
-						<br />
-						Client <code>{draft.client}</code>
-						<br />
-						Rig <code>{id}</code>
-					</>
-				);
-			}
-		}
-	}
-	return (
-		<div className="composer legacy-reply">
-			<textarea
-				aria-label="Reply to Codex"
-				rows={2}
-				placeholder="Reply to Codex…"
-				readOnly={locked}
-				value={draft.state === "queued" ? "" : draft.text}
-				onChange={(e) => {
-					if (!locked) replies.edit(id, e.target.value);
-				}}
-			/>
-			<div>
-				<span aria-live="polite">
-					{feedback()} {draft.warning}
-				</span>
-				{draft.state === "uncertain" ? (
-					<button type="button" onClick={() => replies.run(discard, id, draft)}>
-						Discard draft
-					</button>
-				) : (
-					<button
-						type="button"
-						disabled={
-							draft.state !== "editing" || !draft.text.trim() || oversized
-						}
-						onClick={() => replies.run(send, id, draft)}
-					>
-						Send
-					</button>
-				)}
-			</div>
-		</div>
-	);
-}
 
 export function Chat({
 	settings,
@@ -164,18 +70,20 @@ export function Chat({
 			setError("");
 		} else setError(reply?.error ?? "Read failed");
 	}, [id]);
-	const version = writer?.change;
+	// The initial local snapshot supplies the first history key.
+	const waiting = see?.available && writer.editor.available === undefined;
+	const version = writer.history;
 	const readVersion = useRef<string>(undefined);
 	useEffect(() => {
-		if (loading && reading.current) return;
+		if (waiting || (loading && reading.current)) return;
 		if (readVersion.current === version && !loading) return;
 		readVersion.current = version;
 		void refresh();
-	}, [refresh, version, loading]);
+	}, [refresh, version, loading, waiting]);
 	useLayoutEffect(() => {
 		if (journal || !turns || !history.current) return;
-		const editor = writer?.editor;
-		if (editor?.target && editor.snapshot) {
+		const editor = writer.editor;
+		if (editor.target && editor.snapshot) {
 			const item = history.current.querySelector<HTMLElement>(
 				`[data-attempt="${CSS.escape(editor.target)}"]`,
 			);
@@ -186,8 +94,7 @@ export function Chat({
 				return;
 			}
 		}
-		if (!writer || atEnd.current)
-			history.current.scrollTop = history.current.scrollHeight;
+		if (atEnd.current) history.current.scrollTop = history.current.scrollHeight;
 	}, [turns, journal, writer]);
 	return (
 		<section aria-label="Codex conversation" className="chat">
@@ -271,7 +178,7 @@ export function Chat({
 						notify={select}
 						disabled={loading || !!error}
 					/>
-					{writer && <Outgoing panel={writer} turns={turns ?? []} />}
+					<Outgoing panel={writer} turns={turns ?? []} />
 				</div>
 				{selected && (
 					<Notify
@@ -281,11 +188,7 @@ export function Chat({
 						close={() => select(undefined)}
 					/>
 				)}
-				{writer ? (
-					<WriteBox panel={writer} />
-				) : (
-					<Composer id={id} turns={loading || error ? undefined : turns} />
-				)}
+				<WriteBox panel={writer} />
 			</div>
 		</section>
 	);

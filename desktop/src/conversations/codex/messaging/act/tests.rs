@@ -380,6 +380,23 @@ fn expired_wake_and_resume_after_new_work_are_refused() -> Result<()> {
 }
 
 #[test]
+fn only_fresh_queue_evidence_reopens_an_interrupted_removal() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    init(&mut db, &binding())?;
+    attempt(&mut db, send())?;
+    record(&mut db, ID, &binding(), Proof::Receipt("item".into()))?;
+    db.execute("UPDATE attempt SET removal='requested'", [])?;
+    record(&mut db, ID, &binding(), Proof::Miss)?;
+    assert_eq!(
+        lookup(&db, ID)?.unwrap().removal.as_deref(),
+        Some("requested")
+    );
+    record(&mut db, ID, &binding(), Proof::Queue("item".into()))?;
+    assert!(lookup(&db, ID)?.unwrap().removal.is_none());
+    Ok(())
+}
+
+#[test]
 fn later_success_owns_the_link_even_when_earlier_evidence_arrives_last() -> Result<()> {
     let mut db = Connection::open_in_memory()?;
     init(&mut db, &binding())?;
@@ -394,7 +411,8 @@ fn later_success_owns_the_link_even_when_earlier_evidence_arrives_last() -> Resu
     r.client = newer.clone();
     attempt(&mut db, r.clone())?;
     record(&mut db, ID, &binding(), Proof::Miss)?;
-    record(&mut db, &newer, &binding(), Proof::Receipt("new".into()))?;
+    record(&mut db, &newer, &binding(), Proof::Queue("new".into()))?;
+    assert!(lookup(&db, &newer)?.unwrap().receipt().is_none());
     record(
         &mut db,
         ID,
@@ -415,7 +433,7 @@ fn later_success_owns_the_link_even_when_earlier_evidence_arrives_last() -> Resu
     let Claim::Replay(saved) = attempt(&mut db, r)? else {
         panic!()
     };
-    assert_eq!(saved.receipt().as_deref(), Some("new"));
+    assert!(saved.receipt().is_none());
     assert_eq!(draft(&db, RIG)?, WORDS);
     Ok(())
 }

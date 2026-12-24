@@ -70,7 +70,7 @@ export function Inbox({ workspace, see }: { workspace: Workspace; see: See }) {
 	return (
 		<div className="see-dashboard" hidden={!visible}>
 			{notice && <div role="alert">{notice}</div>}
-			{window.pages.act && see.snapshot?.issues?.length ? (
+			{see.snapshot?.issues?.length ? (
 				<section className="delivery-issues" aria-label="Unresolved delivery">
 					{see.snapshot.issues.map((issue) => (
 						<button
@@ -85,7 +85,7 @@ export function Inbox({ workspace, see }: { workspace: Workspace; see: See }) {
 			) : null}
 			<Dashboard
 				snapshot={see.snapshot}
-				hasIssues={!!window.pages.act && !!see.snapshot?.issues?.length}
+				hasIssues={!!see.snapshot?.issues?.length}
 				checkLaunch={
 					workspace.conversations.some((row) => !row.bound)
 						? () => workspace.panel(null)

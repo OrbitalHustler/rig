@@ -848,6 +848,7 @@ pub struct RollbackReader {
 pub struct CoreStore {
     pub reader: std::sync::Arc<RollbackReader>,
     pub(crate) see: see::See,
+    changes: tokio::sync::watch::Sender<(i64, Option<i64>)>,
     _owner: fs::File,
 }
 
@@ -871,11 +872,39 @@ impl CoreStore {
         if !current {
             Pages::open(&reader.path)?;
         }
+        // The exclusive owner has no live submissions yet. A surviving
+        // claim may have crossed the socket, even if Codex is offline.
+        if reader.connection()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM attempt WHERE evidence='pending')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            Pages::current(&reader.path)?.0.execute(
+                "UPDATE attempt SET evidence='unknown' WHERE evidence='pending'",
+                [],
+            )?;
+        }
+        codex::act::legacy::retire(profile)?;
         Ok(Self {
             reader: std::sync::Arc::new(reader),
             see: see::See::default(),
+            changes: tokio::sync::watch::channel((0, None)).0,
             _owner: owner,
         })
+    }
+
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<(i64, Option<i64>)> {
+        self.changes.subscribe()
+    }
+
+    pub fn publish(&self, sequence: i64, page: Option<i64>) {
+        self.changes.send_if_modified(|last| {
+            if last.0 >= sequence {
+                return false;
+            }
+            *last = (sequence, page);
+            true
+        });
     }
 
     pub(crate) fn writer(&self) -> Result<Pages> {

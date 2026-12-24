@@ -21,7 +21,7 @@ import { TabBar } from "./tab-bar";
 import { nameOf } from "./tree";
 import { type Page, Workspace } from "./workspace";
 import "./style.css";
-import { replies } from "./replies";
+import { writing as replies } from "./writing/session";
 
 type EditorSessions = Map<
 	number,

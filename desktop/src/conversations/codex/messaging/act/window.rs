@@ -18,6 +18,9 @@ pub enum ActRequest {
     Read {
         client: Option<String>,
     },
+    Inspect {
+        change: String,
+    },
     Edit {
         text: String,
     },
@@ -83,6 +86,7 @@ pub(super) enum Permission {
 #[derive(Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 enum DeliveryState {
+    Delivered,
     Sending,
     Queued,
     Checking,
@@ -121,6 +125,7 @@ struct ActSnapshot {
     current: bool,
     work: Option<Work>,
     attempts: Vec<Outgoing>,
+    permission: bool,
     requests: Vec<Permission>,
     warning: Option<String>,
 }
@@ -184,11 +189,30 @@ impl ActRequest {
         db: &mut Connection,
         rig: &str,
     ) -> anyhow::Result<Value> {
-        let lanes = see.lanes.get(rig);
-        let mut lane = lanes.lock().unwrap();
-        let state = lane::observed(db, rig)?;
-        let notify = !matches!(self, Self::Read { .. } | Self::Edit { .. });
-        let (outcome, message) = match self.apply(see, db, rig, &state.current, &mut lane) {
+        let lane = see.lanes.get(rig);
+        // A lost send reply needs the outcome of its claim. Ordinary snapshots
+        // and draft edits need no provider work and may pass a slow connection.
+        let local = matches!(self, Self::Read { client: None } | Self::Edit { .. });
+        let _guard = (!local).then(|| lane.provider.lock().unwrap());
+        // Compare the displayed state once, before opening any provider
+        // session. Joining can itself invalidate See. apply has no See handle.
+        let (state, watch) = see.watched(rig, |watch| Ok((lane::observed(db, rig)?, watch)))?;
+        let initial = state.current.view.clone();
+        let targeted = !matches!(
+            self,
+            Self::Read { .. } | Self::Edit { .. } | Self::Send { .. }
+        );
+        let notify = !matches!(
+            self,
+            Self::Read { .. } | Self::Edit { .. } | Self::Inspect { .. }
+        );
+        let mut requests = Vec::new();
+        let result = if targeted && watch != Watch::Current {
+            Err(anyhow::anyhow!("Conversation unavailable"))
+        } else {
+            self.apply(db, rig, state, &lane, &mut requests)
+        };
+        let (outcome, message) = match result {
             Ok(outcome) => (outcome, None),
             Err(e) if e.is::<rusqlite::Error>() => (
                 Outcome::Unconfirmed,
@@ -199,29 +223,23 @@ impl ActRequest {
         if notify {
             see.changed()
         }
-        let mut requests = Vec::new();
-        if let Ok(view) = lane::checked(see, db, rig)
-            && view.need == Some(Need::Permission)
-        {
-            requests = approval::inspect(db, rig, &view.current).unwrap_or_else(|_| {
-                vec![Permission::Terminal {
-                    key: "terminal".into(),
-                }]
-            });
-        }
         see.watched(rig, |watch| {
             let tx = db.transaction()?;
             let view = lane::observed(&tx, rig)?;
-            if view.need != Some(Need::Permission) || watch != Watch::Current {
+            // A join can put this same request into catch-up. Keep the
+            // details until a different observation or a lost connection.
+            // The current flag still disables decisions during catch-up.
+            let permission =
+                view.need == Some(Need::Permission) && !matches!(watch, Watch::NotWatching { .. });
+            if !permission || view.current.view != initial {
                 requests.clear()
             }
             let c = view.current;
-            if lane.stopping.as_ref() != Some(&c.view) {
-                lane.stopping = None
-            }
+            let stopping = lane.stopping.lock().unwrap().as_ref() == Some(&c.view);
+            let attempts = outgoing(&tx, rig, c.view.turn.as_deref())?;
             let work = c.view.turn.and_then(|turn| {
                 if c.running {
-                    Some(if lane.stopping.is_some() {
+                    Some(if stopping {
                         Work::Stopping { turn }
                     } else {
                         Work::Running { turn }
@@ -237,7 +255,8 @@ impl ActRequest {
                 draft: draft(&tx, rig)?,
                 current: watch == Watch::Current,
                 work,
-                attempts: outgoing(&tx, rig)?,
+                attempts,
+                permission,
                 requests,
                 warning: None,
             };
@@ -251,12 +270,13 @@ impl ActRequest {
 
     fn apply(
         self,
-        see: &See,
         db: &mut Connection,
         rig: &str,
-        c: &Current,
-        lane: &mut lane::Lane,
+        state: lane::Observed,
+        lane: &lane::Lane,
+        requests: &mut Vec<Permission>,
     ) -> anyhow::Result<Outcome> {
+        let c = &state.current;
         let send = |client, text, mode, source| Send {
             rig: rig.into(),
             client,
@@ -271,6 +291,17 @@ impl ActRequest {
             })
         };
         match self {
+            Self::Inspect { change } => {
+                ensure!(
+                    state.need == Some(Need::Permission) && c.view.change.to_string() == change,
+                    "Permission changed"
+                );
+                *requests = approval::inspect(db, rig, c).unwrap_or_else(|_| {
+                    vec![Permission::Terminal {
+                        key: "terminal".into(),
+                    }]
+                });
+            }
             Self::Read { client } => {
                 if let Some(id) = client
                     && !lookup(db, &id)?.is_some_and(|a| {
@@ -286,7 +317,7 @@ impl ActRequest {
                     SendMode::Now => Mode::Now,
                     SendMode::Later => Mode::Later,
                 };
-                lane::submit(see, db, send(client, text, mode, Source::Window))?;
+                lane::submit(state.current, db, send(client, text, mode, Source::Window))?;
             }
             Self::Resume {
                 turn,
@@ -296,7 +327,7 @@ impl ActRequest {
                 let view = shown(turn, change)?;
                 let text = c.resume.context("Cannot resume")?.into();
                 lane::submit(
-                    see,
+                    state.current,
                     db,
                     send(client, text, Mode::Now, Source::Resume { view }),
                 )?;
@@ -313,7 +344,7 @@ impl ActRequest {
                     change: change.parse()?,
                 };
                 lane::submit(
-                    see,
+                    state.current,
                     db,
                     send(
                         client,
@@ -326,19 +357,19 @@ impl ActRequest {
             Self::Stop { turn, change } => {
                 let view = shown(turn, change)?;
                 ensure!(
-                    view == c.view && c.running && lane.stopping.as_ref() != Some(&view),
+                    view == c.view
+                        && c.running
+                        && lane.stopping.lock().unwrap().as_ref() != Some(&view),
                     "Conversation changed"
                 );
                 let mut s = lane::session(&c.binding)?;
-                let current = lane::checked(see, db, rig)?.current;
-                s.stop(Stop { view: view.clone() }, &current)
+                s.stop(Stop { view: view.clone() }, c)
                     .context("Stop unconfirmed")?;
-                lane.stopping = Some(view);
+                *lane.stopping.lock().unwrap() = Some(view);
             }
             Self::Remove { attempt, queue } => {
                 let a = lane::by_id(db, rig, attempt.parse()?)?;
-                let current = lane::checked(see, db, rig)?.current;
-                let mut s = lane::session(&current.binding)?;
+                let mut s = lane::session(&c.binding)?;
                 s.remove(
                     db,
                     Remove {
@@ -348,18 +379,20 @@ impl ActRequest {
                 )
                 .context("Removal unconfirmed")?;
             }
-            Self::Answer { key, decision } => approval::respond(see, db, rig, key, decision)?,
+            Self::Answer { key, decision } => approval::respond(state, db, rig, key, decision)?,
         }
         Ok(Outcome::Applied)
     }
 }
 
-fn outgoing(db: &Connection, rig: &str) -> anyhow::Result<Vec<Outgoing>> {
+// Keep confirmed messages on the latest turn until the renderer can
+// replace each with its matching transcript item, even across a failed read.
+fn outgoing(db: &Connection, rig: &str, latest: Option<&str>) -> anyhow::Result<Vec<Outgoing>> {
     let mut q = db.prepare(
         "SELECT client,created, EXISTS(SELECT 1 FROM attempt child WHERE child.retry_of=a.id)
-    FROM attempt a WHERE rig=? AND evidence!='read' AND removal IS NOT 'deleted' ORDER BY id",
+    FROM attempt a WHERE rig=? AND (evidence!='read' OR read_turn=?) AND removal IS NOT 'deleted' ORDER BY id",
     )?;
-    let mut rows = q.query([rig])?;
+    let mut rows = q.query(params![rig, latest])?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
         let a = lookup(db, row.get_ref(0)?.as_str()?)?.context("Missing attempt")?;
@@ -368,6 +401,7 @@ fn outgoing(db: &Connection, rig: &str) -> anyhow::Result<Vec<Outgoing>> {
         let retryable = !retried && a.retryable();
         let state = match a.evidence {
             _ if a.conflict.is_some() || a.diagnostic.is_some() => DeliveryState::Checking,
+            Evidence::Read(_) => DeliveryState::Delivered,
             Evidence::Queued => DeliveryState::Queued,
             Evidence::Pending => DeliveryState::Sending,
             Evidence::Refused => DeliveryState::Refused,

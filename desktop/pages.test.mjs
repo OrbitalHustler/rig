@@ -2226,7 +2226,9 @@ async function holdWatch(
 	for (let i = 1; i <= 2; i++) {
 		await button("New Codex").click();
 		await button("Start Codex").click();
-		await expect(win.getByText(`Codex #${i}`, { exact: true })).toBeVisible();
+		await expect(
+			win.locator(".session-open").getByText(`Codex #${i}`, { exact: true }),
+		).toBeVisible();
 	}
 	const [worker, recipient] = db
 		.prepare("SELECT rig FROM conversations ORDER BY number")
@@ -2235,7 +2237,10 @@ async function holdWatch(
 	const task = crypto.randomUUID();
 	const [source] = daemon.threads.values();
 	source.turns = [{ ...assignmentTurn(task, "Review"), status: "inProgress" }];
-	await win.getByText("Codex #1", { exact: true }).click();
+	await win
+		.locator(".session-open")
+		.getByText("Codex #1", { exact: true })
+		.click();
 	await button("Notify on completion…").click();
 	await win.getByRole("combobox").selectOption(recipient);
 
@@ -2403,33 +2408,23 @@ for (const { scenario, recovery, send, watch, stalled } of [
 			const button = (name) => win.getByRole("button", { name, exact: true });
 			await button("New Codex").click();
 			await button("Start Codex").click();
-			await win.getByText("Codex #1", { exact: true }).click();
-			await expect(win.getByText("No messages yet")).toBeVisible();
 			await win
-				.getByRole("textbox", { name: "Reply to Codex" })
-				.fill("Check this");
+				.locator(".session-open")
+				.getByText("Codex #1", { exact: true })
+				.click();
+			await expect(win.getByText("No messages yet")).toBeVisible();
+			await win.getByRole("textbox", { name: "Message" }).fill("Check this");
+			await button("When it has time").click();
 			await button("Send").click();
 			await expect.poll(() => !!finish).toBe(true);
-			sender = childOf(electron, "rig");
-			assert.ok(sender);
 			const { rig, session } = db
-				.prepare("SELECT rig, session FROM conversations")
+				.prepare("SELECT rig,session FROM conversations")
 				.get();
 			assert.equal(adds[0].threadId, session);
 			assert.deepEqual(adds[0].input, [{ type: "text", text: "Check this" }]);
-			assert.deepEqual(
-				readFileSync(`/proc/${sender}/cmdline`, "utf8")
-					.split("\0")
-					.slice(1, -1),
-				[
-					"conversation",
-					"send",
-					rig,
-					"--profile",
-					profile,
-					"--client-id",
-					adds[0].clientUserMessageId,
-				],
+			assert.equal(
+				db.prepare("SELECT client FROM attempt WHERE rig=?").get(rig).client,
+				adds[0].clientUserMessageId,
 			);
 		}
 		let registration;
@@ -2447,33 +2442,24 @@ for (const { scenario, recovery, send, watch, stalled } of [
 			);
 			sender = registration.pid;
 		}
-		if (stalled) process.kill(sender, "SIGSTOP");
+		if (stalled && sender) process.kill(sender, "SIGSTOP");
 		if (recovery) db.exec("BEGIN IMMEDIATE");
 		else process.kill(storage, "SIGSTOP");
 		if (send || recovery) await title.fill("Before interrupt");
 		// Hold the write until the renderer has entered the close handshake.
 		await interrupt();
 
-		if (send && !stalled) {
-			assert.ok(existsSync(`/proc/${sender}`));
-			finish();
-			await expect(win.locator(".composer")).toContainText("Queued");
-		}
 		if (recovery) db.exec("ROLLBACK");
 		else process.kill(storage, "SIGCONT");
-		if (stalled) {
-			// Force the outer deadline even if the CLI has its own RPC timeout.
-			if (send) {
-				// The renderer waits for the send outcome before approving close.
-				await expect(win.locator(".composer")).toContainText("Sending");
-				assert.ok(existsSync(`/proc/${storage}`));
-			}
-			assert.equal(childOf(electron, "rig"), sender);
+		if (send) {
+			await expect(win.locator(".outgoing")).toContainText("Sending");
+			if (!stalled) finish();
 		}
+		if (stalled && sender) assert.equal(childOf(electron, "rig"), sender);
 		// mise reports a terminal interrupt as 130.
 		await expect
 			.poll(() => terminal.exitCode, {
-				timeout: stalled && send ? 11000 : 6000,
+				timeout: stalled && send ? 20000 : 6000,
 			})
 			.toBe(recovery ? 0 : 130);
 		await exited;
@@ -2528,7 +2514,9 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 	for (let i = 1; i <= 4; i++) {
 		await click("New Codex");
 		await click("Start Codex");
-		await expect(win.getByText(`Codex #${i}`, { exact: true })).toBeVisible();
+		await expect(
+			win.locator(".session-open").getByText(`Codex #${i}`, { exact: true }),
+		).toBeVisible();
 	}
 	await click("New Claude");
 	await click("Start in background");
@@ -4361,51 +4349,25 @@ function nameConversations(database, name) {
 	return db;
 }
 
-function failNextDirectorySync(evaluateHandle) {
-	return evaluateHandle(() => {
-		const fs = process.getBuiltinModule("fs");
-		const sync = fs.fsyncSync;
-		const unlink = fs.unlinkSync;
-		const rename = fs.renameSync;
-		function arm(path) {
-			if (!String(path).includes("/.chat-")) return;
-			fs.unlinkSync = unlink;
-			fs.renameSync = rename;
-			fs.fsyncSync = (fd) => {
-				if (!fs.fstatSync(fd).isDirectory()) return sync(fd);
-				fs.fsyncSync = sync;
-				throw new Error("Directory sync failed");
-			};
-		}
-		fs.unlinkSync = (file) => {
-			unlink(file);
-			arm(file);
-		};
-		fs.renameSync = (src, dst) => {
-			rename(src, dst);
-			arm(dst);
-		};
-	});
-}
-
 test("Codex panel keeps drafts and receipts with their original conversation", async (t) => {
 	const {
 		home,
 		profile,
-		evaluateHandle,
+
 		probe,
 		launch,
 		database,
 		create,
 		title,
 		body,
-		saved,
+
 		resize,
 		shot,
 		close,
 		rows,
 	} = desktop(t);
 	const daemon = await sharedDaemon(t, home);
+	fixtures.set(profile, serve(profile, { HOME: home }, false));
 	const win = await launch();
 	const button = (name) => win.getByRole("button", { name, exact: true });
 	await create();
@@ -4415,7 +4377,9 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 	for (let i = 1; i <= 2; i++) {
 		await button("New Codex").click();
 		await button("Start Codex").click();
-		await expect(win.getByText(`Codex #${i}`, { exact: true })).toBeVisible();
+		await expect(
+			win.locator(".session-open").getByText(`Codex #${i}`, { exact: true }),
+		).toBeVisible();
 	}
 	const db = nameConversations(database, "Session tests");
 	await button("Refresh list").click();
@@ -4426,7 +4390,8 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 	const [a, b] = daemon.threads.values();
 	function turn(text, answer, clientId = crypto.randomUUID()) {
 		return {
-			id: crypto.randomUUID(),
+			id: crypto.randomUUID().replace(/^(.{14})./, "$17"),
+			completedAt: 12,
 			status: "completed",
 			items: [
 				{ type: "userMessage", clientId, content: [{ type: "text", text }] },
@@ -4437,7 +4402,7 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 	const text = " Check the refresh path.\nInclude both tabs. ✓\n";
 	a.turns = [turn(text, "Earlier result <img src=x>")];
 	b.turns = [turn("Which tests passed?", "Both tabs stayed signed in.")];
-	const draft = win.getByRole("textbox", { name: "Reply to Codex" });
+	const draft = win.getByRole("textbox", { name: "Message" });
 	const panel = win.getByRole("region", { name: "Codex conversation" });
 	const history = panel.locator(".history");
 	const send = button("Send");
@@ -4463,12 +4428,7 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 	daemon.release();
 	await expect(history).toContainText("Updated result");
 	await expect(draft).toHaveValue(text);
-	a.status.type = "notLoaded";
-	await send.click();
-	await expect(panel).toContainText("Not sent");
-	await expect(draft).toHaveValue(text);
-	assert.equal(adds().length, 0);
-	a.status.type = "idle";
+	await button("When it has time").click();
 	let finish;
 	daemon.add = (params, reply) => {
 		finish = () => reply({ queuedSubmission: { ...params, id: "accepted" } });
@@ -4481,13 +4441,19 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 	await expect(draft).toHaveValue("Keep this draft");
 	await body().click();
 	await win.keyboard.insertText("Check token rotation");
-	await saved();
+	await expect
+		.poll(
+			() =>
+				db.prepare("SELECT body FROM pages WHERE title='Authentication'").get()
+					.body,
+		)
+		.toContain("Check token rotation");
 	assert.equal(probe().status, "healthy");
 	await rows().getByText("Notes").click();
 	await expect(panel).toHaveCount(0);
 	await rows().getByText("Authentication").click();
 	await open(0);
-	await expect(draft).not.toBeEditable();
+	await expect(draft).toBeEditable();
 	await expect(panel).toContainText("Sending");
 	await open(1);
 	finish();
@@ -4509,232 +4475,67 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 		),
 	);
 	await refresh.click();
-	const hint = "History has a matching ID and text.";
-	await expect(panel).toContainText(`Queued · ${hint}`);
-	a.turns.push(turn(text, "Second occurrence", adds()[0].clientUserMessageId));
-	await refresh.click();
-	await expect(history).toContainText("Second occurrence");
-	await expect(panel).toContainText("Queued");
-	await expect(panel).not.toContainText(hint);
-	a.turns.pop();
 	await expect(history).toContainText("Only one request");
+	await expect(panel.locator(".outgoing")).toHaveCount(0);
 	await draft.fill("What about expired sessions?");
 	await shot("chat");
-	await resize(560, 520);
+	await resize(760, 680);
 	await shot("chat-compact");
 	await resize(1120, 760);
 	daemon.add = (_params, _reply, drop) => drop();
-	await draft.fill(text);
+	await button("When it has time").click();
 	await send.click();
-	await expect(panel).toContainText("Receipt unknown");
-	const client = adds()[1].clientUserMessageId;
-	assert.notEqual(client, adds()[0].clientUserMessageId);
-	await button("Close conversation").click();
-	await open(1);
-	await expect(draft).toHaveValue("Keep this draft");
-	await open(0);
-	await expect(panel).toContainText(client);
-	await expect(draft).toHaveValue(text);
-	await expect(draft).not.toBeEditable();
-	await expect(refresh).toBeEnabled();
-	await expect(panel).toContainText("Receipt unknown");
-	assert.deepEqual(adds()[1].input, adds()[0].input);
-	await expect(panel).not.toContainText(hint);
-	const earlier = a.turns;
-	for (const misleading of [
-		[turn(text.trim(), "Different input", client)],
-		[turn(text, "First", client), turn(text, "Duplicate", client)],
-	]) {
-		a.turns = [...earlier, ...misleading];
-		await refresh.click();
-		await expect(history).toContainText(misleading.at(-1).items[1].text);
-		await expect(panel).not.toContainText(hint);
-	}
-	const mixed = turn(text, "Mixed input", client);
-	mixed.items[0].content.push({ type: "image", url: "fixture" });
-	a.turns = [...earlier, mixed];
-	await refresh.click();
-	await expect(history).toContainText("Mixed input");
-	await expect(panel).toContainText(`Receipt unknown. ${hint}`);
-	await expect(draft).not.toBeEditable();
+	await expect(panel.locator(".outgoing")).toContainText("Checking");
 	assert.equal(adds().length, 2);
-	a.turns = [...earlier, turn(text, "x".repeat(500), client)];
-	await refresh.click();
-	await expect(history).toContainText("x".repeat(500));
-	await expect(panel).toContainText(`Receipt unknown. ${hint}`);
-	await resize(560, 360);
-	await refresh.click();
-	await expect(refresh).toBeEnabled();
-	await expect(button("Discard draft")).toBeInViewport({ ratio: 1 });
-	await expect(refresh).toBeInViewport({ ratio: 1 });
-	assert.ok(
-		await history.evaluate(
-			(el) => el.clientHeight > 0 && el.scrollWidth <= el.clientWidth,
-		),
-	);
-	await expect(panel.locator(".composer code")).toHaveCount(2);
-	for (const id of await panel.locator(".composer code").all())
-		await expect(id).toBeInViewport({ ratio: 1 });
-	await shot("chat-narrow");
-	daemon.fault = "id";
-	await refresh.click();
-	await expect(panel).toContainText("Showing earlier history");
-	await expect(panel).not.toContainText(hint);
-	await expect(panel).toContainText("Receipt unknown");
-	daemon.fault = "";
-	a.turns = earlier;
-	await button("Close conversation").click();
-	await expect(body()).toHaveText("Check token rotation");
-	assert.equal(adds().length, 2);
-	daemon.hold = b.id;
-	daemon.release = undefined;
-	await open(1);
-	await expect.poll(() => typeof daemon.release).toBe("function");
-	assert.equal(probe().status, "healthy");
 	await close();
-
-	daemon.hold = null;
-	const { rig } = db
-		.prepare("SELECT rig FROM conversations WHERE session=?")
-		.get(a.id);
-	const copy = join(profile, `.chat-${rig}.json`);
-	assert.equal(statSync(copy).mode & 0o777, 0o600);
-	async function reopen() {
-		const page = await reopenTab(await launch(), 1);
-		await page.locator(".session-open").first().click();
-		return {
-			page,
-			composer: page.locator(".composer"),
-			reply: page.getByRole("textbox", { name: "Reply to Codex" }),
-		};
-	}
-	const stale = await reopen();
-	await expect(stale.page.locator(".history")).toContainText(
-		"Only one request",
-	);
-	await expect(stale.composer).toContainText(client);
-	await expect(stale.composer).not.toContainText(hint);
-	await expect(stale.reply).toHaveValue(text);
-	await stale.page.locator(".session-open").nth(1).click();
-	await expect(stale.reply).toBeEditable();
-	await expect(stale.reply).toHaveValue("Keep this draft");
-	await close();
-	daemon.fault = "id";
-	const { page, reply, composer } = await reopen();
-	await expect(page.locator(".chat-error")).toContainText(
-		"History unavailable",
-	);
-	await expect(composer).toContainText("Receipt unknown");
-	await expect(composer).toContainText(rig);
-	await expect(composer).toContainText(client);
-	await expect(composer).not.toContainText(adds()[0].clientUserMessageId);
-	await expect(reply).toHaveValue(text);
-	await expect(reply).not.toBeEditable();
-	await shot("recovered");
 	assert.equal(
-		await page.evaluate(
-			([id, old, input]) => window.pages.discardChat(id, old, input),
-			[rig, adds()[0].clientUserMessageId, text],
-		),
-		false,
+		readdirSync(profile).filter((n) => n.startsWith(".chat-")).length,
+		0,
 	);
-	await page.evaluate(() => {
-		window.confirm = () => true;
-	});
-	const discard = page.getByRole("button", { name: "Discard draft" });
-	chmodSync(profile, 0o500);
-	await discard.click();
-	await expect(composer).toContainText("Could not discard");
-	await expect(reply).not.toBeEditable();
-	chmodSync(profile, 0o700);
-	await failNextDirectorySync(evaluateHandle);
-	await discard.click();
-	await expect.poll(() => existsSync(copy)).toBe(false);
-	await expect(reply).not.toBeEditable();
-	await expect(reply).toHaveValue(text);
-	await discard.click();
-	await expect(reply).toBeEditable();
-	await expect(reply).toHaveValue("");
-	assert.ok(!existsSync(copy));
-	await close();
-	const clean = await reopen();
-	await expect(clean.reply).toBeEditable();
-	await expect(clean.reply).toHaveValue("");
-	await close();
+	const reopened = await launch();
+	await reopened
+		.getByRole("button", { name: /Check delivery/ })
+		.first()
+		.click();
+	await expect(reopened.getByRole("textbox", { name: "Message" })).toHaveValue(
+		"",
+	);
+	// Act can return both bubbles before the transcript replaces the first.
+	await expect(reopened.locator(".history")).toContainText(
+		"Only one request rotated",
+	);
+	await expect(reopened.locator(".outgoing")).toHaveCount(1);
+	await expect(reopened.locator(".outgoing")).toContainText(
+		"What about expired sessions?",
+	);
 	assert.equal(adds().length, 2);
+	await close();
 });
 
-test("Codex send requires a private recovery copy and preserves acceptance on cleanup failure", async (t) => {
+test("Core refuses an unsaved claim without clearing the editor or calling Codex", async (t) => {
 	const d = desktop(t);
 	const daemon = await sharedDaemon(t, d.home);
+	fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
 	const win = await d.launch();
-	const button = (name) => win.getByRole("button", { name, exact: true });
 	await d.create();
+	const button = (name) => win.getByRole("button", { name, exact: true });
 	await button("New Codex").click();
 	await button("Start Codex").click();
 	await win.locator(".session-open").click();
 	const db = fixtureDatabase(d.database);
-	const { rig } = db.prepare("SELECT rig FROM conversations").get();
-	db.close();
-	const draft = win.getByRole("textbox", { name: "Reply to Codex" });
-	const composer = win.locator(".composer");
-	const copy = join(d.profile, `.chat-${rig}.json`);
-	await draft.fill("Keep this");
-	chmodSync(d.profile, 0o500);
-	const adds = () =>
-		daemon.calls.filter((c) => c.method === "thread/queue/add");
+	t.after(() => db.close());
+	db.exec(
+		"CREATE TRIGGER reject_claim BEFORE INSERT ON attempt BEGIN SELECT RAISE(ABORT,'full'); END",
+	);
+	const field = win.getByRole("textbox", { name: "Message" });
+	await field.fill("save first");
+	await button("When it has time").click();
 	await button("Send").click();
-	await expect(composer).toContainText("Not sent");
-	await expect(draft).toBeEditable();
-	await expect(draft).toHaveValue("Keep this");
-	assert.equal(adds().length, 0);
-	assert.ok(!existsSync(copy));
-	chmodSync(d.profile, 0o700);
-	// A definite refusal permits explicit retry even when cleanup failed.
-	daemon.onMetadata = (thread) => {
-		chmodSync(d.profile, 0o500);
-		thread.status = { type: "notLoaded" };
-	};
-	await button("Send").click();
-	await expect(composer).toContainText("Could not clear");
-	await expect(draft).toHaveValue("Keep this");
-	assert.equal(adds().length, 0);
-	chmodSync(d.profile, 0o700);
-	daemon.onMetadata = undefined;
-	daemon.add = (params, reply) => {
-		assert.equal(
-			JSON.parse(readFileSync(copy, "utf8")).client,
-			params.clientUserMessageId,
-		);
-		chmodSync(d.profile, 0o500);
-		reply({ queuedSubmission: { ...params, id: "accepted" } });
-	};
-	// Fail publication after rename, leaving a visible but unsent copy.
-	const refused = readFileSync(copy, "utf8");
-	await failNextDirectorySync(d.evaluateHandle);
-	await button("Send").click();
-	await expect(composer).toContainText("Not sent · Cannot save recovery copy");
-	await expect(draft).toBeEditable();
-	await expect(draft).toHaveValue("Keep this");
-	assert.notEqual(readFileSync(copy, "utf8"), refused);
-	assert.equal(adds().length, 0);
-	await button("Send").click();
-	await expect(composer).toContainText("Queued");
-	await expect(composer).toContainText("Could not clear");
-	await expect(draft).toHaveValue("");
-	chmodSync(d.profile, 0o700);
-	await draft.fill("Another");
-	await button("Send").click();
-	await expect(composer).toContainText("Not sent");
-	await d.retry();
-	await d.saved();
+	await expect(win.locator(".composer")).toContainText("Not sent");
+	await expect(field).toHaveValue("save first");
 	await d.close();
-	const reopened = await reopenTab(await d.launch());
-	await expect(
-		reopened.getByRole("textbox", { name: "Reply to Codex" }),
-	).toHaveValue("Another");
-	await d.close();
-	assert.equal(adds().length, 1);
+	assert.equal(db.prepare("SELECT text FROM draft").get().text, "save first");
+	assert.ok(!daemon.calls.some((c) => c.method === "thread/queue/add"));
 });
 
 test("notify once for the selected Codex assignment", async (t) => {
@@ -4757,7 +4558,9 @@ test("notify once for the selected Codex assignment", async (t) => {
 		if (i <= 2) await create();
 		await button("New Codex").click();
 		await button("Start Codex").click();
-		await expect(win.getByText(`Codex #${i}`, { exact: true })).toBeVisible();
+		await expect(
+			win.locator(".session-open").getByText(`Codex #${i}`, { exact: true }),
+		).toBeVisible();
 	}
 	const db = nameConversations(database, "Review");
 	await button("Refresh list").click();
@@ -4787,8 +4590,10 @@ test("notify once for the selected Codex assignment", async (t) => {
 	const sessions = () => win.locator(".session-open");
 	await expect(sessions().getByText("Review")).toHaveCount(3);
 	await sessions().first().click();
-	const draft = win.getByRole("textbox", { name: "Reply to Codex" });
+	const draft = win.getByRole("textbox", { name: "Message" });
 	await draft.fill("Keep draft");
+	// Finish autosave before deliberately replacing the storage owner.
+	await expect(win.locator("footer").getByRole("status")).toHaveText("Saved");
 	const notify = button("Notify on completion…");
 	await expect(notify).toHaveCount(2);
 	const dialog = win.getByRole("dialog");
@@ -4860,6 +4665,7 @@ test("notify once for the selected Codex assignment", async (t) => {
 		await once(listener, "close");
 	}
 	const { inspect } = await startExecutor(home, profile, worker, task);
+	await expect(win.locator("footer").getByRole("status")).toHaveText("Saved");
 	const request = {
 		worker,
 		coordinator: worker,
@@ -5590,7 +5396,9 @@ test("explicit delegation across pages records only confirmed receipts and opens
 		if (i <= 2) await create();
 		await button("New Codex").click();
 		await button("Start Codex").click();
-		await expect(win.getByText(`Codex #${i}`, { exact: true })).toBeVisible();
+		await expect(
+			win.locator(".session-open").getByText(`Codex #${i}`, { exact: true }),
+		).toBeVisible();
 	}
 	const db = nameConversations(database, "Reviewer");
 	t.after(() => db.close());
@@ -5650,6 +5458,9 @@ test("explicit delegation across pages records only confirmed receipts and opens
 	assert.equal((await submit(2)).delivery, "uncertain");
 	assert.deepEqual(delegations(db), []);
 	daemon.add = accept;
+	const sessions = () => win.locator(".session-open");
+	await sessions().first().click();
+	const links = () => win.locator(".delegations");
 	let confirmed;
 	await core.buffered(
 		"deliver",
@@ -5667,9 +5478,6 @@ test("explicit delegation across pages records only confirmed receipts and opens
 		clientUserMessageId: first.clientId,
 		input: [{ type: "text", text }],
 	});
-	const sessions = () => win.locator(".session-open");
-	await sessions().first().click();
-	const links = () => win.locator(".delegations");
 	await expect(links()).toContainText(first.clientId);
 	// The queue and link both committed. The one reply for both was lost.
 	let pending;
@@ -5769,7 +5577,9 @@ test("Usage reads only the selected Codex snapshot and clears stale totals", asy
 	for (let i = 1; i <= 2; i++) {
 		await button("New Codex").click();
 		await button("Start Codex").click();
-		await expect(win.getByText(`Codex #${i}`, { exact: true })).toBeVisible();
+		await expect(
+			win.locator(".session-open").getByText(`Codex #${i}`, { exact: true }),
+		).toBeVisible();
 	}
 	const [a, b] = [...daemon.threads.values()];
 	const report = `${JSON.stringify({
@@ -5867,7 +5677,9 @@ test("saved watches identify assignments without contacting workers", async (t) 
 	for (let i = 1; i <= 4; i++) {
 		await button("New Codex").click();
 		await button("Start Codex").click();
-		await expect(win.getByText(`Codex #${i}`, { exact: true })).toBeVisible();
+		await expect(
+			win.locator(".session-open").getByText(`Codex #${i}`, { exact: true }),
+		).toBeVisible();
 	}
 	const db = nameConversations(database, "Review");
 	await button("Refresh list").click();
@@ -5987,7 +5799,7 @@ test("saved watches identify assignments without contacting workers", async (t) 
 	await button("Read in Rig").click();
 	await expect(win.locator(".chat-bar")).toContainText("Codex #1");
 	await expect(button("Refresh")).toBeEnabled();
-	const draft = win.getByRole("textbox", { name: "Reply to Codex" });
+	const draft = win.getByRole("textbox", { name: "Message" });
 	await draft.fill("Keep draft");
 	daemon.fault = "id";
 	await sessions.nth(1).press("Shift+F10");
@@ -6001,6 +5813,7 @@ test("saved watches identify assignments without contacting workers", async (t) 
 	);
 	await expect(draft).toHaveValue("Keep draft");
 	await button("Close conversation").click();
+	await expect(win.locator("footer").getByRole("status")).toHaveText("Saved");
 	db.exec("BEGIN IMMEDIATE");
 	await title().fill("Blocked");
 	await button("Conversation actions").first().click();
@@ -6025,7 +5838,9 @@ test("All and page panels never sample activity directly", async (t) => {
 		if (i === 1 || i === 5) await d.create();
 		await click("New Codex");
 		await click("Start Codex");
-		await expect(win.getByText(`Codex #${i}`, { exact: true })).toBeVisible();
+		await expect(
+			win.locator(".session-open").getByText(`Codex #${i}`, { exact: true }),
+		).toBeVisible();
 	}
 	const ids = [...daemon.threads.keys()];
 	daemon.threads.get(ids[4]).status.type = "active";
@@ -6653,6 +6468,8 @@ test("CLI and desktop share launch authority across Core replacement", async (t)
 		cwd: d.home,
 		path,
 		ephemeral: false,
+		turns: [],
+		status: { type: "idle" },
 		name: "Imported",
 	});
 	const link = { action: "link", selection: { id, root, cwd: d.home } };
@@ -6909,7 +6726,7 @@ test("hidden Codex replies survive close veto, storage retry and journal reopen"
 	const daemon = await sharedDaemon(t, d.home);
 	let win = await d.launch();
 	const button = (name) => win.getByRole("button", { name, exact: true });
-	const reply = () => win.getByRole("textbox", { name: "Reply to Codex" });
+	const reply = () => win.getByRole("textbox", { name: "Message" });
 	await d.create();
 	const texts = ["  \n  ", `${"✓".repeat(23000)} \n`];
 	for (const text of texts) {
@@ -6951,6 +6768,7 @@ test("hidden Codex replies survive close veto, storage retry and journal reopen"
 test("close refuses a racing send but saves its exact editable reply", async (t) => {
 	const d = desktop(t);
 	const daemon = await sharedDaemon(t, d.home);
+	fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
 	let win = await d.launch();
 	const button = (name) => win.getByRole("button", { name, exact: true });
 	await d.create();
@@ -6959,6 +6777,9 @@ test("close refuses a racing send but saves its exact editable reply", async (t)
 	await win.locator(".session-open").click();
 	const text = "  pending ✓\n";
 	await win.locator(".composer textarea").fill(text);
+	await button("When it has time").click();
+	await expect(button("Send")).toBeEnabled();
+	await win.locator(".composer textarea").focus();
 	// Main has closed admission, but the renderer hasn't received close yet.
 	await d.evaluateHandle(({ BrowserWindow }) => {
 		const contents = BrowserWindow.getAllWindows()[0].webContents;
@@ -6966,7 +6787,9 @@ test("close refuses a racing send but saves its exact editable reply", async (t)
 		contents.send = (channel, ...args) => {
 			if (channel !== "close") return send(channel, ...args);
 			void contents
-				.executeJavaScript('document.querySelector(".composer button").click()')
+				.executeJavaScript(
+					'document.querySelector(".composer .write-send").click()',
+				)
 				.then(() => send(channel, ...args));
 		};
 	});
@@ -6986,6 +6809,7 @@ test("close refuses a racing send but saves its exact editable reply", async (t)
 test("close waits for a hidden Codex refusal", async (t) => {
 	const d = desktop(t);
 	const daemon = await sharedDaemon(t, d.home);
+	fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
 	let win = await d.launch();
 	const button = (name) => win.getByRole("button", { name, exact: true });
 	await d.create();
@@ -6993,10 +6817,14 @@ test("close waits for a hidden Codex refusal", async (t) => {
 	await button("Start Codex").click();
 	await win.locator(".session-open").click();
 	await expect(win.locator(".history")).toContainText("No messages yet");
+	await button("When it has time").click();
 	let reject;
 	daemon.onMetadata = (thread, send) => {
-		reject = () =>
-			send({ thread: { ...thread, status: { type: "notLoaded" } } });
+		if (reject) {
+			thread.canAcceptDirectInput = false;
+			return false;
+		}
+		reject = () => send({ thread: { ...thread, canAcceptDirectInput: false } });
 		return true;
 	};
 	await win.locator(".composer textarea").fill("refused");
@@ -7039,7 +6867,7 @@ test("changed note resets a saved selection before editing", async (t) => {
 });
 
 // Hold a real renderer call at the last step before main can acknowledge it.
-function delayedInvocation(t, call, channel = "release-held") {
+function delayedInvocation(t, call, channel = "release-held", kind) {
 	const checkout = desktopCheckout(t);
 	symlinkSync(resolve("target"), join(checkout, "target"));
 	const preload = join(checkout, "desktop/preload.cjs");
@@ -7049,7 +6877,7 @@ function delayedInvocation(t, call, channel = "release-held") {
 		preload,
 		original.replace(
 			call,
-			`new Promise(done => { document.body.dataset.held = "yes"; ipcRenderer.once("${channel}", () => done(${call})); })`,
+			`${kind ? `document.body.dataset.held || request.kind !== ${JSON.stringify(kind)} ? ${call} : ` : ""}new Promise(done => { document.body.dataset.held = "yes"; ipcRenderer.once("${channel}", () => done(${call})); })`,
 		),
 	);
 	return desktop(t, join(checkout, "desktop/main.cjs"));
@@ -7057,9 +6885,12 @@ function delayedInvocation(t, call, channel = "release-held") {
 test("a dirty reply cannot show Saved before send preparation", async (t) => {
 	const d = delayedInvocation(
 		t,
-		'ipcRenderer.invoke("chat", "send", id, client, text)',
+		'ipcRenderer.invoke("act", id, request)',
+		undefined,
+		"send",
 	);
 	const daemon = await sharedDaemon(t, d.home);
+	fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
 	const win = await d.launch();
 	await d.create();
 	await win.getByRole("button", { name: "New Codex" }).click();
@@ -7068,16 +6899,17 @@ test("a dirty reply cannot show Saved before send preparation", async (t) => {
 	const text = "first reply before debounce";
 	const reply = win.locator(".composer textarea");
 	await expect(reply).toBeEditable();
+	await win.getByRole("button", { name: "When it has time" }).click();
 	await reply.evaluate((el, value) => {
 		Object.getOwnPropertyDescriptor(
 			HTMLTextAreaElement.prototype,
 			"value",
 		).set.call(el, value);
 		el.dispatchEvent(new Event("input", { bubbles: true }));
-		el.closest(".composer").querySelector("button").click();
+		el.closest(".composer").querySelector(".write-send").click();
 	}, text);
 	await expect(win.locator("body")).toHaveAttribute("data-held", "yes");
-	await expect(win.locator(".composer")).toContainText("Sending");
+	await expect(win.locator(".outgoing")).toContainText("Sending");
 	await expect(win.locator("footer output")).toHaveText("Saving…", {
 		timeout: 800,
 	});
@@ -7258,7 +7090,9 @@ test("restoring the sole hidden tab selects its editor", async (t) => {
 test("deleted page keeps its failed reply available for copying", async (t) => {
 	const d = delayedInvocation(
 		t,
-		'ipcRenderer.invoke("chatRecovery", id, text)',
+		'ipcRenderer.invoke("act", id, request)',
+		undefined,
+		"edit",
 	);
 	const daemon = await sharedDaemon(t, d.home);
 	const win = await d.launch();
@@ -8119,7 +7953,7 @@ test("same-name conversations open distinct drafts and a double click acknowledg
 	await d.resize(560, 360);
 	const open = (id) =>
 		win.getByRole("link", { name: `Open Review #${id}`, exact: true }).click();
-	const reply = win.getByRole("textbox", { name: "Reply to Codex" });
+	const reply = win.getByRole("textbox", { name: "Message" });
 	for (const id of [1, 3]) {
 		await expect(win.locator(`.db-row[data-id="${id}"] .db-number`)).toHaveText(
 			`#${id}`,
@@ -8395,6 +8229,14 @@ function inventedAct(context) {
 		for (const notify of dirty) notify();
 	}
 	context.exposeInMainWorld("actTrial", {
+		news: (current = true) => {
+			state.current = current;
+			for (const notify of dirty) notify();
+		},
+		delivered: (attempt) => {
+			state.attempts = [{ ...attempt, state: "delivered" }];
+			for (const notify of dirty) notify();
+		},
 		loseEditThenRefuse: () => {
 			fault = "edit";
 		},
@@ -8435,10 +8277,15 @@ function inventedAct(context) {
 			const r = request;
 			calls.push({ id, ...r });
 			const reply = (outcome = "applied") => ({
-				snapshot: state,
+				snapshot: {
+					...state,
+					permission: state.requests.length > 0,
+					requests: r.kind === "inspect" ? state.requests : [],
+				},
 				outcome,
 				message: null,
 			});
+			if (r.kind === "inspect") return reply();
 			if (fault === "read" && r.kind === "read") {
 				fault = "send";
 				return undefined;
@@ -8545,6 +8392,30 @@ test("Act panel sends once, keeps drafts and exposes the exact approval and unce
 	];
 	await row.click();
 	await expect(field).toHaveValue("From Core");
+	await expect(win.getByText("Where do we start?")).toBeVisible();
+	// Delivery on the same turn must refresh history without a See change.
+	const steer = {
+		client: crypto.randomUUID(),
+		id: "51",
+		text: "Take the ferry",
+		mode: "Now",
+	};
+	daemon.fault = "id";
+	await win.evaluate((a) => window.actTrial.delivered(a), steer);
+	await expect(win.locator(".chat-error")).toContainText(
+		"Showing earlier history",
+	);
+	await expect(win.locator(".outgoing")).toContainText(steer.text);
+	daemon.fault = undefined;
+	thread.turns[0].items.push({
+		type: "userMessage",
+		clientId: steer.client,
+		content: [{ type: "text", text: steer.text }],
+	});
+	await button("Refresh").click();
+	await expect(win.locator(".outgoing")).toHaveCount(0);
+	await expect(win.getByText(steer.text, { exact: true })).toHaveCount(1);
+	await publish({ attempts: [] });
 	await field.fill("Keep this draft");
 	await expect
 		.poll(() => win.evaluate(() => window.actTrial.snapshot().draft))
@@ -8608,6 +8479,12 @@ test("Act panel sends once, keeps drafts and exposes the exact approval and unce
 	await expect(win.locator(".permission pre")).toHaveText(
 		prompt.command.replace("\u202e", "⟦U+202E⟧"),
 	);
+	await win.evaluate(() => window.actTrial.news(false));
+	await expect(button("Allow")).toBeDisabled();
+	await win.evaluate(() => window.actTrial.news(true));
+	await expect(button("Allow")).toBeEnabled();
+	for (let i = 0; i < 90; i++) await win.evaluate(() => window.actTrial.news());
+	assert.equal((await calls("inspect")).length, 1);
 	await d.shot("act-wide");
 	await d.resize(760, 680);
 	await d.shot("act-narrow");

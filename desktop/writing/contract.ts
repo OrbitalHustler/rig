@@ -6,6 +6,7 @@ export type Attempt = {
 	text: string;
 	mode: Mode;
 	state:
+		| "Delivered"
 		| "Sending…"
 		| "Queued"
 		| "Checking…"

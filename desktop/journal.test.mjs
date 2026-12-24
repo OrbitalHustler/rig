@@ -123,8 +123,21 @@ function fixture({ dashboard }) {
 			window.connection = listener;
 		},
 		checkpoint: async () => true,
-		recoverChat: async () => null,
-		saveChat: async () => true,
+		act: async (id, r) => {
+			window.drafts ??= {};
+			const drafts = window.drafts;
+			if (r.kind === "edit" && !window.failReply) drafts[id] = r.text;
+			return {
+				snapshot: {
+					change: "0",
+					current: true,
+					attempts: [],
+					requests: [],
+					draft: drafts[id] ?? "",
+				},
+				outcome: "applied",
+			};
+		},
 		readChat: async () => ({ turns: [turn(8)] }),
 		journal: async (id) => {
 			if (window.fail) throw Error();
@@ -186,7 +199,7 @@ test("two interrupted Pauses and a hidden draft each veto close independently", 
 			a: { enabled: true, version: "a1" },
 			b: { enabled: true, version: "b1" },
 		};
-		window.pages.saveChat = async () => false;
+		window.failReply = true;
 		window.pages.journalAuto = async (id, change) => {
 			if (!change) {
 				if (id === "b" && window.unreadable) throw Error();
@@ -215,7 +228,7 @@ test("two interrupted Pauses and a hidden draft each veto close independently", 
 		await click("Pause");
 	}
 	await click("Transcript");
-	await page.getByLabel("Reply to Codex").fill("Preserve this reply");
+	await page.getByLabel("Message").fill("Preserve this reply");
 	await click("Close conversation");
 	await page.evaluate(() => {
 		window.unreadable = true;
@@ -247,7 +260,7 @@ test("two interrupted Pauses and a hidden draft each veto close independently", 
 	await expect(dialog.locator("textarea")).toHaveValue("Preserve this reply");
 	await click("Close");
 	await page.evaluate(() => {
-		window.pages.saveChat = async () => true;
+		window.failReply = false;
 	});
 	await click("Retry");
 	await expect(page.locator("footer output")).toHaveText("Saved");
@@ -322,7 +335,7 @@ test("journal in the desktop renderer", async (t) => {
 			.getByRole("group", { name: `Codex #${n}` })
 			.getByRole("button", { name: /Two-tab/ })
 			.click();
-	const draft = page.getByLabel("Reply to Codex");
+	const draft = page.getByLabel("Message");
 	const back = () => click("Back to journal");
 	const calls = () => page.evaluate(() => window.calls);
 	await open(1);

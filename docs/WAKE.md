@@ -2,7 +2,7 @@
 
 Use two distinct bound Codex conversations from [conversation list](CLI.md). Both the task and notification can start real work with the receiving thread's permissions. Build with `cargo build --locked` on Linux.
 
-In an independent shell, set the two Rig UUIDs and the profile. Save the task ID before delegating once.
+Keep Core running for delivery, including foreground wake. In an independent shell, set the two Rig UUIDs and the profile. Save the task ID before delegating once.
 
 ```sh
 rig=./target/debug/rig
@@ -102,7 +102,7 @@ Use a fresh ID per task. Duplicate matches, mixed inputs and a queued copy of a 
 
 If saving a confirmed result fails, the foreground command still exits 0 with the queued receipt or observed wait. It adds `waitSaved: false` and a warning. Keep that result. A later inspection may show uncertainty because the permanent claim prevents another send but cannot prove acceptance. Reconcile against coordinator history. Do not resend.
 
-Rig retains a wait and a lock file per task. Immediately before dispatch it publishes a permanent claim. A local claim write error stops delivery and is reported to the caller. That claim wins even if Rig exits before the wait is updated. Check the destination and notice ID in the claim.
+Rig retains a wait and a lock file per task. Core publishes a permanent file claim before recording the notice in the same submission ledger used by explicit sends. A local claim write error stops delivery and is reported to the caller. That claim wins even if Rig exits before the wait is updated. Check the destination and notice ID in the claim.
 
 ```sh
 cat "$profile/.wake-$worker-$task.json"

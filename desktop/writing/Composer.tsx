@@ -148,7 +148,7 @@ export function Permission({
 		</section>
 	);
 }
-export function Composer(props: Props) {
+export function Composer(props: Props & { loading?: boolean }) {
 	const { conversation, writing } = props;
 	const { work, draft, requests } = writing;
 	const [mode, setMode] = useState<Mode>("Now");
@@ -192,6 +192,7 @@ export function Composer(props: Props) {
 				rows={1}
 				ref={field}
 				aria-label="Message"
+				readOnly={props.loading}
 				placeholder={`Write to ${conversation.name}`}
 				value={draft}
 				onChange={(e) => act({ kind: "edit", text: e.currentTarget.value })}

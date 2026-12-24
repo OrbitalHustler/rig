@@ -11,6 +11,7 @@ mod adapter;
 mod approval;
 pub(crate) mod command;
 mod lane;
+pub(crate) mod legacy;
 #[cfg(test)]
 mod tests;
 pub(crate) mod window;
@@ -291,7 +292,7 @@ fn record(db: &mut Connection, client: &str, binding: &Binding, proof: Proof) ->
         };
         tx.execute(
             "UPDATE attempt SET evidence=?,read_turn=?,item=?,
-             removal=CASE WHEN ?='read' THEN NULL ELSE removal END WHERE id=?",
+             removal=CASE WHEN ? IN ('read','queued') THEN NULL ELSE removal END WHERE id=?",
             params![state, turn, a.item, state, a.id],
         )?;
     }
@@ -302,7 +303,8 @@ fn record(db: &mut Connection, client: &str, binding: &Binding, proof: Proof) ->
     if let Source::Agent {
         coordinator: Some(coordinator),
     } = &a.request.source
-        && (a.confirmed || matches!(a.evidence, Evidence::Read(_)))
+        && a.conflict.is_none()
+        && matches!(a.evidence, Evidence::Queued | Evidence::Read(_))
         && let Err(error) = tx.execute(
             "INSERT INTO delegations(coordinator,worker,client) VALUES(?,?,?)
             ON CONFLICT(coordinator,worker) DO UPDATE SET client=excluded.client

@@ -1,5 +1,10 @@
 import type { Action } from "./contract";
-import type { ActReply, ActRequest, ActSnapshot } from "./generated";
+import type {
+	ActReply,
+	ActRequest,
+	ActSnapshot,
+	Permission,
+} from "./generated";
 
 export type ActBridge = {
 	act(id: string, request: ActRequest): Promise<ActReply | undefined>;
@@ -31,6 +36,9 @@ export const writing = {
 			.filter((w) => w.failed)
 			.map((w) => ({ id: w.id, text: w.words }));
 	},
+	get failed() {
+		return this.failures.length > 0;
+	},
 	get dirty() {
 		return [...sessions.values()].some((w) => w.dirty);
 	},
@@ -52,12 +60,46 @@ export const writing = {
 export class Writer {
 	snapshot?: ActSnapshot;
 	target?: string;
-	available = false;
+	available?: boolean;
 	failed = false;
 	busy = false;
 	warning = "";
 	draft = "";
 	private saved = "";
+	requests: Permission[] = [];
+	private inspection?: { change: string };
+	// Read details only when the open conversation changes. A slow join
+	// cannot block edits or overwrite a newer snapshot.
+	disconnect() {
+		this.available = false;
+		this.inspect();
+	}
+	private inspect(snapshot?: ActSnapshot) {
+		if (!snapshot?.permission) {
+			this.inspection = undefined;
+			this.requests = [];
+			return;
+		}
+		const { change } = snapshot;
+		if (!snapshot.current || this.inspection?.change === change) return;
+		const shown = { change };
+		this.inspection = shown;
+		this.requests = [];
+		void this.call({ kind: "inspect", change }).then((reply) => {
+			if (this.inspection !== shown) return;
+			const next = reply?.snapshot;
+			if (reply?.outcome === "rejected") {
+				this.inspection = undefined;
+				void this.read();
+				return;
+			}
+			this.requests =
+				next?.change === change && next.permission && next.requests.length
+					? next.requests
+					: [{ kind: "terminal", key: "terminal" }];
+			publish();
+		});
+	}
 	private pending?: { client: string; text: string };
 	private timer?: number;
 	private lane = Promise.resolve();
@@ -80,10 +122,11 @@ export class Writer {
 		return result;
 	}
 	private async call(request: ActRequest) {
-		return window.pages.act?.(this.id, request).catch(() => undefined);
+		return window.pages.act(this.id, request).catch(() => undefined);
 	}
 	private accept(reply?: ActReply) {
 		this.available = !!reply;
+		this.inspect(reply?.snapshot);
 		if (reply) {
 			// Only the first read initializes the editor. News never edits it.
 			if (!this.snapshot) this.draft = this.saved = reply.snapshot.draft;
@@ -205,6 +248,7 @@ export class Writer {
 		publish();
 		void this.enqueue(async () => {
 			const result = await this.call(request);
+			if (request.kind === "answer") this.inspection = undefined;
 			if (!result || result.outcome === "unconfirmed") {
 				this.warning = result?.message ?? "Reply lost. Checking what happened…";
 				publish();

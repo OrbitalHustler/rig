@@ -8,6 +8,7 @@ import { writing } from "./session";
 import "./panel.css";
 
 const label: Record<DeliveryState, Attempt["state"]> = {
+	delivered: "Delivered",
 	sending: "Sending…",
 	queued: "Queued",
 	checking: "Checking…",
@@ -15,17 +16,20 @@ const label: Record<DeliveryState, Attempt["state"]> = {
 	unknown: "This may not have arrived",
 };
 export function useWriting(id: string, name: string, connected: boolean) {
-	const editor = window.pages.act ? writing.for(id) : null;
+	const editor = writing.for(id);
 	useEffect(() => {
-		if (!editor || !connected) return;
+		if (!connected) return;
 		const reader = watch(
 			window.pages.onDashboard,
 			() => editor.read(),
 			() => {},
 		);
-		return reader.stop;
+		return () => {
+			reader.stop();
+			editor.disconnect();
+		};
 	}, [editor, connected]);
-	if (!editor) return null;
+
 	const s = editor.snapshot;
 	const current =
 		connected &&
@@ -39,17 +43,16 @@ export function useWriting(id: string, name: string, connected: boolean) {
 		change: s?.change,
 		queued: s?.attempts.filter((a) => a.state === "queued").length ?? 0,
 		work: s?.work ?? null,
-		requests:
-			s?.requests.map((r) =>
-				r.kind === "terminal"
-					? r
-					: {
-							...r,
-							environmentId: r.environmentId ?? undefined,
-							reason: r.reason ?? undefined,
-							networkApprovalContext: r.networkApprovalContext ?? undefined,
-						},
-			) ?? [],
+		requests: editor.requests.map((r) =>
+			r.kind === "terminal"
+				? r
+				: {
+						...r,
+						environmentId: r.environmentId ?? undefined,
+						reason: r.reason ?? undefined,
+						networkApprovalContext: r.networkApprovalContext ?? undefined,
+					},
+		),
 		warning:
 			!connected || !editor.available
 				? "Writing unavailable. Checking for updates…"
@@ -58,6 +61,10 @@ export function useWriting(id: string, name: string, connected: boolean) {
 	};
 	return {
 		change: s?.change,
+		history: JSON.stringify([
+			s?.change,
+			s?.attempts.filter((a) => a.state === "delivered").map((a) => a.id),
+		]),
 		editor,
 		props: {
 			conversation: {
@@ -73,11 +80,7 @@ export function useWriting(id: string, name: string, connected: boolean) {
 type Panel = NonNullable<ReturnType<typeof useWriting>>;
 
 export function WriteBox({ panel }: { panel: Panel }) {
-	return panel.editor.snapshot ? (
-		<Composer {...panel.props} />
-	) : (
-		<p role="status">{panel.props.writing.warning}</p>
-	);
+	return <Composer {...panel.props} loading={!panel.editor.snapshot} />;
 }
 
 export function Outgoing({ panel, turns }: { panel: Panel; turns: Turn[] }) {

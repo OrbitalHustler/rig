@@ -59,8 +59,7 @@ await until(
 		seeder.pid,
 	"empty profile",
 );
-seeder.kill();
-assert.deepEqual(await seeded, [0, null]);
+
 const db = new DatabaseSync("/fixture/pages.sqlite");
 db.exec(
 	"INSERT INTO pages(id,token,title,position) VALUES(1,'one','saved',0);",
@@ -297,12 +296,20 @@ assert.equal(
 	"Coordinator changed",
 );
 assert.deepEqual(inspect(suspended), registered);
-await cli(worker, "send", duplicate, "RIGduplicate");
+// Only an external client can bypass Rig's single claim for this ID.
+function externalDuplicate({ threadId }, clientUserMessageId, text) {
+	return creator.call("thread/queue/add", {
+		threadId,
+		clientUserMessageId,
+		input: [{ type: "text", text }],
+	});
+}
+await externalDuplicate(worker, duplicate, "RIGduplicate");
 const ambiguous = await wake(duplicate);
 assert.equal(ambiguous.code, 1);
 assert.equal(ambiguous.error, "ambiguous");
 assert.equal(ambiguous.outcome, "notDispatched");
-await cli(worker, "send", moving, "RIGmoving");
+await externalDuplicate(worker, moving, "RIGmoving");
 const attempts = adds.length;
 // Hold the first history result while a pending duplicate moves into history.
 live.child.kill("SIGSTOP");
@@ -343,7 +350,7 @@ await until(
 		(await cli(repeated, "read")).turns.at(-1)?.status === "inProgress",
 	"active task",
 );
-await cli(repeated, "send", activeKey, "RIGrepeat");
+await externalDuplicate(repeated, activeKey, "RIGrepeat");
 assert.equal(
 	(await wake(activeKey, coordinator, 2, repeated)).error,
 	"ambiguous",
@@ -479,6 +486,8 @@ await blocked.promise;
 crashed.child.kill("SIGKILL");
 assert.equal((await crashed).signal, "SIGKILL");
 blockAdd = false;
+seeder.kill("SIGKILL");
+assert.deepEqual(await seeded, [null, "SIGKILL"]);
 const attemptsAfterCrash = adds.length;
 assert.equal(inspect(gap).state, "uncertain");
 for (let i = 0; i < 2; i++)
@@ -542,10 +551,10 @@ const submitArgs = (
 	String(seconds),
 ];
 const submit = (...args) => waitRequest(submitArgs(...args));
+const stop = await raceOwners();
 await cli(worker, "send", bg, "RIGbackground");
 await until(() => seen.includes("RIGbackground"), "held background task");
 const initialAdds = adds.length;
-const stop = await raceOwners();
 await until(async () => (await probe()).error === "Unknown wait", "ready");
 failures = 1;
 const registration = await submit();
@@ -791,12 +800,12 @@ assert.deepEqual(await stoppedCleanly, [0, null]);
 {
 	// Stop after the admitted delivery, even if a full sweep could run past
 	// the service deadline. Both registered waits must survive the handoff.
+	await ready("A");
 	const drainTasks = [key(), key()];
 	for (const task of drainTasks) {
 		await cli(worker, "send", task, "RIGdrain");
 		await finished(worker, task);
 	}
-	await ready("A");
 	// Block the first read until both waits are registered. Restart to
 	// guarantee both records are visible in the same directory enumeration.
 	sweeping = Promise.withResolvers();
@@ -864,6 +873,8 @@ daemon("start");
 assert.equal((await recover(missing)).reason, "Worker notLoaded");
 assert.equal((await recover(cold)).reason, "Coordinator unavailable");
 assert.ok(!existsSync(path(cold)));
+waitCli = "/rig";
+const stopCold = await raceOwners();
 const resumed = await client();
 await resumed.call("thread/resume", { threadId: coordinator.threadId });
 chmodSync("/fixture", 0o500);
@@ -878,6 +889,7 @@ try {
 const coldResult = await recover(cold);
 assert.equal(coldResult.delivery, "queued");
 await finished(coordinator, coldResult.clientId);
+await stopCold();
 console.log(
 	"PASS offline registration, unloaded history and coordinator recovery",
 );

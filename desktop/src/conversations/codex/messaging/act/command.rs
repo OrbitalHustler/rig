@@ -42,7 +42,6 @@ impl Wake {
         json!({"worker":self.worker,"task":self.task,"coordinator":self.coordinator,"turn":self.turn,"clientId":self.client})
     }
     fn publish(&self, dir: &Path) -> Result<()> {
-        ensure!(now_ms()? < self.deadline as i64, "Wake expired");
         let path = dir.join(format!(".wake-{}-{}.json", self.worker, self.task));
         let mut file = tempfile::NamedTempFile::new_in(dir)?;
         serde_json::to_writer(&mut file, &self.claim())?;
@@ -158,22 +157,27 @@ impl Delivery {
             },
         };
         let lane = store.see.lanes.get(&send.rig);
-        let _guard = lane.lock().unwrap();
+        let _guard = lane.provider.lock().unwrap();
         let client = send.client.clone();
         let receipt = if matches!(&self, Self::Wake { recover: true, .. }) {
             self.verify(db)?;
-            lookup(db, &client)?
+            let saved = lookup(db, &client)?
                 .filter(|a| a.request == send)
-                .context("No matching receipt")?
-                .receipt()
+                .context("No matching receipt")?;
+            // The one definite wake refusal occurs before any outbound call.
+            if saved.evidence == Evidence::Refused {
+                return Ok(json!({"delivery":"expired"}));
+            }
+            saved.receipt()
         } else {
             let receipt = lane::deliver(
-                &store.see,
+                lane::observed(db, &send.rig)?.current,
                 db,
                 send,
                 |tx| self.verify(tx),
                 || {
                     if let Self::Wake { wake, .. } = &self {
+                        ensure!(now_ms()? < wake.deadline as i64, "Wake expired");
                         wake.publish(store.reader.path.parent().context("Missing profile")?)
                             .context("Could not save the local wake claim")?;
                     }

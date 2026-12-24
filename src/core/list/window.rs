@@ -16,7 +16,7 @@ impl Storage {
         // The first read on a replacement socket must see all saves admitted
         // on the previous one, even if their receipts were lost.
         let _session = self.window.lock().await;
-        let mut changes = self.changes.subscribe();
+        let mut changes = self.store.changes();
         let mut dashboard = self.store.dashboard_changes();
         let mut observing = false;
         timeout(IO, socket.write_u8(b'W')).await??;

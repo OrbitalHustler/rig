@@ -171,6 +171,43 @@ class Listing(unittest.TestCase):
                 INSERT INTO conversation_names VALUES('a','old label');
             """)
 
+    def test_reply_import_is_atomic_once_and_never_dispatches(self):
+        other = self.wake_pair()
+        client = str(uuid.uuid4())
+        draft = self.root / f".chat-{KEY}.json"
+        unknown = self.root / f".chat-{other}.json"
+        unpublished = self.root / f".chat-{KEY}.json.{client}"
+        unpublished.write_bytes(b"{")
+        draft.write_text(json.dumps(dict(state="editing", text="Keep 潮\n")))
+        unknown.write_bytes(b"{")
+        with self.writer as db:
+            db.executescript("DROP TABLE draft; DROP TABLE attempt; DROP TABLE approval; PRAGMA user_version=10;")
+        backup = self.root / "backup"
+        shutil.copy(self.db, backup)
+        result = subprocess.run([BIN/"rig-core", "serve", *self.args, "--trial"],
+                                env=self.env, capture_output=True, timeout=4)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (10,))
+        self.assertTrue(draft.is_file())
+        unknown.write_text(json.dumps(dict(client=client, text="Maybe sent")))
+        with self.core():
+            pass
+        self.assertTrue(unpublished.is_file())
+        self.assertFalse(draft.exists() or unknown.exists())
+        self.assertEqual(db.execute("SELECT * FROM draft").fetchall(), [(KEY, "Keep 潮\n")])
+        self.assertEqual(db.execute("SELECT client,rig,evidence,json_extract(request,'$.text') FROM attempt").fetchall(),
+                         [(client, other, "unknown", "Maybe sent")])
+        with self.window() as peer:
+            self.page("act", peer, rig=KEY, request=dict(kind="edit", text="newer"))
+        with self.window() as peer:
+            self.assertEqual(self.page("act", peer, rig=KEY, request=dict(kind="read"))["value"]["snapshot"]["draft"], "newer")
+        self.assertEqual(db.execute("SELECT count(*) FROM attempt").fetchone(), (1,))
+        restore = [BIN/"rig-core", "schema", "--prepare-restore", self.db, backup]
+        denied = subprocess.run(restore, env=self.env, input=b"", capture_output=True)
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertIn(b"RECOVERED", denied.stderr)
+        subprocess.run(restore, env=dict(self.env, RIG_RECOVERED="YES"), stdin=subprocess.DEVNULL, capture_output=True, check=True)
+
     def test_concurrent_upgrade_and_reopen(self):
         self.prior_profile()
         with self.core(), contextlib.ExitStack() as stack:

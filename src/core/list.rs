@@ -1,6 +1,6 @@
 use super::*;
 use rig_pages::{ConversationList, valid_uuid};
-use tokio::{sync::watch, task::JoinSet};
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use transport::{Header, LIST_LIMIT as LIMIT, Request, frame, send};
 
@@ -23,7 +23,6 @@ pub(super) async fn listen(
         checks: Arc::clone(checks),
         background_stop: background_stop.clone(),
         stop: storage_stop.clone(),
-        changes: watch::channel((0, None)).0,
         window: tokio::sync::Mutex::new(()),
     });
     let mut clients = JoinSet::new();
@@ -49,7 +48,6 @@ struct Storage {
     checks: Arc<journal::Checks>,
     background_stop: CancellationToken,
     stop: CancellationToken,
-    changes: watch::Sender<(i64, Option<i64>)>,
     window: tokio::sync::Mutex<()>,
 }
 
@@ -60,15 +58,7 @@ impl Storage {
             &self.store,
             role,
             (!self.background_stop.is_cancelled()).then_some(&failed),
-            &|sequence, page| {
-                self.changes.send_if_modified(|last| {
-                    if last.0 >= sequence {
-                        return false;
-                    }
-                    *last = (sequence, page);
-                    true
-                });
-            },
+            &|sequence, page| self.store.publish(sequence, page),
         )
     }
 

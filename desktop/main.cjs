@@ -62,9 +62,7 @@ function boundedJob(binary, args, timeout, input, signal) {
 	// bindings. Never run a native job from this disposable window.
 	if (process.env.RIG_INSTALL_TRIAL) throw new Error("Installation trial");
 	const [command, action] = args;
-	const mutation =
-		(command === "conversation" && action === "send") ||
-		(command === "wake" && action === "submit");
+	const mutation = command === "wake" && action === "submit";
 	const limit = 8 * 1024 * 1024;
 	const child = spawn(join(__dirname, "../target/debug", binary), args, {
 		signal,
@@ -440,87 +438,51 @@ function openWindow(diagnostics) {
 			inspection = undefined;
 		}
 	});
-	const sendingTo = new Set();
-	// Only this window knows which interrupted records have a definite outcome.
-	const resolved = new Map();
-	const recovery = chatRecovery(directory, resolved);
-	ipcMain.handle("chatRecovery", (event, id, request) => {
-		if (!trusted(event) || stopping || !valid(id) || sendingTo.has(id)) return;
+	ipcMain.handle("act", async (event, rig, request) => {
+		if (process.env.RIG_INSTALL_TRIAL) return;
+		if (!trusted(event) || stopping || !valid(rig) || !validAction(request))
+			return;
+		if (closing && !["read", "edit"].includes(request.kind)) return;
+		const session = core.current;
+		if (!session || !(await session.ready) || session !== core.current) return;
 		try {
-			if (request === undefined) return recovery.read(id);
-			if (typeof request === "string") {
-				recovery.save(id, request);
-				return true;
-			}
-			return recovery.clear(id, request);
+			return await session.request({ op: "act", rig, request });
 		} catch {
 			return;
 		}
 	});
-	ipcMain.handle("chat", async (event, action, id, client, text) => {
-		const sending = action === "send";
+	ipcMain.handle("chat", async (event, action, id) => {
 		if (
 			!trusted(event) ||
 			stopping ||
 			closing ||
 			jobs.size >= 4 ||
 			!valid(id) ||
-			(sending
-				? !validSend(client, text) || sendingTo.has(id)
-				: action !== "read" && action !== "usage")
+			!["read", "usage"].includes(action)
 		)
 			return { error: "Request unavailable" };
-		if (sending) {
-			try {
-				recovery.prepare(id, { client, text });
-			} catch {
-				return { error: "Cannot save recovery copy." };
-			}
-			sendingTo.add(id);
-		}
-		function known(result) {
-			if (sending) {
-				resolved.set(id, { message: { client, text }, queued: result.queued });
-				try {
-					recovery.save(id, result.queued ? "" : text);
-					if (result.error) return { ...result, saved: true };
-				} catch {
-					return {
-						...result,
-						warning: "Could not clear recovery copy. Retry saving.",
-					};
-				}
-			}
-			return result;
-		}
-		const args = ["conversation", action, id, "--profile", directory];
-		if (sending) args.push("--client-id", client);
 		let closed;
 		try {
-			const job = boundedJob("rig", args, 8000, sending ? text : undefined);
+			const job = boundedJob(
+				"rig",
+				["conversation", action, id, "--profile", directory],
+				8000,
+			);
 			closed = job.closed;
-			jobs.set(closed, sending ? null : job.child);
+			jobs.set(closed, job.child);
 			const { code, stdout } = await closed;
-			if (sending && !job.child.pid)
-				return known({ error: "Could not start sender." });
 			if (code !== 0 && code !== 1) return {};
 			const reply = JSON.parse(stdout);
-			if (code === 1)
-				return action === "usage" ? {} : known({ error: reply.error });
+			if (code === 1) return action === "usage" ? {} : { error: reply.error };
 			if (reply.id !== id) return {};
-			if (action === "usage") return { usage: reply.usage };
-			if (!sending) return { turns: assignments(reply.turns) };
-			if (reply.clientId === client && reply.delivery === "queued")
-				return known({ queued: true });
+			return action === "usage"
+				? { usage: reply.usage }
+				: { turns: assignments(reply.turns) };
 		} catch {
-			if (sending && !closed)
-				return known({ error: "Could not start sender." });
 			return {};
 		} finally {
-			if (sending) sendingTo.delete(id);
 			jobs.delete(closed);
 		}
-		return {};
 	});
 	let registered;
 	let acknowledge;
@@ -642,70 +604,38 @@ function openWindow(diagnostics) {
 	}
 }
 
-function validSend(client, text) {
-	return (
-		valid(client) &&
-		typeof text === "string" &&
-		text.isWellFormed() &&
-		text.trim() &&
-		Buffer.byteLength(text) <= 65536
-	);
-}
-
-// The single desktop lock serializes publication and removal. Only a
-// published copy permits dispatch. An abandoned temporary never does.
-function chatRecovery(root, resolved) {
-	const files = records(root, "chat");
-	function read(id) {
-		if (id !== id.toLowerCase()) throw new Error("Invalid recovery scope");
-		const record = files.read(id);
-		if (!record) return null;
-		if (record.state === "editing") return record;
-		if (!validSend(record.client, record.text))
-			throw new Error("Invalid recovery copy");
-		return { client: record.client, text: record.text };
+function validAction(r) {
+	const text = typeof r?.text === "string" && r.text.isWellFormed();
+	const number = (v) => typeof v === "string" && /^\d+$/.test(v);
+	const token = (v) => typeof v === "string" && !!v;
+	switch (r?.kind) {
+		case "read":
+			return r.client === null || valid(r.client);
+		case "edit":
+			return text;
+		case "inspect":
+			return number(r.change);
+		case "send":
+			return (
+				valid(r.client) &&
+				text &&
+				r.text.trim() &&
+				Buffer.byteLength(r.text) <= 65536 &&
+				["Now", "Later"].includes(r.mode)
+			);
+		case "stop":
+			return valid(r.turn) && number(r.change);
+		case "resume":
+			return valid(r.turn) && number(r.change) && valid(r.client);
+		case "retry":
+			return number(r.change) && number(r.attempt) && valid(r.client);
+		case "remove":
+			return number(r.attempt) && token(r.queue);
+		case "answer":
+			return token(r.key) && ["accept", "decline"].includes(r.decision);
+		default:
+			return false;
 	}
-	function writable(id) {
-		const existing = read(id);
-		if (
-			existing &&
-			existing.state !== "editing" &&
-			!isDeepStrictEqual(existing, resolved.get(id)?.message)
-		)
-			throw new Error("Unresolved send");
-		return existing;
-	}
-	function publish(id, message) {
-		files.write(id, message, () => resolved.set(id, { message }));
-		resolved.delete(id);
-	}
-	return {
-		read,
-		prepare(id, message) {
-			if (resolved.get(id)?.queued)
-				throw new Error("Retry saving before sending");
-			writable(id);
-			publish(id, message);
-		},
-		save(id, text) {
-			writable(id);
-			if (text !== "") publish(id, { state: "editing", text });
-			else {
-				files.remove(id);
-				resolved.delete(id);
-			}
-		},
-		clear(id, message) {
-			try {
-				const existing = read(id);
-				if (existing && !isDeepStrictEqual(existing, message)) return false;
-				files.remove(id);
-				return true;
-			} catch {
-				return false;
-			}
-		},
-	};
 }
 
 function savedWatch({ worker, coordinator, task, state, deadlineMs }) {

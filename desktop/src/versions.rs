@@ -158,6 +158,9 @@ fn migrate(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     for &(target, apply) in MIGRATIONS {
         if target > start {
             apply(tx, start != 0)?;
+            if target == 11 {
+                crate::conversations::codex::act::legacy::import(tx)?;
+            }
             tx.pragma_update(None, "user_version", target as i64)?;
         }
     }
@@ -212,6 +215,26 @@ pub(crate) fn prepare_restore(current: &Path, copy: &Path) -> Result<Value> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     let tx = db.transaction()?;
+    if version(&saved)? >= 11 && version(&tx)? < 11 {
+        let count: i64 = saved.query_one(
+            "SELECT (SELECT count(*) FROM draft WHERE text!='')+
+            (SELECT count(*) FROM attempt WHERE evidence!='read' AND removal IS NOT 'deleted')",
+            [],
+            |r| r.get(0),
+        )?;
+        if count > 0 {
+            eprintln!(
+                "The older Rig cannot show {count} drafts or unresolved deliveries. Recover their text first. The current backup is {}.",
+                current.display()
+            );
+            // Older launchers run this bounded inspection before their own
+            // interactive RESTORE confirmation. Never wait for stdin here.
+            ensure!(
+                std::env::var("RIG_RECOVERED").as_deref() == Ok("YES"),
+                "Restore cancelled. After recovering these words, run RIG_RECOVERED=YES rig-deploy rollback."
+            );
+        }
+    }
     let now = snapshot(&saved)?;
     let mut old = snapshot(&tx)?;
 

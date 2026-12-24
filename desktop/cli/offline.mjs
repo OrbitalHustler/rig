@@ -114,7 +114,7 @@ await button("Start Codex").click();
 await expect(win.getByText(/Conversation added/)).toBeVisible();
 await button("Refresh list").click();
 const database = `${profile}/pages.sqlite`;
-const db = new DatabaseSync(database);
+const db = new DatabaseSync(database, { timeout: 1000 });
 const { rig, session } = db
 	.prepare("SELECT rig,session FROM conversations")
 	.get();
@@ -125,7 +125,7 @@ function launch(args, code = 0) {
 		child = execFile(
 			"target/debug/rig",
 			["conversation", ...args],
-			{ timeout: 12000 },
+			{ timeout: 18000 },
 			(error, stdout, stderr) => {
 				try {
 					assert.equal(
@@ -214,8 +214,17 @@ await expect
 			.slice(0, 2),
 	)
 	.toEqual([readNumber, "0x0"]);
-db.exec(
-	"UPDATE pages SET deleted=1; BEGIN IMMEDIATE; UPDATE pages SET title='editing'",
+// A put-away conversation remains addressable. Core needs the writer
+// lock to publish a claim before the first send.
+const pageCommand = (...args) =>
+	JSON.parse(
+		execFileSync("target/debug/rig", ["page", ...args, "--profile", profile]),
+	);
+const deleted = pageCommand(
+	"delete",
+	"1",
+	"--tree-version",
+	String(pageCommand("tree").treeVersion),
 );
 slow.child.stdin.end();
 const idle = await slow.done;
@@ -223,7 +232,14 @@ assert.deepEqual((await list()).conversations, []);
 assert.equal(idle.delivery, "queued");
 assert.ok(idle.queueId);
 assert.equal(idle.threadId, session);
-db.exec("ROLLBACK; UPDATE pages SET deleted=NULL; BEGIN EXCLUSIVE");
+pageCommand(
+	"restore",
+	String(deleted.undo),
+	"--tree-version",
+	String(deleted.treeVersion),
+);
+await win.locator("#page-1").click();
+db.exec("BEGIN EXCLUSIVE");
 await send("RIGlocked", 1);
 db.exec("ROLLBACK; BEGIN IMMEDIATE; UPDATE pages SET title='editing'");
 assert.equal((await list()).conversations[0].title, "Rendering");
@@ -252,6 +268,7 @@ renameSync(socket, `${socket}.real`);
 const http = createServer();
 const server = new Server({ server: http });
 const calls = [];
+const queues = [];
 let fault = "";
 const held = Promise.withResolvers();
 const release = Promise.withResolvers();
@@ -259,6 +276,8 @@ let pause;
 const nativeNames = new Map();
 server.on("connection", (client) => {
 	const methods = new Map();
+	const pages = [];
+	queues.push(pages);
 	const upstream = new Socket(`ws+unix://${socket}.real:/`);
 	client.on("close", () => upstream.terminate());
 	client.on("message", async (bytes) => {
@@ -267,7 +286,10 @@ server.on("connection", (client) => {
 			nativeNames.set(request.params.threadId, request.params.name);
 		calls.push(request.method);
 		if (request.id) methods.set(request.id, request.method);
-		if (request.method === "thread/queue/list") request.params.limit = 1;
+		if (request.method === "thread/queue/list") {
+			request.params.limit = 1;
+			pages.push(request.params.cursor);
+		}
 		if (upstream.readyState === Socket.CONNECTING) await once(upstream, "open");
 		upstream.send(JSON.stringify(request));
 	});
@@ -350,7 +372,13 @@ assert.deepEqual(
 	active.queue.map((q) => q.clientId),
 	keys,
 );
-assert.equal(calls.filter((m) => m === "thread/queue/list").length, 4);
+// Core also scans the queue for lost receipts on independent connections.
+assert.ok(
+	queues.some(
+		(pages) =>
+			pages.length === keys.length && new Set(pages).size === keys.length,
+	),
+);
 assert.equal(calls.filter((m) => m === "thread/queue/add").length, 4);
 const inFlight = (await read()).turns;
 assert.equal(inFlight.length, 2);
@@ -525,6 +553,23 @@ console.log(
 	"PASS create, unsaved draft, lost output, replay and distinct answers",
 );
 
+// Exercise the installed preload, main and Core against this private daemon.
+await sessionRow(2).locator(".session-open").click();
+const composer = win.getByRole("textbox", { name: "Message" });
+await composer.fill("RIGwindow");
+await composer.press("Enter");
+await expect(composer).toHaveValue("");
+await expect
+	.poll(async () => {
+		const result = await cli(["read", firstCreated.id, "--profile", profile]);
+		return result.turns.at(-1).messages.at(-1).text;
+	})
+	.toBe("answer-RIGwindow");
+assert.equal(calls.filter((method) => method === "turn/start").length, 1);
+assert.equal(seen.filter((m) => m === "RIGwindow").length, 1);
+await button("Close conversation").click();
+console.log("PASS window Now through Core and private Codex");
+
 async function pauseStart(key, code = 0, page = 1) {
 	const arrived = Promise.withResolvers();
 	const resume = Promise.withResolvers();
@@ -680,7 +725,7 @@ const cold = await status();
 assert.equal(cold.status.type, "notLoaded");
 assert.deepEqual(cold.queue, []);
 assert.equal(cold.threadId, session);
-assert.equal(seen.length, 7);
+assert.equal(seen.length, 8);
 assert.deepEqual(await create(a), firstCreated);
 assert.equal(db.prepare("SELECT count(*) AS n FROM conversations").get().n, 9);
 db.close();

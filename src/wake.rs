@@ -478,13 +478,18 @@ impl Wait {
             State::Uncertain => {
                 let claim = self.claim_on_disk(files)?;
                 let turn = claim["turn"].as_str().context("Missing turn")?;
-                if let Ok(v) = submit(turn, true)
-                    && let Some(queue_id) = v["queueId"].as_str()
-                {
-                    return Ok(State::Queued {
-                        turn: turn.into(),
-                        queue_id: queue_id.into(),
-                    });
+                if let Ok(v) = submit(turn, true) {
+                    if v["delivery"] == "expired" {
+                        return Ok(State::Stopped {
+                            error: "timeout".into(),
+                        });
+                    }
+                    if let Some(queue_id) = v["queueId"].as_str() {
+                        return Ok(State::Queued {
+                            turn: turn.into(),
+                            queue_id: queue_id.into(),
+                        });
+                    }
                 }
                 return Ok(if self.confirm(files, bindings).unwrap_or(false) {
                     State::Observed
@@ -523,6 +528,7 @@ impl Wait {
             {
                 Err(e)
             }
+            Err(e) if e.to_string().contains("Wake expired") => Ok(timeout()),
             Err(_) if files.claim.try_exists()? => Ok(State::Uncertain),
             Err(_) if expired()? => Ok(timeout()),
             Err(_) => Ok(State::Pending {

@@ -177,7 +177,7 @@ impl PageOperation {
             }
         })?;
         let value = match self {
-            Self::Deliver(delivery) => return delivery.execute(store, &mut pages.0),
+            Self::Deliver(delivery) => delivery.execute(store, &mut pages.0)?,
             Self::Act { rig, request } => return request.execute(&store.see, &mut pages.0, &rig),
             Self::Dashboard => return store.see.dashboard(&mut pages.0),
             Self::DashboardAction { click } => return store.see.act(&mut pages.0, click),

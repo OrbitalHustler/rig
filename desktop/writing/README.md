@@ -12,7 +12,9 @@ Private Codex 0.179.0 probes, generated v2 types and [delivery trials](../../exp
 
 ### One bubble per attempt
 
-Share the window close drain in desktop/replies.ts. Core commits target, mode, text and fresh `clientUserMessageId` before dispatch. Clear only the submitted draft after durable handoff. Preserve newer typing separately.
+On the latest turn, Core returns delivered text until the transcript can show it. A new confirmed message on the same turn triggers a read. Only a matching client ID and text replace the bubble. A failed read leaves the words visible. A fresh queue match after an unconfirmed removal makes Remove available again.
+
+Share the window close drain in desktop/writing/session.ts. Core commits target, mode, text and fresh `clientUserMessageId` before dispatch. Clear only the submitted draft after durable handoff. Preserve newer typing separately.
 
 | Evidence | Show |
 | --- | --- |
@@ -34,13 +36,13 @@ Extend ReaderProps with draft, attempts (ID, text, mode, state, warning), turn, 
 
 Open `/conversation/?scene=write` on desktop Vite. Try Now, then When it has time. Stop while Queued, then Resume. Use `?scene=cut` for Resume without queued work, `?scene=permission` for two commands, `?scene=controls` for a long command with an invisible character, `?scene=uncertain` for a lost reply or `?scene=refused` for a refusal. Type another draft while the first message is sending. Reload to reset a scene.
 
-These examples run entirely in memory with scripted replies. Following a conversation link and returning keeps the draft and reading position. The renderer takes a controlled draft and delivery snapshots. The host must apply edits immediately, keep a submitted draft until durable handoff, publish pending actions synchronously and reconcile replies by ID. Core persistence, provider calls and verification of the answering window remain integration work. No real command runs here.
+These examples run entirely in memory with scripted replies. Following a conversation link and returning keeps the draft and reading position. The renderer takes a controlled draft and delivery snapshots. The host must apply edits immediately, keep a submitted draft until durable handoff, publish pending actions synchronously and reconcile replies by ID. No real command runs here.
 
 Run `RIG_CHROMIUM=/usr/sbin/chromium node desktop/conversation/check.mjs` to exercise writing and reading at 1440 and 760 pixels.
 
 
-### Desktop trial
+### Desktop
 
-The optional Act bridge takes a Rig UUID and a [request generated from Rust](../src/conversations/codex/messaging/act/window.rs). Only the Electron fixture installs it. Regenerate with `RIG_UPDATE_ACT=1 cargo test -p rig-pages --lib generated_act_contract`. A dashboard notification prompts a fresh read. Change identifies the conversation state used by Stop, Resume and Send again. New text carries only client ID and mode. Core chooses start or steer when claiming the text.
+The Act bridge takes a Rig UUID and a [request generated from Rust](../src/conversations/codex/messaging/act/window.rs). Regenerate with `RIG_UPDATE_ACT=1 cargo test -p rig-pages --lib generated_act_contract`. A dashboard notification prompts a fresh read. Inspect joins a waiting approval once per change to this chat. Change identifies the conversation state used by Stop, Resume and Send again. New text carries only client ID and mode. Core chooses start or steer when claiming the text.
 
 One editor per conversation keeps local changes across panel closes. In the single window, the editor reads its initial text once. Later reads never replace what is in the field. Saves and sends run in order on one connection. Core clears the saved draft in the same transaction as a new claim. A replay leaves newer words alone. Read with a client ID asks whether Core claimed that send, even after the attempt disappeared from the panel. Applied means claimed, including a delivery still in doubt. Missing or rejected restores the submitted words above any new typing. Unconfirmed keeps the words pending and blocks close until checked. Never repeat a submission to learn its outcome. Dashboard issues use decimal conversation numbers and attempt IDs, independent of the current turn.

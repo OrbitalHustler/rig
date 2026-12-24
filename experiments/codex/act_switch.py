@@ -10,7 +10,7 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
+import time
 import uuid
 from pathlib import Path
 
@@ -39,6 +39,30 @@ def prepare():
         assert s.count(anchor) == 1, anchor
         path.write_text(s.replace(anchor, text + anchor if before else anchor + text))
 
+    # The disposable build makes the passive watch stale on every provider
+    # open, for that action only. This also exercises Stop and Remove, which
+    # open a session without resuming the thread.
+    inject(
+        "see.rs",
+        "impl See {",
+        """
+thread_local! {
+    pub(crate) static JOINED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+""",
+        True,
+    )
+    inject("see.rs", "f(live.watch(rig))", "if JOINED.get() { return f(Watch::CatchingUp) }", True)
+    inject(
+        "codex/messaging/act/adapter.rs",
+        "s.metadata()?;",
+        "crate::conversations::see::JOINED.set(true);",
+    )
+    window = "codex/messaging/act/window.rs"
+    inject(
+        window, "let lane = see.lanes.get(rig);", "crate::conversations::see::JOINED.set(false);"
+    )
+    # Include the response snapshot in the forced catch-up period.
     lane = "codex/messaging/act/lane.rs"
     inject(lane, "use super::*;", "use crate::conversations::codex::cut;")
     inject(lane, "before()?;", 'cut("before");')
@@ -112,6 +136,7 @@ def test(f, caller):
         w = seeded(lab, c)
         f.populate()
         with f.writer as db:
+            db.execute("PRAGMA busy_timeout=1000")
             db.execute(
                 "UPDATE conversations SET cwd='nodes/1',root=?,session=? WHERE rig=?",
                 (str(lab.home), t, KEY),
@@ -214,6 +239,18 @@ def test(f, caller):
                 assert writes().count(client) == expected, (source, point, writes())
                 if expected:
                     until(lambda: count(client), 8)
+                if not caller and point in ("claimed", "written"):
+                    endpoint = control / "app-server-control.sock"
+                    endpoint.unlink()
+                    try:
+                        with f.window() as peer:
+                            rows = act("read")["snapshot"]["attempts"]
+                            row = next(a for a in rows if a["client"] == client)
+                            assert row["state"] == "unknown" and row["text"]
+                            issues = f.page("dashboard", peer)["value"]["issues"]
+                            assert any(a["attempt"] == row["id"] for a in issues)
+                    finally:
+                        endpoint.symlink_to(lab.socket)
                 with f.window() as peer:
                     until(
                         lambda: (
@@ -265,8 +302,66 @@ def test(f, caller):
                     flush=True,
                 )
 
+        # Delay the SQLite claim across expiry after the wake file is durable.
+        if not caller:
+            for route in ([], ["submit"]):
+                task = str(uuid.uuid4())
+                c.call("turn/start", threadId=w, **message("task", task))
+                c.wait("turn/completed", w)
+                with f.window() as peer:
+                    hold.touch()
+                    arm.write_text("before")
+                    args = [
+                        rig,
+                        "wake",
+                        *route,
+                        worker,
+                        "--client-id",
+                        task,
+                        "--coordinator",
+                        KEY,
+                        *f.args,
+                        "--timeout",
+                        "3",
+                    ]
+                    with subprocess.Popen(args, env=f.env, stdout=subprocess.PIPE) as child:
+                        try:
+                            until(lambda: not arm.exists(), 5)
+                            claim = json.loads((f.root / f".wake-{worker}-{task}.json").read_text())
+                            client = claim["clientId"]
+                            # Hold Core at the check until the last half second.
+                            deadline = (
+                                json.loads((f.root / f".wait-{worker}-{task}.json").read_text())[
+                                    "deadlineMs"
+                                ]
+                                / 1000
+                            )
+                            time.sleep(max(0, deadline - time.time() - 0.5))
+                            db.execute("BEGIN IMMEDIATE")
+                            hold.unlink()
+                            time.sleep(0.7)
+                            db.rollback()
+                        finally:
+                            hold.unlink(missing_ok=True)
+                        child.wait(timeout=6)
+                    until(
+                        lambda: (
+                            db.execute(
+                                "SELECT evidence FROM attempt WHERE client=?", (client,)
+                            ).fetchone()
+                            == ("refused",)
+                        ),
+                        4,
+                    )
+                with f.window() as peer:
+                    result = cli("wake", "reconcile", worker, "--client-id", task, *f.args)
+                    assert (
+                        result.returncode == 1 and json.loads(result.stdout)["error"] == "timeout"
+                    ), result.stdout
+                assert writes().count(client) == count(client) == 0
+                print("Expired under contention", route or "foreground", "zero writes", flush=True)
 
-tempfile.tempdir = str(Path.cwd())
+
 for caller in (False, True):
     fixture = Fixture()
     fixture.dead = False

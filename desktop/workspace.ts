@@ -7,8 +7,8 @@ import {
 	type Setting,
 } from "./journal-settings";
 import { type Direction, type Layout, Navigation } from "./navigation";
-import { replies, subscribe } from "./replies";
 import { type Change, indexTree, type Tree } from "./tree";
+import { writing as replies } from "./writing/session";
 
 type Creation = {
 	copy?: Pick<Page, "title" | "body">;
@@ -83,7 +83,7 @@ type Request =
 declare global {
 	interface Window {
 		pages: SeeBridge & {
-			act?: import("./writing/session").ActBridge["act"];
+			act: import("./writing/session").ActBridge["act"];
 			pageHistory: import("./page-history").HistoryRequests;
 			journalLinks(
 				page: number | null,
@@ -103,33 +103,9 @@ declare global {
 				id: string,
 			): Promise<{ outcome: import("./journal").JournalResult }>;
 			usage(id: string): Promise<{ usage?: Usage }>;
-			saveChat(id: string, text: string): Promise<boolean | undefined>;
-			recoverChat(
-				id: string,
-			): Promise<
-				| { client: string; text: string }
-				| { state: "editing"; text: string }
-				| null
-				| undefined
-			>;
-			discardChat(
-				id: string,
-				client: string,
-				text: string,
-			): Promise<boolean | undefined>;
 			readChat(
 				id: string,
 			): Promise<{ turns?: import("./turns").Turn[]; error?: string }>;
-			sendChat(
-				id: string,
-				client: string,
-				text: string,
-			): Promise<{
-				queued?: true;
-				saved?: true;
-				error?: string;
-				warning?: string;
-			}>;
 			notify(
 				request: Assignment & Pick<Watch, "worker" | "coordinator">,
 			): Promise<Watch | "unknown" | undefined>;
@@ -199,7 +175,7 @@ export class Workspace {
 
 	constructor(private render: (mode?: "commit") => void) {
 		this.see = new See(window.pages, () => this.render());
-		subscribe(() => this.render());
+		replies.subscribe(() => this.render());
 		window.pages.onConnection((connected) => {
 			if (this.connected === connected) return;
 			this.connected = connected;

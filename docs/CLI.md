@@ -185,7 +185,7 @@ Choose a peer from the list and save a fresh client ID. The command is identical
 printf '%s' "$message" | "$rig" conversation delegate "$worker" --profile "$profile" --client-id "$client"
 ```
 
-After queue confirmation the response includes the coordinator’s Rig UUID in `coordinator` and a `delegationSaved` flag. Open either chat in desktop and select the numbered peer to switch conversations. Rig shows the latest successful delegation in each direction, ordered by submission. A matching message in history can establish the link even if Core lost the queue receipt. Queue acceptance alone says nothing about completion. Ordinary sends and saved watches leave this evidence unchanged. Delegating never registers a watch.
+After queue confirmation the response includes the coordinator’s Rig UUID in `coordinator` and a `delegationSaved` flag. Open either chat in desktop and select the numbered peer to switch conversations. Rig shows the latest successful delegation in each direction, ordered by submission. An exact match in the queue or history can establish the link even if Core lost the queue receipt. Queue acceptance alone says nothing about completion. Ordinary sends and saved watches leave this evidence unchanged. Delegating never registers a watch.
 
 **Do not resend to repair a missing link.** A failed or unconfirmed save leaves delivery queued with a warning. If Core committed before the reply was lost, the link can still appear on refresh. Interruption between acceptance and saving can leave no link or an earlier receipt. Follow the same uncertainty checks as for send.
 

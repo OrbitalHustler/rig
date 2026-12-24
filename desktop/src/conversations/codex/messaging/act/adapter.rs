@@ -17,6 +17,10 @@ impl Session {
             budget,
         };
         s.metadata()?;
+        ensure!(
+            !s.binding.imported || crate::profile::directory(&s.binding.cwd),
+            "Invalid working directory"
+        );
         Ok(s)
     }
 
@@ -73,7 +77,7 @@ impl Session {
         Ok(())
     }
 
-    // Before claim. The lane owner rechecks the displayed See change in claim.
+    // Targeted actions must still match the turn on this connection.
     pub(super) fn prepare(&mut self, request: &Send, current: &mut Current) -> Result<()> {
         ensure!(current.binding == self.binding, "Binding changed");
         if request.mode == Mode::Now {

@@ -5,26 +5,24 @@ use super::*;
 use crate::conversations::{
     CoreStore, IMPORTED,
     codex::home,
-    see::{
-        See,
-        record::{Record, SOURCE},
-    },
+    see::record::{Record, SOURCE},
     working_directory,
 };
-use rig_rules::{Need, Phase, Watch};
+use rig_rules::{Need, Phase};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
 };
 
 #[derive(Default)]
-pub(crate) struct Lanes(Mutex<HashMap<String, Arc<Mutex<Lane>>>>);
+pub(crate) struct Lanes(Mutex<HashMap<String, Arc<Lane>>>);
 #[derive(Default)]
 pub(super) struct Lane {
-    pub stopping: Option<View>,
+    pub provider: Mutex<()>,
+    pub stopping: Mutex<Option<View>>,
 }
 impl Lanes {
-    pub(super) fn get(&self, rig: &str) -> Arc<Mutex<Lane>> {
+    pub(super) fn get(&self, rig: &str) -> Arc<Lane> {
         self.0
             .lock()
             .unwrap()
@@ -87,23 +85,16 @@ pub(super) fn observed(db: &Connection, rig: &str) -> Result<Observed> {
     })
 }
 
-pub(super) fn checked(see: &See, db: &Connection, rig: &str) -> Result<Observed> {
-    see.watched(rig, |watch| {
-        ensure!(watch == Watch::Current, "Conversation unavailable");
-        observed(db, rig)
-    })
-}
-
 pub(super) fn session(b: &Binding) -> Result<Session> {
     ensure!(home()? == b.root, "Codex home changed");
     Session::open(b.clone())
 }
 
-pub(super) fn submit(see: &See, db: &mut Connection, request: Send) -> Result<()> {
-    deliver(see, db, request, |_| Ok(()), || Ok(())).map(drop)
+pub(super) fn submit(state: Current, db: &mut Connection, request: Send) -> Result<()> {
+    deliver(state, db, request, |_| Ok(()), || Ok(())).map(drop)
 }
 pub(super) fn deliver(
-    see: &See,
+    mut state: Current,
     db: &mut Connection,
     request: Send,
     authority: impl Fn(&Connection) -> Result<()>,
@@ -116,25 +107,17 @@ pub(super) fn deliver(
         return Ok(a.receipt());
     }
     request.validate()?;
-    let fresh = matches!(
-        request.source,
-        Source::Window | Source::Agent { .. } | Source::Wake { .. }
-    );
-    let mut state = if fresh {
-        observed(db, &rig)?
-    } else {
-        checked(see, db, &rig)?
-    }
-    .current;
     if let Source::Resume { view } = &request.source {
         ensure!(
             state.view == *view && state.resume == Some(request.text.as_str()),
             "Conversation changed"
         );
     }
-    let mut s = session(&state.binding)?;
-    if let Source::Again { parent, view } = &request.source {
+    if let Source::Again { view, .. } = &request.source {
         ensure!(view == &state.view, "Conversation changed");
+    }
+    let mut s = session(&state.binding)?;
+    if let Source::Again { parent, .. } = &request.source {
         let original = by_id(db, &rig, *parent)?;
         s.observe(db, &[&original.request.client])?;
         ensure!(by_id(db, &rig, *parent)?.retryable(), "Delivery changed");
@@ -142,24 +125,27 @@ pub(super) fn deliver(
     s.prepare(&request, &mut state)?;
     before()?;
     let client = request.client.clone();
-    // Joining can invalidate the passive read. The joined socket has just
-    // checked the binding and latest turn. Only targeted actions also need
-    // the exact persisted See revision that was shown before joining.
     let claim = claim(
         db,
         request,
         command::now_ms()?,
         |tx, _| authority(tx),
         |tx| {
-            let current = observed(tx, &rig)?.current;
-            ensure!(current.binding == s.binding, "Binding changed");
-            Ok(if fresh { state } else { current })
+            ensure!(binding(tx, &rig)? == s.binding, "Binding changed");
+            Ok(state)
         },
     )?;
     match claim {
         Claim::Replay(a) => Ok(a.receipt()),
         Claim::New(permit) => {
-            see.changed();
+            // SQLite contention and syncing the claim can consume the last
+            // of a wake's budget. Never start a late provider call.
+            if let Source::Wake { deadline, .. } = &permit.request.source
+                && command::now_ms()? >= *deadline
+            {
+                record(db, &client, &s.binding, Proof::Refused)?;
+                bail!("Wake expired")
+            }
             let proof = s.submit(permit);
             let receipt = match &proof {
                 Proof::Receipt(q) => Some(q.clone()),
@@ -201,7 +187,9 @@ impl CoreStore {
         std::thread::Builder::new()
             .name("delivery".into())
             .spawn(move || {
-                let Ok(_guard) = lane.try_lock() else { return };
+                let Ok(_guard) = lane.provider.try_lock() else {
+                    return;
+                };
                 if let Err(e) = store.scan(&rig, &ids) {
                     eprintln!("Cannot reconcile delivery: {e}")
                 }
@@ -221,6 +209,9 @@ impl CoreStore {
                 Err(e)
             }
         };
+        if let Ok(sequence) = crate::versions::sequence(db) {
+            self.publish(sequence, None);
+        }
         self.see.changed();
         result
     }

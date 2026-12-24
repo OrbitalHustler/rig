@@ -1,5 +1,5 @@
 use super::*;
-use crate::conversations::{codex::listener::now, see::See};
+use crate::conversations::codex::listener::now;
 use adapter::Session;
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
@@ -292,13 +292,12 @@ pub(super) fn inspect(db: &Connection, rig: &str, current: &Current) -> Result<V
 }
 
 pub(super) fn respond(
-    see: &See,
+    state: lane::Observed,
     db: &mut Connection,
     rig: &str,
     key: String,
     choice: Choice,
 ) -> Result<()> {
-    let state = lane::checked(see, db, rig)?;
     ensure!(
         state.need == Some(rig_rules::Need::Permission),
         "No permission waiting"
@@ -309,13 +308,7 @@ pub(super) fn respond(
         .into_iter()
         .find(|l| l.key == key)
         .context("Request changed")?;
-    see.watched(rig, |watch| {
-        ensure!(
-            watch == rig_rules::Watch::Current
-                && lane::observed(db, rig)?.current.view == state.current.view,
-            "Conversation changed"
-        );
-        live.decide(db, &Decision { key, choice }, now() as i64)
-    })?;
+    ensure!(lane::binding(db, rig)? == s.binding, "Binding changed");
+    live.decide(db, &Decision { key, choice }, now() as i64)?;
     s.answer(db, live).context("Decision unconfirmed")
 }

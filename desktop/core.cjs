@@ -94,7 +94,17 @@ function start(directory, changed, dashboard = () => {}) {
 					throw new Error("Page request too large");
 				const prefix = Buffer.alloc(4);
 				prefix.writeUInt32BE(data.length);
-				pending.set(id, { resolve, reject, timeout: setTimeout(abort, 5000) });
+				// Provider work has a 12 s budget in Core. A receipt read waits
+				// behind its claim. Local work never waits on that lane.
+				const provider =
+					operation.op === "act" &&
+					operation.request.kind !== "edit" &&
+					(operation.request.kind !== "read" || operation.request.client);
+				pending.set(id, {
+					resolve,
+					reject,
+					timeout: setTimeout(abort, provider ? 15000 : 5000),
+				});
 				socket.write(prefix);
 				socket.write(data);
 			});

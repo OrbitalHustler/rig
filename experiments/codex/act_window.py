@@ -2,7 +2,6 @@
 
 import socket
 import sys
-import tempfile
 import uuid
 from pathlib import Path
 from lab import private, seeded, until, message, users
@@ -20,8 +19,19 @@ def trial(f):
         endpoint.symlink_to(lab.socket)
         c = lab.start()
         t = seeded(lab, c)
+        neighbors = [seeded(lab, c) for _ in range(90)]
         f.populate()
         with f.writer as db:
+            db.executemany(
+                "INSERT INTO conversations(rig,cwd,account,root,session,provider) VALUES(?,'work','',?,?,'codex')",
+                [(str(uuid.uuid4()), str(lab.home), thread) for thread in neighbors],
+            )
+            db.executescript("""
+                CREATE TABLE inspections(n INTEGER);
+                CREATE TRIGGER inspect BEFORE INSERT ON approval BEGIN
+                    INSERT INTO inspections VALUES(1);
+                END;
+            """)
             db.execute(
                 "UPDATE conversations SET cwd='work',root=?,session=? WHERE rig=?",
                 (str(lab.home), t, KEY),
@@ -76,6 +86,7 @@ def trial(f):
                 blocked, _ = stall.accept()
                 with blocked:
                     assert blocked.recv(4096).startswith(b"GET ")
+                    assert apply("edit", text="saved during stall")["draft"] == "saved during stall"
                     assert (
                         f.page("save", peer, page=dict(page, body="kept"))["value"]["status"]
                         == "saved"
@@ -87,7 +98,7 @@ def trial(f):
                     if reply.get("id") == 2:
                         assert reply["value"]["outcome"] == "rejected", reply
                         break
-            assert apply("read")["draft"] == "from disk"
+            assert apply("read")["draft"] == "saved during stall"
             gate = lab.hold()
             params = dict(client=str(uuid.uuid4()), text="sail", mode="Now")
             try:
@@ -120,17 +131,23 @@ def trial(f):
             check = wait(
                 lambda s: (
                     not s["work"]
-                    and len(s["attempts"]) == 1
-                    and s["attempts"][0]["state"] == "unknown"
+                    and any(
+                        a["client"] == missing and a["state"] == "unknown" for a in s["attempts"]
+                    )
                 )
             )
-            attempt = check["attempts"][0]
+            attempt = next(a for a in check["attempts"] if a["client"] == missing)
             assert attempt["client"] == missing and attempt["retryable"], attempt
             assert f.page("dashboard", peer)["value"]["issues"][0]["attempt"] == attempt["id"]
+            # The user explicitly retries after seeing the uncertainty warning.
+            retry = str(uuid.uuid4())
+            apply("retry", client=retry, attempt=attempt["id"], change=check["change"])
+            c.wait("turn/completed", t)
+            assert sum(u.get("clientId") == retry for turn in c.turns(t) for u in users(turn)) == 1
             # Supply late evidence for that exact ID. It must retire the issue.
             c.call("turn/start", threadId=t, **message("lost queue", missing))
             c.wait("turn/completed", t)
-            wait(lambda s: not s["work"] and not s["attempts"])
+            wait(lambda s: not s["work"] and all(a["state"] == "delivered" for a in s["attempts"]))
             assert not f.page("dashboard", peer)["value"].get("issues")
             assert (
                 act(
@@ -161,9 +178,33 @@ def trial(f):
                 lab.plan.put("finished")
                 c.call("turn/start", threadId=t, **message("ask"))
                 c.wait("item/commandExecution/requestApproval", t)
-                prompt = wait(lambda s: s["requests"])["requests"][0]
+
+                def inspect():
+                    shown = wait(lambda s: s["permission"])
+                    reply = act("inspect", change=shown["change"])["snapshot"]
+                    if shown["change"] != reply["change"] or not reply["permission"]:
+                        return None  # See invalidated this read during the join.
+                    if not reply["current"] and not reply["requests"]:
+                        return None  # Stale before opening, so no join was made.
+                    return reply
+
+                def joins():
+                    return db.execute("SELECT count(*) FROM inspections").fetchone()[0]
+
+                shown = until(inspect, 16)
+                prompt = shown["requests"][0]
+                first = joins()
+                assert first > 0
+                for neighbor in neighbors:
+                    c.call("turn/start", threadId=neighbor, **message("next"))
+                    c.wait("turn/completed", neighbor)
+                    assert apply("read")["change"] == shown["change"]
+                assert joins() == first
+                print("No extra lookups across 90 unrelated refreshes", flush=True)
                 assert prompt["kind"] == "command" and "receipt" in prompt["command"], prompt
                 assert act("answer", key="stale", decision="accept")["outcome"] == "rejected"
+                # A stale decision can invalidate the watch while the join is in flight.
+                assert wait(lambda s: s["permission"])["change"] == shown["change"]
                 apply("answer", key=prompt["key"], decision=choice)
                 c.wait("turn/completed", t)
                 receipt = lab.cwd / "receipt"
@@ -174,7 +215,6 @@ def trial(f):
                 print(choice, "passed", flush=True)
 
 
-tempfile.tempdir = str(Path.cwd())
 fixture = Listing()
 try:
     fixture.setUp()
