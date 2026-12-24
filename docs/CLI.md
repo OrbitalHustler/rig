@@ -59,7 +59,7 @@ After a stale version, unknown outcome or missing reply, read the page or tree a
 
 ## Link a running coordinator
 
-On the destination page choose **Link existing Codex**. Search by name, short preview, folder or native UUID. Use the arrow keys and Enter, or click a result. Compare folders and ID endings when names repeat. Hover the title for the full ID. Escape cancels. Reopen to refresh.
+Choose **Link existing Codex** in **All conversations** to import without a page, or on a page to link it there. Search by name, short preview, folder or native UUID. Use the arrow keys and Enter, or click a result. Compare folders and ID endings when names repeat. Hover the title for the full ID. Escape cancels. Reopen to refresh.
 
 Rig lists saved, unarchived conversations returned by the default shared daemon, including independent forks with their own session ID. Subagents and attached threads are excluded. A fork can share its source’s name and preview. Select the fork’s UUID to direct messages and wakes to it.
 
@@ -77,33 +77,35 @@ No instructions are injected on link. Give the coordinator this command with bot
 
 Start a new Codex conversation from desktop or the CLI. Ask it “Which Rig conversation are you in and which pages link to it?” Its [thread instructions](../desktop/src/conversations/codex/guidance.md) include an absolute command for `rig whoami` and examples for coordinating workers. Keep the built binaries together. Rig checks for the CLI before starting a thread.
 
-In an active Codex turn, run the advertised command with `exec_command` from the original page directory. The JSON fields are `id` (Rig UUID), `nodes` (live page IDs), `page` (only when exactly one page is live), `profile` (absolute directory) and `executable` (absolute CLI path). Use these values for the examples below. No PATH setup or agent-specific files are required.
+In an active Codex turn, run the advertised command with `exec_command` from the original working directory. The JSON fields are `id` (Rig UUID), `nodes` (live page IDs), `page` (only when exactly one page is live), `profile` (absolute directory) and `executable` (absolute CLI path). Use these values for the examples below. No PATH setup or agent-specific files are required.
 
 Stop unless verification succeeds. A sandbox can hide the local Core process (`Rig Core process is not visible`) or deny access to the daemon (`Permission denied connecting to the Codex daemon socket`). Only these exact errors warrant requesting one-time approval for the identical read-only command in the original directory. Explain which access the check needs. Never request persistent permission. If approval is denied or unavailable, or the retry fails, report the error and stop.
 
 Exit 1 returns an error without identity fields. An ordinary shell, conflicting native IDs, missing association or unverifiable daemon cannot establish identity. The shell environment is trusted local context. Copying both IDs of a running peer can impersonate it. This lookup grants no permissions. Codex sandbox and approval rules still apply. Guidance is supplied at creation and may be unavailable after native resume or moving the installation.
 
-## Create on an existing page
+## Create a conversation
 
-Use the numeric page ID shown in Quick open or the tab tooltip. Use the same home for desktop and CLI. A fresh creation can [start the shared daemon through Codex](../README.md) if needed. Replaying a saved request only checks the existing association. Save a fresh lowercase UUID for each intended conversation before invoking the command.
+Start in **All conversations** to work without a page, or start on a page to link it there. The CLI also accepts several initial links. Use one `--node ID` per page, or omit it for none. `--page` is an alias. Quick open and tab tooltips show numeric IDs.
+
+Use the same home for desktop and CLI. A fresh creation can [start the shared daemon through Codex](../README.md) if needed. Replaying a saved request only checks the existing association. Save a fresh lowercase UUID for each intended conversation before invoking the command.
 
 ```sh
 page=1
 request=$(cat /proc/sys/kernel/random/uuid)
 printf 'Keep this request ID %s for page %s\n' "$request" "$page"
-"$rig" conversation create --profile "$profile" --page "$page" --request-id "$request" --name "Web UI"
+"$rig" conversation create --profile "$profile" --node "$page" --request-id "$request" --name "Web UI"
 ```
 
 The trailing `--name` is optional. Rig trims surrounding spaces and accepts 1 to 96 Unicode characters on one line, excluding controls and bidirectional formatting marks. Names may repeat. The first reservation fixes the label, even if a retry omits or changes it. Rig keeps it in the profile. Codex still receives only the generated native name.
 
-A verified creation returns `id` (the request UUID), `page` and `threadId`. The thread starts empty in `nodes/<page-id>/`. Creation sends no note or prompt and opens no terminal. The desktop refreshes the rows on a Core change notification without replacing drafts. To add another conversation, repeat with a new UUID after the first binds.
+A verified creation returns `id` (the request UUID), `threadId` and `nodes` (the original set of page IDs, sorted and deduplicated). Only a single link adds `page`. New threads start empty in `conversations/<id>/` under the profile. Existing threads keep their folders. Creation sends no note or prompt and opens no terminal. The desktop refreshes the rows on a Core change notification without replacing drafts. To add another conversation, repeat with a new UUID after the first binds.
 
 Launch reservations and bindings require Core. The CLI proves read access to `pages.sqlite` and write access to the profile's empty `.control/write` file. This grant lets the CLI ask Core to change the database. An interrupted reservation can leave a pending row without launching anything.
 
-**Retry creation with exactly the same profile, page and request UUID.** A matching saved link is verified again without launching. A UUID identifies one conversation across the profile, including desktop creations. Another page, provider, directory or Codex home cannot take over a saved request. Separate profiles have independent keys.
+**Retry creation with exactly the same profile, set of pages and request UUID.** A matching saved link is verified again without launching. A UUID identifies one conversation across the profile, including desktop creations. A different set of pages, provider, directory or Codex home cannot take over a saved request. Separate profiles have independent keys.
 
 - Exit 2 with `creation: "started"` and `binding: "unconfirmed"` means Codex returned `threadId`, but Rig could not confirm saving it. Keep both IDs. Check the same request before starting another conversation. Only a verified Rig link allows messaging.
-- Exit 2 with `creation: "uncertain"` can mean an in-flight start, a missing receipt or unverified history. Retry the same command to check. A missing native ID cannot be reconstructed safely. Inspect Codex and use desktop Check. Starting a separate conversation despite an uncertain launch requires explicit desktop confirmation.
+- Exit 2 with `creation: "uncertain"` can mean an in-flight start, a missing receipt or unverified history. Retry the same command to check. A missing native ID cannot be reconstructed safely. Inspect Codex and use desktop Check. The desktop asks before another start if any selected page has an uncertain launch. Starting without a page checks the entire profile.
 - Exit 1 means this invocation did not start a thread. It says nothing about earlier attempts. A busy database, unavailable daemon or another pending start may prevent creation. Resolve the problem and retry the same request.
 - A deleted page cannot receive a fresh launch. Deleting it after reservation leaves the thread and its receipt intact. Retry a missing creation receipt with the original request, even after restart.
 
@@ -165,7 +167,7 @@ These commands need Codex turn and item pagination (tested with 0.179.0). They r
 
 ## Delegate to another conversation
 
-From the active coordinator’s original directory, use `conversation delegate` in place of `conversation send` above with a fresh client ID. Rig verifies the coordinator with the same checks as `whoami --profile` and requires a distinct bound Codex worker in this profile. Peers can work on different pages. The worker gets exactly the submitted text and keeps its existing permissions.
+From the active coordinator’s original directory, use `conversation delegate` in place of `conversation send` above with a fresh client ID. Rig verifies the coordinator with the same checks as `whoami --profile` and requires a distinct bound Codex worker in this profile. Peers can work on separate pages or without any page. The worker gets exactly the submitted text and keeps its existing permissions.
 
 ### Delegate on the same page
 

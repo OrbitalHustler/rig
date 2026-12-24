@@ -15,10 +15,9 @@ fn reserve(db: &mut Connection, p: Preview, origin: Origin) -> Result<Reservatio
         Origin::Desktop { acknowledged } => (acknowledged.as_slice(), None),
         Origin::Cli { name } => (&[][..], name.as_deref()),
     };
-    let page = p.page;
     let refuse = |message: &str| Ok(Reservation::Refused(message.into()));
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    if inspect(&tx, Some(&p.key), &[page])? {
+    if inspect(&tx, Some(&p.key), &p.nodes)? {
         return Ok(Reservation::Existing);
     }
     let (provider, account, root) = match &p.profile {
@@ -29,14 +28,14 @@ fn reserve(db: &mut Connection, p: Preview, origin: Origin) -> Result<Reservatio
     if matches!(p.profile, Profile::Codex { .. }) && native_selector(&tx, &p.key)? {
         return refuse("Request ID is already a native Codex thread ID.");
     }
-    if !approved(&tx, page, acknowledged)? {
+    if !approved(&tx, &p.nodes, acknowledged)? {
         return refuse("Check the uncertain launch before starting another conversation.");
     }
     tx.execute(
         "INSERT INTO conversations(rig,cwd,account,root,provider) VALUES(?,?,?,?,?)",
-        params![p.key, managed_folder(page), account, root, provider],
+        params![p.key, managed_folder(&p.key), account, root, provider],
     )?;
-    link_nodes(&tx, &p.key, &[page])?;
+    link_nodes(&tx, &p.key, &p.nodes)?;
     if let Some(name) = name {
         save_name(&tx, &p.key, SavedName(name))?;
     }
@@ -47,7 +46,7 @@ fn reserve(db: &mut Connection, p: Preview, origin: Origin) -> Result<Reservatio
 #[derive(Serialize, Deserialize)]
 pub enum Request {
     Inspect {
-        page: i64,
+        nodes: Vec<i64>,
         key: Option<String>,
     },
     Reserve {
@@ -70,7 +69,7 @@ pub enum Request {
         root: String,
     },
     Import {
-        page: i64,
+        page: Option<i64>,
         root: String,
         id: String,
         cwd: String,
@@ -179,9 +178,9 @@ impl Request {
 
     pub(crate) fn apply(self, db: &mut Connection) -> Result<Value> {
         match self {
-            Self::Inspect { page, key } => {
+            Self::Inspect { nodes, key } => {
                 let tx = db.transaction()?;
-                return Ok(json!(inspect(&tx, key.as_deref(), &[page])?));
+                return Ok(json!(inspect(&tx, key.as_deref(), &nodes)?));
             }
             Self::Reserve { preview, origin } => return Ok(json!(reserve(db, preview, origin)?)),
             Self::Load { key } => {
@@ -292,8 +291,12 @@ impl Store {
         .write(self)
     }
 
-    pub(super) fn visible(&self, page: i64) -> Result<()> {
-        Request::Inspect { page, key: None }.run::<bool>(self)?;
+    pub(super) fn visible(&self, page: Option<i64>) -> Result<()> {
+        Request::Inspect {
+            nodes: page.into_iter().collect(),
+            key: None,
+        }
+        .run::<bool>(self)?;
         Ok(())
     }
 
@@ -384,7 +387,7 @@ fn codex_ownership_survives_hidden_pages_in_both_write_orders() -> Result<()> {
     let imported = "AAAAAAAA-1111-2222-3333-444444444444";
     let launched = "BBBBBBBB-1111-2222-3333-444444444444";
     let import = |root: &str, id: String| Request::Import {
-        page: 1,
+        page: Some(1),
         root: root.into(),
         id,
         cwd: "/fixture".into(),
@@ -404,7 +407,7 @@ fn codex_ownership_survives_hidden_pages_in_both_write_orders() -> Result<()> {
     Request::Reserve {
         preview: Preview {
             key: key.clone(),
-            page: 2,
+            nodes: vec![2],
             cwd: "/fixture".into(),
             profile: Profile::Codex {
                 root: "Root".into(),

@@ -823,7 +823,7 @@ class Listing(unittest.TestCase):
     def test_internal_storage_requires_the_right_client(self):
         self.writer.execute("DELETE FROM conversations")
         self.writer.commit()
-        preview = dict(key=KEY, page=1, cwd=str(self.root / "nodes/1"),
+        preview = dict(key=KEY, nodes=[1], cwd=str(self.root / "conversations" / KEY),
                        profile=dict(provider="codex", root="synthetic"))
         reserve = dict(op="state", request=dict(Reserve=dict(
             preview=preview, origin=dict(Cli=dict(name=None)))))
@@ -852,7 +852,7 @@ class Listing(unittest.TestCase):
                 return self.submit(dict(op="state", request=request), proof)
 
             def inspect(key):
-                return self.submit(dict(op="state", request=dict(Inspect=dict(page=1, key=key))), proof)
+                return self.submit(dict(op="state", request=dict(Inspect=dict(nodes=[1], key=key))), proof)
 
             for key in [KEY, None]:
                 self.assertIs(json.loads(inspect(key))["result"]["Ok"], False)
@@ -904,8 +904,8 @@ class Listing(unittest.TestCase):
             writer.execute("UPDATE pages SET deleted=NULL")
         binary = self.root / "fixture-server"
         shutil.copy(BIN / "rig-core", binary)
-        cwd = str(self.root / "nodes/1")
-        preview = dict(key=KEY, page=1, cwd=cwd, profile=dict(provider="codex", root="fixture"))
+        cwd = str(self.root / "conversations" / KEY)
+        preview = dict(key=KEY, nodes=[1], cwd=cwd, profile=dict(provider="codex", root="fixture"))
         reserve = dict(Reserve=dict(preview=preview, origin=dict(Cli=dict(name="Worker"))))
         claude, refused, session = (str(uuid.uuid4()) for _ in range(3))
 
@@ -931,7 +931,7 @@ class Listing(unittest.TestCase):
             return dict(Bind=dict(provider=provider, key=key, session=session))
 
         with peer("rig-core") as state:
-            self.assertEqual(state(Inspect=dict(page=1, key=None)), {"Ok": False})
+            self.assertEqual(state(Inspect=dict(nodes=[1], key=None)), {"Ok": False})
             self.assertTrue(state(Import=link(THREAD.upper()))[1])
         with self.writer as writer:
             writer.execute("UPDATE pages SET deleted=1 WHERE id=2")
@@ -942,7 +942,7 @@ class Listing(unittest.TestCase):
             self.assertEqual(state(**reserve), "Fresh")
             self.assertIs(state(**bind("codex", KEY, THREAD)), False)
         with peer("rig-core") as state:
-            self.assertEqual(state(Inspect=dict(page=1, key=KEY)), {"Ok": True})
+            self.assertEqual(state(Inspect=dict(nodes=[1], key=KEY)), {"Ok": True})
             self.assertIs(state(Discard=dict(key=KEY)), False)
             self.assertIs(state(**bind("claude", KEY, session)), False)
         with self.writer as writer:

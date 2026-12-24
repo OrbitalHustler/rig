@@ -78,7 +78,7 @@ pub enum Action {
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Preview {
     key: String,
-    page: i64,
+    nodes: Vec<i64>,
     cwd: String,
     profile: Profile,
 }
@@ -153,8 +153,25 @@ fn save_name(tx: &rusqlite::Transaction<'_>, key: &str, name: SavedName<'_>) -> 
 const NAMED_ROWS: &str = "conversations LEFT JOIN conversation_names USING(rig)";
 const IMPORTED: &str = "rig IN (SELECT rig FROM codex_imports)";
 
-fn managed_folder(page: i64) -> String {
-    format!("nodes/{page}")
+fn managed_folder(key: &str) -> String {
+    format!("conversations/{key}")
+}
+
+impl Preview {
+    fn new(store: &Store, key: String, nodes: Vec<i64>, profile: Profile) -> Result<Self> {
+        let cwd = store
+            .path
+            .join(managed_folder(&key))
+            .to_str()
+            .context("Invalid profile path")?
+            .to_owned();
+        Ok(Self {
+            key,
+            nodes,
+            cwd,
+            profile,
+        })
+    }
 }
 
 fn working_directory(db: &Connection, saved: &str, imported: bool) -> Result<String> {
@@ -246,21 +263,19 @@ fn profile_directory(db: &Connection) -> Result<&Path> {
         .context("Missing profile")
 }
 
-// Page IDs survive deletion and undo. Neither tree position nor title
-// participates in the filesystem layout.
-fn node_path(root: &Path, page: i64, create: bool) -> Result<String> {
-    let mut path = root.to_owned();
-    for component in ["nodes", &page.to_string()] {
-        path.push(component);
-        if create
-            && let Err(error) = fs::DirBuilder::new().mode(0o700).create(&path)
-            && error.kind() != std::io::ErrorKind::AlreadyExists
-        {
-            return Err(error.into());
-        }
-        ensure!(path.symlink_metadata()?.is_dir(), "Invalid page directory");
+fn ensure_directory(path: &Path) -> Result<()> {
+    if let Err(error) = fs::DirBuilder::new().mode(0o700).create(path)
+        && error.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return Err(error.into());
     }
-    Ok(path.to_str().context("Invalid path")?.into())
+    ensure!(
+        path.symlink_metadata()?.is_dir(),
+        "Invalid conversation directory"
+    );
+    // A concurrent start may have made the directory without syncing its entry yet.
+    fs::File::open(path.parent().context("Missing folder parent")?)?.sync_all()?;
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -356,21 +371,26 @@ pub enum Origin {
 
 fn start(store: &Store, b: &Budget, p: &Preview, origin: Origin) -> Result<Launch> {
     let refuse = |message: &str| Ok(Launch::Refused(message.into()));
-    let page = p.page;
+    let existing = || match p.profile {
+        Profile::Codex { .. } => codex_receipt(store, b, p),
+        Profile::Claude(_) => refuse("Launch already handled. Check the list."),
+    };
     let replay: bool = State::Inspect {
-        page,
+        nodes: p.nodes.clone(),
         key: Some(p.key.clone()),
     }
     .run(store)?;
     if replay {
-        return match p.profile {
-            Profile::Codex { .. } => codex_receipt(store, b, p),
-            Profile::Claude(_) => refuse("Launch already handled. Check the list."),
-        };
+        return existing();
     }
-    let create = matches!(origin, Origin::Cli { .. });
-    if node_path(&store.path, page, create).is_err() {
-        return refuse("Page directory changed. Review the launch again.");
+    let folder = Path::new(&p.cwd);
+    if ensure_directory(folder.parent().context("Missing conversation root")?)
+        .and_then(|_| ensure_directory(folder))
+        .is_err()
+    {
+        return refuse(
+            "Cannot prepare the conversation folder. Check free space and profile permissions. Nothing was launched.",
+        );
     }
     enum Prepared<'a> {
         Claude(&'a claude::Profile, Box<std::process::Command>),
@@ -379,7 +399,9 @@ fn start(store: &Store, b: &Budget, p: &Preview, origin: Origin) -> Result<Launc
     let prepared = match &p.profile {
         Profile::Claude(profile) => {
             if claude::resolve(b, &p.cwd, None).as_ref().ok() != Some(profile) {
-                return refuse("Page directory or CCAM account changed. Review the launch again.");
+                return refuse(
+                    "Conversation folder or CCAM account changed. Review the launch again.",
+                );
             }
             let Ok(cmd) = claude::prepare(b, &p.cwd, profile, &p.key) else {
                 return refuse("Could not verify the CCAM account. Nothing was launched.");
@@ -410,12 +432,7 @@ fn start(store: &Store, b: &Budget, p: &Preview, origin: Origin) -> Result<Launc
     }
     .run(store)?;
     match reservation {
-        Reservation::Existing => {
-            return match p.profile {
-                Profile::Codex { .. } => codex_receipt(store, b, p),
-                Profile::Claude(_) => refuse("Launch already handled. Check the list."),
-            };
-        }
+        Reservation::Existing => return existing(),
         Reservation::Refused(message) => return Ok(Launch::Refused(message)),
         Reservation::Fresh => (),
     }
@@ -471,7 +488,7 @@ fn inspect(db: &Connection, key: Option<&str>, requested: &[i64]) -> Result<bool
     {
         ensure!(
             nodes(db, key)? == requested,
-            Refusal("Request belongs to another page".into())
+            Refusal("Request uses a different set of pages".into())
         );
         return Ok(true);
     }
@@ -494,12 +511,17 @@ fn link_nodes(db: &rusqlite::Transaction<'_>, key: &str, nodes: &[i64]) -> Resul
 }
 
 // A desktop confirmation cannot authorize an attempt that arrived since preview.
-fn approved(db: &Connection, page: i64, acknowledged: &[String]) -> Result<bool> {
+fn approved(db: &Connection, selected: &[i64], acknowledged: &[String]) -> Result<bool> {
     let mut q = db.prepare(
-        "SELECT rig FROM conversations JOIN links USING(rig) WHERE node=? AND session IS NULL ORDER BY number",
+        "SELECT rig FROM conversations WHERE session IS NULL AND
+         (?1 OR rig IN (SELECT rig FROM links WHERE node IN (SELECT value FROM json_each(?2))))
+         ORDER BY number",
     )?;
     let pending = q
-        .query_map([page], |r| r.get::<_, String>(0))?
+        .query_map(
+            params![selected.is_empty(), serde_json::to_string(selected)?],
+            |r| r.get::<_, String>(0),
+        )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(pending.is_empty() || pending == acknowledged)
 }
@@ -740,16 +762,15 @@ fn visit(store: &Store, b: &Budget, key: &str, open: bool) -> Result<&'static st
 }
 
 pub fn handle(store: &Store, page: Option<i64>, action: Action) -> Result<Value> {
-    let destination = || page.context("Missing page");
     let b = Budget::new()?;
     let message = match action {
         Action::Browse => {
-            return Ok(codex::existing::browse(store, &b, destination()?).unwrap_or_else(|e| {
+            return Ok(codex::existing::browse(store, &b, page).unwrap_or_else(|e| {
                 json!({"message":codex::message(&e, "Could not read the saved conversation list. Check the Codex home and try again.")})
             }));
         }
         Action::Link { selection } => {
-            match codex::existing::link(store, &b, destination()?, selection) {
+            match codex::existing::link(store, &b, page, selection) {
                 Ok((_,true)) => "Conversation linked. Open it in Herdr App.".into(),
                 Ok((key,false)) => format!("Already linked as {key}. Find it under All conversations."),
                 Err(e) => codex::message(&e, "Could not link this conversation. Check its folder, history and daemon, or refresh to see if it’s already linked.").into(),
@@ -757,21 +778,17 @@ pub fn handle(store: &Store, page: Option<i64>, action: Action) -> Result<Value>
         }
         Action::List => String::new(),
         Action::Preview { provider } => {
-            let page = destination()?;
-            let Ok(cwd) = store
-                .visible(page)
-                .and_then(|_| node_path(&store.path, page, true))
-            else {
-                return Ok(
-                    json!({"message":format!("Cannot open nodes/{page}. Check the Rig profile’s permissions and make sure both path components are real directories.")}),
-                );
-            };
+            let parent = store.path.join("conversations");
+            store.visible(page)?;
+            if ensure_directory(&parent).is_err() {
+                return Ok(json!({"message":"Cannot open the conversations folder. Check the Rig profile’s permissions."}));
+            }
             let profile = match provider {
-                Provider::Claude => match claude::resolve(&b, &cwd, None) {
+                Provider::Claude => match claude::resolve(&b, parent.to_str().context("Invalid profile path")?, None) {
                     Ok(p) => Profile::Claude(p),
                     Err(_) => {
                         return Ok(
-                            json!({"cwd":cwd,"message":"Check the page directory and CCAM installation."}),
+                            json!({"cwd":parent,"message":"Check the conversations folder and CCAM installation."}),
                         );
                     }
                 },
@@ -782,7 +799,7 @@ pub fn handle(store: &Store, page: Option<i64>, action: Action) -> Result<Value>
                         Ok(root) => root,
                         Err(e) => {
                             return Ok(
-                                json!({"cwd":cwd,"message":codex::message(&e, "Check the local Codex installation and ~/.codex directory.")}),
+                                json!({"cwd":parent,"message":codex::message(&e, "Check the local Codex installation and ~/.codex directory.")}),
                             );
                         }
                     };
@@ -790,7 +807,7 @@ pub fn handle(store: &Store, page: Option<i64>, action: Action) -> Result<Value>
                 }
             };
 
-            return Ok(json!({"preview":Preview{key:uuid()?,page,cwd,profile}}));
+            return Ok(json!({"preview":Preview::new(store,uuid()?,page.into_iter().collect(),profile)?}));
         }
         Action::Start {
             preview,
@@ -1023,7 +1040,7 @@ mod tests {
     }
 
     #[test]
-    fn managed_folders_follow_the_page_and_imports_keep_the_selected_path() -> Result<()> {
+    fn managed_folders_follow_the_profile_and_imports_keep_the_selected_path() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let before = dir.path().join("before");
         let after = dir.path().join("after");
@@ -1032,11 +1049,13 @@ mod tests {
         pages.create("a", None)?;
         pages.create("b", None)?;
         let db = &pages.0;
-        let old = node_path(&before, 1, true)?;
-        node_path(&before, 2, true)?;
+        let old = before.join("nodes/1");
+        fs::create_dir_all(&old)?;
+        fs::create_dir_all(before.join("conversations/two"))?;
+        let old = old.to_str().unwrap();
         db.execute_batch(
             "INSERT INTO conversations(rig,cwd,account,root,provider) VALUES
-            ('one','nodes/1','Demo','root','claude'),('two','nodes/2','Local','root','codex');
+            ('one','nodes/1','Demo','root','claude'),('two','conversations/two','Local','root','codex');
             INSERT INTO links VALUES ('one',1),('two',2);",
         )?;
         db.execute("INSERT INTO conversations(rig,cwd,account,root,provider) VALUES('external',?,'Local','root','codex')",[&old])?;
@@ -1052,7 +1071,12 @@ mod tests {
                 assert_eq!(row.cwd, old);
                 assert!(check_path(&after, &row.key, &row.cwd, true).is_err());
             } else {
-                assert_eq!(row.cwd, node_path(&after, row.nodes[0], false)?);
+                let relative = if row.key == "one" {
+                    "nodes/1"
+                } else {
+                    "conversations/two"
+                };
+                assert_eq!(Path::new(&row.cwd), after.join(relative));
             }
         }
         Ok(())

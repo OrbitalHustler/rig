@@ -71,7 +71,7 @@ export type Reply = {
 	message?: string;
 	key?: string;
 	cwd?: string;
-	nodes?: string;
+	trustRoot?: string;
 	profile?: string;
 };
 type Request =

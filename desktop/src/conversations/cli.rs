@@ -1,7 +1,7 @@
 use super::{
     Budget, Launch, Preview, Profile, Refusal, State, Store, check_schema,
     codex::{self, Operation, Outcome, ThreadKind},
-    load, managed_folder, nodes,
+    load,
     reads::{Bindings, Query, Snapshot, placement, single},
     start, valid_uuid,
 };
@@ -14,7 +14,7 @@ use std::{
     path::Path,
 };
 
-pub const USAGE: &str = "rig conversation list --profile DIR [--all] or rig conversation status|read|usage|turns|send|delegate [RIG_UUID|NUMBER|rig:conversation/NUMBER] --profile DIR [--client-id UUID for send or delegate] or rig conversation range RIG_UUID|NUMBER|rig:conversation/NUMBER --profile DIR --from FIRST --through LAST [--fingerprint SAVED] or rig conversation create --profile DIR --page ID --request-id UUID [--name NAME]";
+pub const USAGE: &str = "rig conversation list --profile DIR [--all] or rig conversation status|read|usage|turns|send|delegate [RIG_UUID|NUMBER|rig:conversation/NUMBER] --profile DIR [--client-id UUID for send or delegate] or rig conversation range RIG_UUID|NUMBER|rig:conversation/NUMBER --profile DIR --from FIRST --through LAST [--fingerprint SAVED] or rig conversation create --profile DIR [--node ID]... --request-id UUID [--name NAME]";
 pub const WHOAMI_USAGE: &str = "rig whoami [--profile DIR]";
 const MAX_INPUT: usize = 64 * 1024;
 
@@ -156,25 +156,27 @@ pub fn conversation_cli(
             .context("No bound Codex conversation with that number")
     };
     let (profile, id, op) = match args {
-        [
-            "create",
-            "--profile",
-            dir,
-            "--page",
-            page,
-            "--request-id",
-            key,
-            tail @ ..,
-        ] => {
+        ["create", "--profile", dir, tail @ ..] => {
+            let mut rest = tail;
+            let mut nodes = Vec::new();
+            while let ["--node" | "--page", id, more @ ..] = rest {
+                let node = id.parse::<i64>().context("Invalid page ID")?;
+                ensure!(node > 0, "Invalid page ID");
+                nodes.push(node);
+                rest = more;
+            }
+            nodes.sort_unstable();
+            nodes.dedup();
+            let ["--request-id", key, tail @ ..] = rest else {
+                bail!(USAGE)
+            };
             let name = match tail {
                 [] => None,
                 ["--name", value] => Some(super::SavedName::cli(value)?.0),
                 _ => bail!(USAGE),
             };
             ensure!(!dir.is_empty() && super::lowercase_uuid(key), USAGE);
-            let page = page.parse::<i64>().context("Invalid page ID")?;
-            ensure!(page > 0, "Invalid page ID");
-            return create(Path::new(dir), page, key, name);
+            return create(Path::new(dir), nodes, key, name);
         }
         ["list", "--profile", dir]
         | ["list", "--all", "--profile", dir]
@@ -310,25 +312,12 @@ fn dispatch(
     Ok(outcome)
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Bound {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    page: Option<i64>,
     cwd: String,
     root: String,
     thread: String,
     imported: bool,
-}
-
-// Wait files retain their old page field, but moving work between nodes
-// cannot change which native thread we promised to observe.
-impl PartialEq for Bound {
-    fn eq(&self, other: &Self) -> bool {
-        self.thread == other.thread
-            && self.root == other.root
-            && self.cwd == other.cwd
-            && self.imported == other.imported
-    }
 }
 
 impl Bound {
@@ -379,9 +368,6 @@ pub(super) fn saved_bound(tx: &Connection, id: &str) -> Result<Bound> {
         bail!(Refusal("Expected a bound Codex conversation".into()));
     };
     Ok(Bound {
-        // A rollback to schema 7 keeps the wait files. Its reader needs the
-        // original page, even when put away. Identity never compares it.
-        page: single(&nodes(tx, id)?).copied(),
         cwd: link.cwd,
         root,
         thread,
@@ -389,21 +375,16 @@ pub(super) fn saved_bound(tx: &Connection, id: &str) -> Result<Bound> {
     })
 }
 
-fn create(profile: &Path, page: i64, key: &str, name: Option<&str>) -> Result<Outcome> {
+fn create(profile: &Path, nodes: Vec<i64>, key: &str, name: Option<&str>) -> Result<Outcome> {
     let store = &Store::open(profile)?;
-    let preview = Preview {
-        key: key.into(),
-        page,
-        cwd: store
-            .path
-            .join(managed_folder(page))
-            .to_str()
-            .context("Invalid path")?
-            .into(),
-        profile: Profile::Codex {
+    let preview = Preview::new(
+        store,
+        key.into(),
+        nodes,
+        Profile::Codex {
             root: codex::home()?,
         },
-    };
+    )?;
     let b = Budget::new()?;
     let result = start(
         store,
@@ -413,18 +394,29 @@ fn create(profile: &Path, page: i64, key: &str, name: Option<&str>) -> Result<Ou
             name: name.map(String::from),
         },
     )?;
+    let mut receipt = json!({"id":key, "nodes":preview.nodes});
+    if let [page] = preview.nodes.as_slice() {
+        receipt["page"] = json!(page);
+    }
     match result {
-        Launch::Bound(thread) => Ok(Outcome::Success(
-            json!({"id":key,"page":page,"threadId":thread}),
-        )),
-        Launch::BindingUnconfirmed(thread) => Ok(Outcome::Uncertain(json!({
-            "id":key, "page":page, "threadId":thread,
-            "creation":"started", "binding":"unconfirmed",
-            "message":"Codex started the thread. Rig could not confirm saving its ID. Check with the same request ID."
-        }))),
-        Launch::Uncertain(message) => Ok(Outcome::Uncertain(
-            json!({"id":key,"page":page,"creation":"uncertain","message":message}),
-        )),
+        Launch::Bound(thread) => {
+            receipt["threadId"] = json!(thread);
+            Ok(Outcome::Success(receipt))
+        }
+        Launch::BindingUnconfirmed(thread) => {
+            receipt["threadId"] = json!(thread);
+            receipt["creation"] = json!("started");
+            receipt["binding"] = json!("unconfirmed");
+            receipt["message"] = json!(
+                "Codex started the thread. Rig could not confirm saving its ID. Check with the same request ID."
+            );
+            Ok(Outcome::Uncertain(receipt))
+        }
+        Launch::Uncertain(message) => {
+            receipt["creation"] = json!("uncertain");
+            receipt["message"] = json!(message);
+            Ok(Outcome::Uncertain(receipt))
+        }
         Launch::Refused(message) => bail!(message),
     }
 }

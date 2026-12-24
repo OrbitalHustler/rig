@@ -78,17 +78,17 @@ def parent_trust():
     settings = config / ".claude.json"
     settings.write_text(json.dumps({"hasCompletedOnboarding": True}))
     output("ccam", "import", config, "--name", "beta", "-y")
-    nodes = DB.parent / "nodes"
+    folders = DB.parent / "conversations"
     for page in (1, 2):
         page_command("create")
         preview = conversation("preview", page)["preview"]
-        assert preview["cwd"] == str(nodes / str(page))
+        assert preview["cwd"] == str(folders / preview["key"])
         if page == 1:
             assert "projects" not in json.loads(settings.read_text())
         result = conversation("start", page, preview=preview, confirmed=False)
         assert len(result["rows"]) == page and all(r["bound"] for r in result["rows"]), result
         projects = json.loads(settings.read_text())["projects"]
-        assert [k for k, v in projects.items() if v.get("hasTrustDialogAccepted")] == [str(nodes)]
+        assert [k for k, v in projects.items() if v.get("hasTrustDialogAccepted")] == [str(folders)]
         jobs = read("ccam", "run", "beta", "agents", "--json", "--all")
         assert len(jobs) == page
         assert [j["cwd"] for j in jobs if j["name"] == "rig-" + preview["key"]] == [preview["cwd"]]
@@ -96,7 +96,6 @@ def parent_trust():
 
 
 def exercise():
-    project = DB.parent / "nodes" / "1"
     config = ROOT / ".claude-test"
     config.mkdir()
     (config / ".claude.json").write_text(json.dumps({
@@ -123,7 +122,7 @@ def exercise():
 
         for marker in ["aaaa", "bbbb"]:
             preview = conversation("preview")["preview"]
-            assert preview["cwd"] == str(project)
+            assert preview["cwd"] == str(DB.parent / "conversations" / preview["key"])
             key = preview["key"]
             keys.append(key)
             for _ in range(2):
@@ -501,7 +500,6 @@ def codex():
     output("ccam", "import", config, "--name", "beta", "-y")
     page_command("create")
     save(1, "Rendering", "Private note marker")
-    cwd = ROOT / "nodes/1"
     db = sqlite3.connect(DB)
 
     def record(key):
@@ -550,7 +548,7 @@ def codex():
     keys = []
     for provider in ("claude", "codex", "codex"):
         p = conversation("preview", provider=provider)["preview"]
-        assert p["cwd"] == str(cwd)
+        assert p["cwd"] == str(ROOT / "conversations" / p["key"])
         for _ in range(2):
             result = conversation("start", preview=p, confirmed=False)
             assert result["rows"][-1]["bound"], result
@@ -620,7 +618,7 @@ def codex():
     assert pin(empty)["selector"]["thread"] == ids[2]
     until(lambda: "Ask Codex" in output("hc", "read", pin(empty)["terminal"]))
     # Reload the same ID independently. The previous pin is still stale.
-    other = command("space.new", name="Independent", folder=str(cwd), machine="",
+    other = command("space.new", name="Independent", folder=str(ROOT / "conversations" / first), machine="",
                     argv=["codex", "--remote", "unix://", "resume", ids[1]])["terminal"]
     # Distinguish a delayed client launch from a missing history replay.
     until(lambda: (read("hc", "get", other).get("status") or {}).get("app") == "codex")

@@ -5,10 +5,7 @@ const { join, dirname } = require("node:path");
 const { randomUUID } = require("node:crypto");
 const home = process.env.HOME;
 const file = join(home, "inventory.json");
-const account =
-	existsSync(join(home, "switch")) || existsSync(".other-account")
-		? "other"
-		: "personal";
+const account = existsSync(join(home, "switch")) ? "other" : "personal";
 const remapped =
 	existsSync(join(home, "remap")) ||
 	(existsSync(join(home, "remap-after-grant")) &&

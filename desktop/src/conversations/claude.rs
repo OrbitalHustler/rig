@@ -104,10 +104,10 @@ pub fn prepare(b: &Budget, cwd: &str, profile: &Profile, key: &str) -> Result<Co
 }
 
 pub fn start(b: &Budget, cwd: &str, key: &str, profile: &Profile, command: Command) -> Launch {
-    let Some(nodes) = Path::new(cwd).parent().and_then(Path::to_str) else {
-        return Launch::Refused("Missing nodes directory.".into());
+    let Some(trust_root) = Path::new(cwd).parent().and_then(Path::to_str) else {
+        return Launch::Refused("Missing conversation directory.".into());
     };
-    if trust::ensure_trust(profile, nodes).is_err() {
+    if trust::ensure_trust(profile, trust_root).is_err() {
         return Launch::Refused(format!(
             "Could not set Claude workspace trust for CCAM {}. Check for a busy lock, invalid JSON or permissions in {}. Nothing was launched. Retry after resolving the issue.",
             profile.name, profile.root
@@ -124,7 +124,7 @@ pub fn start(b: &Budget, cwd: &str, key: &str, profile: &Profile, command: Comma
     };
     let uncertain = "Launch uncertain. Check Claude’s native list and workspace trust, then choose Check. No automatic retry.";
     receipt
-        .and_then(|out| reconcile_launch(b, cwd, profile, key, nodes, out))
+        .and_then(|out| reconcile_launch(b, cwd, profile, key, trust_root, out))
         .unwrap_or(Launch::Uncertain(uncertain))
 }
 
@@ -133,7 +133,7 @@ fn reconcile_launch(
     cwd: &str,
     profile: &Profile,
     key: &str,
-    nodes: &str,
+    trust_root: &str,
     output: Output,
 ) -> Result<Launch> {
     if output.status.success() {
@@ -165,7 +165,7 @@ fn reconcile_launch(
     );
     Ok(Launch::Refused(format!(
         "Claude rejected workspace trust for {} with CCAM {}. Check Claude’s configuration and version before retrying.",
-        nodes, profile.name
+        trust_root, profile.name
     )))
 }
 

@@ -350,9 +350,12 @@ test("local pages", { timeout: 60000 }, async (t) => {
 	assert.equal(await win.evaluate(() => typeof window.require), "undefined");
 	await shot("empty");
 	await win.getByRole("button", { name: "All conversations" }).click();
-	await expect(win.locator(".directory")).toContainText(
-		"No conversations yet.",
-	);
+	const directory = win.locator(".directory");
+	for (const name of ["New Claude", "New Codex", "Link existing Codex"])
+		await expect(
+			directory.getByRole("button", { name, exact: true }),
+		).toBeEnabled();
+	await expect(directory.locator(".session")).toHaveCount(0);
 	await close();
 	win = await launch();
 	await expect(win.locator(".directory")).toBeVisible();
@@ -1915,7 +1918,7 @@ async function sharedDaemon(t, home) {
 				case "initialized":
 					return;
 				case "thread/list":
-					return send({ data: [], nextCursor: null });
+					return send({ data: [...threads.values()], nextCursor: null });
 				case "config/read":
 					return send({
 						config:
@@ -2631,6 +2634,14 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 	await close();
 });
 
+async function plannedFolder(win, profile) {
+	const path = await win.locator(".folder-path").textContent();
+	assert.equal(dirname(path), join(profile, "conversations"));
+	assert.match(path, /\/[a-f0-9-]{36}$/);
+	assert.ok(!existsSync(path));
+	return path;
+}
+
 test("Codex and Claude stay distinct through page changes, lost receipts and restart", {
 	timeout: 40000,
 }, async (t) => {
@@ -2662,7 +2673,6 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 	await click("Add child to Authentication");
 	await title().fill("Rendering shaders");
 	await body().fill("Private body marker");
-	const cwd = join(profile, "nodes", "2");
 	const db = fixtureDatabase(database);
 	t.after(() => db.close());
 	const rows = () =>
@@ -2672,7 +2682,7 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 			)
 			.all();
 	await click("New Codex");
-	await expect(win.locator(".folder-path")).toHaveText(cwd);
+	await plannedFolder(win, profile);
 	await expect(win.locator(".trust-path")).toHaveCount(0);
 	await shot("codex-preview");
 	daemon.fault = "home";
@@ -2713,7 +2723,7 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 	);
 	for (const row of original) {
 		assert.equal(row.page, 2);
-		assert.equal(row.cwd, "nodes/2");
+		assert.equal(row.cwd, `conversations/${row.rig}`);
 		assert.notEqual(row.rig, row.session);
 	}
 	await click("Refresh list");
@@ -2785,10 +2795,15 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 		JSON.stringify(daemon.calls),
 		/Private body marker|Rendering shaders|Renderer/,
 	);
-	for (const call of daemon.calls.filter((c) => c.method === "thread/start")) {
+	const folders = rows()
+		.filter((row) => row.provider === "codex")
+		.map((row) => join(profile, row.cwd));
+	for (const [i, call] of daemon.calls
+		.filter((c) => c.method === "thread/start")
+		.entries()) {
 		const { developerInstructions } = call.params;
 		assert.match(developerInstructions, /rig.* whoami/);
-		assert.deepEqual(call.params, { cwd, developerInstructions });
+		assert.deepEqual(call.params, { cwd: folders[i], developerInstructions });
 	}
 	await close();
 });
@@ -2875,8 +2890,6 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 		close,
 		database,
 	} = desktop(t);
-	const folder = join(profile, "nodes", "1"),
-		child = join(profile, "nodes", "2");
 	const { inventory, flag } = account(home);
 	let win = await launch();
 	const click = (name) =>
@@ -2884,7 +2897,7 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 	await create();
 	await title().fill("Authentication");
 	await click("New Claude");
-	await expect(win.locator(".folder-path")).toHaveText(folder);
+	const folder = await plannedFolder(win, profile);
 	await expect(win.locator(".folder-path")).toHaveCSS(
 		"white-space",
 		"break-spaces",
@@ -2896,12 +2909,13 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 	await click("Add child to Authentication");
 	await title().fill("Authentication");
 	await click("New Claude");
-	await expect(win.locator(".folder-path")).toHaveText(child);
+	const child = await plannedFolder(win, profile);
 	await click("Start in background");
 	await expect(win.getByText("Claude #2", { exact: true })).toBeVisible();
 	flag("lost");
 	flag("hidden");
 	await click("New Claude");
+	const third = await plannedFolder(win, profile);
 	await click("Start in background");
 	await expect(win.getByText(/Launch uncertain/)).toBeVisible();
 	await shot("claude-uncertain");
@@ -2912,7 +2926,7 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 	await click("Cancel");
 	assert.deepEqual(
 		inventory().map((r) => r.cwd),
-		[folder, child, child],
+		[folder, child, third],
 	);
 	writeFileSync(join(child, "draft"), "safe");
 	await title().fill("Security review");
@@ -2953,10 +2967,10 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 	await win.getByText("Claude #2", { exact: true }).click();
 	await expect(win.getByText(/Herdr App unavailable/)).toBeVisible();
 	await click("New Claude");
-	await expect(win.locator(".folder-path")).toHaveText(child);
+	const fourth = await plannedFolder(win, profile);
 	await click("Start in background");
 	await expect(win.getByText("Claude #4", { exact: true })).toBeVisible();
-	assert.equal(inventory()[3].cwd, child);
+	assert.equal(inventory()[3].cwd, fourth);
 	await win.locator("#page-2").press("Delete");
 	await confirmDelete(win);
 	await expect(
@@ -3226,14 +3240,13 @@ test("managed directories isolate duplicate siblings and profiles and explain Cl
 		}
 		await create();
 		await title().fill("Plan");
-		const cwd = join(dir, "nodes", id);
-		if (id === "2") {
-			mkdirSync(cwd);
-			writeFileSync(join(cwd, ".other-account"), "");
-		}
+		if (id === "2") flag("switch");
+		else if (dir === second) flag("switch", false);
 		await click("New Claude");
-		await expect(win.locator(".folder-path")).toHaveText(cwd);
-		await expect(win.locator(".trust-path")).toHaveText(join(dir, "nodes"));
+		let cwd = await plannedFolder(win, dir);
+		await expect(win.locator(".trust-path")).toHaveText(
+			join(dir, "conversations"),
+		);
 		await expect(win.locator(".launch")).toContainText("current and future");
 		await expect(win.locator(".launch b")).toHaveText(
 			id === "2" ? "other" : "personal",
@@ -3243,13 +3256,17 @@ test("managed directories isolate duplicate siblings and profiles and explain Cl
 			await click("Start in background");
 			const message = win.locator(".conversation-notice");
 			await expect(message).toContainText("CCAM personal");
-			assert.ok((await message.textContent()).includes(join(dir, "nodes")));
+			assert.ok(
+				(await message.textContent()).includes(join(dir, "conversations")),
+			);
 			assert.ok(!(await message.textContent()).includes(cwd));
 			assert.equal(inventory().length, 2);
 			await expect(win.locator(".session")).toHaveCount(0);
 			await shot("claude-trust");
 			flag("untrusted", false);
+			await click("Refresh list");
 			await click("New Claude");
+			cwd = await plannedFolder(win, dir);
 		}
 		await click("Start in background");
 		await expect(win.getByText(/Conversation added/)).toBeVisible();
@@ -3259,11 +3276,14 @@ test("managed directories isolate duplicate siblings and profiles and explain Cl
 		assert.deepEqual(
 			Object.keys(projects).sort(),
 			(dir === second
-				? [join(profile, "nodes"), join(second, "nodes")]
-				: [join(profile, "nodes")]
+				? [join(profile, "conversations"), join(second, "conversations")]
+				: [join(profile, "conversations")]
 			).sort(),
 		);
-		assert.equal(projects[join(dir, "nodes")].hasTrustDialogAccepted, true);
+		assert.equal(
+			projects[join(dir, "conversations")].hasTrustDialogAccepted,
+			true,
+		);
 	}
 	assert.equal(inventory().length, 3);
 	await close();
@@ -3338,18 +3358,12 @@ test("managed paths refuse redirected databases, links and files", (t) => {
 	fixtureRequest(home, database, create);
 	const run = (request) =>
 		fixtureRequest(home, database, { op: "conversation", page: 1, request });
-	const nodes = join(profile, "nodes");
-	const path = join(nodes, "1");
-	for (const location of [nodes, path]) {
-		symlinkSync(other, location);
-		assert.match(run({ action: "preview" }).message, /Cannot open/);
-		rmSync(location);
-		writeFileSync(location, "data");
-		assert.match(run({ action: "preview" }).message, /Cannot open/);
-		rmSync(location);
-		mkdirSync(location);
-	}
-	assert.ok(!existsSync(join(other, "1")));
+	const parent = join(profile, "conversations");
+	symlinkSync(other, parent);
+	assert.match(run({ action: "preview" }).message, /cannot open/i);
+	rmSync(parent);
+	writeFileSync(parent, "data");
+	assert.match(run({ action: "preview" }).message, /cannot open/i);
 	assert.ok(!existsSync(join(home, "inventory.json")));
 });
 
@@ -3390,7 +3404,7 @@ test("Claude grants trust only on admitted Start and preserves account settings"
 	const dir = join(home, "personal");
 	const file = join(dir, ".claude.json");
 	const legacy = join(dir, ".config.json");
-	const nodes = join(profile, "nodes");
+	const nodes = join(profile, "conversations");
 	const lock = `${file}.lock`;
 	fixtureRequest(home, database, { op: "create", token: "page" });
 	const run = (request) =>
@@ -5126,6 +5140,48 @@ test("lost binding receipt stops dispatch, buffered binding survives Core exit",
 	core.noReplay();
 });
 
+test("CLI creates once per request with zero or multiple initial links", async (t) => {
+	const { home, database, profile, daemon, invoke, inspect } =
+		await dispatchFixture(t);
+	fixtureRequest(home, database, { op: "create", token: "second" });
+	const create = (id, ...args) =>
+		invoke(["create", "--profile", profile, ...args, "--request-id", id]);
+	const a = crypto.randomUUID(),
+		b = crypto.randomUUID();
+	const empty = await create(a);
+	assert.equal(empty.code, 0);
+	assert.deepEqual(empty.nodes, []);
+	assert.ok(!("page" in empty));
+	assert.deepEqual(await create(a), empty);
+	assert.equal((await create(b, "--node", "1", "--node", "3")).code, 1);
+	assert.ok(!existsSync(join(profile, "conversations", b)));
+	const both = await create(b, "--node", "2", "--node", "1", "--node", "2");
+	assert.equal(both.code, 0);
+	assert.deepEqual(both.nodes, [1, 2]);
+	assert.ok(!("page" in both));
+	assert.deepEqual(await create(b, "--page", "1", "--node", "2"), both);
+	for (const key of [a, b]) {
+		const conflict = await create(key, "--node", "1");
+		assert.equal(conflict.code, 1);
+		assert.match(conflict.error, /different set of pages/);
+	}
+	assert.deepEqual(
+		inspect((db) =>
+			db
+				.prepare("SELECT node FROM links WHERE rig=? ORDER BY node")
+				.all(b)
+				.map((r) => r.node),
+		),
+		[1, 2],
+	);
+	for (const { id, threadId } of [empty, both])
+		assert.equal(
+			daemon.threads.get(threadId).cwd,
+			join(profile, "conversations", id),
+		);
+	assert.equal(daemon.threads.size, 2);
+});
+
 test("CLI checks creation input before preparing or replaying a launch", async (t) => {
 	const { daemon, profile, invoke, inspect } = await dispatchFixture(t);
 	const key = "aaaaaaaa-1111-2222-3333-444444444444";
@@ -5146,7 +5202,7 @@ test("CLI checks creation input before preparing or replaying a launch", async (
 		assert.equal((await create(key, bad)).code, 1);
 	assert.equal((await create(key.toUpperCase(), "Valid")).code, 1);
 	assert.equal(daemon.calls.length, 0);
-	assert.ok(!existsSync(join(profile, "nodes/1")));
+	assert.ok(!existsSync(join(profile, "conversations")));
 	const first = await create(key, `\u3000${label}\u00a0`);
 	assert.equal(first.code, 0);
 	const calls = daemon.calls.length;
@@ -5813,6 +5869,56 @@ test("folded chats cannot consume the activity budget", async (t) => {
 	await win.getByRole("button", { name: /Undo deletion/ }).click();
 	await win.locator("#page-1").click();
 	await expect(win.locator(".activity")).toHaveText(Array(4).fill("Idle"));
+	await d.close();
+});
+
+test("All conversations starts and imports without creating a page", async (t) => {
+	const d = desktop(t);
+	const daemon = await sharedDaemon(t, d.home);
+	const win = await d.launch();
+	const click = (name) =>
+		win.getByRole("button", { name, exact: true }).click();
+	await click("All conversations");
+	await click("New Codex");
+	const cancelled = await plannedFolder(win, d.profile);
+	await click("Cancel");
+	assert.ok(!existsSync(cancelled));
+	await click("New Codex");
+	const cwd = await plannedFolder(win, d.profile);
+	await click("Start Codex");
+	const rows = win.locator(".session-open");
+	await expect(rows.first()).toContainText("No node");
+	const [thread] = daemon.threads.values();
+	assert.equal(thread.cwd, cwd);
+
+	const id = crypto.randomUUID();
+	const path = thread.path.replace(thread.id, id);
+	writeFileSync(path, "{}");
+	daemon.threads.set(id, {
+		...thread,
+		id,
+		sessionId: id,
+		path,
+		cwd: d.home,
+		name: "Prior work",
+	});
+	await click("Link existing Codex");
+	await win.getByText("Prior work", { exact: true }).click();
+	await expect(rows).toHaveCount(2);
+	await expect(rows.last()).toContainText("No node");
+	await expect(rows.locator(".activity")).toHaveText(["Idle", "Idle"]);
+	await d.shot("no-node");
+	const db = fixtureDatabase(d.database);
+	try {
+		assert.equal(db.prepare("SELECT count(*) AS n FROM pages").get().n, 0);
+		assert.equal(db.prepare("SELECT count(*) AS n FROM links").get().n, 0);
+		assert.equal(
+			db.prepare("SELECT cwd FROM conversations WHERE session=?").get(id).cwd,
+			d.home,
+		);
+	} finally {
+		db.close();
+	}
 	await d.close();
 });
 
