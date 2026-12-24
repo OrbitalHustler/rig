@@ -5924,7 +5924,7 @@ test("CLI and desktop share launch authority across Core replacement", async (t)
 	const receipt = await cli(first.key).result;
 	assert.equal(receipt.code, 0);
 	assert.equal(saved(first.key).session, receipt.threadId);
-	assert.match((await start(first)).message, /Conversation added/);
+	assert.equal((await start(first)).message, "");
 	assert.equal(starts(), 1);
 	for (const kind of ["reserve", "bind"]) {
 		const key = crypto.randomUUID();
@@ -9015,7 +9015,22 @@ test("two windows keep one live chat and one draft through takeover", async (t) 
 	const draft = (w) => w.locator(".composer textarea");
 	await draft(a).fill("First");
 	await click(a, "Rig windows");
+	const menu = a.locator(".window-menu");
+	await expect(menu).toBeVisible();
+	await expect(menu.getByRole("button")).toHaveCount(1);
+	expect((await menu.boundingBox()).width).toBeLessThan(300);
+	expect(
+		await menu.evaluate(
+			(m) => getComputedStyle(m, "::backdrop").backgroundColor,
+		),
+	).toBe("rgba(0, 0, 0, 0)");
 	await d.shot("window-menu");
+	await a.keyboard.press("Escape");
+	await expect(menu).toBeHidden();
+	await click(a, "Rig windows");
+	await a.mouse.click(350, 150);
+	await expect(menu).toBeHidden();
+	await click(a, "Rig windows");
 	await a.getByRole("button", { name: /New window/ }).click();
 	const b = await secondWindow(d);
 	await b.getByRole("tab", { name: "Voyage" }).click();
@@ -9200,6 +9215,7 @@ test("two windows keep separate Codex launch previews", async (t) => {
 	for (const w of [a, b]) {
 		await button(w, "Start Codex").click();
 		await expect(w.locator(".session-open")).toBeVisible({ timeout: 2000 });
+		await expect(w.locator(".conversation-notice")).toHaveCount(0);
 	}
 	assert.equal(daemon.threads.size, 2);
 	await d.close();

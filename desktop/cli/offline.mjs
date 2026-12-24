@@ -111,7 +111,7 @@ const title = win.getByRole("textbox", { name: "Node title" });
 await title.fill("Rendering");
 await button("New Codex").click();
 await button("Start Codex").click();
-await expect(win.getByText(/Conversation added/)).toBeVisible();
+await expect(win.locator(".session-open")).toBeVisible();
 await button("Refresh list").click();
 const database = `${profile}/pages.sqlite`;
 const db = new DatabaseSync(database, { timeout: 1000 });

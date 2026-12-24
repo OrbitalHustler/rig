@@ -76,11 +76,11 @@ export function useEditor(key: string) {
 }
 
 export function Windows({ workspace: w }: { workspace: Workspace }) {
-	const menu = useRef<HTMLDialogElement>(null);
+	const menu = useRef<HTMLDivElement>(null);
 	const child = useRef<Window | null>(null);
 	const [failed, fail] = useState(false);
 	const open = () => {
-		menu.current?.close();
+		menu.current?.hidePopover();
 		if (w.second && !failed) window.pages.frame("other");
 		else if (!w.second) w.newWindow();
 		else fail(false);
@@ -119,35 +119,32 @@ export function Windows({ workspace: w }: { workspace: Workspace }) {
 				type="button"
 				className="rig-menu"
 				aria-label="Rig windows"
-				onClick={() => menu.current?.showModal()}
+				popoverTarget="window-menu"
 			>
 				R
 			</button>
-			<dialog ref={menu} className="window-menu" aria-label="Windows">
-				<form method="dialog">
-					<button type="submit" disabled={!w.canNavigate} onClick={open}>
-						{failed
-							? "Retry opening window"
-							: w.second
-								? "Go to other window"
-								: "New window"}{" "}
-						<kbd>Ctrl Shift N</kbd>
+			<div ref={menu} id="window-menu" popover="auto" className="window-menu">
+				<button type="button" disabled={!w.canNavigate} onClick={open}>
+					{failed
+						? "Retry opening window"
+						: w.second
+							? "Go to other window"
+							: "New window"}{" "}
+					<kbd>Ctrl Shift N</kbd>
+				</button>
+				{w.second && (
+					<button
+						type="button"
+						disabled={!w.canNavigate}
+						onClick={() => {
+							menu.current?.hidePopover();
+							w.single();
+						}}
+					>
+						Use one window
 					</button>
-					{w.second && (
-						<button
-							type="submit"
-							disabled={!w.canNavigate}
-							onClick={() => {
-								menu.current?.close();
-								w.single();
-							}}
-						>
-							Use one window
-						</button>
-					)}
-					<button type="submit">Cancel</button>
-				</form>
-			</dialog>
+				)}
+			</div>
 		</>
 	);
 }

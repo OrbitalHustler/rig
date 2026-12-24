@@ -440,7 +440,6 @@ export async function testLink({
 	assert.deepEqual((await read(parentId)).turns, parentBefore.turns);
 	await button("New Codex").click();
 	await button("Start Codex").click();
-	await expect(win.getByText(/Conversation added/)).toBeVisible();
 	await expect(win.locator(".session")).toHaveCount(2);
 	await button("New node").click();
 	await browse();

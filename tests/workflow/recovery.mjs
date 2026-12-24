@@ -139,7 +139,7 @@ export async function recovery({ win, root, daemon, cli, button, setModel }) {
 	assert.deepEqual(servers(), []);
 	daemon("start");
 	await button("Start Codex").click();
-	await expect(win.getByText(/Conversation added/)).toBeVisible({
+	await expect(row).toHaveCount(2, {
 		timeout: 8000,
 	});
 	assert.equal(servers().length, 1);

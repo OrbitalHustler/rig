@@ -108,7 +108,7 @@ const title = win.getByRole("textbox", { name: "Node title" });
 await title.fill("Frame budget");
 await button("New Codex").click();
 await button("Start Codex").click();
-await expect(win.getByText(/Conversation added/)).toBeVisible();
+await expect(win.locator(".session-open")).toBeVisible();
 
 async function cli(...args) {
 	const { stdout } = await execute(

@@ -767,6 +767,7 @@ fn visit(store: &Store, b: &Budget, key: &str, open: bool) -> Result<&'static st
 
 pub fn handle(store: &Store, page: Option<i64>, action: Action) -> Result<Value> {
     let b = Budget::new()?;
+    let mut added_codex = false;
     let message = match action {
         Action::Browse => {
             return Ok(codex::existing::browse(store, &b, page).unwrap_or_else(|e| {
@@ -775,7 +776,7 @@ pub fn handle(store: &Store, page: Option<i64>, action: Action) -> Result<Value>
         }
         Action::Link { selection } => {
             match codex::existing::link(store, &b, page, selection) {
-                Ok((_,true)) => "Conversation linked. Open it in Herdr App.".into(),
+                Ok((_,true)) => "Conversation linked.".into(),
                 Ok((key,false)) => format!("Already linked as {key}. Find it under All conversations."),
                 Err(e) => codex::message(&e, "Could not link this conversation. Check its folder, history and daemon, or refresh to see if it’s already linked.").into(),
             }
@@ -817,6 +818,10 @@ pub fn handle(store: &Store, page: Option<i64>, action: Action) -> Result<Value>
             preview,
             acknowledged,
         } => match start(store, &b, &preview, Origin::Desktop { acknowledged })? {
+            Launch::Bound(_) if matches!(preview.profile, Profile::Codex { .. }) => {
+                added_codex = true;
+                "Conversation added.".into()
+            }
             Launch::Bound(_) => "Conversation added. Open it in Herdr App.".into(),
             Launch::BindingUnconfirmed(session) => format!(
                 "Session {session} started. Rig could not confirm saving its ID. Check before starting another conversation."
@@ -830,7 +835,8 @@ pub fn handle(store: &Store, page: Option<i64>, action: Action) -> Result<Value>
     // A failed refresh cannot change the action's outcome. Omit stale rows
     // so the workspace keeps its last snapshot.
     match State::Rows.run::<Vec<Summary>>(store) {
-        Ok(rows) => Ok(json!({"rows":rows,"message":message})),
+        // A new chat is its own confirmation when the list refreshed.
+        Ok(rows) => Ok(json!({"rows":rows,"message":if added_codex { "" } else { &message }})),
         Err(_) => Ok(
             json!({"message":format!("{message} Rig could not refresh the conversation list.").trim_start()}),
         ),
