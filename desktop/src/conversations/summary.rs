@@ -39,11 +39,11 @@ pub(super) fn observe(
 pub(super) fn view(db: &Connection, now: Time, next: &mut Option<Time>) -> Result<Value> {
     let mut status=db.query_one(
         "SELECT enabled,count(claimed),coalesce(sum(input),0),coalesce(sum(cached),0),coalesce(sum(output),0),
-         count(claimed)-count(input) FROM reader LEFT JOIN summary
+         count(claimed)-count(input),count(lines) FROM reader LEFT JOIN summary
          ON date(claimed,'unixepoch','localtime')=date(?,'unixepoch','localtime')",
         [now],|r|Ok(json!({"enabled":r.get::<_,bool>(0)?,"calls":r.get::<_,u64>(1)?,
         "input":r.get::<_,u64>(2)?,"cached":r.get::<_,u64>(3)?,"output":r.get::<_,u64>(4)?,
-        "unknown":r.get::<_,u64>(5)?,"lines":{},"pending":[],"incomplete":[]})))?;
+        "delivered":r.get::<_,u64>(6)?,"unknown":r.get::<_,u64>(5)?,"lines":{},"pending":[],"incomplete":[]})))?;
     if status["calls"] != 0 {
         let midnight: Time = db.query_one(
             "SELECT unixepoch(?,'unixepoch','localtime','start of day','+1 day','utc')",
@@ -329,6 +329,7 @@ mod tests {
         );
         assert_eq!(status()?["incomplete"], json!(["1"]));
         assert_eq!(status()?["unknown"], 0);
+        assert_eq!(status()?["delivered"], 2);
         add(&db, "7")?;
         let job = read(&store)?.unwrap();
         store.set_summaries(&mut db, false)?;

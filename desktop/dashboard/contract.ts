@@ -49,6 +49,7 @@ export type Handover = {
 export type ReaderStatus = {
 	enabled: boolean;
 	calls: number;
+	delivered: number;
 	input: number;
 	cached: number;
 	output: number;

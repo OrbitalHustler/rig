@@ -196,20 +196,28 @@ export function directory(
 					row.number === null ? "" : `#${row.number}`,
 					nodes,
 					last?.reply?.replace(/\s+/g, " ") ?? "",
-					summary
-						? [summary.outcome.text, summary.needs?.text, summary.next.text]
-								.filter(Boolean)
-								.join(" · ")
-						: "",
+					summary?.outcome.text ?? "",
+					summary?.needs?.text ?? "",
+					summary?.next.text ?? "",
 				],
 				words,
 			);
-			if (
-				fields &&
-				summary &&
-				(!words.length || !fields[3].some((part) => typeof part !== "string"))
-			)
-				fields[3] = fields[4];
+			if (fields && summary) {
+				const preview =
+					fields
+						.slice(3)
+						.find((field) => field.some((part) => typeof part !== "string")) ??
+					fields[4];
+				fields[3] = summary.needs
+					? [
+							<span key="needs" className="past-needs">
+								Needs you
+							</span>,
+							" · ",
+							...preview,
+						]
+					: preview;
+			}
 			return fields ? [{ row, when, at: at ?? 0, heading, fields }] : [];
 		})
 		.sort((a, b) => b.at - a.at);

@@ -10,6 +10,7 @@ function fixture({ dashboard, extra = 0, reader }) {
 		dashboard.reader = {
 			enabled: true,
 			calls: 0,
+			delivered: 0,
 			unknown: 0,
 			input: 0,
 			output: 0,
@@ -1290,6 +1291,7 @@ for (const width of [1440, 900])
 			Object.assign(r, {
 				incomplete: [],
 				calls: 12,
+				delivered: 12,
 				input: 16464,
 				cached: 0,
 				output: 1576,
@@ -1312,6 +1314,10 @@ for (const width of [1440, 900])
 		await page.getByRole("button", { name: "Rig windows" }).click();
 		const toggle = page.getByRole("switch", { name: /Summaries/ });
 		await expect(toggle).toHaveAttribute("aria-checked", "true");
+		const total = page.getByText("Today: 12 summaries", { exact: true });
+		await expect(total).toBeVisible();
+		await expect(total).toHaveAttribute("title", /16,464 input tokens/);
+		await expect(page.locator(".reader-setting")).not.toContainText("tokens");
 		await page.screenshot({ path: `artifacts/reader/usage-${width}.png` });
 		await toggle.click();
 		await expect(toggle).toHaveAttribute("aria-checked", "false");
@@ -1322,8 +1328,11 @@ for (const width of [1440, 900])
 		await expect(toggle).toHaveAttribute("aria-checked", "false");
 		await page.keyboard.press("Escape");
 		await page.getByRole("button", { name: "All conversations" }).click();
-		await expect(page.locator(".past-words").first()).toContainText(
-			"Send the paint code.",
+		const preview = page.locator(".past-words").first();
+		await expect(preview).toHaveText("Needs you · The hinges are fitted.");
+		await expect(preview.getByText("Needs you", { exact: true })).toHaveCSS(
+			"color",
+			"rgb(255, 184, 117)",
 		);
 		await page.screenshot({ path: `artifacts/reader/all-${width}.png` });
 		await page.getByPlaceholder("Name, #, node or last words").fill("colour");

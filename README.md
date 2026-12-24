@@ -80,7 +80,7 @@ For offline verification, run `python3 desktop/native-smoke.py --codex` after bu
 
 ### Codex summaries and journals
 
-**R → Summaries for all chats** starts off. Turning it on lets Core send excerpts of Codex conversations to Codex after new activity, including while the desktop is closed. The menu shows measured input, cached and output tokens today. Calls without a usage report can still cost tokens. Turning it off stops new calls. History already sent cannot be recalled.
+**R → Summaries for all chats** starts off. Turning it on lets Core send excerpts of Codex conversations to Codex after new activity, including while the desktop is closed. The menu counts summaries delivered today. Hover over the count for requests and measured input, cached and output tokens. Calls without a usage report can still cost tokens. Turning it off stops new calls. History already sent cannot be recalled.
 
 The original reply stays available immediately. A summary can miss details. Select a dated line to read its source. Rig names an unnamed chat once. All searches the closing reply as well as the summary.
 

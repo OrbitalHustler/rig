@@ -11,7 +11,7 @@ export function ReaderSetting({ see }: { see: See }) {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 	if (!state) return null;
-	const { enabled, input, cached, output, unknown, calls } = state;
+	const { enabled, input, cached, output, unknown, calls, delivered } = state;
 	async function change() {
 		if (
 			!enabled &&
@@ -42,16 +42,10 @@ export function ReaderSetting({ see }: { see: See }) {
 			>
 				Summaries for all chats<span>{enabled ? "On" : "Off"}</span>
 			</button>
-			<p>
-				Today · {calls} {calls === 1 ? "request" : "requests"}
-				{calls > 0 && (
-					<>
-						<br />
-						{count.format(input)} input tokens ({count.format(cached)} cached)
-						<br />
-						{count.format(output)} output tokens
-					</>
-				)}
+			<p
+				title={`${calls} ${calls === 1 ? "request" : "requests"} · ${count.format(input)} input tokens (${count.format(cached)} cached) · ${count.format(output)} output tokens`}
+			>
+				Today: {delivered} {delivered === 1 ? "summary" : "summaries"}
 			</p>
 			{!!state.pending?.length && <p>{state.pending.length} queued</p>}
 			{!!state.incomplete?.length && (
