@@ -74,7 +74,7 @@ fn identifier(value: &Value) -> Result<&str> {
 }
 
 impl Client {
-    fn pages(
+    pub(super) fn pages(
         &mut self,
         b: &Budget,
         method: &str,
@@ -82,7 +82,9 @@ impl Client {
         mut visit: impl FnMut(Value) -> Result<()>,
     ) -> Result<()> {
         let mut cursors = HashSet::new();
-        params["sortDirection"] = json!("asc");
+        if method != "thread/queue/list" {
+            params["sortDirection"] = json!("asc");
+        }
         params["limit"] = json!(100);
         params["cursor"] = Value::Null;
         loop {

@@ -1,0 +1,223 @@
+use super::*;
+use std::collections::BTreeMap;
+
+pub(super) struct Session {
+    pub(super) client: Client,
+    pub(super) binding: Binding,
+    pub(super) budget: Budget,
+}
+
+impl Session {
+    pub(super) fn open(binding: Binding) -> Result<Self> {
+        let budget = Budget::new()?;
+        let client = Client::open(&budget, &binding.root, Purpose::Messaging)?;
+        let mut s = Self {
+            client,
+            binding,
+            budget,
+        };
+        s.metadata()?;
+        Ok(s)
+    }
+
+    pub(super) fn metadata(&mut self) -> Result<Value> {
+        let b = &self.binding;
+        self.client.metadata(
+            &self.budget,
+            &b.root,
+            &b.cwd,
+            &b.thread,
+            ThreadKind::for_link(b.imported),
+        )
+    }
+
+    fn call(&mut self, method: &str, mut args: Value) -> Result<Value> {
+        args["threadId"] = json!(self.binding.thread);
+        self.budget.wait(self.client.call(method, args))
+    }
+
+    fn check(&mut self, current: &Current) -> Result<()> {
+        ensure!(current.binding == self.binding, "Binding changed");
+        let page = self.call(
+            "thread/turns/list",
+            json!({"sortDirection":"desc","itemsView":"notLoaded","limit":1}),
+        )?;
+        let last = page["data"].as_array().context("Missing turns")?.first();
+        let id = last
+            .map(|t| t["id"].as_str().context("Missing turn"))
+            .transpose()?;
+        ensure!(
+            id == current.view.turn.as_deref()
+                && last.is_some_and(|t| t["status"] == "inProgress") == current.running,
+            "Turn changed"
+        );
+        Ok(())
+    }
+
+    // Before claim. The lane owner rechecks the displayed See change in claim.
+    pub(super) fn prepare(&mut self, request: &Send, current: &Current) -> Result<()> {
+        ensure!(current.binding == self.binding, "Binding changed");
+        if request.mode == Mode::Now {
+            self.call("thread/resume", json!({"excludeTurns":true}))?;
+        }
+        let metadata = self.metadata()?;
+        let loaded = matches!(metadata["status"]["type"].as_str(), Some("idle" | "active"));
+        ensure!(
+            loaded
+                || (request.mode == Mode::Later
+                    && matches!(request.source, Source::Window { .. } | Source::Again { .. })
+                    && metadata["status"]["type"] == "notLoaded"),
+            "Thread unavailable"
+        );
+        ensure!(
+            metadata["canAcceptDirectInput"].is_null() || metadata["canAcceptDirectInput"] == true,
+            "Input unavailable"
+        );
+        self.check(current)
+    }
+
+    pub(super) fn submit(&mut self, permit: Permit) -> Proof {
+        let Permit {
+            request: r,
+            current,
+        } = permit;
+        if current.binding != self.binding {
+            return Proof::Refused;
+        }
+        let mut args =
+            json!({"clientUserMessageId":r.client,"input":[{"type":"text","text":r.text}]});
+        let method = match r.mode {
+            Mode::Later => "thread/queue/add",
+            Mode::Now if current.running => {
+                let Some(turn) = current.view.turn else {
+                    return Proof::Refused;
+                };
+                args["expectedTurnId"] = json!(turn);
+                "turn/steer"
+            }
+            Mode::Now => "turn/start",
+        };
+        match self.call(method, args) {
+            Ok(reply) if r.mode == Mode::Later => match receipt(reply, &r.client, &r.text) {
+                Ok(q) => Proof::Receipt(q),
+                Err(e) => Proof::Checking(e.to_string()),
+            },
+            Ok(_) => Proof::Checking("Awaiting message in history".into()),
+            Err(e) => Proof::Checking(e.to_string()),
+        }
+    }
+
+    pub(super) fn stop(&mut self, Stop { view: shown }: Stop, current: &Current) -> Result<()> {
+        ensure!(shown == current.view && current.running, "Stale stop");
+        self.check(current)?;
+        self.call(
+            "turn/interrupt",
+            json!({"turnId":shown.turn.as_ref().context("Missing turn")?}),
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn remove(
+        &mut self,
+        db: &mut Connection,
+        Remove { client, queue }: Remove,
+    ) -> Result<()> {
+        let tx = db.transaction_with_behavior(Immediate)?;
+        let n = tx.execute(
+            "UPDATE attempt SET removal='requested'
+             WHERE client=? AND binding=? AND queue=? AND evidence='queued'
+             AND conflict IS NULL AND removal IS NULL",
+            params![client, serde_json::to_string(&self.binding)?, queue],
+        )?;
+        ensure!(n == 1, "Queue changed");
+        tx.commit()?;
+        let reply = self.call("thread/queue/delete", json!({"queuedSubmissionId":queue}))?;
+        ensure!(reply["deleted"] == true, "Removal unconfirmed");
+        db.execute(
+            "UPDATE attempt SET removal='deleted'
+             WHERE client=? AND removal='requested' AND evidence!='read'",
+            [client],
+        )?;
+        Ok(())
+    }
+
+    // One scan per binding. Only a complete scan can prove absence.
+    pub(super) fn observe(&mut self, db: &mut Connection, ids: &[&str]) -> Result<()> {
+        let mut wanted = BTreeMap::new();
+        for &id in ids {
+            let a = lookup(db, id)?.context("Unknown client")?;
+            ensure!(a.binding == self.binding, "Binding changed");
+            wanted.insert(id, (a.request.text, Proof::Miss));
+        }
+        let result = self.scan(&mut wanted);
+        for (id, (_, proof)) in wanted {
+            let proof = match &result {
+                Ok(()) => proof,
+                Err(e) => Proof::Checking(e.to_string()),
+            };
+            record(db, id, &self.binding, proof)?;
+        }
+        result
+    }
+
+    fn scan(&mut self, wanted: &mut BTreeMap<&str, (String, Proof)>) -> Result<()> {
+        for (method, queue) in [("thread/queue/list", true), ("thread/items/list", false)] {
+            self.client.pages(
+                &self.budget,
+                method,
+                json!({"threadId":self.binding.thread}),
+                |page| {
+                    for entry in page["data"].as_array().context("Missing messages")? {
+                        let id = if queue {
+                            &entry["clientUserMessageId"]
+                        } else {
+                            if entry["item"]["type"] != "userMessage" {
+                                continue;
+                            }
+                            &entry["item"]["clientId"]
+                        };
+                        let Some((text, found)) = id.as_str().and_then(|id| wanted.get_mut(id))
+                        else {
+                            continue;
+                        };
+                        let next = if queue {
+                            receipt(
+                                json!({"queuedSubmission":entry}),
+                                id.as_str().unwrap(),
+                                text,
+                            )
+                            .map(Proof::Queue)
+                        } else {
+                            item(entry, text)
+                        };
+                        *found = match (&*found, next) {
+                            (Proof::Miss, Ok(p)) => p,
+                            (Proof::Queue(_), Ok(read @ Proof::Read(..))) => read,
+                            _ => Proof::Conflict,
+                        };
+                    }
+                    Ok(())
+                },
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn item(entry: &Value, text: &str) -> Result<Proof> {
+    let item = &entry["item"];
+    let input = item["content"].as_array().context("Missing input")?;
+    ensure!(
+        input.len() == 1 && input[0]["type"] == "text" && input[0]["text"] == text,
+        "Input mismatch"
+    );
+    let turn = entry["turnId"]
+        .as_str()
+        .context("Missing turn ID")?
+        .parse()?;
+    let id = item["id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .context("Missing item ID")?;
+    Ok(Proof::Read(turn, id.to_owned()))
+}

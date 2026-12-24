@@ -9,6 +9,20 @@ pub enum Evidence {
     Read(TurnId),
     ByCommand,
 }
+impl Evidence {
+    /// Pending and ByCommand are created locally, never learned from Codex.
+    /// An absent queue entry can become Unknown and later acquire proof.
+    pub fn record(&mut self, observed: Self) -> bool {
+        if matches!(self, Self::Read(_) | Self::ByCommand | Self::Refused)
+            || matches!(observed, Self::Pending | Self::ByCommand)
+        {
+            return false;
+        }
+        *self = observed;
+        true
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attempt {
     pub who: Id,
@@ -144,16 +158,11 @@ impl Team {
         let Some(a) = self.attempts.get_mut(&id) else {
             return;
         };
-        if matches!(
-            a.evidence,
-            Evidence::Read(_) | Evidence::ByCommand | Evidence::Refused
-        ) || matches!(evidence, Evidence::Pending | Evidence::ByCommand)
-        {
+        if !a.evidence.record(evidence) {
             return;
         }
         let key = Cause::Delivery(id);
         let who = a.who;
-        a.evidence = evidence;
         if matches!(evidence, Evidence::Read(_)) {
             for k in &a.mail {
                 if matches!(k, Cause::Reminder(..))

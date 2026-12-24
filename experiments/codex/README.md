@@ -44,3 +44,11 @@ Reserve a separate branch prefix per worker. Detached HEAD needed only the first
 ### Real reboot still pending
 
 Run `./experiments/codex/run reboot`, restart normally within 45 seconds of READY, then run the same command again. The script never initiates a reboot. It keeps its private state in `artifacts/codex-reboot/`, checks the Linux boot ID and reads the original turn.
+
+## Act with sending switched off
+
+Run `cargo test --locked -p rig-pages --lib messaging::act`. Use the rig_pages libtest executable printed by Cargo as the argument to `python -B experiments/codex/act.py` with the lab dependencies from `run`. Run from a short checkout path for Unix sockets. This uses Codex 0.179.0, the private lab's local model, synthetic conversations and a temporary SQLite database. The ignored Rust entry requires the lab marker and checks the private home. The shipping application cannot enter this module.
+
+The socket relay counts actual starts, steers and queue adds. On each submission a second connection to SQLite must already see Pending and the matching client ID. Kill the test process before and after the claim, after writing but before the caller receives a reply, after receipt and after saving. Before claim the draft survives. After claim replay the same request, then reconcile by reading. A committed attempt with no call becomes Unknown. A busy turn keeps the submission in the queue for this measurement.
+
+Replay start and steer with the same IDs and require both messages in the same turn. Drop page two after 100 items and check that the diagnostic survives until a complete read. Direct trials exercise queue, delete, stop and both approval decisions. Only Allow should write the disposable receipt. A rejection in the private daemon log is expected on Deny.
