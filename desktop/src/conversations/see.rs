@@ -221,7 +221,7 @@ impl See {
         // A receipt arrived during this poll. Discard the older read even
         // if the matching notification has not arrived on this connection.
         if matches!(update, Update::Read(_)) && live.refresh.contains_key(&target.key) {
-            return;
+            return false;
         }
         let mut changed = live.intent(&target.key, &update);
         let status = match update {
