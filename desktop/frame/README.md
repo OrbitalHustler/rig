@@ -34,10 +34,14 @@ Seed a first visit from the shared last view. Moving updates that default and on
 2. Replace app.tsx’s tree and tab strip around existing editing, management and saving. Pass layout through main.cjs and Core unread, replacing field picking and pages.rs’s typed layout.
 3. Before enabling more windows, register IPC once and check each sender. Main serializes actions by ID, broadcasts changes and saves one snapshot at a time. Report failure and retry latest. Test concurrent rename and scroll, close during navigation, deletion and restoring both windows after restart from the last confirmed save.
 
-## Part 1 preview
+## Browser preview
 
-Open `/app/`. In For you choose Migration tests, open Rig pilot, expand Live page sequence and choose its worker. Promote Live pages with the arrow, then go Back. Try Move pilot for ten questions, Packing for a deep team and Nodes for a new conversation. Double click a tab to name it. Use the toolbar or Alt+Left and Alt+Right to retrace visits.
+Open `/app/`. In For you choose Migration tests, open Rig pilot, expand Live page sequence and choose its worker. Promote Live pages with the arrow, then go Back. Choose Try → a lot, then Move pilot for ten questions, Packing for a deep team and Nodes for a new conversation. Double click a tab to name it. Use the toolbar or Alt+Left and Alt+Right to retrace visits.
 
-The browser holds one synthetic world until reload. Its starting rows and tree come from `rules/tests/many.txt` through the rules projection. Messages, approvals, replies to questions and launches only change example state. Workspaces have no records yet. The node body stands in for the editor. There is no Core or provider connection. The second part adds the space editor, search, narrow sidebar, pins, hold, close undo and remaining shortcuts.
+The browser holds one synthetic world until reload. Its starting rows and tree come from `rules/tests/many.txt` through the rules projection. Messages, approvals, replies to questions and launches only change example state. Workspaces have no records yet. The node body stands in for the editor. There is no Core or provider connection. Try → reset starts fresh with 20 nodes. Both Try choices clear the example layout and drafts. Several windows are outside this preview.
+
+Use the plus in Spaces to create one or the dots on a space to edit it. Done applies the changes. Escape cancels. Alt+N starts a conversation and keeps unfinished text in this space. Pin and Hold are independent. At 760 px, try Ctrl+B with a held conversation. If all three panes cannot fit, the right side sits below the middle.
+
+Chromium sends mouse Back and Forward as mouseup buttons 3 and 4. The preview cancels the browser action there. In text fields Alt+Left and Alt+Right move by word using native Mac editing or Chromium Selection.modify. Outside them the same keys retrace visits. Undo in the tab strip restores the closed tab without switching away from what you are reading.
 
 Run `RIG_CHROMIUM=/usr/sbin/chromium node desktop/frame/check.mjs` for the two widths. Regenerate the fixture with `RIG_UPDATE_DASHBOARD=1 cargo test -p rig-rules --test nodes`.

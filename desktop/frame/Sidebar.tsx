@@ -24,17 +24,21 @@ export function Sidebar({
 	current,
 	send,
 	resize,
+	controls,
+	edit,
 }: {
 	spaces: Space[];
 	current: Layout["current"];
 	send: (a: Action) => void;
+	controls: ReactNode;
+	edit: (id?: string) => void;
 	resize: (px?: number) => void;
 }) {
 	const side = useRef<HTMLElement>(null);
 	const [folded, fold] = useState([3]);
 	const [full, fill] = useState<number>();
 	const [sizes, size] = useState<number[]>();
-	const scope = spaces.find((s) => s.name === current.space) ?? spaces[0];
+	const scope = spaces.find((s) => s.id === current.space) ?? spaces[0];
 	const { chats, nodes, trail } = lists(scope, spaces[0], current.middle);
 	const active = current.middle && key(current.middle);
 	const near = current.right && key(current.right.target);
@@ -100,19 +104,32 @@ export function Sidebar({
 		[
 			"Spaces",
 			spaces.map((s) => (
-				<button
-					key={s.name}
-					type="button"
-					className="rail-row"
-					aria-current={s === scope}
-					ref={s === scope && !shut(0) ? showCurrent : undefined}
-					title={`${s.needs} need you · ${s.busy} working`}
-					onClick={() => send({ type: "space", space: s.name })}
-				>
-					<span>{s.name === "All" ? "All of this computer" : s.name}</span>
-					{s.needs > 0 && <em>● {s.needs}</em>}
-					{s.busy > 0 && <small>{s.busy}</small>}
-				</button>
+				<div key={s.id} className="rail-space">
+					<button
+						key={s.id}
+						type="button"
+						className="rail-row"
+						aria-current={s === scope}
+						ref={s === scope && !shut(0) ? showCurrent : undefined}
+						aria-label={s.name}
+						title={`${s.name} · ${s.needs} need you · ${s.busy} working`}
+						onClick={() => send({ type: "space", space: s.id })}
+					>
+						<span>{s.name}</span>
+						<strong>{Array.from(s.name).slice(0, 2).join("")}</strong>
+						{s.needs > 0 && <em>● {s.needs}</em>}
+						{s.busy > 0 && <small>{s.busy}</small>}
+					</button>
+					{s.id !== "All" && (
+						<button
+							type="button"
+							aria-label={`Edit ${s.name}`}
+							onClick={() => edit(s.id)}
+						>
+							···
+						</button>
+					)}
+				</div>
 			)),
 		],
 		[
@@ -181,6 +198,7 @@ export function Sidebar({
 	}
 	return (
 		<aside className="rail" ref={side} aria-label="Sidebar">
+			{controls}
 			{sections.map(([name, items], i) => (
 				<section
 					key={name}
@@ -234,7 +252,27 @@ export function Sidebar({
 						}}
 						hidden={shut(i)}
 					>
-						{items.length ? items : <p>No active workspaces</p>}
+						{items.length ? (
+							items
+						) : (
+							<p>
+								{i === 3
+									? "No active workspaces"
+									: `No ${name.toLowerCase()} yet`}
+							</p>
+						)}
+						{i === 0 && (
+							<button
+								type="button"
+								className="rail-add"
+								aria-label="New space"
+								title="New space"
+								onClick={() => edit()}
+							>
+								<Icon name="plus" />
+								<span>New space</span>
+							</button>
+						)}
 					</div>
 				</section>
 			))}

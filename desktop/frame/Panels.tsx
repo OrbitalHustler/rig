@@ -1,0 +1,403 @@
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { chat, key } from "../beside/related";
+import { Badge } from "../dashboard/Badge";
+import type { Navigate, Target } from "../dashboard/contract";
+import { Finder } from "../finder";
+import { Icon } from "../icon";
+import { page } from "../nodes/inside";
+import { type Launch, Starter } from "../nodes/NodePage";
+import { type Choice, full, type Space, spaces } from "./spaces";
+import { path } from "./world";
+
+function Panel({
+	cancel,
+	title,
+	close,
+	children,
+}: {
+	title: string;
+	close: () => void;
+	children: ReactNode;
+	cancel?: () => void;
+}) {
+	const ref = useRef<HTMLDialogElement>(null);
+	useLayoutEffect(() => {
+		const el = ref.current;
+		el?.showModal();
+		el?.querySelector("textarea")?.focus();
+		return () => el?.close();
+	}, []);
+	return (
+		<dialog
+			ref={ref}
+			className="frame-panel"
+			aria-label={title}
+			onCancel={(e) => {
+				e.preventDefault();
+				(cancel ?? close)();
+			}}
+			onPointerDown={(e) => {
+				if (e.target === e.currentTarget) close();
+			}}
+		>
+			<div>{children}</div>
+		</dialog>
+	);
+}
+
+type Hit = {
+	id: string;
+	group: string;
+	name: string;
+	about: string;
+	icon: ReactNode;
+	target?: Target;
+	heading?: string;
+	needs?: number;
+};
+function matches(items: readonly Hit[], q: string) {
+	const words = q.split(/\s+/);
+	return Array.from(
+		Map.groupBy(items, (h) => h.group),
+		([group, hits]) => {
+			const scope = group === "Spaces";
+			const found = q
+				? hits.filter(
+						(h) =>
+							(h.target && q === `#${h.target.id}`) ||
+							words.every((w) => h.name.toLowerCase().includes(w)),
+					)
+				: scope
+					? hits
+					: [];
+			const score = (h: Hit) =>
+				Number(q ? !scope && h.name.toLowerCase().startsWith(q) : !!h.needs);
+			found.sort((a, b) => score(b) - score(a));
+			return found
+				.slice(0, q ? 7 : undefined)
+				.map((h, i) => ({ ...h, heading: i ? undefined : group }));
+		},
+	).flat();
+}
+export function Jump({
+	list,
+	current,
+	open,
+	go,
+	close,
+}: {
+	list: Space[];
+	current: string;
+	open: Navigate;
+	go: (id: string) => void;
+	close: () => void;
+}) {
+	const all = list[0];
+	const items: Hit[] = [
+		...list.map((s) => ({
+			id: s.id,
+			group: "Spaces",
+			name: s.name,
+			about: s.id === current ? "You are here" : "Space",
+			icon: Array.from(s.name).slice(0, 2).join(""),
+			needs: s.needs,
+		})),
+		...all.rows.map((r) => ({
+			id: key(chat(r)),
+			group: "Conversations",
+			target: chat(r),
+			name: r.name,
+			about: r.nodes[0]?.map((n) => n.name).join(" / ") ?? "On no node",
+			icon: <Badge row={r} />,
+		})),
+		...all.snapshot.tree.map((n) => ({
+			id: key(page(n)),
+			group: "Nodes",
+			target: page(n),
+			name: n.name,
+			about:
+				path(n.id)
+					.slice(0, -1)
+					.map((n) => n.name)
+					.join(" / ") || "Node",
+			icon: <Icon name="page" />,
+		})),
+	];
+	return (
+		<Finder
+			title="Go to anything"
+			search="Go to a space, conversation, node or workspace"
+			empty="Nothing is called that."
+			items={items}
+			getMatches={matches}
+			close={close}
+			choose={(h) => (h.target ? open(h.target) : go(h.id))}
+			background={(h) => {
+				if (h.target) open(h.target, "background");
+			}}
+			render={(h) => (
+				<>
+					{h.heading && <strong>{h.heading}</strong>}
+					<span className="hit">
+						<b>{h.icon}</b>
+						<span>{h.name}</span>
+						<small>{h.about}</small>
+						{!!h.needs && <em>● {h.needs}</em>}
+					</span>
+				</>
+			)}
+		/>
+	);
+}
+
+export function Editor({
+	draft,
+	all,
+	save,
+	remove,
+	close,
+}: {
+	draft: Choice;
+	all: Space;
+	save: (c: Choice) => void;
+	remove?: () => void;
+	close: () => void;
+}) {
+	const [pick, set] = useState(draft);
+	const [search, filter] = useState("");
+	const [confirm, ask] = useState(false);
+	const [folded, fold] = useState<string[]>([]);
+	const result = spaces(all.rows, all.snapshot.tree, [pick])[0];
+	const people = result.rows.filter((r) => r.activity !== "Done");
+	const name = useRef<HTMLInputElement>(null);
+	const q = search.trim().toLowerCase();
+	function line(t: Target, show = false, removable = false) {
+		const node = t.kind === "node",
+			field = node ? "roots" : "chats",
+			picks = pick[field],
+			own = picks.includes(t.id),
+			via = result.why.get(key(t));
+		const parents = node ? Array.from(full.ancestors(t.id)) : [];
+		if (
+			!show &&
+			(q
+				? !t.name.toLowerCase().includes(q)
+				: parents.some((p) => folded.includes(p)))
+		)
+			return null;
+		const nested =
+			!show && !q && node && all.snapshot.tree.some((n) => n.parent === t.id);
+		const shut = folded.includes(t.id);
+		const row = !node && all.rows.find((r) => r.id === t.id);
+		const change = () => set({ ...pick, [field]: toggle(picks, t.id) });
+		const info = (
+			<>
+				{row ? <Badge row={row} /> : <Icon name="page" />}
+				<span>{t.name}</span>
+				{via && !own && <small>with {via}</small>}
+				{removable && (
+					<button
+						type="button"
+						className="take"
+						aria-label={`Take out ${t.name}`}
+						onClick={change}
+					>
+						<Icon name="close" />
+					</button>
+				)}
+			</>
+		);
+		return (
+			<div
+				className="pick"
+				key={key(t)}
+				style={{ paddingLeft: !show && !q ? parents.length * 12 : 0 }}
+			>
+				{show ? (
+					info
+				) : (
+					<>
+						{nested ? (
+							<button
+								type="button"
+								aria-label={`${shut ? "Unfold" : "Fold"} ${t.name}`}
+								aria-expanded={!shut}
+								onClick={() => fold(toggle(folded, t.id))}
+							>
+								<Icon name="chevron" />
+							</button>
+						) : (
+							<i />
+						)}
+						<label>
+							<input
+								type="checkbox"
+								checked={own || !!via}
+								disabled={!own && !!via}
+								aria-label={t.name}
+								onChange={change}
+							/>
+							{info}
+						</label>
+					</>
+				)}
+			</div>
+		);
+	}
+	const nodes = Array.from(full.walk()).flatMap((id) =>
+		all.snapshot.tree.filter((n) => n.id === id).map(page),
+	);
+	const chats = all.rows
+		.filter((r) => q || (!r.nodes.length && !r.pilot && r.activity !== "Done"))
+		.map(chat);
+	const selected = [...nodes, ...all.rows.map(chat)].filter((t) =>
+		(t.kind === "node" ? pick.roots : pick.chats).includes(t.id),
+	);
+	return (
+		<Panel
+			title="What is in it"
+			close={close}
+			cancel={() => {
+				if (search && document.activeElement !== name.current) filter("");
+				else close();
+			}}
+		>
+			<div className="space-edit">
+				<section>
+					<header>
+						<input
+							ref={name}
+							aria-label="Name of the space"
+							value={pick.name}
+							placeholder="Name"
+							onChange={(e) => set({ ...pick, name: e.target.value })}
+						/>
+						{remove && (
+							<button
+								type="button"
+								onClick={() => (confirm ? remove() : ask(true))}
+							>
+								{confirm ? "Confirm removal" : "Remove space"}
+							</button>
+						)}
+						<button
+							type="button"
+							disabled={!pick.name.trim()}
+							onClick={() => save({ ...pick, name: pick.name.trim() })}
+						>
+							Done
+						</button>
+					</header>
+					<input
+						aria-label="Find something to add"
+						placeholder="Find a node or conversation…"
+						value={search}
+						onChange={(e) => filter(e.target.value)}
+					/>
+					<div>
+						<h3>Nodes</h3>
+						{nodes.map((t) => line(t))}
+						<h3>Conversations{!q && " on no node"}</h3>
+						{chats.map((t) => line(t))}
+					</div>
+				</section>
+				<section>
+					<h2>In {pick.name || "this space"} now</h2>
+					<p>
+						{result.snapshot.tree.length}{" "}
+						{result.snapshot.tree.length === 1 ? "node" : "nodes"} ·{" "}
+						{people.length}{" "}
+						{people.length === 1 ? "conversation" : "conversations"} · 0
+						workspaces
+					</p>
+					<div>
+						<h3>You put in</h3>
+						{selected.map((t) => line(t, true, true))}
+						<h3>Nodes</h3>
+						{result.snapshot.tree.map((n) => line(page(n), true))}
+						<h3>Conversations</h3>
+						{people.map((r) => line(chat(r), true))}
+					</div>
+				</section>
+			</div>
+		</Panel>
+	);
+}
+export function toggle(ids: string[], id: string) {
+	return ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id];
+}
+
+export function Placement({
+	draft,
+	list,
+	space,
+	target,
+	launch,
+	finish,
+	attach,
+	change,
+	close,
+}: {
+	list: Space[];
+	space: Space;
+	target?: Target;
+	launch: Launch;
+	draft: { text: string; edit: (value: string) => void };
+	finish: (target: Target, node: string) => void;
+	attach: (id: string, node: string) => void;
+	change: (space: string, id: string) => void;
+	close: () => void;
+}) {
+	const [node, set] = useState("");
+	const title = target?.name ?? "New conversation";
+	return (
+		<Panel title={title} close={close}>
+			<section className="compose-any">
+				<header>
+					<b>{title}</b>
+					<button type="button" aria-label="Close" onClick={close}>
+						<Icon name="close" />
+					</button>
+				</header>
+				{!target && (
+					<Starter
+						draft={draft}
+						node={{ kind: "node", id: node, name: "" }}
+						launch={launch}
+						open={(t) => finish(t, node)}
+					/>
+				)}
+				<select
+					aria-label="Choose node"
+					value={node}
+					onChange={(e) =>
+						target ? attach(target.id, e.target.value) : set(e.target.value)
+					}
+				>
+					<option value="" disabled={!!target}>
+						No node
+					</option>
+					{list[0].snapshot.tree.map((n) => (
+						<option key={n.id} value={n.id}>
+							{path(n.id)
+								.map((n) => n.name)
+								.join(" / ")}
+						</option>
+					))}
+				</select>
+				{target
+					? list.slice(1).map((s) => (
+							<label key={s.id}>
+								<input
+									type="checkbox"
+									checked={s.chats.includes(target.id)}
+									onChange={() => change(s.id, target.id)}
+								/>
+								{s.name}
+							</label>
+						))
+					: !node && <small>In {space.name}</small>}
+			</section>
+		</Panel>
+	);
+}

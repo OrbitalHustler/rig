@@ -1,5 +1,6 @@
 import { type ReactNode, useState } from "react";
 import type { Navigate, Target } from "../dashboard/contract";
+import { Marks } from "../marks";
 import "./page.css";
 
 export type Start = {
@@ -16,7 +17,7 @@ export type Result =
 export type Launch = (request: Start, check: boolean) => Promise<Result>;
 
 type Draft = { text: string; edit: (value: string) => void };
-function Starter({
+export function Starter({
 	draft,
 	node,
 	open,
@@ -69,8 +70,16 @@ function Starter({
 		>
 			{error && <div role="status">{error}</div>}
 			<textarea
-				aria-label={`Start a conversation on ${node.name}`}
-				placeholder={`Start a conversation on ${node.name}`}
+				aria-label={
+					node.name
+						? `Start a conversation on ${node.name}`
+						: "Start a conversation"
+				}
+				placeholder={
+					node.name
+						? `Start a conversation on ${node.name}`
+						: "Start a conversation"
+				}
 				rows={1}
 				readOnly={busy || !!uncertain}
 				value={text}
@@ -114,7 +123,10 @@ export function NodePage({
 	return (
 		<div className="node-page">
 			<div className="node-copy">
-				<h2>{node.name}</h2>
+				<h2>
+					{node.name}
+					<Marks target={node} />
+				</h2>
 				{children}
 			</div>
 			{launch && (

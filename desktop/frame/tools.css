@@ -1,0 +1,466 @@
+.frame-host,
+.compose-any,
+.space-edit section {
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+}
+.stage,
+.rail-find,
+.rail-space,
+.frame-marks,
+.pins,
+.pins > div,
+.frame-panel header,
+.pick,
+.pick label,
+.hit,
+.compose-any form {
+	display: flex;
+	align-items: center;
+	min-width: 0;
+}
+.stage {
+	align-items: stretch;
+	flex: 1;
+	min-height: 0;
+	container-type: inline-size;
+}
+.frame-panes {
+	flex: 1;
+	min-width: 0;
+	overflow: auto;
+}
+.held {
+	position: relative;
+	width: min(32%, 490px);
+	container-type: inline-size;
+	padding: 10px 4px 10px 10px;
+}
+.held > .reader,
+.held > .node-page {
+	height: 100%;
+	border-radius: 14px;
+	overflow: hidden;
+}
+@container (max-width: 940px) {
+	.held {
+		width: 32%;
+		min-width: 210px;
+	}
+}
+@container (max-width: 679px) {
+	.held + .frame-panes .pair {
+		grid-template-columns: minmax(0, 1fr);
+		grid-template-rows: 36px minmax(0, 3fr) minmax(0, 2fr);
+		row-gap: 6px;
+	}
+}
+.frame-brand b,
+.hit > span,
+.hit small,
+.pins > :where(div) > button,
+.pick span,
+.pick small,
+.space-edit h2 {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.frame-brand,
+.frame-panel :where(header) input,
+.space-edit section,
+.frame-panel :where(header) b {
+	min-width: 0;
+}
+.rail-find {
+	gap: 4px;
+	padding: 6px 0;
+	color: var(--muted);
+}
+.rail-find button:where(:first-child) {
+	flex: 1;
+	font-size: 12px;
+	border: 1px solid var(--line);
+	gap: 6px;
+}
+.rail-find small {
+	margin-left: auto;
+}
+.rail-add {
+	color: var(--muted);
+	font-size: 12px;
+	gap: 6px;
+	flex: none;
+}
+.rail-add svg {
+	width: 14px;
+}
+
+[data-slim="true"] .rail-add {
+	width: 100%;
+	justify-content: center;
+}
+[data-slim="true"] .rail-add span {
+	display: none;
+}
+.pick button.take {
+	margin-left: auto;
+}
+
+.rail-space > :where(button) + button {
+	opacity: 0;
+	padding: 0 4px;
+	color: var(--muted);
+}
+.rail-space:where(:hover, :focus-within) > button {
+	opacity: 1;
+}
+.rail-row strong {
+	display: none;
+}
+.frame[data-slim="true"] {
+	grid-template-columns: 52px minmax(0, 1fr);
+}
+[data-slim="true"]
+	.rail
+	:is(
+		.rail-label,
+		.rail-divider,
+		.rail-edge,
+		.rail-row > span:not(.db-badge),
+		.rail-space > button + button,
+		small,
+		section:nth-of-type(n + 3),
+		.rail-find span
+	),
+:where([data-slim="true"]) .frame-brand b,
+[data-slim="true"] .rail-row:before,
+[data-slim="true"] .rail-row:after {
+	display: none;
+}
+[data-slim="true"] .rail-row strong {
+	display: block;
+	font-weight: 500;
+}
+[data-slim="true"] .rail-row {
+	padding: 0;
+	justify-content: center;
+}
+:where([data-slim="true"]) .rail-row em {
+	font-size: 0;
+	position: absolute;
+	right: 2px;
+	bottom: 5px;
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: #eeb061;
+}
+:where([data-slim="true"]) .rail-find {
+	flex-direction: column;
+}
+:where([data-slim="true"]) .rail section:where(:first-of-type) {
+	border-bottom: 1px solid var(--line);
+	margin-bottom: 6px;
+}
+[data-slim="true"] .rail-items {
+	display: block;
+	scrollbar-width: none;
+}
+:where([data-slim="true"]) .rail section:where(:nth-of-type(2)) {
+	flex-grow: 10;
+}
+.frame-marks {
+	display: inline-flex;
+	vertical-align: middle;
+	margin-left: 4px;
+	flex: none;
+	flex-wrap: wrap;
+	max-width: 100%;
+	font:
+		12px DashboardInter,
+		system-ui;
+}
+.frame-marks button,
+.frame .make-space {
+	padding: 3px;
+	height: 24px;
+	color: #929aa8;
+	font-size: 12px;
+	white-space: normal;
+}
+.frame-marks svg,
+.rail-find svg {
+	width: 15px;
+	height: 15px;
+}
+.frame-marks button:where([aria-pressed="true"]) {
+	color: #9cc4ff;
+	background: #83adff19;
+}
+:where(.db-name, .side-head):not(:hover, :focus-within)
+	.frame-marks:not(:has([aria-pressed="true"])) {
+	opacity: 0.42;
+}
+.frame .make-space {
+	margin-left: 10px;
+}
+.pins {
+	flex: none;
+	overflow: auto;
+	padding: 5px 12px;
+	gap: 8px;
+	border-bottom: 1px solid var(--line);
+}
+.pins > div {
+	flex: none;
+	background: #191b20;
+	border-radius: 7px;
+	padding-right: 4px;
+}
+.pins > :where(div) > button {
+	display: block;
+	max-width: 180px;
+}
+.frame .try {
+	margin-left: auto;
+	padding: 6px;
+	color: #98a3b2;
+}
+.try summary {
+	cursor: pointer;
+	list-style: none;
+	border: 1px dashed #414752;
+	border-radius: 6px;
+	padding: 4px 8px;
+}
+.try > div {
+	position: fixed;
+	right: 15px;
+	background: #20242c;
+	box-shadow: 0 5px 25px #0009;
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	padding: 8px;
+	z-index: 11;
+}
+.try > div {
+	top: 42px;
+	min-width: 130px;
+}
+.try small {
+	padding: 8px;
+}
+.try button {
+	display: block;
+	color: white;
+	width: 100%;
+	text-align: left;
+}
+.frame .undo-tab,
+.frame-panel :where(header) button:where(:last-child) {
+	color: #afd0ff;
+	background: #3b4557;
+	flex: none;
+}
+.frame dialog {
+	background: #17191e;
+	border-radius: 14px;
+	width: min(600px, 90vw);
+}
+.frame dialog::backdrop {
+	background: #03040899;
+}
+.frame .matches {
+	max-height: 60vh;
+}
+.matches button {
+	display: block;
+	padding: 7px 12px;
+}
+.matches :where(strong),
+.space-edit h3 {
+	display: block;
+	color: var(--muted);
+	font-size: 12px;
+	margin: 8px 0;
+	font-weight: 500;
+}
+.hit {
+	gap: 10px;
+	--size: 20px;
+}
+.hit b {
+	width: 22px;
+	font-weight: 500;
+}
+.hit small {
+	max-width: 48%;
+	font-size: 12px;
+}
+.hit em {
+	color: #efaa51;
+	font-style: normal;
+}
+.frame .frame-panel {
+	inset: 0;
+	margin: auto;
+	width: min(1050px, 96vw);
+}
+.frame-panel:has(.compose-any) {
+	max-width: 500px;
+}
+.frame-panel header {
+	gap: 5px;
+	justify-content: space-between;
+}
+.frame-panel :where(header) input {
+	flex: 1;
+}
+.space-edit {
+	display: grid;
+	grid-template-columns: 55% 45%;
+	height: 80vh;
+}
+.space-edit section,
+.compose-any {
+	padding: clamp(12px, 2vw, 25px);
+	gap: 12px;
+}
+.space-edit section + section {
+	border-left: 1px solid var(--line);
+	background: #111317;
+}
+.space-edit section > div {
+	overflow: auto;
+	min-height: 0;
+}
+.space-edit h2,
+.space-edit p {
+	margin: 0;
+	font-size: 16px;
+}
+.space-edit p,
+.pick small,
+.compose-any small {
+	font-size: 12px;
+	color: #a3aab6;
+}
+.pick,
+.pick label {
+	gap: 5px;
+	height: 30px;
+	font-size: 13px;
+}
+.pick label {
+	flex: 1;
+	cursor: pointer;
+}
+.pick input,
+.compose-any input {
+	width: 15px;
+	height: 15px;
+	flex: none;
+	accent-color: #80b4fc;
+}
+.pick i,
+.pick button {
+	width: 21px;
+	padding: 2px;
+	flex: none;
+}
+.pick :where(button[aria-expanded="true"]) svg {
+	transform: rotate(90deg);
+}
+.pick small {
+	margin-left: auto;
+	max-width: 48%;
+}
+.pick:hover {
+	background: #ffffff08;
+}
+.compose-any form {
+	gap: 10px;
+}
+.compose-any textarea {
+	flex: 1;
+	min-width: 0;
+}
+.compose-any select {
+	background: #20242c;
+	color: inherit;
+	border: 1px solid #404651;
+	padding: 8px;
+	border-radius: 8px;
+}
+.compose-any label {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.space-edit input:not([type="checkbox"]),
+.frame .matches,
+.frame .query input {
+	font:
+		14px DashboardInter,
+		system-ui;
+	letter-spacing: normal;
+	padding: 8px;
+	margin: 0;
+}
+.space-edit header input:not([type="checkbox"]) {
+	font-size: 18px;
+	font-weight: 550;
+}
+.frame-panel header {
+	border: 0;
+	padding: 0;
+}
+.rail-find {
+	white-space: nowrap;
+}
+@media (max-width: 1099px) {
+	.rail-find small {
+		display: none;
+	}
+}
+.side-reader .read-header h1:has([data-loose]) {
+	display: block;
+	font-size: 0;
+}
+.side-reader .read-header .frame-marks > :where(button:nth-child(-n + 2)) {
+	display: none;
+}
+
+.frame-marks[data-loose] button:last-child {
+	height: auto;
+	overflow-wrap: anywhere;
+}
+
+.frame .frame-panel:has(.compose-any) {
+	inset: 48px 14px auto auto;
+	margin: 0;
+}
+.frame .frame-panel:has(.compose-any)::backdrop {
+	background: #0002;
+}
+.frame .compose-any textarea {
+	background: #101115;
+}
+.frame .space-edit section > input {
+	border: 1px solid #ffffff10;
+	background: #0d0e10;
+	border-radius: 7px;
+}
+.frame .pick svg {
+	width: 14px;
+	height: 14px;
+}
+.frame .pins {
+	justify-content: safe flex-end;
+}
+.frame .pins > div:has([aria-pressed="true"]:nth-child(2)) {
+	box-shadow: inset 0 0 0 1px #8bade5;
+}

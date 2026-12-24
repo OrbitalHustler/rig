@@ -5,6 +5,7 @@ import { attention } from "../dashboard/groups";
 import { reasonText } from "../dashboard/TeamCard";
 import { Tip } from "../dashboard/Tip";
 import { Icon } from "../icon";
+import { Marks } from "../marks";
 import { outline } from "../tree";
 import type { Node, Person, Nodes as Snapshot } from "./generated";
 import "../dashboard/dashboard.css";
@@ -115,6 +116,7 @@ export function Nodes({ snapshot, open }: { snapshot: Snapshot; open: Open }) {
 						<Link target={target} open={open}>
 							{node.name}
 						</Link>
+						<Marks target={target} where="node" />
 						{folded && members.size > 1 && (
 							<small>{members.size - 1} inside</small>
 						)}

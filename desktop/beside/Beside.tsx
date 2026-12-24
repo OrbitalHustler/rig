@@ -7,6 +7,7 @@ import type { Conversation, Navigate, Target } from "../dashboard/contract";
 import { attention } from "../dashboard/groups";
 import { excerpt, Open, reasonText } from "../dashboard/TeamCard";
 import { Icon } from "../icon";
+import { Marks } from "../marks";
 import { inside, type NodeMiddle, page } from "../nodes/inside";
 import { Permission } from "../writing/Composer";
 import type { Writing } from "../writing/contract";
@@ -132,6 +133,7 @@ function Head({
 				)}
 				<Icon name="chevron" />
 			</button>
+			<Marks target={target} where="card" />
 			<button
 				type="button"
 				className="side-promote"

@@ -3,6 +3,7 @@ import { Badge } from "../dashboard/Badge";
 import { reasonText } from "../dashboard/TeamCard";
 import { Tip } from "../dashboard/Tip";
 import { Icon } from "../icon";
+import { Marks } from "../marks";
 import type { Moment } from "../questions/contract";
 import { Inbox } from "../questions/Inbox";
 import { type Controls, Panel } from "../questions/Panel";
@@ -245,7 +246,12 @@ export function Conversation({
 			<div className="read-header">
 				<Badge row={conversation} />
 				<div>
-					<h1>{name}</h1>
+					<h1>
+						{name}
+						<Marks
+							target={{ kind: "conversation", id: conversation.id, name }}
+						/>
+					</h1>
 					<WaitingFor row={conversation} open={open} links={links} />
 					<div className="read-status">
 						{conversation.questions ? (

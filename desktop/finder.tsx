@@ -11,6 +11,7 @@ export function Finder<T extends { id: number | string }>({
 	noMatch = empty,
 	items,
 	getMatches,
+	background,
 	close,
 	choose,
 	render,
@@ -23,6 +24,7 @@ export function Finder<T extends { id: number | string }>({
 	items: T[];
 	getMatches: (items: readonly T[], query: string) => T[];
 	close: () => void;
+	background?: (item: T) => void;
 	choose: (item: T) => void;
 	render: (item: T) => ReactNode;
 	heading?: ReactNode;
@@ -103,7 +105,18 @@ export function Finder<T extends { id: number | string }>({
 							key={item.id}
 							className={cursor === i ? "highlight" : ""}
 							onFocus={() => setSelected(item.id)}
-							onClick={() => select(item)}
+							onAuxClick={(e) => {
+								if (e.button === 1 && background) {
+									close();
+									background(item);
+								}
+							}}
+							onClick={(e) => {
+								if (background && (e.ctrlKey || e.metaKey)) {
+									close();
+									background(item);
+								} else select(item);
+							}}
 						>
 							{render(item)}
 						</button>

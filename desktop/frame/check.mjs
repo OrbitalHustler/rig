@@ -32,6 +32,7 @@ try {
 		const errors = [];
 		page.on("pageerror", (err) => errors.push(err.message));
 		page.setDefaultTimeout(3500);
+		await page.goto("about:blank#prior");
 		await page.goto(`${server.resolvedUrls.local[0]}app/`);
 		page.on("console", (m) => {
 			if (m.type() === "error" || m.type() === "warning") errors.push(m.text());
@@ -54,6 +55,9 @@ try {
 				path: join(proof, `frame-${name}-${width}.png`),
 			});
 		};
+		await page.locator(".try summary").click();
+		await nav("a lot");
+		if (width === 760) await btn(rail, "Show the names").click();
 		await expect(rail.locator("section")).toHaveCount(4);
 		await expect(
 			rail.getByRole("region", { name: "Nodes" }).locator(".rail-row"),
@@ -105,6 +109,27 @@ try {
 		await link(view, "Rig pilot").click();
 		const field = middle.getByRole("textbox", { name: "Message" });
 		await field.fill("Keep this here");
+		await field.press("Alt+ArrowLeft");
+		assert.equal(await field.evaluate((el) => el.selectionStart), 10);
+		await field.press("Alt+ArrowRight");
+		assert.equal(await field.evaluate((el) => el.selectionStart), 14);
+		const cdp = await page.context().newCDPSession(page);
+		async function mouse(button) {
+			for (const type of ["mousePressed", "mouseReleased"])
+				await cdp.send("Input.dispatchMouseEvent", {
+					type,
+					x: 450,
+					y: 500,
+					button,
+					clickCount: 1,
+				});
+		}
+		await mouse("back");
+		await expect(list).toBeVisible();
+		assert.equal(await list.evaluate((el) => el.scrollTop), dashboardAt);
+		await mouse("forward");
+		await expect(field).toHaveValue("Keep this here");
+
 		await btn(side, "Live page sequence").click();
 		await link(side.locator(".side-tree"), "Migration tests").click();
 		await expect(side.locator(".permission")).toContainText("cargo test");
@@ -277,6 +302,196 @@ try {
 		await btn(view, "Done Migration tests").click();
 		await btn(view, "Undo Migration tests").click();
 		await expect(btn(view, "Done Migration tests")).toHaveCount(1);
+		const press = (k) => page.keyboard.press(k);
+		const scene = async (name) => {
+			await page.locator(".try summary").click();
+			await nav(name);
+		};
+		await scene("reset");
+		await expect(top.locator(".frame-tab")).toHaveCount(0);
+		await expect(
+			rail.locator("section[aria-label=Nodes] .rail-row"),
+		).toHaveCount(20);
+		if (width === 760) await press("Control+b");
+		await press("Control+b");
+		await expect(btn(rail, "Show the names")).toBeVisible();
+		await shot("narrow");
+		await btn(rail, "New space").click();
+		await expect(page.getByLabel("Name of the space")).toHaveValue("");
+		await press("Escape");
+		await expect(btn(rail, "Show the names")).toBeVisible();
+
+		await btn(rail, "Kitchen").click();
+		await press("Control+b");
+		await press("Alt+Shift+ArrowUp");
+		await expect(page.locator(".frame-brand")).toHaveText("Live pages");
+		await press("Alt+Shift+ArrowDown");
+		await press("Alt+Backquote");
+		await expect(page.locator(".frame-brand")).toHaveText("Live pages");
+		await press("Alt+Shift+1");
+		await press("Control+k");
+		await press("Control+k");
+		await expect(page.getByRole("dialog")).toHaveCount(0);
+		await nav("Go to anything");
+		const dialog = page.getByRole("dialog"),
+			query = dialog.getByRole("textbox");
+		await expect(dialog.locator(".matches button")).toHaveCount(5);
+		await query.fill("live");
+		await shot("jump");
+		await query.fill("TeStS MIG");
+		await press("Enter");
+		await expect(middle.locator("h1")).toHaveText("Migration tests");
+		await press("Control+k");
+		await query.fill("#1");
+		await expect(dialog.locator(".matches button")).toHaveCount(2);
+		await press("ArrowDown");
+		await press("ArrowUp");
+		await press("Enter");
+		await expect(field).toHaveValue("");
+		await field.fill("Draft here");
+		await btn(middle, "Pin Rig pilot").click();
+		await btn(middle, "Hold Rig pilot").click();
+		await press("Alt+v");
+		await expect(page.locator(".held")).toBeVisible();
+		await shot("pinned");
+		await press("Alt+1");
+		await link(page.locator(".held"), "Live page sequence").click();
+		await expect(middle.locator("h1")).toHaveText("Live page sequence");
+		await shot("held");
+		await btn(page.locator(".pins"), "Release Rig pilot").click();
+		await press("Alt+2");
+		await expect(field).toHaveValue("Draft here");
+		await press("Alt+w");
+		await expect(btn(top, "Rig pilot")).toHaveCount(0);
+		await nav("Undo");
+		await expect(middle.locator("h1")).toHaveText("Live page sequence");
+		await press("Alt+2");
+		await expect(field).toHaveValue("Draft here");
+		await press("Alt+c");
+		await btn(rail, "New space").click();
+		await dialog.getByLabel("Name of the space").fill("Remodel");
+		await dialog.getByRole("checkbox", { name: "New kitchen" }).check();
+		await expect(
+			dialog.getByRole("checkbox", { name: "Oven", exact: true }),
+		).toBeDisabled();
+		await shot("edit");
+		await btn(dialog, "Done").click();
+		await expect(page.locator(".pins")).toHaveCount(0);
+		await expect(view).toContainText("Quote comparison");
+		await press("Alt+n");
+		await shot("start");
+		await expect(dialog.getByRole("textbox")).toBeFocused();
+		await page.keyboard.type("Order");
+		await press("Escape");
+		await press("Alt+n");
+		await expect(dialog.getByRole("textbox")).toHaveValue("Order");
+		await dialog.getByRole("textbox").fill("Order a sink");
+		await press("Enter");
+		await expect(middle.locator("h1")).toContainText("Order a sink");
+		await nav("New conversation");
+		await dialog.getByRole("textbox").fill("Review the drawing");
+		await press("Enter");
+		await expect(side.locator("[data-expanded=true]")).toContainText(
+			"Review the drawing",
+		);
+		await btn(side, "No node · In Remodel").click();
+		await dialog.getByRole("checkbox", { name: "Money" }).check();
+		await dialog.getByRole("combobox").selectOption("9");
+		await nav("Conversations");
+		await expect(view).toContainText("Order a sink");
+		await expect(view).not.toContainText("Review the drawing");
+		await btn(rail, "Edit Remodel").click();
+		await dialog.getByLabel("Name of the space").fill("Kitchen plan");
+		await btn(dialog, "Done").click();
+		await press("Alt+1");
+		await expect(middle).toContainText("Order a sink");
+		await btn(rail, "Edit Kitchen plan").click();
+		await btn(dialog, "Remove space").click();
+		await btn(dialog, "Confirm removal").click();
+		await expect(page.locator(".frame-brand")).toHaveText(
+			"All of this computer",
+		);
+		await press("Alt+v");
+		await btn(view.locator('[data-node="8"]'), "Go to its space").click();
+		await expect(page.locator(".frame-brand")).toHaveText("Live pages");
+		await press("Alt+ArrowLeft");
+		await btn(view.locator('[data-node="9"]'), "New space").click();
+		await expect(page.locator(".frame-brand")).toHaveText("Bug fixes");
+		await expect(middle.locator("h2")).toHaveText("Bug fixes");
+		await expect(view).toContainText("Review the drawing");
+		await nav("Back");
+		await expect(btn(top, "Nodes")).toHaveAttribute("aria-current", "true");
+		await expect(page.locator(".frame-brand")).toHaveText(
+			"All of this computer",
+		);
+		await nav("Forward");
+		await expect(middle.locator("h2")).toHaveText("Bug fixes");
+		await scene("a lot");
+		if (width === 760) await press("Control+b");
+		const click = (name) => btn(rail, name).click();
+		await click("Rig pilot");
+		await click("Editor");
+		await click("Quick open resize fix");
+		await click("Editor polish");
+		await press("Alt+w");
+		await click("All of this computer");
+		await click("Guide pilot");
+		await nav("Undo");
+		await expect(middle.locator("h1")).toHaveText("Guide pilot");
+		await click("Editor");
+		await press("Alt+1");
+		await expect(middle.locator("h1")).toHaveText("Quick open resize fix");
+		await press("Alt+2");
+		await expect(middle.locator("h1")).toHaveText("Editor polish");
+		await press("Alt+w");
+		await click("Editor polish");
+		await expect(btn(top, "Undo")).toHaveCount(0);
+		await click("Edit Editor");
+		const filter = dialog.getByLabel("Find something to add");
+		await expect(dialog).not.toContainText("Sidebar resize");
+		await filter.fill("Sidebar resize");
+		await expect(
+			dialog.getByRole("checkbox", { name: "Sidebar resize" }),
+		).toBeVisible();
+		await press("Escape");
+		await press("Escape");
+		await expect(dialog).toHaveCount(0);
+		await click("New space");
+		const name = dialog.getByLabel("Name of the space");
+		await name.fill("Project");
+		await filter.fill("Rig pilot");
+		const rig = dialog.getByRole("checkbox", {
+			name: "Rig pilot",
+			exact: true,
+		});
+		await rig.check();
+		await press("Escape");
+		await expect(name).toHaveValue("Project");
+		await expect(filter).toHaveValue("");
+		await expect(rig).toHaveCount(0);
+		await dialog
+			.getByRole("checkbox", { name: "Live pages", exact: true })
+			.check();
+		await filter.fill("Oven");
+		await btn(dialog, "Take out Rig pilot").click();
+		await filter.fill("Rig pilot");
+		await expect(rig).toBeChecked();
+		await expect(rig).toBeDisabled();
+		await shot("large-editor");
+		await btn(dialog, "Done").click();
+		await expect(view).toContainText("Rig pilot");
+		await press("Control+k");
+		await query.fill("#1");
+		await press("ArrowDown");
+		await press("Enter");
+		await expect(middle.locator("h2")).toHaveText("Rig development");
+		await page.clock.install();
+		await press("Alt+w");
+		await expect(btn(top, "Undo")).toBeVisible();
+		await page.clock.fastForward(8001);
+		await expect(btn(top, "Undo")).toHaveCount(0);
+		await scene("reset");
+		await expect(page.locator(".pins")).toHaveCount(0);
 		assert.deepEqual(errors, []);
 		console.log("Frame passed", width);
 		await page.close();

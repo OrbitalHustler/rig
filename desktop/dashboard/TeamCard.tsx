@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Marks } from "../marks";
 import { Badge } from "./Badge";
 import type {
 	Click,
@@ -184,6 +185,7 @@ function ConversationLine({
 								{name}
 							</Open>
 						)}
+						<Marks target={{ kind: "conversation", id, name }} where="card" />
 						{since !== null && (
 							<time
 								dateTime={new Date(since * 1000).toISOString()}

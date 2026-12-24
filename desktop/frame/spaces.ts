@@ -12,9 +12,31 @@ const picks: Record<string, string[]> = {
 	Money: ["13"],
 	Move: ["21"],
 };
-const full = outline(many.tree, new Set<string>());
+export type Choice = {
+	id: string;
+	name: string;
+	roots: string[];
+	chats: string[];
+	pins: Target[];
+	held?: Target;
+};
+export function choice(id: string, name: string, roots: string[] = []): Choice {
+	return { id, name, roots, chats: [], pins: [] };
+}
+export function defaults(lot: boolean) {
+	return Object.entries(picks)
+		.filter(([id]) => lot || id !== "Move")
+		.map(([id, roots]) =>
+			choice(id, id === "All" ? "All of this computer" : id, roots),
+		);
+}
+export const full = outline(many.tree, new Set<string>());
 const ordered = Array.from(full.walk());
-export function spaces(rows: Conversation[]) {
+export function spaces(
+	rows: Conversation[],
+	tree: Nodes["tree"],
+	choices: Choice[],
+) {
 	// A receipt changes where a row is shown, never which team owns it.
 	const byId = new Map(rows.map((r) => [r.id, r]));
 	const teams = Array.from(
@@ -49,25 +71,43 @@ export function spaces(rows: Conversation[]) {
 				];
 			}),
 	);
-	return Object.entries(picks).map(([name, roots]) => {
+	return choices.map((pick) => {
+		const { roots } = pick;
+		const why = new Map<string, string>();
+		for (const id of ordered) {
+			const parent = Array.from(full.ancestors(id)).find((n) =>
+				roots.includes(n),
+			);
+			if (parent) why.set(`node/${id}`, full.byId.get(parent)?.name ?? parent);
+		}
 		const ids = new Set(
 			ordered.filter(
 				(id) =>
-					!roots.length ||
-					roots.includes(id) ||
-					Array.from(full.ancestors(id)).some((n) => roots.includes(n)),
+					pick.id === "All" || roots.includes(id) || why.has(`node/${id}`),
 			),
 		);
 		const inside = teams
-			.filter(
-				(team) =>
-					!roots.length ||
-					team.some((r) => r.nodes.some((p) => ids.has(p.at(-1)?.id ?? ""))),
-			)
+			.filter((team) => {
+				if (pick.id === "All") return true;
+				const source = team.find(
+					(r) =>
+						pick.chats.includes(r.id) ||
+						r.nodes.some((p) => ids.has(p.at(-1)?.id ?? "")),
+				);
+				if (!source) return false;
+				for (const row of team) {
+					const node = row.nodes
+						.find((p) => ids.has(p.at(-1)?.id ?? ""))
+						?.at(-1);
+					if (!pick.chats.includes(row.id))
+						why.set(`conversation/${row.id}`, node?.name ?? source.name);
+				}
+				return true;
+			})
 			.flat();
 		const members = new Set(inside.map((r) => r.id));
 		const snapshot: Nodes = {
-			tree: many.tree
+			tree: tree
 				.filter((n) => ids.has(n.id))
 				.map((n) =>
 					n.parent && !ids.has(n.parent) ? { ...n, parent: null } : n,
@@ -77,7 +117,8 @@ export function spaces(rows: Conversation[]) {
 				.map((r) => ({ ...r, nodes: r.nodes.filter((id) => ids.has(id)) })),
 		};
 		return {
-			name,
+			...pick,
+			why,
 			snapshot,
 			rows: inside,
 			needs: inside.filter(attention).length,
@@ -107,7 +148,7 @@ export function lists(space: Space, all: Space, middle?: Target) {
 		const branch = new Set([root, ...full.walk(root)]);
 		tree = [
 			...tree.filter((n) => !branch.has(n.id)),
-			...many.tree.filter((n) => branch.has(n.id)),
+			...all.snapshot.tree.filter((n) => branch.has(n.id)),
 		];
 	}
 	const index = outline(tree, new Set<string>());

@@ -207,10 +207,17 @@ function changed(entry: Entry, state: State): Entry {
 	};
 	return { ...entry, state, row };
 }
-export function useWorld() {
+export function useWorld(lot: boolean) {
+	const tree = lot ? many.tree : many.tree.slice(0, 20);
 	const [drafts, edit] = useState<Record<string, string>>({});
 	const [entries, set] = useState(
-		() => new Map(manyRows.map((row) => [row.id, example(row)])),
+		() =>
+			new Map(
+				(lot ? manyRows : manyRows.slice(0, 41)).map((row) => [
+					row.id,
+					example(row),
+				]),
+			),
 	);
 	function update(id: string, change: (entry: Entry) => Entry) {
 		set((all) => {
@@ -220,7 +227,7 @@ export function useWorld() {
 	}
 	const rows = Array.from(entries.values(), (e) => e.row);
 	const links = peopleLinks(rows);
-	for (const { id, name } of many.tree)
+	for (const { id, name } of tree)
 		links[`rig:node/${id}`] = { kind: "node", id, name };
 	const act: DashboardProps["act"] = async (click) => {
 		const e = entries.get(click.id);
@@ -263,7 +270,7 @@ export function useWorld() {
 			id: key,
 			turn: key,
 			name: text.trim().split(/\s+/).slice(0, 6).join(" ").slice(0, 60),
-			nodes: [path(node)],
+			nodes: node ? [path(node)] : [],
 			agent: "codex",
 			activity: "Working",
 			section: "Working",
@@ -315,6 +322,12 @@ export function useWorld() {
 			},
 		};
 	}
+	function draft(id: string) {
+		return {
+			text: drafts[id] ?? "",
+			edit: (text: string) => edit((d) => ({ ...d, [id]: text })),
+		};
+	}
 	function render(target: Target, open: Navigate, middle = false) {
 		const { id } = target;
 		if (target.kind === "node") {
@@ -324,18 +337,17 @@ export function useWorld() {
 			return (
 				<NodePage
 					node={target}
-					draft={{
-						text: drafts[id] ?? "",
-						edit: (text) => edit((d) => ({ ...d, [id]: text })),
-					}}
+					draft={draft(id)}
 					launch={middle ? launch : undefined}
 					open={open}
 				>
-					{(children.get(id) ?? []).map((n) => (
-						<Open key={n.id} open={open} target={page(n)}>
-							{n.name}
-						</Open>
-					))}
+					{(children.get(id) ?? [])
+						.filter((n) => tree.includes(n))
+						.map((n) => (
+							<Open key={n.id} open={open} target={page(n)}>
+								{n.name}
+							</Open>
+						))}
 					{linked.map((r) => (
 						<p key={r.id}>
 							<Open open={open} target={chat(r)}>
@@ -380,5 +392,15 @@ export function useWorld() {
 			/>
 		);
 	}
-	return { rows, render, writing, act, now };
+	function attach(id: string, node: string) {
+		update(id, (e) => {
+			const nodes = [path(node)];
+			return {
+				...e,
+				row: { ...e.row, nodes },
+				previous: e.previous && { ...e.previous, nodes },
+			};
+		});
+	}
+	return { draft, tree, launch, attach, rows, render, writing, act, now };
 }
