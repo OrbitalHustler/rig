@@ -3,9 +3,8 @@ use super::{
     CoreStore, IMPORTED,
     codex::{
         self,
-        listener::{Listener, Update, now},
+        listener::{Listener, Target, Update, now},
     },
-    reads::Target,
     working_directory,
 };
 use anyhow::Result;

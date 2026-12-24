@@ -3,11 +3,18 @@ import { Icon } from "../icon";
 import { Badge } from "./Badge";
 import type { Click, DashboardProps, NodeRef, Snapshot } from "./contract";
 import { attention, groups } from "./groups";
-import { clock, Open, reasonText, TeamCard } from "./TeamCard";
+import {
+	clock,
+	label,
+	nameTarget,
+	Open,
+	RigNumber,
+	reasonText,
+	TeamCard,
+} from "./TeamCard";
 import { Tip } from "./Tip";
 import "./dashboard.css";
 
-const nameTarget = ".db-name > :first-child";
 function jump(el: HTMLElement) {
 	el.scrollIntoView({ block: "center" });
 	el.querySelector<HTMLElement>(nameTarget)?.focus({ preventScroll: true });
@@ -66,7 +73,7 @@ function Shortcuts({
 								key={row.id}
 								type="button"
 								data-ancestor={!attention(row)}
-								data-tip={`${row.name}\n${reasonText(row)}`}
+								data-tip={`${label(row)}\n${reasonText(row)}`}
 								style={{ paddingLeft: Math.min(depth, 5) * 15 }}
 								onClick={(e) => {
 									setExpanded(false);
@@ -80,6 +87,9 @@ function Shortcuts({
 							>
 								<Badge row={row} />
 								<span>{row.name}</span>
+								{row.agent !== "rig" && (
+									<RigNumber id={row.id} name={row.name} />
+								)}
 								{attention(row) && <small>{reasonText(row)}</small>}
 							</button>
 						))}
@@ -111,10 +121,11 @@ function Names({
 					key={id}
 					target={{ id, name, kind: "conversation" }}
 					open={open}
-					tip={terminal ? "Terminal only · status unknown" : `Open ${name}`}
+					tip={terminal ? "Terminal only · status unknown" : undefined}
 				>
 					<Badge row={{ id, agent: terminal ? "claude" : "codex" }} />
 					<span>{name}</span>
+					<RigNumber id={id} name={name} />
 					<Icon name="forward" />
 				</Open>
 			))}
@@ -124,6 +135,7 @@ function Names({
 
 export function Dashboard({
 	snapshot,
+	checkLaunch,
 	connected,
 	now,
 	act,
@@ -143,7 +155,7 @@ export function Dashboard({
 	const [warning, setWarning] = useState("");
 	const sets = useMemo(() => groups(rows), [rows]);
 	const pending = useRef<HTMLElement | null>(null);
-	const list = useRef<HTMLElement>(null);
+	const list = useRef<HTMLDivElement>(null);
 	useLayoutEffect(() => {
 		const next = pending.current;
 		if (!next || document.activeElement !== document.body) return;
@@ -170,7 +182,8 @@ export function Dashboard({
 				neighbours[index + 1] ?? neighbours[index - 1]
 			)?.querySelector<HTMLElement>(nameTarget) ?? list.current;
 		setWarning("");
-		const name = rows.find((r) => r.id === id)?.name;
+		const row = rows.find((r) => r.id === id);
+		const name = row ? label(row) : `#${id}`;
 		const result = await act(click).catch(() => "unknown");
 		if (result !== "applied") {
 			pending.current = null;
@@ -196,6 +209,14 @@ export function Dashboard({
 				}
 			}}
 		>
+			{checkLaunch && (
+				<div className="db-warning" role="status">
+					Launch unconfirmed.
+					<button type="button" onClick={checkLaunch}>
+						Check in All conversations
+					</button>
+				</div>
+			)}
 			{warning && (
 				<div className="db-warning" role="alert">
 					{warning}{" "}
@@ -221,8 +242,11 @@ export function Dashboard({
 			) : null}
 			{sets.length || failed.length || terminal.length ? (
 				<div className="db-layout">
-					<Shortcuts sets={sets} complete={complete && !terminal.length} />
-					<main
+					<Shortcuts
+						sets={sets}
+						complete={complete && !terminal.length && !checkLaunch}
+					/>
+					<div
 						className="db-list"
 						ref={list}
 						tabIndex={-1}
@@ -321,9 +345,9 @@ export function Dashboard({
 						{terminal.length > 0 && (
 							<Names items={terminal} open={open} terminal />
 						)}
-					</main>
+					</div>
 				</div>
-			) : (
+			) : checkLaunch && complete ? null : (
 				<div className="db-empty">
 					<Icon name="rig" />
 					{!complete ? (

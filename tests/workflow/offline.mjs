@@ -557,7 +557,7 @@ function checkIdle(result, link) {
 checkIdle(await cli("status", lead.id), lead);
 assert.equal((await cli("status", batcher.id)).status.type, "active");
 assert.equal(wakes, 0);
-await rows(["Idle", "Working", "Idle"], "follow-up");
+await rows(["Finished", "Working", "Finished"], "follow-up");
 follow.release.resolve();
 await finished(lead, 2);
 const turn = history(await cli("read", batcher.id), batcher, draw, follow);
@@ -594,7 +594,7 @@ history(await cli("read", lead.id), lead, kickoff, {
 });
 assert.equal(wakes, 1);
 await rejectsIdentity(batcher.threadId);
-await rows(["Idle", "Idle", "Idle"], "completed");
+await rows(["Finished", "Finished", "Finished"], "completed");
 const { testLink } = await import("./link.mjs");
 await testLink({
 	execute,

@@ -18,10 +18,6 @@ pub enum Query {
         worker: String,
         coordinator: String,
     },
-    Activity {
-        page: Option<i64>,
-        root: String,
-    },
     Sidebar,
 }
 
@@ -36,16 +32,7 @@ pub enum Snapshot {
         worker: Option<Bound>,
     },
     Pair([Bound; 2]),
-    Activity(Vec<Target>),
     Sidebar(Vec<Attachment>),
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct Target {
-    pub(super) key: String,
-    pub(super) thread: String,
-    pub(super) cwd: String,
-    pub(super) imported: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -73,7 +60,6 @@ impl Query {
             Self::Binding { .. } => "binding",
             Self::Caller { .. } => "caller",
             Self::Pair { .. } => "pair",
-            Self::Activity { .. } => "activity",
             Self::Sidebar => "sidebar",
         }
     }
@@ -81,7 +67,7 @@ impl Query {
     fn role(&self) -> StoragePeer {
         match self {
             Self::Binding { .. } | Self::Caller { .. } | Self::Pair { .. } => StoragePeer::Cli,
-            Self::Activity { .. } | Self::Sidebar => StoragePeer::Bridge,
+            Self::Sidebar => StoragePeer::Bridge,
         }
     }
 
@@ -139,7 +125,6 @@ impl Query {
                 worker,
                 coordinator,
             } => Snapshot::Pair(Bound::saved_pair(&tx, worker, coordinator)?),
-            Self::Activity { page, root } => Snapshot::Activity(targets(&tx, *page, root)?),
             Self::Sidebar => Snapshot::Sidebar(attachments(&tx)?),
         })
     }
@@ -219,33 +204,6 @@ pub(super) fn placement(db: &Connection, key: &str) -> Result<Placement> {
 
 pub(super) fn single<T>(items: &[T]) -> Option<&T> {
     if let [one] = items { Some(one) } else { None }
-}
-
-fn targets(db: &Connection, page: Option<i64>, root: &str) -> Result<Vec<Target>> {
-    let imported = IMPORTED;
-    let mut query = db.prepare(&format!(
-        "SELECT DISTINCT rig,session,cwd,{imported} FROM conversations
-         LEFT JOIN links USING(rig) LEFT JOIN pages ON pages.id=node
-         WHERE pages.deleted IS NULL AND (?1 IS NULL OR node=?1)
-         AND provider='codex' AND root=? AND session IS NOT NULL ORDER BY number"
-    ))?;
-    let mut rows = query.query(params![page, root])?;
-    let mut result = Vec::new();
-    let mut budget = transport::READ_LIMIT;
-    while let Some(row) = rows.next()? {
-        let key = row.get_ref(0)?.as_str()?;
-        let thread = row.get_ref(1)?.as_str()?;
-        let imported = row.get(3)?;
-        let cwd = working_directory(db, row.get_ref(2)?.as_str()?, imported)?;
-        charge(&mut budget, &[key, thread, &cwd])?;
-        result.push(Target {
-            key: key.into(),
-            thread: thread.into(),
-            cwd,
-            imported,
-        });
-    }
-    Ok(result)
 }
 
 fn attachments(db: &rusqlite::Transaction<'_>) -> Result<Vec<Attachment>> {

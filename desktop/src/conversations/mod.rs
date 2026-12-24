@@ -1,7 +1,6 @@
 mod claude;
 pub(crate) mod cli;
 pub(crate) mod codex;
-pub(crate) use codex::activity;
 mod command;
 pub(crate) mod reads;
 pub(crate) use reads::sidebar;

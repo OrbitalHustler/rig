@@ -34,8 +34,7 @@ function fixture(t) {
 		return storage;
 	}
 	t.after(async () => {
-		await exitFixture(app);
-		await storage?.stop();
+		await Promise.all([exitFixture(app), storage?.stop()]);
 		db.close();
 		rmSync(home, { recursive: true, force: true });
 	});
@@ -49,6 +48,10 @@ function fixture(t) {
 			timeout: 10000,
 		});
 		const child = app.process();
+		// Playwright can discard the process handle before the after hook runs.
+		child.once("exit", () => {
+			app = undefined;
+		});
 		const win = await app.firstWindow({ timeout: 5000 });
 		win.setDefaultTimeout(5000);
 		async function send(fields = {}) {
@@ -111,7 +114,7 @@ test("only a live matching renderer can authorize a drain", async (t) => {
 	const { launch, profile, db } = fixture(t);
 	const first = await launch();
 	await expect(first.win.getByRole("heading")).toHaveText(
-		"Create your first page",
+		"No conversations yet",
 	);
 	const old = await first.send();
 	assert.equal(old.status, "healthy");
@@ -119,7 +122,7 @@ test("only a live matching renderer can authorize a drain", async (t) => {
 	await first.manual();
 	assert.equal(existsSync(join(profile, ".control/desktop.sock")), false);
 	const { win, send, exit } = await launch();
-	await expect(win.getByRole("heading")).toHaveText("Create your first page");
+	await expect(win.getByRole("heading")).toHaveText("No conversations yet");
 	const { instance, status } = await send();
 	assert.equal(status, "healthy");
 	assert.notEqual(instance, old.instance);
@@ -201,7 +204,7 @@ test("a permissive control directory cannot prove the editor identity", async (t
 test("losing the caller during a blocked drain cannot release the close slot", async (t) => {
 	const { profile, db, launch } = fixture(t);
 	const { win, send, exit } = await launch();
-	await expect(win.getByRole("heading")).toHaveText("Create your first page");
+	await expect(win.getByRole("heading")).toHaveText("No conversations yet");
 	const path = join(profile, ".control", "desktop.sock");
 	const malformed = createConnection(path);
 	malformed.end("{");

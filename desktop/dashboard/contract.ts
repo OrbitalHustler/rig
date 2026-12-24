@@ -16,6 +16,7 @@ export type Click = {
 };
 export type DashboardProps = {
 	snapshot: Dashboard | null;
+	checkLaunch?: () => void;
 	connected: boolean;
 	now: number;
 	open: Navigate;

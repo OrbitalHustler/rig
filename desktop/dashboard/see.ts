@@ -1,0 +1,93 @@
+import type { Click, DashboardSnapshot, SeeBridge } from "./contract";
+import { reasonText } from "./groups";
+
+// Subscribe first. A burst during a read requires only one follow-up.
+export function watch<T>(
+	subscribe: SeeBridge["onDashboard"],
+	read: () => Promise<T | undefined>,
+	publish: (value?: T) => void,
+) {
+	let disposed = false,
+		reading = false,
+		dirty = false;
+	let retry: number | undefined;
+	async function refresh() {
+		if (disposed) return;
+		dirty = true;
+		if (reading) return;
+		reading = true;
+		clearTimeout(retry);
+		while (dirty && !disposed) {
+			dirty = false;
+			const result = await read().catch(() => undefined);
+			if (disposed) return;
+			publish(result);
+			if (!result && !dirty) retry = window.setTimeout(refresh, 2000);
+		}
+		reading = false;
+	}
+	const stop = subscribe(refresh);
+	void refresh();
+	return {
+		refresh,
+		stop() {
+			disposed = true;
+			clearTimeout(retry);
+			stop();
+		},
+	};
+}
+
+// One per window. Only a read can change a row.
+export class See {
+	snapshot: DashboardSnapshot | null = null;
+	available = true;
+	private reader?: ReturnType<typeof watch>;
+	private pending = new Map<string, ReturnType<SeeBridge["dashboardAction"]>>();
+	constructor(
+		private bridge: SeeBridge,
+		private render: () => void,
+	) {
+		this.connect(true);
+	}
+	connect(online: boolean) {
+		this.reader?.stop();
+		this.available = online && !this.snapshot;
+		this.reader = online
+			? watch(this.bridge.onDashboard, this.bridge.dashboard, (next) => {
+					if (next) this.snapshot = next;
+					this.available = !!next;
+					this.render();
+				})
+			: undefined;
+	}
+	status(number: number | null) {
+		const id = String(number);
+		if (!this.available) return "Unavailable";
+		if (!this.snapshot) return "Checking";
+		const row = this.snapshot.rows.find((r) => r.id === id);
+		if (!this.snapshot.checkedIds.includes(id)) return "Not checked";
+		return row ? reasonText(row) : "Idle";
+	}
+	async act(click: Click) {
+		const key = JSON.stringify(click);
+		const sent = this.pending.get(key);
+		if (sent) return sent;
+		if (!this.available) return "unknown" as const;
+		const result = this.send(click);
+		this.pending.set(key, result);
+		try {
+			return await result;
+		} finally {
+			this.pending.delete(key);
+			void this.reader?.refresh();
+		}
+	}
+	private async send(click: Click) {
+		try {
+			return await this.bridge.dashboardAction(click);
+		} catch {
+			return "unknown" as const;
+		}
+	}
+}

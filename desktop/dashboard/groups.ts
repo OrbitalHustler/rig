@@ -113,3 +113,10 @@ export function groups(rows: Conversation[]) {
 		];
 	});
 }
+
+export function reasonText(row: Pick<Conversation, "reason" | "questions">) {
+	const count = row.questions;
+	if (!count) return row.reason;
+	const words = `${count} question${count === 1 ? "" : "s"}`;
+	return row.reason === "Needs an answer" ? words : `${words} · ${row.reason}`;
+}

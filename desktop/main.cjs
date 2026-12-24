@@ -62,11 +62,10 @@ function boundedJob(binary, args, timeout, input, signal) {
 	// bindings. Never run a native job from this disposable window.
 	if (process.env.RIG_INSTALL_TRIAL) throw new Error("Installation trial");
 	const [command, action] = args;
-	const activity = binary === "rig-core" && command === "--activity";
 	const mutation =
 		(command === "conversation" && action === "send") ||
 		(command === "wake" && action === "submit");
-	const limit = (activity ? 1 : 8) * 1024 * 1024;
+	const limit = 8 * 1024 * 1024;
 	const child = spawn(join(__dirname, "../target/debug", binary), args, {
 		signal,
 		env:
@@ -174,30 +173,6 @@ function openWindow(diagnostics) {
 		(ok) => announce("connection", ok),
 		() => announce("dashboardChanged"),
 	);
-	let probe;
-	ipcMain.handle("activity", async (event, page) => {
-		if (
-			!trusted(event) ||
-			stopping ||
-			probe ||
-			(page !== null && !validPage(page))
-		)
-			return;
-		try {
-			probe = boundedJob(
-				"rig-core",
-				["--activity", database, page === null ? "all" : String(page)],
-				1500,
-			);
-			const { code, stdout } = await probe.closed;
-			if (code !== 0) return;
-			return JSON.parse(stdout);
-		} catch {
-			return;
-		} finally {
-			probe = undefined;
-		}
-	});
 	async function readWindow(operation) {
 		if (stopping || !core.current) return;
 		try {
@@ -553,11 +528,9 @@ function openWindow(diagnostics) {
 		if (stopping) return;
 		stopping = true;
 		core.pause();
-		probe?.child.kill("SIGKILL");
 		inspection?.child.kill("SIGKILL");
 		for (const reader of jobs.values()) reader?.kill("SIGKILL");
 		await Promise.allSettled([
-			probe?.closed,
 			inspection?.closed,
 			submission,
 			core.current?.stop(),

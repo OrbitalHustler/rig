@@ -131,11 +131,13 @@ export const LinkAction = createContext<
 	((key: { rig: string; to: number }) => React.ReactNode) | null
 >(null);
 export function Journal({
+	events,
 	id,
 	settings,
 }: {
 	id: string;
 	settings: JournalSettings;
+	events?: React.ReactNode;
 }) {
 	const link = useContext(LinkAction);
 	const changing = settings.changing(id);
@@ -267,13 +269,15 @@ export function Journal({
 				/>
 				{/* Keep focused entries mounted across background publication. */}
 				<div ref={trackFocus} className="timeline">
+					{events}
 					{snapshot?.edits?.map((edit) => (
 						<PageEdit key={`${edit.id}-${edit.revision}`} edit={edit} />
 					))}
 					{!snapshot?.edits?.length && entries?.length === 0 && (
 						<p>
-							No entries yet. Generate an entry to review completed turns.
-							Routine updates may stay quiet.
+							{events ? "No bookkeeping entries yet." : "No entries yet."}{" "}
+							Generate an entry to review completed turns. Routine updates may
+							stay quiet.
 						</p>
 					)}
 					{entries?.map((entry, index) => {

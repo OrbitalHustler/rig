@@ -163,12 +163,6 @@ pub fn desktop() -> Result<()> {
                 ))
             })
         }
-        (Some("--activity"), [db, page]) => {
-            let page = page.to_str().context("Invalid page")?;
-            let page = (page != "all").then(|| page.parse()).transpose()?;
-            println!("{}", conversations::activity(db.as_ref(), page)?);
-            Ok(())
-        }
         _ => anyhow::bail!("Invalid rig-core command"),
     }
 }

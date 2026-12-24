@@ -1,6 +1,6 @@
 # Conversation foundations
 
-**Step 1. See.** Core watches bound Codex conversations and saves observations, receipts and history in schema 10. Ship the observer with the current screen first. Check it against the terminal. Switch the dashboard and retire the old sampler together in the following release.
+**Step 1. See.** Core watches bound Codex conversations and saves observations, receipts and history in schema 10. The desktop opens Conversations. One subscription supplies the dashboard and the existing conversation panels.
 
 Work autonomously under [the operating rules](../AGENTS.md#iterate-quickly-on-the-personal-beta). Ask Mathieu only about user-visible design decisions. Local Rig deployments, restarts and GitHub pushes are authorized with the backup, verification, rollback and privacy checks there. Stop and report any failed or suspect deployment or push. Never delete user data or stop, move or restart shared Codex or Herdr.
 
@@ -15,6 +15,9 @@ Work autonomously under [the operating rules](../AGENTS.md#iterate-quickly-on-th
 | 1 See | A slow conversation leaves the others and page saves responsive. First load is quiet. Done and Undo apply only to the displayed result. |
 
 ## Ledger
+
+- 2026-12-24. Dashboard integrates the screen through `58b63f2` and removes the desktop sampler. In isolated Electron, 92 conversations with 83 put away yielded no historical alerts and one new turn yielded one result. Checked Done, Undo, lost launches, duplicate names, history, reconnect and return navigation. Migration 11 and sending belong to step 2.
+- 2026-12-24. Observer deployed and pushed at `aa536f3`. Schema 10 retained all 92 conversations and links. Real test turns showed Working within 121 and 27 ms, completion within 60 ms and interruption within 14 ms. Only the test chats were archived.
 
 - 2026-12-24. Observer corrections. Integrated the rules delta from `874e705`. A provisional cut can finish during a missed turn. Reproduced stale acknowledgements during shutdown on a private Codex. The observer shares Core’s lock until process exit, including journal work and the last queued click. Keep the three screen changes through `58b63f2` for the next release. Migration 11 is separate.
 

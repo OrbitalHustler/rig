@@ -103,7 +103,7 @@ export async function recovery({ win, root, daemon, cli, button, setModel }) {
 		timeout: 8000,
 	});
 	const row = win.locator(".session");
-	await expect(row).toContainText("Unloaded");
+	await expect(row).toContainText("Idle");
 	await expect(row.getByRole("button").first()).toBeEnabled();
 	const linked = (await cli("list")).conversations.at(-1);
 	const status = await cli("status", linked.id);
@@ -127,7 +127,7 @@ export async function recovery({ win, root, daemon, cli, button, setModel }) {
 	assert.equal(pids.length, 1);
 	process.kill(pids[0], "SIGKILL");
 	await expect.poll(servers).toEqual([]);
-	await expect(row).toContainText("Unavailable");
+	await expect(row).toContainText("Not checked");
 	await button("Check").click();
 	await expect(win.getByText(/Session unavailable/)).toBeVisible();
 	assert.deepEqual(servers(), []);
@@ -147,6 +147,6 @@ export async function recovery({ win, root, daemon, cli, button, setModel }) {
 	assert.equal(existsSync(settings), false);
 	assert.equal(daemon("version").appServerVersion, managed.managedCodexVersion);
 	console.log(
-		"PASS cold picker, reuse, link, standalone Unloaded, preview and start",
+		"PASS cold picker, reuse, link, standalone idle, preview and start",
 	);
 }

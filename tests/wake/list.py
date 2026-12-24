@@ -277,43 +277,38 @@ class Listing(unittest.TestCase):
                 self.writer.rollback()
         self.assertEqual(self.page("list")["value"], before)
 
-    def test_helper_reads_require_an_owner_or_shared_lock(self):
+    def test_sidebar_requires_an_owner_or_shared_lock(self):
         (self.root / ".codex").mkdir()
         lock = os.open(self.root, os.O_DIRECTORY)
         self.addCleanup(os.close, lock)
         self.db.chmod(0o400)
         original = self.db.read_bytes()
 
-        def helpers(allowed):
-            for args, expected in [(["--sidebar", self.db], {"rows": []}),
-                                   (["--activity", self.db, "1"], {})]:
-                result = subprocess.run([BIN / "rig-core", *args], env=self.env,
-                                        capture_output=True, timeout=6)
-                if allowed:
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(json.loads(result.stdout), expected)
-                else:
-                    self.assertNotEqual(result.returncode, 0, args)
-                    if args[0] == "--sidebar":
-                        error = json.loads(result.stdout)
-                        self.assertTrue(error["error"])
-                        self.assertEqual(error["outcome"], "notDispatched")
-                    else:
-                        self.assertFalse(result.stdout)
+        def sidebar(allowed):
+            result = subprocess.run([BIN / "rig-core", "--sidebar", self.db], env=self.env,
+                                    capture_output=True, timeout=6)
+            if allowed:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), {"rows": []})
+            else:
+                self.assertNotEqual(result.returncode, 0)
+                error = json.loads(result.stdout)
+                self.assertTrue(error["error"])
+                self.assertEqual(error["outcome"], "notDispatched")
 
-        helpers(True)
+        sidebar(True)
         self.db.chmod(0)
-        helpers(False)
+        sidebar(False)
         self.db.chmod(0o400)
         fcntl.flock(lock, fcntl.LOCK_EX)
-        helpers(False)
+        sidebar(False)
         fcntl.flock(lock, fcntl.LOCK_UN)
         with self.core() as self.pid:
-            helpers(True)
+            sidebar(True)
             self.db.chmod(0)
-            helpers(False)
+            sidebar(False)
             self.db.chmod(0o400)
-        helpers(True)
+        sidebar(True)
         self.assertEqual(self.db.read_bytes(), original)
 
     def test_link_count_changes_placement_only(self):
@@ -588,7 +583,6 @@ class Listing(unittest.TestCase):
         binary = self.root / "fixture-server"
         shutil.copy(BIN / "rig-core", binary)
         binding = dict(Binding=dict(key=KEY))
-        activity = dict(Activity=dict(page=1, root=""))
         with self.core() as self.pid, self.connect(request(read=self.profile)) as peer:
             self.assertFalse(peer.recv(1))
         sibling = self.root / "rig"
@@ -601,7 +595,6 @@ class Listing(unittest.TestCase):
             self.assertFalse(self.submit(binding, route="read"))
             with binary.open("rb") as wrong:
                 self.assertFalse(self.submit(binding, wrong.fileno(), route="read"))
-            self.assertFalse(read(activity))
             self.assertFalse(read("Sidebar"))
             self.assertFalse(read(dict(op="create", token="wrong")))
             self.assertEqual(read(binding)["Binding"]["thread"], THREAD)
@@ -619,7 +612,6 @@ class Listing(unittest.TestCase):
             self.assertFalse(read(pair))
             self.assertFalse(read(dict(Caller=dict(root="", thread=second, worker=None))))
             self.assertEqual(read("Sidebar"), {"Sidebar": []})
-            self.assertEqual(read(activity)["Activity"][0]["key"], KEY)
 
     def wake_pair(self):
         self.populate()

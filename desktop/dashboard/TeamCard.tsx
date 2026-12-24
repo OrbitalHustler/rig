@@ -8,10 +8,34 @@ import type {
 	NodeRef,
 	Target,
 } from "./contract";
-import { attention, type Line, type Team } from "./groups";
+import { attention, type Line, reasonText, type Team } from "./groups";
 import "./team.css";
 
 const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" });
+type Identity = Pick<Conversation, "id" | "name">;
+function number({ id, name }: Identity) {
+	return name.endsWith(` #${id}`) ? "" : `#${id}`;
+}
+export function label(row: Identity) {
+	return [row.name, number(row)].filter(Boolean).join(" ");
+}
+export function RigNumber(row: Identity) {
+	const text = number(row);
+	return text && <span className="db-number">{text}</span>;
+}
+export const nameTarget = ".db-name > :first-child";
+// When a connection drops the action disappears, but its row stays.
+function retainRow(button: HTMLButtonElement | null) {
+	if (!button) return;
+	return () => {
+		if (button === document.activeElement)
+			button
+				.closest(".db-row")
+				?.querySelector<HTMLElement>(nameTarget)
+				?.focus();
+	};
+}
+
 export function excerpt(line: NonNullable<Conversation["line"]>) {
 	const { text } = line;
 	if (line.kind === "goal") return `Goal: ${text}`;
@@ -58,11 +82,12 @@ export function Open({
 	children: React.ReactNode;
 	tip?: string;
 }) {
+	const title = `Open ${target.kind === "conversation" ? label(target) : target.name}`;
 	return (
 		<a
 			href={`#${target.kind}/${encodeURIComponent(target.id)}`}
-			data-tip={tip ?? `Open ${target.name}`}
-			aria-label={`Open ${target.name}`}
+			data-tip={tip ?? title}
+			aria-label={title}
 			onClick={(e) => {
 				e.preventDefault();
 				open(
@@ -132,12 +157,9 @@ function Paths({
 type Actions = Pick<DashboardProps, "now" | "open"> & {
 	act?: (click: Click) => void;
 };
-export function reasonText(row: Pick<Conversation, "reason" | "questions">) {
-	const count = row.questions;
-	if (!count) return row.reason;
-	const words = `${count} question${count === 1 ? "" : "s"}`;
-	return row.reason === "Needs an answer" ? words : `${words} · ${row.reason}`;
-}
+
+export { reasonText } from "./groups";
+
 function ConversationLine({
 	line,
 	tops,
@@ -178,13 +200,14 @@ function ConversationLine({
 							<Open
 								target={{ kind: "conversation", id, name }}
 								open={open}
-								tip={[`Open ${name}`, reasonText(row), exact]
+								tip={[`Open ${label(row)}`, reasonText(row), exact]
 									.filter(Boolean)
 									.join("\n")}
 							>
 								{name}
 							</Open>
 						)}
+						{row.agent !== "rig" && <RigNumber id={id} name={name} />}
 						<Marks target={{ kind: "conversation", id, name }} where="card" />
 						{since !== null && (
 							<time
@@ -226,8 +249,12 @@ function ConversationLine({
 					// A press on the old result must not activate its replacement.
 					key={JSON.stringify([turn, history, action])}
 					className="db-action"
-					aria-label={`${action} ${name}`}
-					onClick={() => act({ id, turn, action, history })}
+					ref={retainRow}
+					aria-label={`${action} ${label(row)}`}
+					onClick={(event) => {
+						// The first press can put a different action under the pointer.
+						if (event.detail <= 1) act({ id, turn, action, history });
+					}}
 				>
 					{action}
 				</button>

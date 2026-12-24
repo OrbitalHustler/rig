@@ -145,9 +145,16 @@ g["deploy"](sys.argv[2:])`,
 			"-c",
 			`import runpy, sys
 from pathlib import Path
+from unittest import TestCase
 preflight = runpy.run_path(sys.argv[1])["preflight"]
-preflight(Path.cwd(), Path(sys.argv[2]))`,
-			launcher,
+tree = Path(sys.argv[2])
+bad = Path.home() / "unverified"
+(bad / "deploy").mkdir(parents=True)
+(bad / "deploy/preflight.mjs").write_text('console.log("no proof")')
+with TestCase().assertRaisesRegex(SystemExit, "Missing preflight evidence"):
+    preflight(bad, tree)
+preflight(Path.cwd(), tree)`,
+			join(bin, "rig-deploy"),
 			tree,
 		],
 		{ env, timeout: 130000 },
@@ -200,7 +207,7 @@ exec "$0" "$@"`);
 	// no local writer, empty profile, successful save or second editor.
 	await expect(win.getByRole("button", { name: "New page" })).toBeDisabled();
 	await expect(
-		win.getByRole("heading", { name: "Create your first page" }),
+		win.getByRole("heading", { name: "No conversations yet" }),
 	).toHaveCount(0);
 	await expect(win.getByText("Saved", { exact: true })).toHaveCount(0);
 	const candidate = Number(readFileSync(join(home, "candidate"), "utf8"));
@@ -306,6 +313,7 @@ exec "$0" "$@"`);
 		"INSERT INTO links(rig,node) SELECT rig,1 FROM conversations WHERE number=last_insert_rowid()",
 	);
 	win = await launch();
+	await win.getByRole("tab", { name: "Session" }).click();
 	const body = () => win.getByRole("textbox", { name: "Markdown" });
 	await expect(body()).toHaveText("First save");
 	await win.locator(".session-open").click();
@@ -349,8 +357,11 @@ exec "$0" "$@"`);
 		"CREATE TRIGGER fail BEFORE UPDATE ON pages BEGIN SELECT RAISE(ABORT,'blocked'); END",
 	);
 	const title = win.getByRole("textbox", { name: "Page title" });
+	const retrySave = win
+		.locator("footer")
+		.getByRole("button", { name: "Retry", exact: true });
 	await title.fill("Held draft");
-	await expect(win.getByRole("button", { name: "Retry" })).toBeVisible();
+	await expect(retrySave).toBeVisible();
 	process.kill(replacement, "SIGKILL");
 	await expect.poll(() => existsSync(`/proc/${replacement}`)).toBe(false);
 	await expect.poll(owner, { timeout: 8000 }).toBeGreaterThan(0);
@@ -361,7 +372,7 @@ exec "$0" "$@"`);
 	assert.equal(owner(), resumed);
 	await expect(title).toHaveValue("Held draft");
 	db.exec("DROP TRIGGER fail");
-	await win.getByRole("button", { name: "Retry" }).click();
+	await retrySave.click();
 	await expect(win.getByRole("status")).toHaveText("Saved");
 	// Keep an ordinary close in flight until the editor sees the later open.
 	for (const veto of [true, false]) {
@@ -390,9 +401,9 @@ exec "$0" "$@"`);
 		await app.evaluate(() => globalThis.releaseClose());
 		await next;
 		if (veto) {
-			await expect(win.getByRole("button", { name: "Retry" })).toBeVisible();
+			await expect(retrySave).toBeVisible();
 			db.exec("DROP TRIGGER hold");
-			await win.getByRole("button", { name: "Retry" }).click();
+			await retrySave.click();
 			await expect(win.getByRole("status")).toHaveText("Saved");
 			await title.fill("Held draft");
 			await expect(win.getByRole("status")).toHaveText("Saved");
@@ -411,6 +422,7 @@ exec "$0" "$@"`);
 	closeInstalled(early);
 	assert.equal(owner(), early);
 	win = await launch();
+	await win.getByRole("tab", { name: "Held draft" }).click();
 	await expect(body()).toHaveText("First save and recovery");
 	await expect(win.getByRole("textbox", { name: "Page title" })).toHaveValue(
 		"Held draft",

@@ -28,7 +28,7 @@ Delete on a focused row removes the subtree. If the open page was removed, Rig s
 
 Click a page to open or select its tab. Middle-click a row to open in the background. The **+** after the tabs creates a sibling. Use the wheel to scroll tabs, Ctrl+W or the × to close one. Back and Forward follow page visits across tabs for this session. Alt+Left/Right navigate outside tree rows, where those keys still move pages. **Quick open** (Ctrl+K or Ctrl+P) searches titles, including collapsed branches. Type a page number such as `17` or `#17` to put the exact match first. Use the arrow keys and Enter to choose a result.
 
-Closing the window saves your tabs, selection, collapsed branches, open panels and reading position. Rig starts at the first root if there’s no saved layout. Deleting a branch hides its tabs until you undo.
+Rig opens on **Conversations**. New Codex results stay there until you choose **Done**. Use **All conversations** to find older chats. Closing the window saves your tabs, collapsed branches, open panels and reading positions. Select a restored tab to return to your work. Deleting a branch hides its tabs until you undo.
 
 Switching or closing tabs keeps pending edits in memory. You can edit another page after a save fails. Use the page buttons in the error message to return to failed drafts. Restore storage access and choose **Retry** to save them. Tree changes and window close wait for drafts. Changes made with the [page CLI](docs/CLI.md#page-commands) appear automatically. If another edit conflicts with yours, choose **Review drafts** to keep your version as a new page or discard it. If Rig cannot confirm a move, deletion or restore, the editor pauses until you retry or reopen the profile.
 

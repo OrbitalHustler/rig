@@ -1,0 +1,26 @@
+.see-dashboard {
+	min-height: 0;
+	flex: 1;
+}
+.see-dashboard:not([hidden]) {
+	display: flex;
+	flex-direction: column;
+}
+.see-dashboard .db {
+	min-height: 0;
+	flex: 1;
+	height: auto;
+	--ink: #edf1f5;
+	--muted: #959ca7;
+}
+.see-dashboard .db-index {
+	padding-right: 0;
+}
+.see-event {
+	padding: 8px;
+	color: var(--muted);
+	border-bottom: 1px solid var(--line);
+}
+.see-event strong {
+	color: var(--ink);
+}

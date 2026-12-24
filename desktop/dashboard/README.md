@@ -1,6 +1,12 @@
-# Dashboard preview
+# Conversations
 
-Open `/dashboard/` with the desktop Vite root. Only this page imports examples. The shipping entry stays unchanged. No profile, IPC, provider, sidebar, spaces, tabs, questions or actions beyond Open, Done and Undo.
+With [SeeBridge](contract.ts), the desktop opens Conversations on cold start and keeps page tabs. [Inbox](Inbox.tsx) stays mounted as you visit All, a chat or a page. Back returns to the dashboard. Open a Codex row through All by matching its Rig number to the bound conversation UUID. Claude opens in the terminal. All keeps the put-away fold and offers Undo there while Core supplies the receipt. The chat journal shows See events above bookkeeping entries.
+
+[See](see.ts) subscribes before reading, combines notifications during a read into one follow-up, and keeps the last rows on failure. An unavailable read retries after two seconds. Reconnect replaces the subscription. Only Core decides the result of Done and Undo. Even a lost reply triggers a read, never an automatic second click.
+
+## Preview
+
+Open `/dashboard/` with the desktop Vite root. Only the preview imports examples. The Electron suite installs an invented bridge in a disposable checkout.
 
 ## Screen
 

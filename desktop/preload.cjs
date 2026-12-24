@@ -25,7 +25,6 @@ contextBridge.exposeInMainWorld("pages", {
 	readChat: (id) => ipcRenderer.invoke("chat", "read", id),
 	sendChat: (id, client, text) =>
 		ipcRenderer.invoke("chat", "send", id, client, text),
-	activity: (page) => ipcRenderer.invoke("activity", page),
 	checkpoint: (id, draft) => ipcRenderer.invoke("checkpoint", id, draft),
 	dashboard: () => ipcRenderer.invoke("dashboard"),
 	onDashboard: (dirty) => {

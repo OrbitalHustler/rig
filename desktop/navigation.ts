@@ -8,7 +8,7 @@ type Position = {
 	offset: number;
 };
 type Panel = { key: string; journal: boolean };
-type Destination = number | "all";
+type Destination = number | "all" | "dashboard";
 type Resume = {
 	all?: boolean;
 	global?: Panel;
@@ -42,6 +42,9 @@ export class Navigation {
 		forward: [],
 	};
 	constructor(private pages: () => Page[]) {}
+	get dashboard() {
+		return this.selected === "dashboard";
+	}
 	get all() {
 		return this.selected === "all";
 	}
@@ -63,7 +66,8 @@ export class Navigation {
 	}
 	readonly positions = new Map<number, Position & { body: string }>();
 	readonly panels = new Map<number | null, Panel>();
-	initial?: Pick<Resume, "tree" | "focus">;
+	initial?: { tree?: number; focus?: string };
+	private focusOnReturn?: { destination: Destination; focus: string };
 	async snapshot(view: Pick<Resume, "tree" | "focus">): Promise<Layout> {
 		const resume: Resume = {
 			positions: {},
@@ -84,35 +88,24 @@ export class Navigation {
 		return { ...this.layout, resume };
 	}
 	async load(layout: Layout | null) {
-		if (layout) {
-			this.slots = [...new Set(layout.tabs)];
-			for (const id of layout.collapsed) this.collapsed.add(id);
-			const tabs = this.tabs;
-			const resume = layout.resume;
-			if (resume) {
-				if (resume.global) this.panels.set(null, resume.global);
-				this.initial = {
-					tree: resume.tree,
-					focus:
-						resume.all || tabs.some((p) => p.id === layout.selected)
-							? resume.focus
-							: "markdown",
-				};
-				for (const { id, body } of tabs) {
-					const panel = resume.panels[id];
-					if (panel) this.panels.set(id, panel);
-					const position = resume.positions[id];
-					if (position && (await fingerprint(body)) === position.hash)
-						this.positions.set(id, { ...position, body });
-				}
-			}
-			this.show(
-				resume?.all
-					? "all"
-					: (tabs.find((page) => page.id === layout.selected)?.id ??
-							tabs[0]?.id),
-			);
-		} else this.show(this.pages().find((p) => p.parent === null)?.id);
+		this.show("dashboard");
+		if (!layout) return;
+		this.slots = [...new Set(layout.tabs)];
+		for (const id of layout.collapsed) this.collapsed.add(id);
+		const resume = layout.resume;
+		if (!resume) return;
+		if (resume.global) this.panels.set(null, resume.global);
+		this.initial = { tree: resume.tree };
+		const destination = resume.all ? "all" : layout.selected;
+		if (destination && resume.focus)
+			this.focusOnReturn = { destination, focus: resume.focus };
+		for (const { id, body } of this.tabs) {
+			const panel = resume.panels[id];
+			if (panel) this.panels.set(id, panel);
+			const position = resume.positions[id];
+			if (position && (await fingerprint(body)) === position.hash)
+				this.positions.set(id, { ...position, body });
+		}
 	}
 	reveal(id: number) {
 		for (const parent of indexTree(this.pages(), this.collapsed).ancestors(id))
@@ -123,6 +116,10 @@ export class Navigation {
 	}
 	private show(id?: Destination) {
 		this.selected = id ?? null;
+		if (this.focusOnReturn && this.focusOnReturn.destination === id) {
+			this.initial = { focus: this.focusOnReturn.focus };
+			this.focusOnReturn = undefined;
+		}
 		this.skipCurrent();
 		if (typeof id === "number") {
 			this.open(id);
@@ -169,10 +166,10 @@ export class Navigation {
 	prune() {
 		const live = new Set(this.pages().map((p) => p.id));
 		this.history.back = this.history.back.filter(
-			(id) => id === "all" || live.has(id),
+			(id) => typeof id !== "number" || live.has(id),
 		);
 		this.history.forward = this.history.forward.filter(
-			(id) => id === "all" || live.has(id),
+			(id) => typeof id !== "number" || live.has(id),
 		);
 		this.skipCurrent();
 	}

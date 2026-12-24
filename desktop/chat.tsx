@@ -7,6 +7,8 @@ import {
 	useSyncExternalStore,
 } from "react";
 import { Notify } from "./conversation-actions";
+import { SeeHistory } from "./dashboard/Inbox";
+import type { See } from "./dashboard/see";
 import { Icon } from "./icon";
 import type { Assignment, Conversation } from "./workspace";
 import "./chat.css";
@@ -116,6 +118,7 @@ export function Chat({
 	recipients,
 	row,
 	openPeer,
+	see,
 	activity,
 	close,
 }: {
@@ -127,6 +130,7 @@ export function Chat({
 	row: Conversation;
 	openPeer: (key: string) => void;
 	activity?: string;
+	see: See;
 	close: () => void;
 }) {
 	const id = row.key;
@@ -202,7 +206,17 @@ export function Chat({
 					</button>
 				)}
 			</div>
-			{journal && <Journal id={id} settings={settings} />}
+			{journal && (
+				<Journal
+					id={id}
+					settings={settings}
+					events={
+						row.number !== null ? (
+							<SeeHistory id={String(row.number)} connected={see.available} />
+						) : null
+					}
+				/>
+			)}
 			<div className="transcript" hidden={journal}>
 				{links.length > 0 && (
 					<div className="delegations">

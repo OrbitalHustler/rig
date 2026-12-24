@@ -55,6 +55,13 @@
 	border: 0;
 	border-top: 1px solid var(--line);
 }
+.session:has(.undo-error) {
+	flex-wrap: wrap;
+}
+.undo-error {
+	flex-basis: 100%;
+	color: var(--ink);
+}
 @media (max-height: 400px) {
 	.new-conversation button {
 		height: 24px;

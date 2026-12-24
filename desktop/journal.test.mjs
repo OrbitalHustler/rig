@@ -5,7 +5,7 @@ import test from "node:test";
 import { expect } from "@playwright/test";
 import { openRenderer } from "./renderer-fixture.mjs";
 
-function fixture() {
+function fixture({ dashboard }) {
 	const rows = ["a", "b"].map((key, i) => ({
 		key,
 		nodes: [1],
@@ -115,7 +115,9 @@ function fixture() {
 			},
 			layout: null,
 		}),
-		activity: async () => ({ a: "Idle", b: "Working" }),
+		dashboard: async () => dashboard,
+		onDashboard: () => () => {},
+		seeHistory: async () => [],
 		onChange() {},
 		onConnection(listener) {
 			window.connection = listener;
@@ -176,6 +178,7 @@ test("two interrupted Pauses and a hidden draft each veto close independently", 
 		{ width: 1260, height: 840 },
 		fixture,
 	);
+	await page.locator("#page-1").click();
 	await page.evaluate(() => {
 		window.blocked = {};
 		window.writes = [];
@@ -258,6 +261,7 @@ test("journal recovery preserves consent and does not resolve a replacement revi
 		{ width: 1120, height: 760 },
 		fixture,
 	);
+	await page.locator("#page-1").click();
 	await page.evaluate(() => {
 		window.approved = true;
 		window.confirm = () => window.approved;
@@ -305,6 +309,7 @@ test("journal in the desktop renderer", async (t) => {
 		{ width: 1260, height: 840 },
 		fixture,
 	);
+	await page.locator("#page-1").click();
 	mkdirSync("artifacts", { recursive: true });
 	const dir = mkdtempSync(resolve("artifacts/journal-"));
 	console.log(dir);
@@ -466,7 +471,7 @@ test("journal in the desktop renderer", async (t) => {
 		window.entries = [{ ...window.entries[0], body: null }];
 	});
 	await click("Refresh");
-	await expect(page.getByText(/No entries yet/)).toBeVisible();
+	await expect(page.getByText(/No bookkeeping entries yet/)).toBeVisible();
 	const generate = async (accept = true) => {
 		const dialog = page.waitForEvent("dialog");
 		const action = click("Generate entry…");
