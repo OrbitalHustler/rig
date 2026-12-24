@@ -2,6 +2,15 @@ import { useEffect, useState } from "react";
 import type { Item, Turn } from "../conversation/contract";
 import { guide, now, sample } from "../conversation/examples";
 import type { Conversation } from "../dashboard/contract";
+import type { Cards } from "../questions/contract";
+import {
+	applyCard,
+	type Demo,
+	example,
+	handOver,
+	retire,
+	save,
+} from "../questions/example";
 import type { Action, Attempt, Request, Writing } from "./contract";
 
 const permission: Extract<Request, { kind: "command" }> = {
@@ -25,6 +34,7 @@ const second: Request = {
 };
 type State = {
 	turns: Turn[];
+	cards?: Demo;
 	status: "cut" | "working" | "stopping" | "stopped" | "finished";
 
 	requests: Request[];
@@ -35,6 +45,7 @@ function start(scene: string): State {
 	turns.at(-1)?.items.pop();
 	return {
 		turns,
+		cards: example(scene, turns[turns.length - 1]),
 		status: scene === "cut" ? "cut" : "working",
 		failure: scene,
 		requests:
@@ -123,8 +134,14 @@ function receive(state: State, a: Attempt): State {
 function tick(state: State): State {
 	if (state.status === "stopping")
 		return note(
-			revise({ ...state, status: "stopped", requests: [] }, (a) =>
-				a.state === "Sending…" ? { ...a, state: "Checking…" } : a,
+			revise(
+				{
+					...state,
+					cards: state.cards && retire(state.cards, false),
+					status: "stopped",
+					requests: [],
+				},
+				(a) => (a.state === "Sending…" ? { ...a, state: "Checking…" } : a),
 			),
 			"Stopped by you",
 		);
@@ -232,6 +249,7 @@ function apply(state: State, action: Exclude<Action, { kind: "edit" }>): State {
 export function useExample(scene: string) {
 	const [state, set] = useState(() => start(scene));
 	const [draft, edit] = useState("");
+	const [savingError, storageError] = useState("");
 	const [event, change] = useState("");
 	const turn = state.turns.at(-1)?.id ?? "notes";
 	const stopped = state.status === "stopped" || state.status === "cut";
@@ -246,6 +264,19 @@ export function useExample(scene: string) {
 	useEffect(() => {
 		function external() {
 			change(location.hash);
+			if (location.hash === "#read" || location.hash === "#reissue") {
+				const read = location.hash === "#read";
+				set((old) =>
+					old.cards
+						? {
+								...old,
+								cards: read
+									? handOver(old.cards, true)
+									: retire(old.cards, true),
+							}
+						: old,
+				);
+			}
 			if (location.hash === "#confirmed")
 				set((old) => {
 					const a = attempts(old).find(
@@ -284,7 +315,11 @@ export function useExample(scene: string) {
 				["Sending…", "Checking…"].includes(a.state),
 			) ||
 			state.requests.some((r) => r.kind === "command" && r.answering);
-		if (!busy && (!working || state.requests.length)) return;
+		if (
+			!busy &&
+			(!working || state.requests.length || state.cards?.groups.length)
+		)
+			return;
 		const timer = setTimeout(
 			() => set(tick(state)),
 			busy
@@ -306,15 +341,17 @@ export function useExample(scene: string) {
 				? "Your turn"
 				: "Working",
 		reason:
-			state.status === "cut"
-				? "Cut off"
-				: stopped
-					? "Stopped by you"
-					: state.status === "finished"
-						? "Finished"
-						: state.requests.length
-							? "Asks permission"
-							: "Working",
+			working && state.cards?.groups.some((g) => g.native?.blocking)
+				? "Needs an answer"
+				: state.status === "cut"
+					? "Cut off"
+					: stopped
+						? "Stopped by you"
+						: state.status === "finished"
+							? "Finished"
+							: state.requests.length
+								? "Asks permission"
+								: "Working",
 		since: now,
 	};
 	const writing: Writing = {
@@ -328,9 +365,62 @@ export function useExample(scene: string) {
 				edit(action.text);
 				return;
 			}
-			if (action.kind === "send") edit("");
+			if (action.kind === "send") {
+				edit("");
+				if (state.cards && action.mode === "When it has time") {
+					const result = applyCard(
+						state.cards,
+						{ kind: "note", text: action.text },
+						stopped,
+					);
+					if (result.entry)
+						set({ ...append(state, result.entry), cards: result.cards });
+					return;
+				}
+			}
 			set(apply(state, action));
 		},
 	};
-	return { conversation, writing, turns: state.turns };
+	useEffect(() => {
+		if (
+			working &&
+			state.cards?.inbox.some((m) => !m.read && !m.closed && !m.editable)
+		) {
+			set((old) =>
+				old.cards ? { ...old, cards: handOver(old.cards, false) } : old,
+			);
+		}
+	}, [working, state.cards]);
+	useEffect(() => {
+		if (!state.cards) return;
+		try {
+			save(state.cards);
+			storageError("");
+		} catch {
+			storageError("Could not save the draft. Keep this window open.");
+		}
+	}, [state.cards]);
+	const cards: Cards | undefined = state.cards && {
+		...state.cards,
+		warning: savingError || state.cards.warning,
+		act(id, action) {
+			if (!state.cards || id !== guide.id) return;
+			const result = applyCard(
+				state.cards,
+				action,
+				stopped || state.status === "stopping",
+			);
+			if (action.kind === "send" || action.kind === "replace") {
+				try {
+					save(result.cards);
+				} catch {
+					storageError("Could not save. Nothing sent.");
+					return;
+				}
+			}
+			const next = result.entry ? append(state, result.entry) : state;
+			set({ ...next, cards: result.cards });
+		},
+	};
+	return { conversation, writing, cards, turns: state.turns };
 }

@@ -44,6 +44,7 @@ export type Item =
 export type Turn = { id: string; items: Item[] };
 
 export type ReaderProps = {
+	cards?: import("../questions/contract").Cards;
 	writing?: import("../writing/contract").Writing;
 	conversation: Conversation;
 	now: number;

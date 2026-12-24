@@ -1,6 +1,9 @@
 import { memo, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Badge } from "../dashboard/Badge";
 import { Tip } from "../dashboard/Tip";
+import type { Moment } from "../questions/contract";
+import { Inbox } from "../questions/Inbox";
+import { type Controls, Panel } from "../questions/Panel";
 import type { Item, ReaderProps, Step, Turn } from "./contract";
 import { age, Message, Time } from "./Message";
 import { Work } from "./Work";
@@ -86,6 +89,7 @@ const Transcript = memo(function Transcript({
 								className="read-entry"
 								key={entry.id}
 								data-entry={JSON.stringify([turn.id, entry.id])}
+								data-moment={entry.id}
 							>
 								{entry.kind === "work" ? (
 									<Work
@@ -131,6 +135,7 @@ export function Conversation({
 	conversation,
 	now,
 	turns,
+	cards,
 	writing,
 	earlier,
 	open,
@@ -155,14 +160,14 @@ export function Conversation({
 		follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 3;
 		setAway(!follow.current);
 	}, []);
-	function load() {
+	const load = useCallback(() => {
 		if (!earlier || loading.current) return;
 		const el = log.current?.querySelector(".read-entry");
 		if (el)
 			anchor.current = { element: el, top: el.getBoundingClientRect().top };
 		loading.current = true;
 		earlier();
-	}
+	}, [earlier]);
 	useLayoutEffect(() => {
 		if (!first) return;
 		const point = anchor.current;
@@ -176,6 +181,39 @@ export function Conversation({
 		if (turns.length && follow.current) latest();
 	}, [turns, latest]);
 	const { reason, name, since, watch } = conversation;
+	const [inbox, setInbox] = useState(false);
+	const [target, reveal] = useState<Moment | null>(null);
+	const controls: Controls = {
+		disabled: watch !== "current" || writing?.work?.kind === "stopping",
+		act: (action) => cards?.act(conversation.id, action),
+		show: (at) => {
+			chat();
+			reveal(at);
+		},
+	};
+	useLayoutEffect(() => {
+		if (!target) return;
+		const item = log.current?.querySelector<HTMLElement>(
+			`[data-moment="${CSS.escape(target)}"]`,
+		);
+		if (!item && turns.length && earlier) {
+			load();
+			return;
+		}
+		if (item) {
+			item.tabIndex = -1;
+			item.focus({ preventScroll: true });
+			item.scrollIntoView({ block: "center" });
+			syncPosition();
+			reveal(null);
+		} else reveal(null);
+	}, [target, turns, earlier, load, syncPosition]);
+	function chat() {
+		const edit = cards?.inbox.find((c) => c.editing);
+		if (edit) controls.act({ kind: "cancel", id: edit.id });
+		setInbox(false);
+	}
+
 	return (
 		<main className="reader">
 			<div className="read-header">
@@ -195,7 +233,21 @@ export function Conversation({
 					</div>
 				</div>
 			</div>
-			<div className="read-viewport">
+			{cards && (
+				<div className="card-tabs">
+					<button type="button" aria-pressed={!inbox} onClick={chat}>
+						Chat
+					</button>
+					<button
+						type="button"
+						aria-pressed={inbox}
+						onClick={() => setInbox(true)}
+					>
+						Inbox <span>{cards.inbox.filter((m) => !m.closed).length}</span>
+					</button>
+				</div>
+			)}
+			<div className="read-viewport" hidden={inbox}>
 				<section
 					className="read-log"
 					aria-label="Messages"
@@ -231,6 +283,18 @@ export function Conversation({
 					</button>
 				)}
 			</div>
+			{cards && inbox && <Inbox mail={cards.inbox} now={now} {...controls} />}
+			{cards && cards.retained.length > 0 && (
+				<div className="card-warning retained" role="status">
+					{cards.retained.join("\n\n")}
+				</div>
+			)}
+			{cards?.warning && (
+				<div className="card-warning" role="status">
+					{cards.warning}
+				</div>
+			)}
+			{cards && !inbox && <Panel groups={cards.groups} {...controls} />}
 			{writing && (
 				<Composer
 					key={conversation.id}

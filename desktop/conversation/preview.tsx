@@ -67,6 +67,9 @@ function Preview() {
 				{mode &&
 				[
 					"write",
+					"questions",
+					"native",
+					"withdrawn",
 					"cut",
 					"permission",
 					"controls",
