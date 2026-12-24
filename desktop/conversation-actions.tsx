@@ -53,14 +53,19 @@ export function ConversationActions({
 	close,
 	read,
 	herdr,
+	check,
 }: {
 	row: Conversation;
 	rows: Conversation[];
 	close: () => void;
 	read: (key: string) => void;
 	herdr: () => void;
+	check?: () => void;
 }) {
 	const dialog = useDialog();
+	const identity =
+		(row.provider === "codex" ? "Codex" : "Claude") +
+		(row.number !== null ? ` #${row.number}` : "");
 	const [usage, setUsage] = useState<Usage | "loading" | "error">();
 	async function inspectUsage() {
 		if (usage === "loading") return;
@@ -83,7 +88,7 @@ export function ConversationActions({
 		<dialog
 			className="conversation-actions"
 			ref={dialog}
-			aria-label={`Codex #${row.number} actions`}
+			aria-label={`${identity} actions`}
 			onCancel={close}
 			onPointerDown={(e) => {
 				if (e.target === e.currentTarget) close();
@@ -92,7 +97,7 @@ export function ConversationActions({
 			<div>
 				<div className="watch-heading">
 					<strong>
-						Codex #{row.number}
+						{identity}
 						{row.name && (
 							<>
 								{" "}
@@ -104,28 +109,40 @@ export function ConversationActions({
 						<Icon name="close" />
 					</button>
 				</div>
+				{check && <div className="folder-path">{row.cwd}</div>}
 				<div className="actions">
-					<button
-						type="button"
-						onClick={inspect}
-						aria-disabled={snapshot === "loading"}
-					>
-						{snapshot ? "Refresh watches" : "Saved watches"}
-					</button>
-					<button
-						type="button"
-						onClick={inspectUsage}
-						aria-disabled={usage === "loading"}
-						title="Read latest saved token usage"
-					>
-						Usage
-					</button>
-					<button type="button" onClick={() => read(row.key)}>
-						Read in Rig
-					</button>
-					<button type="button" onClick={herdr}>
-						Open in Herdr ↗
-					</button>
+					{row.bound && row.provider === "codex" && (
+						<>
+							<button
+								type="button"
+								onClick={inspect}
+								aria-disabled={snapshot === "loading"}
+							>
+								{snapshot ? "Refresh watches" : "Saved watches"}
+							</button>
+							<button
+								type="button"
+								onClick={inspectUsage}
+								aria-disabled={usage === "loading"}
+								title="Read latest saved token usage"
+							>
+								Usage
+							</button>
+							<button type="button" onClick={() => read(row.key)}>
+								Read in Rig
+							</button>
+						</>
+					)}
+					{check && (
+						<button type="button" onClick={check}>
+							Check
+						</button>
+					)}
+					{row.bound && (
+						<button type="button" onClick={herdr}>
+							Open in Herdr ↗
+						</button>
+					)}
 				</div>
 				<div aria-live="polite">
 					{usage === "loading" && "Reading token usage…"}

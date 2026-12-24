@@ -292,21 +292,73 @@
 	font-weight: 400;
 	color: var(--muted);
 }
-.node-related .session {
-	margin-block: 5px;
-	border: 1px solid #24262a;
-	background: #131417;
-	border-radius: 10px;
-	padding: 4px 6px;
+
+.here .session {
+	border: 0;
+	gap: 1px;
+	padding: 2px 3px;
+	flex: none;
 }
-.node-related .session:has([aria-expanded="true"]) {
-	border-color: #526787;
-}
-.node-related .session button:not(.session-open) {
-	font-size: 12px;
-	padding-inline: 5px;
-	color: #a5a9b3;
-}
-.node-related .new-conversation {
+.here .session-open {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	padding: 7px 4px;
 	gap: 6px;
+	align-items: center;
+	background: transparent;
+	color: var(--ink);
+}
+.here .session:has(.session-open:hover) {
+	background: #ffffff06;
+	border-radius: 8px;
+}
+.here-detail {
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	flex-wrap: wrap;
+	--size: 23px;
+}
+.here .here-detail bdi,
+.here-line {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.here .here-detail bdi {
+	flex: 1;
+	font-weight: 550;
+}
+.here .here-detail small,
+.here-line {
+	font-size: 12px;
+	color: #9ca2ad;
+}
+.here-line {
+	flex-basis: 100%;
+	padding-left: 30px;
+}
+.here :is(.activity, .uncertain) {
+	font-size: 12px;
+	font-weight: 450;
+}
+.here :is(.activity, .uncertain)::before {
+	display: none;
+}
+.here .session-more,
+.here .chat-expand {
+	color: #a5a9b3;
+	padding-inline: 6px;
+}
+.here .session:not(:hover, :focus-within) .session-more {
+	opacity: 0;
+}
+.here .conversation-item[data-open="true"] .session {
+	border-bottom: 1px solid var(--line);
+}
+.here .session-open:focus-visible + .session-hint {
+	bottom: auto;
+	top: 52px;
 }

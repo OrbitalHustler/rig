@@ -2396,8 +2396,8 @@ for (const { scenario, recovery, send, stalled } of [
 			await button("New Codex").click();
 			await button("Start Codex").click();
 			await win
+				.getByRole("group", { name: "Codex #1", exact: true })
 				.locator(".session-open")
-				.getByText("Codex #1", { exact: true })
 				.click();
 			await expect(win.getByText("No messages yet")).toBeVisible();
 			await win.getByRole("textbox", { name: "Message" }).fill("Check this");
@@ -2469,6 +2469,14 @@ test("close drains an edit behind a failed background read", async (t) => {
 	);
 });
 
+async function rowAction(win, index, name = "Check") {
+	await win.locator(".here .session-more").nth(index).click();
+	await win
+		.getByRole("dialog")
+		.getByRole("button", { name, exact: true })
+		.click();
+}
+
 test("conversation rows keep names, activity and actions distinct at minimum width", async (t) => {
 	const { home, database, launch, create, title, resize, shot, close } =
 		desktop(t);
@@ -2483,13 +2491,17 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 		await click("New Codex");
 		await click("Start Codex");
 		await expect(
-			win.locator(".session-open").getByText(`Codex #${i}`, { exact: true }),
+			win
+				.getByRole("group", { name: `Codex #${i}`, exact: true })
+				.locator(".session-open"),
 		).toBeVisible();
 	}
 	await click("New Claude");
 	await click("Start in background");
 	await expect(
-		win.locator(".session").getByText("Claude #5", { exact: true }),
+		win
+			.getByRole("group", { name: "Claude #5", exact: true })
+			.locator(".session-open"),
 	).toBeVisible();
 	const threads = [...daemon.threads.values()];
 	threads[0].status.type = "active";
@@ -2521,26 +2533,24 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 	await click("Refresh list");
 	const rows = win.locator(".session");
 	const open = win.getByRole("button", { name: /Codex #3.*Linked/ });
-	const herdr = rows.nth(2).getByTitle(/^Open in Herdr App/);
-	await expect(herdr).toHaveAttribute(
-		"title",
-		`Open in Herdr App · ${name} · ${threads[2].cwd}`,
-	);
+	const more = (row) =>
+		row.getByRole("button", { name: "Conversation actions" });
 	await expect(rows.locator(".activity")).toHaveText(
 		Array(4).fill("Not checked"),
 	);
 	await expect(
 		rows.last().getByRole("button", { name: /Herdr Claude #5 personal/ }),
 	).toHaveAttribute("title", /restart Claude/);
+	await expect(rows).toHaveCount(5);
+	await expect(win.locator(".here")).not.toContainText(folder);
+	await expect(win.locator(".here")).not.toContainText("Herdr ↗");
 	await shot("workers");
 	await resize(560, 360);
-	const second = rows
-		.nth(1)
-		.getByRole("button", { name: "Check", exact: true });
+	const second = more(rows.nth(1));
 	await second.focus();
 	await win.keyboard.press("Tab");
 	await expect(open).toBeFocused();
-	await expect(open.locator("strong")).toHaveText(name);
+	await expect(open.locator("bdi")).toHaveText(name);
 	const hint = rows.nth(2).locator(".session-hint");
 	assert.equal(
 		await hint.evaluate((el) => getComputedStyle(el, "::before").content),
@@ -2552,37 +2562,23 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 	await expect(open).toBeInViewport({ ratio: 1 });
 	await expect(open).toHaveAccessibleName(new RegExp(name));
 	const focusedBounds = await open.boundingBox();
-	const check = rows.nth(2).getByRole("button", { name: "Check", exact: true });
-	await expect(check).toHaveAccessibleDescription(/Review-.*Codex #3.*Linked/);
 	await win.keyboard.press("Tab");
-	await expect(herdr).toBeFocused();
-	await win.keyboard.press("Tab");
-	await expect(
-		rows.nth(2).getByRole("button", { name: "Conversation actions" }),
-	).toBeFocused();
-	await win.keyboard.press("Tab");
-	await expect(check).toBeFocused();
+	await expect(more(rows.nth(2))).toBeFocused();
+	await expect(more(rows.nth(2))).toHaveCSS("opacity", "1");
 	await expect(hint).toBeHidden();
 	assert.deepEqual(await open.boundingBox(), focusedBounds);
 	await expect(rows.nth(2)).toBeInViewport({ ratio: 1 });
 	await shot("workers-narrow");
 	const assertFits = async () => {
-		for (const el of await rows
-			.locator(".session-meta, button, .activity")
-			.all()) {
+		for (const el of await rows.locator("button, .activity").all())
 			assert.ok(
 				await el.evaluate((node) => node.scrollWidth <= node.clientWidth),
 			);
-		}
-		const meta = await open.locator(".session-meta").boundingBox();
+		const meta = await open.locator(".here-detail").boundingBox();
 		const status = await open.locator(".activity").boundingBox();
-		assert.ok(
-			meta.x + meta.width <= status.x || meta.y + meta.height <= status.y,
-		);
+		assert.ok(meta.x + meta.width <= status.x);
 	};
 	await assertFits();
-	await win.keyboard.press("Shift+Tab");
-	await win.keyboard.press("Shift+Tab");
 	await win.keyboard.press("Shift+Tab");
 	await expect(open).toBeFocused();
 	const reads = () =>
@@ -2598,7 +2594,11 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 	await second.focus();
 	await win.keyboard.press("Tab");
 	await expect(open).toBeFocused();
-	await check.click();
+	await more(rows.nth(2)).click();
+	await expect(win.locator(".conversation-actions .folder-path")).toHaveText(
+		folder,
+	);
+	await click("Check");
 	await expect(win.getByText(/#3 · Codex thread found/)).toBeVisible();
 	assert.deepEqual(reads().slice(before), [threads[2].id]);
 	daemon.fault = "id";
@@ -2609,15 +2609,13 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 	await second.focus();
 	await win.keyboard.press("Tab");
 	await expect(open).toBeFocused();
-	await herdr.click();
+	await rowAction(win, 2, "Open in Herdr ↗");
 	await expect(win.getByText(/#3 · Session unavailable/)).toBeVisible();
 	await second.press("Enter");
+	await click("Check");
 	await expect(win.getByText(/#2 · Session unavailable/)).toBeVisible();
 	await click("Refresh list");
-	await rows
-		.nth(1)
-		.getByTitle(/^Open in Herdr App/)
-		.click();
+	await rowAction(win, 1, "Open in Herdr ↗");
 	await expect(win.getByText(/#2 · Session unavailable/)).toBeVisible();
 	assert.deepEqual(reads().slice(before), [
 		threads[2].id,
@@ -2734,8 +2732,8 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 		await click(provider === "Claude" ? "Start in background" : "Start Codex");
 		await expect(
 			win
-				.locator(".session")
-				.getByText(`${provider} #${index + 1}`, { exact: true }),
+				.getByRole("group", { name: `${provider} #${index + 1}`, exact: true })
+				.locator(".session-open"),
 		).toBeVisible();
 	}
 	const original = rows();
@@ -2774,8 +2772,7 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 	assert.deepEqual(rows().slice(0, 4), original);
 	assert.equal(rows()[4].session, null);
 	await expect(win.getByRole("button", { name: /Codex #5/ })).toBeDisabled();
-	const check = (i) =>
-		win.getByRole("button", { name: "Check", exact: true }).nth(i).click();
+	const check = (i) => rowAction(win, i);
 	await check(4);
 	await expect(win.getByText(/still uncertain/)).toBeVisible();
 	await click("New Codex");
@@ -2871,7 +2868,7 @@ test("Codex keeps the confirmed ID when history stalls and blocks missing rollou
 	const blocked = async () => {
 		if (await win.getByRole("button", { name: "Refresh list" }).count())
 			await click("Refresh list");
-		await win.getByTitle(/^Open in Herdr App/).click();
+		await rowAction(win, 0, "Open in Herdr ↗");
 		await expect(win.getByText(/Codex history unavailable/)).toBeVisible();
 		assert.deepEqual(rows(), original);
 		assert.equal(existsSync(marker), false);
@@ -2881,7 +2878,7 @@ test("Codex keeps the confirmed ID when history stalls and blocks missing rollou
 	await shot("codex-history");
 	assert.equal(historyReads(), 2);
 	daemon.fault = "";
-	await click("Check");
+	await rowAction(win, 0);
 	await expect(win.getByText(/Codex thread found/)).toBeVisible();
 	assert.equal(historyReads(), 3);
 	const path = thread.path;
@@ -2897,7 +2894,7 @@ test("Codex keeps the confirmed ID when history stalls and blocks missing rollou
 	thread.status.type = "notLoaded";
 	await blocked();
 	renameSync(held, path);
-	await click("Check");
+	await rowAction(win, 0);
 	await expect(win.getByText(/Codex thread found/)).toBeVisible();
 	assert.equal(historyReads(), 3);
 	assert.equal(daemon.threads.size, 1);
@@ -2934,7 +2931,9 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 	await shot("claude-preview");
 	await click("Start in background");
 	await expect(
-		win.locator(".session").getByText("Claude #1", { exact: true }),
+		win
+			.getByRole("group", { name: "Claude #1", exact: true })
+			.locator(".session-open"),
 	).toBeVisible();
 	await win.locator("#page-1").hover();
 	await click("Add child to Authentication");
@@ -2943,7 +2942,9 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 	const child = await plannedFolder(win, profile);
 	await click("Start in background");
 	await expect(
-		win.locator(".session").getByText("Claude #2", { exact: true }),
+		win
+			.getByRole("group", { name: "Claude #2", exact: true })
+			.locator(".session-open"),
 	).toBeVisible();
 	flag("lost");
 	flag("hidden");
@@ -2977,7 +2978,7 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 		[...jobs.slice(0, -1), { ...last, cwd: home }],
 	]) {
 		writeFileSync(join(home, "inventory.json"), JSON.stringify(conflicting));
-		await win.getByRole("button", { name: "Check" }).last().click();
+		await rowAction(win, -1);
 		await expect(win.getByText(/Launch still uncertain/)).toBeVisible();
 		await expect(
 			win.getByRole("button", { name: /Claude .*Uncertain/ }),
@@ -2987,23 +2988,31 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 		await expect(win.getByText(/Launch still uncertain/)).toHaveCount(0);
 	}
 	writeFileSync(join(home, "inventory.json"), JSON.stringify(jobs));
-	await win.getByRole("button", { name: "Check" }).last().click();
+	await rowAction(win, -1);
 	await expect(win.getByText(/Live session found/)).toBeVisible();
 	await click("Refresh list");
 	await shot("claude-list");
 	await resize(560, 360);
 	await shot("claude-narrow");
 	flag("remap");
-	await win.locator(".session").getByText("Claude #2", { exact: true }).click();
+	await win
+		.getByRole("group", { name: "Claude #2", exact: true })
+		.locator(".session-open")
+		.click();
 	await expect(win.getByText(/Session unavailable/)).toBeVisible();
 	flag("remap", false);
-	await win.locator(".session").getByText("Claude #2", { exact: true }).click();
+	await win
+		.getByRole("group", { name: "Claude #2", exact: true })
+		.locator(".session-open")
+		.click();
 	await expect(win.getByText(/Herdr App unavailable/)).toBeVisible();
 	await click("New Claude");
 	const fourth = await plannedFolder(win, profile);
 	await click("Start in background");
 	await expect(
-		win.locator(".session").getByText("Claude #4", { exact: true }),
+		win
+			.getByRole("group", { name: "Claude #4", exact: true })
+			.locator(".session-open"),
 	).toBeVisible();
 	assert.equal(inventory()[3].cwd, fourth);
 	await win.locator("#page-2").press("Delete");
@@ -3090,13 +3099,18 @@ esac
 		for (const name of ["New Claude", "Start in background"])
 			await win.getByRole("button", { name, exact: true }).click();
 		await expect(
-			win.locator(".session").getByText(`Claude #${number}`, { exact: true }),
+			win
+				.getByRole("group", { name: `Claude #${number}`, exact: true })
+				.locator(".session-open"),
 		).toBeVisible();
 	}
 	const name = String.raw`Renderer "alpha" $x \path`;
 	await title().fill(name);
 	const open = () =>
-		win.locator(".session").getByText("Claude #2", { exact: true }).click();
+		win
+			.getByRole("group", { name: "Claude #2", exact: true })
+			.locator(".session-open")
+			.click();
 	await open();
 	await expect.poll(() => existsSync(join(home, "creates"))).toBe(true);
 	const db = fixtureDatabase(database);
@@ -3170,7 +3184,9 @@ test("explicit profile refusal leaves no launch and allows a fresh start", async
 	await click("New Claude");
 	await click("Start in background");
 	await expect(
-		win.locator(".session").getByText("Claude #1", { exact: true }),
+		win
+			.getByRole("group", { name: "Claude #1", exact: true })
+			.locator(".session-open"),
 	).toBeVisible();
 	assert.equal(inventory().length, 1);
 	await close();
@@ -3204,7 +3220,10 @@ esac
 			for (const name of ["New Claude", "Start in background"])
 				await win.getByRole("button", { name, exact: true }).click();
 			const open = () =>
-				win.locator(".session").getByText("Claude #1", { exact: true }).click();
+				win
+					.getByRole("group", { name: "Claude #1", exact: true })
+					.locator(".session-open")
+					.click();
 			await open();
 			await expect(win.getByText(/Open again to retry/)).toBeVisible();
 			const db = fixtureDatabase(database);
@@ -3219,7 +3238,7 @@ esac
 			writeFileSync(join(home, "restored"), "");
 			renameSync(`${app}.hidden`, app);
 			win = await reopenTab(await launch());
-			await win.getByRole("button", { name: "Check", exact: true }).click();
+			await rowAction(win, 0);
 			await expect(win.getByText(/Live session found/)).toBeVisible();
 			assert.ok(!existsSync(log));
 			if (lost) {
@@ -4397,7 +4416,9 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 		await button("New Codex").click();
 		await button("Start Codex").click();
 		await expect(
-			win.locator(".session-open").getByText(`Codex #${i}`, { exact: true }),
+			win
+				.getByRole("group", { name: `Codex #${i}`, exact: true })
+				.locator(".session-open"),
 		).toBeVisible();
 	}
 	const db = nameConversations(database, "Session tests");
@@ -5198,7 +5219,9 @@ test("explicit delegation across pages records only confirmed receipts and opens
 		await button("New Codex").click();
 		await button("Start Codex").click();
 		await expect(
-			win.locator(".session-open").getByText(`Codex #${i}`, { exact: true }),
+			win
+				.getByRole("group", { name: `Codex #${i}`, exact: true })
+				.locator(".session-open"),
 		).toBeVisible();
 	}
 	const db = nameConversations(database, "Reviewer");
@@ -5318,18 +5341,18 @@ test("explicit delegation across pages records only confirmed receipts and opens
 	);
 	await close();
 	win = await reopenTab(await launch(), 1);
-	await sessions().first().click();
+	await expect(sessions().first()).toHaveAttribute("aria-expanded", "true");
 	await expect(links()).toContainText("Delegated to");
 	await expect(links()).toContainText(last.clientId);
 	await shot("delegation");
 	await links().getByRole("button", { name: "#3 · Reviewer" }).click();
-	await expect(win.locator(".chat-bar")).toContainText("Codex #3");
+	await expect(win.locator(".chat-bar")).toContainText("#3");
 	await expect(links()).toContainText("Delegated from");
 	await resize(560, 360);
 	await expect(links().locator("code")).toBeInViewport({ ratio: 1 });
 	await shot("delegation-narrow");
 	await links().getByRole("button", { name: "#2 · Reviewer" }).click();
-	await expect(win.locator(".chat-bar")).toContainText("Codex #2");
+	await expect(win.locator(".chat-bar")).toContainText("#2");
 	await resize(1260, 840);
 	const across = await submit(0, "rig:conversation/1");
 	assert.equal(across.delegationSaved, true);
@@ -5345,17 +5368,17 @@ test("explicit delegation across pages records only confirmed receipts and opens
 		"true",
 	);
 	await expect(sessions()).toHaveCount(3);
-	await expect(win.locator(".chat-bar")).toContainText("Codex #1");
+	await expect(win.locator(".chat-bar")).toContainText("#1");
 	const draft = "For the first worker only.";
 	await win.locator(".composer textarea").fill(draft);
 	await shot("all-conversations");
 	await close();
 	win = await launch();
 	await win.getByRole("button", { name: "All conversations" }).click();
-	await expect(win.locator(".chat-bar")).toContainText("Codex #1");
+	await expect(win.locator(".chat-bar")).toContainText("#1");
 	await expect(win.locator(".composer textarea")).toHaveValue(draft);
 	await win.locator("#page-2").click();
-	await expect(win.locator(".chat-bar")).toContainText("Codex #2");
+	await expect(win.locator(".chat-bar")).toContainText("#2");
 	await expect(win.locator(".composer textarea")).toHaveValue("");
 	await button("Back").click();
 	await expect(win.locator(".composer textarea")).toHaveValue(draft);
@@ -5363,7 +5386,7 @@ test("explicit delegation across pages records only confirmed receipts and opens
 	await confirmDelete(win);
 	await win.locator("#page-2").click();
 	await links().getByRole("button", { name: "#1 · Reviewer" }).click();
-	await expect(win.locator(".chat-bar")).toContainText("Codex #1");
+	await expect(win.locator(".chat-bar")).toContainText("#1");
 	await expect(win.locator(".composer textarea")).toHaveValue(draft);
 	assert.equal(adds().length, 8);
 	await close();
@@ -5379,7 +5402,9 @@ test("Usage reads only the selected Codex snapshot and clears stale totals", asy
 		await button("New Codex").click();
 		await button("Start Codex").click();
 		await expect(
-			win.locator(".session-open").getByText(`Codex #${i}`, { exact: true }),
+			win
+				.getByRole("group", { name: `Codex #${i}`, exact: true })
+				.locator(".session-open"),
 		).toBeVisible();
 	}
 	const [a, b] = [...daemon.threads.values()];
@@ -5479,7 +5504,9 @@ test("saved watches identify assignments without contacting workers", async (t) 
 		await button("New Codex").click();
 		await button("Start Codex").click();
 		await expect(
-			win.locator(".session-open").getByText(`Codex #${i}`, { exact: true }),
+			win
+				.getByRole("group", { name: `Codex #${i}`, exact: true })
+				.locator(".session-open"),
 		).toBeVisible();
 	}
 	const db = nameConversations(database, "Review");
@@ -5585,7 +5612,7 @@ test("saved watches identify assignments without contacting workers", async (t) 
 	assert.equal(calls().length, start);
 	await watches.last().getByRole("button", { name: /#3/ }).click();
 	await expect(win.locator(".delegations")).toHaveCount(0);
-	await expect(win.locator(".chat-bar")).toContainText("Codex #3");
+	await expect(win.locator(".chat-bar")).toContainText("#3");
 	await expect(win.locator(".history")).toContainText("No messages yet");
 	// Act's first snapshot can trigger a refresh before or after paint.
 	const opened = calls()
@@ -5598,7 +5625,7 @@ test("saved watches identify assignments without contacting workers", async (t) 
 	await resize(1120, 760);
 	await sessions.first().click({ button: "right" });
 	await button("Read in Rig").click();
-	await expect(win.locator(".chat-bar")).toContainText("Codex #1");
+	await expect(win.locator(".chat-bar")).toContainText("#1");
 	await expect(win.locator(".history")).toContainText("No messages yet");
 	const draft = win.getByRole("textbox", { name: "Message" });
 	await draft.fill("Keep draft");
@@ -5640,7 +5667,9 @@ test("All and page panels never sample activity directly", async (t) => {
 		await click("New Codex");
 		await click("Start Codex");
 		await expect(
-			win.locator(".session-open").getByText(`Codex #${i}`, { exact: true }),
+			win
+				.getByRole("group", { name: `Codex #${i}`, exact: true })
+				.locator(".session-open"),
 		).toBeVisible();
 	}
 	const ids = [...daemon.threads.keys()];
@@ -5889,7 +5918,7 @@ async function automaticJournal(t) {
 }
 
 test("journal controls reconnect to Core and reopen paused", async (t) => {
-	const { d, win, journal, pause } = await automaticJournal(t);
+	const { d, win, pause } = await automaticJournal(t);
 	const { startCore, stopCore } = coreFixture(t, d);
 	await startCore();
 	await expect(win.getByText(/Check failed/)).toBeVisible();
@@ -5898,7 +5927,9 @@ test("journal controls reconnect to Core and reopen paused", async (t) => {
 	await d.close();
 	await stopCore("SIGTERM");
 	await expect(
-		(await journal()).getByText("Automatic paused · Core online"),
+		(await reopenTab(await d.launch())).getByText(
+			"Automatic paused · Core online",
+		),
 	).toBeVisible();
 	await d.close();
 });
@@ -6532,10 +6563,13 @@ test("hidden Codex replies survive close veto, storage retry and journal reopen"
 	const reply = () => win.getByRole("textbox", { name: "Message" });
 	await d.create();
 	const texts = ["  \n  ", `${"✓".repeat(23000)} \n`];
-	for (const text of texts) {
+	for (const [index, text] of texts.entries()) {
 		await button("New Codex").click();
 		await button("Start Codex").click();
-		await win.locator(".session-open").last().click();
+		await win
+			.getByRole("group", { name: `Codex #${index + 1}`, exact: true })
+			.locator(".session-open")
+			.click();
 		if (text === texts[1]) chmodSync(d.profile, 0o500);
 		await reply().fill(text);
 	}
@@ -7830,7 +7864,7 @@ test("same-name conversations open distinct drafts and a double click acknowledg
 	}
 	await d.shot("same-name");
 	await open(3);
-	await expect(win.locator(".chat-bar")).toContainText("Codex #3 ·");
+	await expect(win.locator(".chat-bar")).toContainText("#3 ·");
 	await reply.fill("Only for the second worker");
 	await button("Back").click();
 	await open(1);
@@ -8557,11 +8591,18 @@ for (const volume of ["few", "many"])
 			await win.locator(".session-open").first().click();
 			await expect(button("Journal")).toBeVisible();
 			await expect(win.locator(".read-log")).toContainText("25 miles");
+			await expect(win.locator(".composer .write-send")).toBeInViewport({
+				ratio: 1,
+			});
 			await shot("beside", w);
 			const draft = win.getByRole("textbox", { name: "Message" });
 			await draft.fill("Walk at low tide");
 			assert.deepEqual(await editor.boundingBox(), box);
-			await win.locator(".chat-fold").dblclick();
+			await expect(
+				win.locator(".conversation-item[data-open=true] .chat"),
+			).toHaveCount(1);
+			await expect(win.locator(".here .chat .chat-bar")).toHaveCount(0);
+			await button("Open in middle").click();
 			await expect(win.locator(".chat")).toHaveAttribute("data-middle", "true");
 			await shot("chat", w);
 			const history = win.locator(".chat .read-log");

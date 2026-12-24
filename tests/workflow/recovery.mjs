@@ -128,6 +128,7 @@ export async function recovery({ win, root, daemon, cli, button, setModel }) {
 	process.kill(pids[0], "SIGKILL");
 	await expect.poll(servers).toEqual([]);
 	await expect(row).toContainText("Not checked");
+	await button("Conversation actions").click();
 	await button("Check").click();
 	await expect(win.getByText(/Session unavailable/)).toBeVisible();
 	assert.deepEqual(servers(), []);

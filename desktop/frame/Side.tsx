@@ -97,7 +97,6 @@ export function Side({
 										<Badge row={row} />
 										<span>{row.name}</span>
 										{row.since !== null && <small>{age(now, row.since)}</small>}
-										{attention(row) && <em>●</em>}
 									</button>
 								);
 							})

@@ -1,9 +1,9 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Chat } from "./chat";
 import { ConversationActions } from "./conversation-actions";
 import { Badge } from "./dashboard/Badge";
 import { AwayUndo } from "./dashboard/Inbox";
-import { age, full } from "./dashboard/TeamCard";
+import { age, excerpt, full } from "./dashboard/TeamCard";
 import { Finder } from "./finder";
 import { Icon } from "./icon";
 import { LinkAction } from "./journal";
@@ -86,7 +86,7 @@ export function Conversations({
 	const chat = (page === null ? peers : here).find(
 		(row) => row.key === selected,
 	);
-	const target = workspace.canManage && here.find((row) => row.key === actions);
+	const target = workspace.canManage && rows.find((row) => row.key === actions);
 	// Losing eligibility ends the interaction, even if a save retry restores it.
 	if (actions && !target) setActions(undefined);
 	const pending = (page === null ? workspace.conversations : rows).filter(
@@ -124,10 +124,54 @@ export function Conversations({
 		);
 	}
 	const links = useJournalLinks(workspace, page, chat?.key);
+	const reveal = useCallback(
+		(item: HTMLDivElement | null) => {
+			if (!middle) item?.scrollIntoView({ block: "nearest" });
+		},
+		[middle],
+	);
+	const reader = chat && (
+		<LinkAction value={links.action}>
+			<Chat
+				inline={page !== null}
+				places={workspace.navigation.reading}
+				settings={workspace.journals}
+				middle={!!middle}
+				expand={() => workspace.middle(chat.key)}
+				journal={middle ? journals.has(middle) : !!panel?.journal}
+				showJournal={(value) =>
+					middle
+						? workspace.journal(middle, value)
+						: workspace.panel(page, chat.key, value)
+				}
+				key={chat.key}
+				rows={peers}
+				row={chat}
+				openPeer={select}
+				activity={activity(chat)}
+				see={see}
+				close={() => (middle ? workspace.returnFromChat() : select(undefined))}
+			/>
+		</LinkAction>
+	);
+	const first = useRef<string | undefined>(undefined);
 	const list = (
 		<div
-			className={page === null ? "conversations directory" : "conversations"}
+			onClickCapture={(e) => {
+				// Unfolding a lower row can put its reader under the second click.
+				const key = first.current;
+				first.current = undefined;
+				if (key && e.detail === 2 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+					e.preventDefault();
+					e.stopPropagation();
+					workspace.middle(key);
+				}
+			}}
+			className={
+				page === null ? "conversations directory" : "conversations here"
+			}
 		>
+			{page !== null && <h2>Here now</h2>}
 			{!form && (
 				<div className="new-conversation">
 					{(["claude", "codex"] as const).map((provider) => (
@@ -285,23 +329,32 @@ export function Conversations({
 					<Icon name="chevron" /> Put away · {away}
 				</button>
 			)}
-			{!form &&
-				rows.map((row) => {
-					const identity = label(row);
-					const state = states.get(String(row.number));
-					const codex = row.provider === "codex";
-					const actionable = codex && row.bound && workspace.canManage;
-					const undo =
-						page === null &&
-						see.snapshot?.putAwayUndo.find(
-							(click) => click.id === String(row.number),
-						);
-					const details = `conversation-${row.key}`;
-					return (
+			{rows.map((row) => {
+				const identity = label(row);
+				const state = states.get(String(row.number));
+				const codex = row.provider === "codex";
+				const local = page !== null;
+				const expanded = local && chat?.key === row.key;
+				const actionable =
+					(local || (codex && row.bound)) && workspace.canManage;
+				const line = state?.line && excerpt(state.line);
+				const undo =
+					page === null &&
+					see.snapshot?.putAwayUndo.find(
+						(click) => click.id === String(row.number),
+					);
+				const details = `conversation-${row.key}`;
+				return (
+					<div
+						key={row.key}
+						className="conversation-item"
+						hidden={!!form && !expanded}
+						data-open={expanded}
+						ref={expanded ? reveal : null}
+					>
 						<fieldset
-							className="session"
+							className={expanded && !middle ? "session chat-bar" : "session"}
 							aria-label={identity}
-							key={row.key}
 							onContextMenu={(e) => {
 								if (!actionable) return;
 								e.preventDefault();
@@ -314,6 +367,22 @@ export function Conversations({
 							<button
 								type="button"
 								className="session-open"
+								aria-label={
+									expanded && !middle
+										? "Close conversation"
+										: local
+											? [
+													!codex && "Herdr",
+													row.name,
+													identity,
+													row.provider === "claude" && row.profile,
+													row.imported && "Linked",
+													row.bound ? activity(row) : "Uncertain",
+												]
+													.filter(Boolean)
+													.join(" ")
+											: undefined
+								}
 								aria-expanded={codex ? row.key === selected : undefined}
 								disabled={
 									!row.bound ||
@@ -321,57 +390,91 @@ export function Conversations({
 								}
 								title={
 									row.provider === "codex"
-										? `Read in Rig · ${row.name ? `${row.name} · ` : ""}${row.cwd}`
+										? local
+											? (row.name ?? identity)
+											: `Read in Rig · ${row.name ? `${row.name} · ` : ""}${row.cwd}`
 										: `Open in Herdr App · ${row.cwd}. A simultaneous stop can cause native attach to restart Claude.`
 								}
 								onAuxClick={(e) => {
 									if (e.button === 1 && codex) workspace.middle(row.key, true);
 								}}
-								onDoubleClick={() => {
-									if (codex) workspace.middle(row.key);
+								onClick={(e) => {
+									if (!codex) return act({ action: "open", key: row.key });
+									if (e.ctrlKey || e.metaKey || e.altKey)
+										return workspace.middle(row.key, e.ctrlKey || e.metaKey);
+									if (e.detail === 1) first.current = row.key;
+									select(expanded ? undefined : row.key);
 								}}
-								onClick={(e) =>
-									codex && (e.ctrlKey || e.metaKey || e.altKey)
-										? workspace.middle(row.key, !e.altKey)
-										: codex
-											? select(row.key)
-											: act({ action: "open", key: row.key })
-								}
 							>
-								{!codex && (
-									<span className="open-label">
-										Herdr <span aria-hidden="true">↗</span>
-									</span>
-								)}
-								<span id={details} className="session-details">
-									<strong>
-										{state && (
-											<span aria-hidden="true">
-												<Badge row={state} />
-											</span>
-										)}
-										<bdi>{row.name ?? identity}</bdi>
+								{local ? (
+									<span className="here-detail" id={details}>
+										<Badge
+											row={
+												state ?? {
+													id: String(row.number ?? row.key),
+													agent: row.provider,
+												}
+											}
+										/>
+										<bdi>
+											{row.name && row.name !== identity
+												? row.name
+												: row.number !== null
+													? `#${row.number}`
+													: identity}
+										</bdi>
+										{row.name &&
+											row.number !== null &&
+											!row.name.endsWith(` #${row.number}`) && (
+												<small>#{row.number}</small>
+											)}
 										{state && state.since !== null && (
 											<small title={full.format(state.since * 1000)}>
 												{age(Date.now() / 1000, state.since)}
 											</small>
 										)}
-									</strong>
-									<span className="session-meta">
-										{row.name && <span>{identity}</span>}
-										{row.imported && <span className="linked">Linked</span>}
-										<bdi>
-											{row.provider === "claude" && `${row.profile} · `}
-											{page === null
-												? row.nodes
-														.map((id) => titles.get(id))
-														.filter(Boolean)
-														.join(" · ") ||
-													(row.nodes.length ? "Put away" : "No node")
-												: row.cwd}
-										</bdi>
+										{line && !expanded && (
+											<span className="here-line">{line}</span>
+										)}
 									</span>
-								</span>
+								) : (
+									<>
+										{!codex && (
+											<span className="open-label">
+												Herdr <span aria-hidden="true">↗</span>
+											</span>
+										)}
+										<span id={details} className="session-details">
+											<strong>
+												{state && (
+													<span aria-hidden="true">
+														<Badge row={state} />
+													</span>
+												)}
+												<bdi>{row.name ?? identity}</bdi>
+												{state && state.since !== null && (
+													<small title={full.format(state.since * 1000)}>
+														{age(Date.now() / 1000, state.since)}
+													</small>
+												)}
+											</strong>
+											<span className="session-meta">
+												{row.name && <span>{identity}</span>}
+												{row.imported && <span className="linked">Linked</span>}
+												<bdi>
+													{row.provider === "claude" && `${row.profile} · `}
+													{page === null
+														? row.nodes
+																.map((id) => titles.get(id))
+																.filter(Boolean)
+																.join(" · ") ||
+															(row.nodes.length ? "Put away" : "No node")
+														: row.cwd}
+												</bdi>
+											</span>
+										</span>
+									</>
+								)}
 								{!row.bound ? (
 									<span className="uncertain">Uncertain</span>
 								) : (
@@ -392,7 +495,17 @@ export function Conversations({
 							{undo && (
 								<AwayUndo key={JSON.stringify(undo)} see={see} click={undo} />
 							)}
-							{codex && (
+							{expanded && (
+								<button
+									type="button"
+									className="chat-expand"
+									aria-label="Open in middle"
+									onClick={() => workspace.middle(row.key)}
+								>
+									↗
+								</button>
+							)}
+							{!local && codex && (
 								<button
 									type="button"
 									title={`Open in Herdr App · ${row.name ? `${row.name} · ` : ""}${row.cwd}`}
@@ -403,10 +516,11 @@ export function Conversations({
 									Herdr ↗
 								</button>
 							)}
-							{codex && row.bound && (
+							{(local || (codex && row.bound)) && (
 								<button
 									type="button"
 									aria-label="Conversation actions"
+									className="session-more"
 									aria-describedby={details}
 									title="Conversation actions (Shift+F10)"
 									aria-haspopup="dialog"
@@ -416,17 +530,21 @@ export function Conversations({
 									•••
 								</button>
 							)}
-							<button
-								type="button"
-								aria-describedby={details}
-								disabled={!workspace.canManage}
-								onClick={() => act({ action: "check", key: row.key })}
-							>
-								Check
-							</button>
+							{!local && (
+								<button
+									type="button"
+									aria-describedby={details}
+									disabled={!workspace.canManage}
+									onClick={() => act({ action: "check", key: row.key })}
+								>
+									Check
+								</button>
+							)}
 						</fieldset>
-					);
-				})}
+						{expanded && reader}
+					</div>
+				);
+			})}
 			{notice && (
 				<div ref={message} className="conversation-notice" aria-live="polite">
 					{notice}
@@ -443,6 +561,14 @@ export function Conversations({
 			{links.dialog}
 			{target && (
 				<ConversationActions
+					check={
+						page === null
+							? undefined
+							: () => {
+									setActions(undefined);
+									void act({ action: "check", key: target.key });
+								}
+					}
 					key={target.key}
 					row={target}
 					rows={peers}
@@ -458,31 +584,7 @@ export function Conversations({
 				/>
 			)}
 			{middle && !chat && <div role="alert">Conversation unavailable</div>}
-			{chat && (
-				<LinkAction value={links.action}>
-					<Chat
-						places={workspace.navigation.reading}
-						settings={workspace.journals}
-						middle={!!middle}
-						expand={() => workspace.middle(chat.key)}
-						journal={middle ? journals.has(middle) : !!panel?.journal}
-						showJournal={(value) =>
-							middle
-								? workspace.journal(middle, value)
-								: workspace.panel(page, chat.key, value)
-						}
-						key={chat.key}
-						rows={peers}
-						row={chat}
-						openPeer={select}
-						activity={activity(chat)}
-						see={see}
-						close={() =>
-							middle ? workspace.returnFromChat() : select(undefined)
-						}
-					/>
-				</LinkAction>
-			)}
+			{page === null && reader}
 		</>
 	);
 }

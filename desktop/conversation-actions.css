@@ -29,7 +29,12 @@
 	font-size: 14px;
 	color: var(--ink);
 }
+.conversation-actions .folder-path {
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
 .conversation-actions .actions {
+	flex-wrap: wrap;
 	margin: 8px 0;
 	color: var(--accent);
 }

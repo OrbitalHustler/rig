@@ -15,6 +15,7 @@ import type { JournalSettings } from "./journal-settings";
 import { Outgoing, useWriting, WriteBox } from "./writing/Panel";
 
 export function Chat({
+	inline,
 	places,
 	middle,
 	expand,
@@ -28,6 +29,7 @@ export function Chat({
 	activity,
 	close,
 }: {
+	inline: boolean;
 	places: Map<string, import("./conversation/Conversation").ReadingPlace>;
 	middle: boolean;
 	expand: () => void;
@@ -84,45 +86,49 @@ export function Chat({
 	);
 	const header = (
 		<>
-			<div className="chat-bar read-header">
-				<button
-					type="button"
-					className="chat-fold"
-					aria-label={
-						middle ? "Return from conversation" : "Show conversation in middle"
-					}
-					onClick={(e) => {
-						if (middle) close();
-						else if (e.detail !== 1 || e.altKey) expand();
-					}}
-				>
-					<Badge row={badge} />
-					<span>
-						<strong title={row.name}>{row.name ?? "Codex"}</strong>
-						<span>
-							Codex #{row.number} · {activity ?? "Unavailable"}
-						</span>
-					</span>
-				</button>
-				<button
-					type="button"
-					className="chat-dismiss"
-					aria-label="Close conversation"
-					onClick={close}
-				>
-					<Icon name="close" />
-				</button>
-				{!middle && (
+			{(!inline || middle) && (
+				<div className="chat-bar read-header">
 					<button
 						type="button"
-						className="chat-expand"
-						aria-label="Open in middle"
-						onClick={expand}
+						className="chat-fold"
+						aria-label={
+							middle
+								? "Return from conversation"
+								: "Show conversation in middle"
+						}
+						onClick={(e) => {
+							if (middle) close();
+							else if (e.detail !== 1 || e.altKey) expand();
+						}}
 					>
-						↗
+						<Badge row={badge} />
+						<span>
+							<strong title={row.name}>{row.name ?? "Codex"}</strong>
+							<span>
+								Codex #{row.number} · {activity ?? "Unavailable"}
+							</span>
+						</span>
 					</button>
-				)}
-			</div>
+					<button
+						type="button"
+						className="chat-dismiss"
+						aria-label="Close conversation"
+						onClick={close}
+					>
+						<Icon name="close" />
+					</button>
+					{!middle && (
+						<button
+							type="button"
+							className="chat-expand"
+							aria-label="Open in middle"
+							onClick={expand}
+						>
+							↗
+						</button>
+					)}
+				</div>
+			)}
 			<div className="chat-views">
 				<button
 					type="button"

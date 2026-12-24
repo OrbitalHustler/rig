@@ -5,8 +5,12 @@ import test from "node:test";
 import { expect } from "@playwright/test";
 import { openRenderer } from "./renderer-fixture.mjs";
 
-function fixture({ dashboard }) {
-	const rows = ["a", "b"].map((key, i) => ({
+function fixture({ dashboard, extra = 0 }) {
+	const rows = [
+		"a",
+		"b",
+		...Array.from({ length: extra }, (_, i) => String(i)),
+	].map((key, i) => ({
 		key,
 		nodes: [1],
 		number: i + 1,
@@ -910,9 +914,14 @@ test("Chat follows one turn, preserves its anchor and ignores an old stream", as
 	});
 	await button("Load earlier messages").click();
 	await page.waitForFunction(() => !!window.release);
-	await log.evaluate((el) => {
-		el.scrollTop = 175;
-	});
+	// Release the delayed page after the browser has delivered the scroll.
+	await log.evaluate(
+		(el) =>
+			new Promise((resolve) => {
+				el.addEventListener("scroll", () => resolve(), { once: true });
+				el.scrollTop = 175;
+			}),
+	);
 	const y = await top();
 	await page.evaluate(() => {
 		window.delay = false;
@@ -1085,5 +1094,63 @@ test("Chat samples completed messages only when its feed is unavailable", async 
 		"8",
 		"9",
 	]);
+	assert.deepEqual(errors, []);
+});
+
+test("Here now unfolds one row in place and keeps its neighbours available", async (t) => {
+	const { page, errors } = await openRenderer(
+		t,
+		{ width: 1120, height: 760 },
+		fixture,
+	);
+	await page.locator("#page-1").click();
+	const list = page.locator(".here"),
+		items = list.locator(".conversation-item"),
+		heads = list.locator(".session-open");
+	await expect(items).toHaveCount(2);
+	const box = await page.locator(".editor").boundingBox();
+	await heads.first().click();
+	await expect(items.first().locator(".chat")).toBeVisible();
+	await expect(list.locator(".chat-bar")).toHaveCount(1);
+	await expect(list.getByText("Two-tab refresh", { exact: true })).toHaveCount(
+		2,
+	);
+	await heads.last().click();
+	await expect(items.last().locator(".chat")).toBeVisible();
+	await expect(items.first().locator(".chat")).toHaveCount(0);
+	await expect(heads.last()).toBeInViewport({ ratio: 1 });
+	await heads.last().press("Enter");
+	await expect(list.locator(".chat")).toHaveCount(0);
+	await heads.first().dblclick();
+	await expect(page.locator('.chat[data-middle="true"]')).toBeVisible();
+	await page.getByRole("button", { name: "Back", exact: true }).click();
+	await expect(
+		items.first().locator('.chat[data-middle="false"]'),
+	).toBeVisible();
+	await heads.first().click();
+	await expect(list.locator(".chat")).toHaveCount(0);
+	assert.deepEqual(await page.locator(".editor").boundingBox(), box);
+	assert.deepEqual(errors, []);
+});
+
+test("double click follows the lower row even when unfolding scrolls it", async (t) => {
+	const { page, errors } = await openRenderer(
+		t,
+		{ width: 1120, height: 760 },
+		fixture,
+		{ extra: 22 },
+	);
+	await page.locator("#page-1").click();
+	const row = page.locator(".conversation-item").nth(10);
+	const head = row.locator(".session-open");
+	await expect(head).toBeInViewport({ ratio: 1 });
+	const { x, y, height } = await head.boundingBox();
+	await page.mouse.dblclick(x + 35, y + height / 2, { delay: 60 });
+	await expect(page.locator('.chat[data-middle="true"]')).toContainText(
+		"Codex #11",
+	);
+	await page.getByRole("button", { name: "Back", exact: true }).click();
+	await expect(row.locator('.chat[data-middle="false"]')).toBeVisible();
+	await expect(head).toBeInViewport({ ratio: 1 });
 	assert.deepEqual(errors, []);
 });

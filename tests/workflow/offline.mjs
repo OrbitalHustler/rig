@@ -220,14 +220,13 @@ async function rows(states, screenshot) {
 	checkList(await cli("list"));
 	for (const [index, link] of [lead, ...workers].entries()) {
 		const number = index + 1;
-		const row = sessions.filter({
-			has: win.getByText(`Codex #${number}`, { exact: true }),
+		const row = win.getByRole("group", {
+			name: `Codex #${number}`,
+			exact: true,
 		});
-		const open = row
-			.getByRole("button")
-			.and(row.getByTitle(/^Open in Herdr App/));
-		await expect(open).toBeEnabled();
-		await expect(open).toBeInViewport({ ratio: 1 });
+		const options = row.getByRole("button", { name: "Conversation actions" });
+		await expect(options).toBeEnabled();
+		await expect(options).toBeInViewport({ ratio: 1 });
 		if (link.name) {
 			const name = row.getByText(link.name, { exact: true });
 			await expect(name).toBeVisible();
@@ -236,7 +235,12 @@ async function rows(states, screenshot) {
 		const state = row.getByText(states[index], { exact: true });
 		await expect(state).toBeVisible({ timeout: 10000 });
 		await expect(state).toBeInViewport({ ratio: 1 });
-		await row.getByRole("button", { name: "Check" }).click();
+		await options.click();
+		const actions = win.getByRole("dialog");
+		await expect(
+			actions.getByRole("button", { name: "Open in Herdr ↗" }),
+		).toBeEnabled();
+		await actions.getByRole("button", { name: "Check", exact: true }).click();
 		await expect(
 			win.getByText(`#${number} · Codex thread found.`),
 		).toBeVisible();

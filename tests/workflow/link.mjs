@@ -304,6 +304,7 @@ export async function testLink({
 	await expect(win.getByText("Working", { exact: true })).toBeVisible({
 		timeout: 8000,
 	});
+	await button("Conversation actions").click();
 	await button("Check").click();
 	await expect(win.getByText(/Codex thread found/)).toBeVisible();
 	assert.ok(
@@ -325,17 +326,19 @@ export async function testLink({
 	assert.equal(linked.name, name);
 	assert.equal(linked.page, 2);
 	assert.notEqual(linked.id, id);
-	const open = win
-		.locator(".session")
-		.filter({ hasText: /Codex #.*Linked/ })
-		.getByTitle(/^Open in Herdr App/);
-	await expect(open).toHaveAttribute(
-		"title",
-		/Open in Herdr App.*work\/desktop/,
+	const open = async () => {
+		await button("Conversation actions").click();
+		await expect(
+			win.locator(".conversation-actions .folder-path"),
+		).toContainText(/work\/desktop/);
+		await button("Open in Herdr ↗").click();
+	};
+	await expect(win.locator(".session-open")).toHaveAccessibleName(
+		/Codex #.*Linked/,
 	);
 	await win.screenshot({ path: "/screens/linked.png" });
 	renameSync(before.cwd, `${before.cwd}.held`);
-	await open.click();
+	await open();
 	await expect(win.getByText(/Session unavailable/)).toBeVisible();
 	renameSync(`${before.cwd}.held`, before.cwd);
 	// Even an idle, empty import named like a Rig launch must never bootstrap.
@@ -343,7 +346,7 @@ export async function testLink({
 	log.missing = `${root}/sessions/rollout-2026-01-02T03-04-05-${id}.jsonl`;
 	log.fault = "missing";
 	const startOpen = log.calls.length;
-	await open.click();
+	await open();
 	await expect(win.getByText(/Codex history unavailable/)).toBeVisible();
 	const reads = log.calls
 		.slice(startOpen)
@@ -355,7 +358,7 @@ export async function testLink({
 			),
 	);
 	log.fault = "";
-	await open.click();
+	await open();
 	await expect(win.getByText(/Herdr App unavailable/)).toBeVisible();
 	const status = await cli("status", linked.id);
 	assert.equal(status.threadId, id);
