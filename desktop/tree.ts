@@ -124,6 +124,6 @@ export function indexTree(pages: Page[], collapsed: Set<number>) {
 	};
 }
 
-export function nameOf(page: Page) {
+export function nameOf(page: Pick<Page, "title">) {
 	return page.title.trim() || "Untitled";
 }

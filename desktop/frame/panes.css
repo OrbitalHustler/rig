@@ -380,20 +380,6 @@
 	z-index: 4;
 	background: var(--canvas);
 }
-.desktop .db-list .directory-link {
-	order: 0;
-	margin: 0 0 0 auto;
-	align-self: center;
-	font-weight: 400;
-	font-size: 12px;
-}
-.desktop .db-toggle-line .directory-link {
-	order: 0;
-	align-self: center;
-	margin: 0 16px 0 0;
-	white-space: nowrap;
-	font-size: 12px;
-}
 .companion-heading[data-chat="true"] {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) auto auto auto;

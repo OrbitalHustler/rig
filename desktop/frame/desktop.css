@@ -147,17 +147,6 @@
 .rail .rail-label button:nth-child(2) {
 	gap: 7px;
 }
-.directory-link {
-	order: -1;
-	align-self: flex-end;
-	font-size: 13px;
-	color: #abb5c4;
-	margin: 5px 14px 0;
-	flex: none;
-}
-.directory-link[aria-current] {
-	color: white;
-}
 @media (max-width: 900px) {
 	.frame-brand {
 		font-size: 12px;

@@ -75,24 +75,6 @@
 .folder-path {
 	white-space: break-spaces;
 }
-.session-details {
-	grid-area: 1 / 1;
-	min-width: 0;
-}
-.session-details strong,
-.session-meta bdi {
-	display: block;
-	white-space: pre;
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
-.session-details strong {
-	color: var(--ink);
-	font-size: 13px;
-	font-weight: 600;
-	line-height: 16px;
-	unicode-bidi: isolate;
-}
 /* Keep pointer targets still when switching from Tab to a click. */
 .session-hint {
 	display: none;
@@ -114,19 +96,6 @@
 	border: 1px solid var(--line);
 	border-radius: 6px;
 	background: #20242c;
-}
-.session-meta {
-	display: flex;
-	gap: 8px;
-	color: var(--muted);
-	white-space: nowrap;
-}
-.linked {
-	color: var(--accent);
-}
-.open-label {
-	grid-area: 1 / 3;
-	white-space: nowrap;
 }
 .activity,
 .uncertain {
@@ -151,38 +120,6 @@
 }
 .uncertain {
 	color: #ffbe91;
-}
-@container (max-width: 460px) {
-	.directory .session-open {
-		grid-template-columns: minmax(0, 1fr) 24px auto;
-	}
-	.directory .session-open[aria-expanded] {
-		grid-template-columns: minmax(0, 1fr) 88px 0;
-	}
-	.session-details {
-		display: contents;
-	}
-	.session-details strong {
-		grid-area: 1 / 1 / 2 / 3;
-	}
-	.session-meta {
-		grid-area: 2 / 1;
-		min-width: 0;
-	}
-	.directory .activity,
-	.directory .uncertain {
-		grid-area: 2 / 2 / 3 / 4;
-		justify-self: end;
-	}
-}
-@container (max-width: 425px) {
-	.directory .session-open[aria-expanded] .session-meta {
-		grid-column: 1 / -1;
-	}
-	.directory .session-open[aria-expanded] :is(.activity, .uncertain) {
-		grid-area: 3 / 1 / 4 / 4;
-		justify-self: start;
-	}
 }
 .launch {
 	display: grid;
@@ -272,27 +209,6 @@
 	font: 11px monospace;
 	margin-top: 5px;
 }
-.session-details strong:has(.db-badge) {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	--size: 19px;
-}
-.session .session-details strong > span {
-	display: flex;
-}
-.session-details strong bdi {
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
-.session-details strong small {
-	flex: none;
-	font-size: 12px;
-	font-weight: 400;
-	color: var(--muted);
-}
-
 .here .session {
 	border: 0;
 	gap: 1px;

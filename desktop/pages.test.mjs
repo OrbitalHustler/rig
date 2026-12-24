@@ -5379,8 +5379,10 @@ test("All and page panels never sample activity directly", async (t) => {
 	await confirmDelete(win);
 	await click("Conversations");
 	await click("All conversations");
-	await expect(win.locator(".session-open")).toHaveCount(1);
-	await expect(win.locator(".activity")).toHaveText("Not checked");
+	await expect(win.locator(".session-open")).toHaveCount(5);
+	await expect(win.locator(".activity")).toHaveText(
+		Array(5).fill("Not checked"),
+	);
 	await win.getByRole("button", { name: /Undo deletion/ }).click();
 	await win.locator("#page-1").click();
 	await expect(win.locator(".activity")).toHaveText(
@@ -5443,7 +5445,7 @@ test("All conversations starts and imports without creating a page", async (t) =
 	await d.close();
 });
 
-test("All conversations keeps put-away rows folded and shows each live chat once", async (t) => {
+test("All conversations includes put-away rows and shows each live chat once", async (t) => {
 	const d = desktop(t);
 	const db = seedTree(t, d.profile, d.database, [
 		[1, "a", "Rendering", "", null],
@@ -5469,11 +5471,10 @@ test("All conversations keeps put-away rows folded and shows each live chat once
 	}
 	await win.getByRole("button", { name: "Conversations", exact: true }).click();
 	await win.getByRole("button", { name: "All conversations" }).click();
-	await expect(rows).toHaveCount(2);
+	await expect(rows).toHaveCount(85);
 	await expect(rows.first()).toContainText("Rendering · Frame budget");
-	await expect(rows.last()).toContainText("No node");
+	await expect(rows.nth(1)).toContainText("No node");
 	await d.shot("put-away");
-	await win.getByRole("button", { name: /put away.*83/i }).click();
 	await expect(rows).toHaveCount(85);
 	await expect(rows.last()).toContainText("Put away");
 	await win.locator("#page-1").click();
@@ -7912,7 +7913,6 @@ test("See dashboard follows Core through lost replies, navigation and put-away U
 	await button("Conversations").click();
 	await button("All conversations").click();
 	await expect(win.locator(".activity").first()).toHaveText("Finished");
-	await win.getByRole("button", { name: /put away.*1/i }).click();
 	await answer("applied", { ...initial, putAwayUndo: [] });
 	await button("Undo").click();
 	await expect(button("Undo")).toHaveCount(0);
@@ -9353,5 +9353,171 @@ test("two windows returning to one during a close veto leaves no blank child", a
 	db.exec("DROP TRIGGER reject_save");
 	await d.retry();
 	await d.saved();
+	await d.close();
+});
+
+for (const size of [3, 97])
+	test(`All searches stored replies and former nodes with ${size} conversations`, async (t) => {
+		const d = desktop(t);
+		const db = seedTree(t, d.profile, d.database, [
+			[1, "a", "New kitchen", "", null],
+			[2, "b", "Lighting", "", null],
+			[3, "c", "Old garden", "", null, 3, 1],
+		]);
+		const examples = [
+			[
+				"Island dimensions",
+				"The island leaves a clear path to the garden door.",
+			],
+			["Cabinet fronts", "The carpenter can deliver the oak fronts on Friday."],
+			[
+				"Pendant lights",
+				"Two warm lights go above the counter. The electrician has the sketches.",
+			],
+			["Garden gate", "The gate opens away from the street."],
+			["Wall colour", "The lighter blue matches the floor tiles."],
+			["New extractor", "We need a quieter fan for the open kitchen."],
+			["Floor samples", "The stone sample is ready for collection."],
+			["Final estimate", "The quote includes fitting and delivery."],
+		];
+		const now = Math.floor(Date.now() / 1000);
+		for (let i = 0; i < size; i++) {
+			const id = crypto.randomUUID();
+			const [name, text] = examples[i % examples.length];
+			db.prepare(
+				"INSERT INTO conversations(rig,cwd,provider,root,session,account) VALUES(?,'nodes/1','codex','fixture',?,'Local')",
+			).run(id, crypto.randomUUID());
+			db.prepare("INSERT INTO links(rig,node) VALUES(?,?)").run(
+				id,
+				i === 1 ? 3 : (i % 2) + 1,
+			);
+			db.prepare("INSERT INTO conversation_names VALUES(?,?)").run(
+				id,
+				i < 8 ? name : `${name} · ${1 + Math.floor(i / 8)}`,
+			);
+			const at =
+				i === 2 ? now : i === 1 ? now - 55 * 86400 : now - 3600 - i * 86400;
+			const turn = crypto.randomUUID().replace(/^(.{14})./, "$17");
+			db.prepare(
+				"INSERT INTO see(rig,turn,phase,line,baseline) VALUES(?,?,?,?,?)",
+			).run(
+				id,
+				turn,
+				JSON.stringify({ Completed: at }),
+				JSON.stringify({ kind: "reply", text }),
+				turn,
+			);
+		}
+		const w = await d.launch();
+		const click = (name) =>
+			w.getByRole("button", { name, exact: true }).click();
+		await click("All conversations");
+		const rows = w.locator(".directory .session-open");
+		await expect(rows).toHaveCount(size);
+		await expect(rows.first()).toContainText("Pendant lights");
+		const find = w.getByRole("searchbox", { name: "Find a conversation" });
+		for (const width of [1320, 900, 560]) {
+			await d.resize(width, width === 560 ? 550 : 780);
+			await expect(rows.first()).toBeInViewport();
+			await d.shot(`all-${size}-${width}`);
+			assert.equal(
+				await w
+					.locator(".directory")
+					.evaluate((el) => el.scrollWidth <= el.clientWidth),
+				true,
+			);
+		}
+		await d.resize(1120, 760);
+		await find.fill("old garden carpenter");
+		await expect(rows).toHaveCount(1);
+		await expect(rows.locator("mark")).toHaveText([
+			"Old",
+			"garden",
+			"carpenter",
+		]);
+		await rows.click({ button: "right" });
+		await expect(
+			w.getByRole("button", { name: "Check", exact: true }),
+		).toBeVisible();
+		await expect(
+			w.getByRole("button", { name: "Open in Herdr ↗" }),
+		).toBeVisible();
+		await w.keyboard.press("Escape");
+		await find.fill("pndnt #3");
+		await expect(rows).toHaveCount(1);
+		await expect(rows.first()).toContainText("Pendant lights");
+		await rows.click();
+		await click("Close conversation");
+		await expect(find).toHaveValue("pndnt #3");
+		await find.fill("");
+		await w.getByText("Last activity", { exact: true }).click();
+		await w.getByLabel("Through").fill("2000-01-01");
+		await expect(rows).toHaveCount(0);
+		await w.getByLabel("Through").fill("");
+		await click("New space");
+		await w.getByLabel("Name of the space").fill("Lights");
+		await w.getByRole("checkbox", { name: "New kitchen", exact: true }).check();
+		await click("Done");
+		await click("All conversations");
+		await expect(rows.first()).toContainText("New kitchen");
+		await find.fill("old garden carpenter");
+		await expect(rows).toHaveCount(0);
+		await click("Search everywhere");
+		await expect(rows.filter({ hasText: "Old garden" })).toHaveCount(1);
+		await click("Search in Lights");
+		await expect(rows).toHaveCount(0);
+		await d.close();
+	});
+
+test("All distinguishes matching names by parent through deletion", async (t) => {
+	const d = desktop(t);
+	const db = seedTree(t, d.profile, d.database, [
+		[1, "a", "Kitchen", "", null],
+		[2, "b", "Garage", "", null],
+		[3, "c", "Lighting", "", 1],
+		[4, "d", "Lighting", "", 2],
+	]);
+	for (const i of [1, 2]) {
+		const id = crypto.randomUUID();
+		db.prepare(
+			"INSERT INTO conversations(rig,cwd,provider,root,session,account) VALUES(?,'nodes/1','codex','fixture',?,'Local')",
+		).run(id, crypto.randomUUID());
+		db.prepare("INSERT INTO links(rig,node) VALUES(?,?)").run(id, i + 2);
+		db.prepare("INSERT INTO conversation_names VALUES(?,'Estimate')").run(id);
+		const turn = crypto.randomUUID().replace(/^(.{14})./, "$17");
+		const at = new Date(2026, 9, i, 0, 0, 1).getTime() / 1000;
+		db.prepare("INSERT INTO see(rig,turn,phase,baseline) VALUES(?,?,?,?)").run(
+			id,
+			turn,
+			JSON.stringify({ Completed: at }),
+			turn,
+		);
+	}
+	const w = await d.launch();
+	const click = (name) => w.getByRole("button", { name, exact: true }).click();
+	const rows = w.locator(".directory .session-open");
+	await click("All conversations");
+	await expect(rows).toHaveText([/Garage › Lighting/, /Kitchen › Lighting/]);
+	await w.getByText("Last activity", { exact: true }).click();
+	await w.getByLabel("From", { exact: true }).fill("2026-10-02");
+	await expect(rows).toHaveCount(1);
+	await expect(rows).toContainText("#2");
+	for (const field of ["From", "Through"])
+		await w.getByLabel(field, { exact: true }).fill("2026-10-01");
+	await expect(rows).toHaveCount(1);
+	await expect(rows).toContainText("#1");
+	const find = w.getByRole("searchbox", { name: "Find a conversation" });
+	await find.fill("kitchen");
+	await expect(rows.locator("mark")).toHaveText("Kitchen");
+	await rows.click();
+	await expect(w.locator(".chat-bar")).toContainText("#1");
+	await click("Close conversation");
+	await w.locator("#page-1").press("Delete");
+	await confirmDelete(w);
+	await click("All conversations");
+	await find.fill("kitchen");
+	await expect(rows).toContainText("Kitchen › Lighting · Put away");
+	await rows.click();
+	await expect(w.locator(".chat-bar")).toContainText("#1");
 	await d.close();
 });

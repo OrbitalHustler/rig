@@ -32,12 +32,10 @@ function jump(el: HTMLElement, selector = nameTarget) {
 }
 
 function Shortcuts({
-	directory,
 	sets,
 	requests,
 	count,
 }: {
-	directory: DashboardProps["directory"];
 	sets: ReturnType<typeof groups>;
 	requests: PilotChange[];
 	count: number;
@@ -71,7 +69,6 @@ function Shortcuts({
 					For you <span>{count}</span>
 					<Icon name="chevron" />
 				</button>
-				{directory}
 			</div>
 			<div className="db-shortcuts">
 				{requests.map(({ request, worker }) => (
@@ -162,7 +159,6 @@ function Names({
 }
 
 export function Dashboard({
-	directory,
 	hasIssues,
 	snapshot,
 	people,
@@ -276,16 +272,10 @@ export function Dashboard({
 					{failed.length > 0 && ` · ${failed.length} not checked`}
 				</div>
 			) : null}
-			{!needs && !sets.length && directory}
 			{sets.length || failed.length || terminal.length || needs ? (
 				<div className="db-layout">
 					{needs > 0 && (
-						<Shortcuts
-							directory={directory}
-							sets={sets}
-							requests={requests}
-							count={needs}
-						/>
+						<Shortcuts sets={sets} requests={requests} count={needs} />
 					)}
 					<div
 						className="db-list"
@@ -306,7 +296,6 @@ export function Dashboard({
 										{section}
 										<span>{count}</span>
 									</button>
-									{!needs && section === sets[0].section && directory}
 								</h2>
 								{blocks.map(({ nodes, teams }) => (
 									<div

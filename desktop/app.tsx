@@ -710,18 +710,6 @@ function App() {
 										see={workspace.see}
 									/>
 								)}
-								{workspace.navigation.selected === "all" && (
-									<button
-										type="button"
-										className="directory-link"
-										aria-current={
-											workspace.navigation.selected === "all" || undefined
-										}
-										onClick={() => workspace.showConversations()}
-									>
-										All conversations
-									</button>
-								)}
 								<div
 									className="nodes-host"
 									hidden={!workspace.navigation.nodes}

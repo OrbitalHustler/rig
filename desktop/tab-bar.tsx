@@ -139,9 +139,7 @@ export function TabBar({
 					type="button"
 					className="desk"
 					aria-label="Conversations"
-					aria-current={
-						navigation.dashboard || navigation.selected === "all" || undefined
-					}
+					aria-current={navigation.dashboard || undefined}
 					disabled={!canNavigate}
 					onClick={() => workspace.showDashboard()}
 				>
@@ -156,6 +154,17 @@ export function TabBar({
 					onClick={() => workspace.showDashboard(true)}
 				>
 					Nodes
+				</button>
+				<button
+					type="button"
+					className="desk"
+					aria-label="All conversations"
+					title="All conversations"
+					aria-current={navigation.selected === "all" || undefined}
+					disabled={!canNavigate}
+					onClick={() => workspace.showConversations()}
+				>
+					All
 				</button>
 				<div
 					className="frame-tabs tabs"

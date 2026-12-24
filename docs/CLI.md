@@ -117,7 +117,7 @@ Launch reservations and bindings require Core. The CLI proves read access to `pa
 
 ## Find a conversation
 
-**All conversations** opens the same chat and journal you see on the page. Following a link to a peer on a different page opens that view. Returning to the note restores its own panel. Drafts belong to the conversation in both places.
+**All**, beside Nodes, finds conversations by name, #number, node or the latest stored reply excerpt. Last activity filters by local date, including both endpoints. Search everywhere includes other spaces without changing membership. The row menu offers Check and Open in Herdr. A row opens the same chat and journal you see on the page. Following a link to a peer on a different page opens that view. Returning to the note restores its own panel. Drafts belong to the conversation in both places.
 
 Use a bound Codex conversation’s Rig UUID, number or address such as `rig:conversation/84` for a targeted `rig conversation` command. Rig resolves the number to a UUID before acting. Creation request IDs and saved waits still use UUIDs.
 
@@ -213,7 +213,7 @@ After uncertainty, check both `status` and `read` for every occurrence of the sa
 
 ### Deleted pages
 
-Rig puts a conversation away when all its linked nodes are deleted. Expand **Put away** in **All conversations** or use its Rig address. [Restoring a page](#page-commands) brings its rows back. A chat with no links stays visible.
+Rig puts a conversation away when all its linked nodes are deleted. Find it under **All** or use its Rig address. [Restoring a page](#page-commands) brings its rows back. A chat with no links stays visible.
 
 Deleting a page does not stop work. Sends, saved waits and enabled journals continue. A deleted journal destination disappears until restored. A published entry still belongs to its source conversation.
 

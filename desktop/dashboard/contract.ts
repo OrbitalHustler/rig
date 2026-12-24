@@ -17,7 +17,6 @@ export type Click = {
 export type DashboardProps = {
 	snapshot: (Dashboard & { pilotChanges?: PilotChange[] }) | null;
 	people?: Conversation[];
-	directory?: React.ReactNode;
 	checkLaunch?: () => void;
 	connected: boolean;
 	hasIssues?: boolean;
@@ -39,6 +38,8 @@ export type PilotChange = {
 export type DashboardSnapshot = Dashboard & {
 	pilotChanges?: PilotChange[];
 	checkedIds: string[];
+	lastTurns?: Record<string, { at: number | null; reply: string | null }>;
+	formerNodes?: { id: number; title: string; parent: number | null }[];
 	wakesPaused: boolean;
 	pausedGoals?: Record<
 		string,

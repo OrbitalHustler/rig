@@ -605,3 +605,26 @@ fn catch_up_distinguishes_a_consumed_wait_from_a_deferred_wake_finish() -> Resul
     }
     Ok(())
 }
+
+#[test]
+fn all_finds_put_away_closings_offline_without_turning_prompts_into_replies() -> Result<()> {
+    let mut db = fixture()?;
+    let t = target("hidden");
+    let mut ended = reading(FIRST, Phase::Completed(20));
+    ended.line = Some(TurnLine::Reply("A red roof".into()));
+    observe(&mut db, &t, ended, 900)?;
+    let see = See::default();
+    let d = see.dashboard(&mut db)?;
+    assert_eq!(d["rows"], json!([]));
+    assert_eq!(d["formerNodes"][0]["title"], "Hidden");
+    assert_eq!(d["lastTurns"]["4"], json!({"at":20,"reply":"A red roof"}));
+    let mut active = reading(SECOND, Phase::Running(None));
+    active.started = Some(35);
+    active.line = Some(TurnLine::Task("Change that".into()));
+    observe(&mut db, &t, active, 905)?;
+    assert_eq!(
+        see.dashboard(&mut db)?["lastTurns"]["4"],
+        json!({"at":35,"reply":null})
+    );
+    Ok(())
+}

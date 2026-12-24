@@ -20,6 +20,11 @@ struct View {
     #[serde(flatten)]
     dashboard: Dashboard,
     checked_ids: Vec<String>,
+    // Includes quiet conversations that have no row on the dashboard.
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    last_turns: HashMap<String, Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    former_nodes: Vec<Value>,
     wakes_paused: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pilot_changes: Vec<together::team::Change>,
@@ -94,6 +99,18 @@ pub(super) fn dashboard(
         wakes_paused: together::delivery::paused(tx)?,
         ..View::default()
     };
+    // Keep ancestors for the paths in All without restoring deleted pages to the outline.
+    let mut former = tx.prepare(
+        "WITH RECURSIVE gone(id) AS (
+            SELECT node FROM links JOIN pages ON id=node WHERE deleted IS NOT NULL
+            UNION SELECT p.parent_id FROM pages p JOIN gone g ON p.id=g.id)
+         SELECT id,title,parent_id FROM pages WHERE deleted IS NOT NULL AND id IN gone ORDER BY id",
+    )?;
+    for node in former.query_map([], |r| {
+        Ok(serde_json::json!({"id":r.get::<_,i64>(0)?, "title":r.get::<_,String>(1)?, "parent":r.get::<_,Option<i64>>(2)?}))
+    })? {
+        view.former_nodes.push(node?);
+    }
     while let Some(r) = rows.next()? {
         let key = r.get_ref("rig")?.as_str()?;
         let places = links.remove(key);
@@ -112,6 +129,19 @@ pub(super) fn dashboard(
         }
         let mut record = Record::read(r)?;
         let rows = &mut record.rows;
+        if let Some(turn) = rows.latest().turn {
+            use rig_rules::Phase;
+            let at = match turn.phase {
+                Phase::Completed(t) | Phase::Interrupted(t) | Phase::Failed(t) => Some(t),
+                _ => record.started,
+            };
+            let reply = match &record.line {
+                Some(TurnLine::Reply(text)) => Some(text),
+                _ => None,
+            };
+            view.last_turns
+                .insert(id.clone(), serde_json::json!({"at":at,"reply":reply}));
+        }
         rows.watch = live.watch(key);
         if let Some(at) = rows.next_change(now) {
             next = Some(next.map_or(at, |old: Time| old.min(at)));

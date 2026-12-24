@@ -1,9 +1,9 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Chat } from "./chat";
 import { ConversationActions } from "./conversation-actions";
-import { Badge } from "./dashboard/Badge";
 import { AwayUndo } from "./dashboard/Inbox";
-import { age, excerpt, full } from "./dashboard/TeamCard";
+import { excerpt } from "./dashboard/TeamCard";
+import { directory, emptySearch, PastDetail, SearchBar } from "./directory";
 import { Finder } from "./finder";
 import { chatTarget, Neighbors } from "./frame/Companions";
 import { HereDetail, label } from "./HereDetail";
@@ -11,7 +11,7 @@ import { Icon } from "./icon";
 import { LinkAction } from "./journal";
 import { useJournalLinks } from "./journal-links";
 import { Marks } from "./marks";
-import { nameOf } from "./tree";
+
 import type { Conversation, Provider, Reply, Workspace } from "./workspace";
 import "./conversations.css";
 
@@ -52,20 +52,18 @@ export function Conversations({
 	useLayoutEffect(() => {
 		if (notice) message.current?.scrollIntoView({ block: "nearest" });
 	}, [notice]);
-	const titles = new Map(
-		workspace.pages.map((node) => [node.id, nameOf(node)]),
-	);
-	const [showAll, expand] = useState(false);
-	const directory =
-		page === null ? workspace.directory : workspace.conversations;
-	const regular = directory.filter(
-		(row) => !row.nodes.length || row.nodes.some((id) => titles.has(id)),
-	);
-	const away = directory.length - regular.length;
-	const visible = page === null && showAll ? directory : regular;
-	const rows =
-		page === null ? visible : visible.filter((row) => row.nodes.includes(page));
+	const [query, change] = useState(emptySearch);
 	const see = workspace.see;
+	const scope =
+		page === null && !query.everywhere
+			? workspace.directory
+			: workspace.conversations;
+	const rows =
+		page === null ? scope : scope.filter((r) => r.nodes.includes(page));
+	const past =
+		page === null
+			? directory(rows, workspace.pages, see.snapshot, query)
+			: undefined;
 	const states = new Map(see.snapshot?.rows.map((row) => [row.id, row]));
 	const activity = (row: Conversation) => see.status(row.number);
 	const middle = workspace.navigation.middle;
@@ -123,6 +121,8 @@ export function Conversations({
 		const reply = await workspace.conversation(page, request);
 		if (!reply) return;
 		setForm(undefined);
+		if (request.action === "start" || request.action === "link")
+			change(emptySearch);
 		setNotice(
 			reply.message
 				? row?.number
@@ -332,24 +332,22 @@ export function Conversations({
 					</div>
 				</div>
 			)}
-			{page === null && !form && away > 0 && (
-				<button
-					type="button"
-					className="put-away"
-					aria-expanded={showAll}
-					onClick={() => expand(!showAll)}
-				>
-					<Icon name="chevron" /> Put away · {away}
-				</button>
+			{past && !form && (
+				<SearchBar
+					query={query}
+					change={change}
+					count={past.length}
+					space={workspace.all ? undefined : workspace.current.choice.name}
+				/>
 			)}
-			{rows.map((row) => {
+			{(past?.map((item) => item.row) ?? rows).map((row, index) => {
+				const item = past?.[index];
 				const identity = label(row);
 				const state = states.get(String(row.number));
 				const codex = row.provider === "codex";
 				const local = page !== null;
 				const expanded = local && chat?.key === row.key;
-				const actionable =
-					(local || (codex && row.bound)) && workspace.canManage;
+				const actionable = workspace.canManage;
 				const line = state?.line && excerpt(state.line);
 				const undo =
 					page === null &&
@@ -365,6 +363,9 @@ export function Conversations({
 						data-open={expanded}
 						ref={expanded ? reveal : null}
 					>
+						{item && item.heading !== past?.[index - 1]?.heading && (
+							<h3>{item.heading}</h3>
+						)}
 						<fieldset
 							className={expanded && !middle ? "session chat-bar" : "session"}
 							aria-label={identity}
@@ -427,42 +428,7 @@ export function Conversations({
 										line={expanded ? undefined : line}
 									/>
 								) : (
-									<>
-										{!codex && (
-											<span className="open-label">
-												Herdr <span aria-hidden="true">↗</span>
-											</span>
-										)}
-										<span id={details} className="session-details">
-											<strong>
-												{state && (
-													<span aria-hidden="true">
-														<Badge row={state} />
-													</span>
-												)}
-												<bdi>{row.name ?? identity}</bdi>
-												{state && state.since !== null && (
-													<small title={full.format(state.since * 1000)}>
-														{age(Date.now() / 1000, state.since)}
-													</small>
-												)}
-											</strong>
-											<span className="session-meta">
-												{row.name && <span>{identity}</span>}
-												{row.imported && <span className="linked">Linked</span>}
-												<bdi>
-													{row.provider === "claude" && `${row.profile} · `}
-													{page === null
-														? row.nodes
-																.map((id) => titles.get(id))
-																.filter(Boolean)
-																.join(" · ") ||
-															(row.nodes.length ? "Put away" : "No node")
-														: row.cwd}
-												</bdi>
-											</span>
-										</span>
-									</>
+									item && <PastDetail item={item} state={state} id={details} />
 								)}
 								{!row.bound ? (
 									<span className="uncertain">Uncertain</span>
@@ -496,41 +462,18 @@ export function Conversations({
 									↗
 								</button>
 							)}
-							{!local && codex && (
-								<button
-									type="button"
-									title={`Open in Herdr App · ${row.name ? `${row.name} · ` : ""}${row.cwd}`}
-									aria-describedby={details}
-									disabled={!row.bound || !workspace.canManage}
-									onClick={() => act({ action: "open", key: row.key })}
-								>
-									Herdr ↗
-								</button>
-							)}
-							{(local || (codex && row.bound)) && (
-								<button
-									type="button"
-									aria-label="Conversation actions"
-									className="session-more"
-									aria-describedby={details}
-									title="Conversation actions (Shift+F10)"
-									aria-haspopup="dialog"
-									disabled={!workspace.canManage}
-									onClick={() => setActions(row.key)}
-								>
-									•••
-								</button>
-							)}
-							{!local && (
-								<button
-									type="button"
-									aria-describedby={details}
-									disabled={!workspace.canManage}
-									onClick={() => act({ action: "check", key: row.key })}
-								>
-									Check
-								</button>
-							)}
+							<button
+								type="button"
+								aria-label="Conversation actions"
+								className="session-more"
+								aria-describedby={details}
+								title="Conversation actions (Shift+F10)"
+								aria-haspopup="dialog"
+								disabled={!workspace.canManage}
+								onClick={() => setActions(row.key)}
+							>
+								•••
+							</button>
 						</fieldset>
 						{expanded && reader}
 					</div>
@@ -552,14 +495,10 @@ export function Conversations({
 			{links.dialog}
 			{target && (
 				<ConversationActions
-					check={
-						page === null
-							? undefined
-							: () => {
-									setActions(undefined);
-									void act({ action: "check", key: target.key });
-								}
-					}
+					check={() => {
+						setActions(undefined);
+						void act({ action: "check", key: target.key });
+					}}
 					key={target.key}
 					row={target}
 					close={() => setActions(undefined)}

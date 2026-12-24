@@ -72,6 +72,8 @@ Linux [desktop control](LAUNCHER.md#linux-desktop-control) binds before connecti
 
 A new managed conversation owns `conversations/<rig-uuid>` in the profile. Older conversations keep their saved `nodes/<page-id>` folders. Page links determine placement independently of that path. A linked external conversation keeps its absolute working directory. The provider owns native sessions and history.
 
+[All](../desktop/directory.tsx) searches the window’s conversation list, including put-away rows. [See](../desktop/src/conversations/see/view.rs) projects linked deleted titles and each bound chat’s last turn from existing SQLite facts, independent of dashboard visibility. Date means completion time when available, otherwise start. Only a saved reply counts as last words. The normal bounded passive refresh fills missing rows. Search makes no provider calls.
+
 ## Local Claude conversations
 
 The [conversation controls](../desktop/conversations.tsx) share the Workspace draft drain. All conversations starts or imports with no page. A page supplies one link. Electron holds a single-use preview. It shows the planned directory and, for Claude, the CCAM account resolved at the shared `conversations/` parent. Start syncs both directory entries before reservation and checks the account in the individual folder before granting trust or launching. Cancel leaves no individual folder. Rig requires physical directories for both components. [Filtered commands](../desktop/src/conversations/command.rs) use Linux close_range with CLOEXEC to prevent inherited profile files and IPC pipes reaching native processes. Commands run with a limited environment and fixed executables under `~/.local/bin`. The user’s local binaries, shell and profile configuration are trusted.

@@ -53,7 +53,7 @@ Use the desktop suite on a disposable profile. Check each path with the sidebar 
 - Create a root, sibling and child. Rename, copy the node number, select a range, drag a branch and move with the keyboard. Use the row menu, delete, undo and restart.
 - Write Markdown, undo an edit, open History and restore. Deny a save and recover the local draft. Keep the editor, selection and scroll when returning.
 - Find by title and number with Ctrl+K. Open in front and behind. Traverse Back and Forward and close a tab. Keep the saved slots through startup and branch restoration.
-- Enter Conversations, jump from For you, find the full directory there, reveal put-away conversations, check uncertain launches, Done and Undo.
+- Enter Conversations, jump from For you, open All beside Nodes, reveal put-away conversations, check uncertain launches, Done and Undo.
 - Start Claude and Codex, choose a folder, link and import a chat, use its actions menu, open in Herdr, read Chat and Journal, follow journal links, write and recover a draft. Switch between beside and middle.
 - Exercise minimize, maximize, restore and close, including a refused close. Keep recovery and incident menus reachable.
 
