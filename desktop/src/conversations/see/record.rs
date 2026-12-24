@@ -19,7 +19,7 @@ pub struct Selection {
 }
 
 #[derive(Default, PartialEq)]
-pub(super) struct Record {
+pub(crate) struct Record {
     pub rows: Rows,
     pub started: Option<Time>,
     pub line: Option<TurnLine>,
@@ -28,7 +28,7 @@ pub(super) struct Record {
 
 // Readers and writers resolve the current conversation and revision together.
 // A NULL see.rig distinguishes an old conversation from an enrolled empty one.
-pub(super) const SOURCE: &str = "
+pub(crate) const SOURCE: &str = "
     SELECT c.rig,c.number,c.provider,c.session,n.name,s.rig AS enrolled,
            s.turn,s.phase,s.goal,s.baseline,s.done,s.done_at,s.started,s.line,
            (SELECT max(id) FROM see_history h WHERE h.rig=c.rig) AS history

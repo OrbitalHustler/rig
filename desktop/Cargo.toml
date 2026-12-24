@@ -20,6 +20,4 @@ futures-util = { version = "0.3", features = ["sink"] }
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 shlex = "2"
 which = "8"
-
-[dev-dependencies]
 ts-rs = "11.1"

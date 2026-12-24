@@ -1,5 +1,5 @@
-//! No registration in Core yet. Admission and the fresh See view come from
-//! the owner of the conversation lane. Only a committed claim can leave it.
+//! Only the admitted Window reaches this path. The conversation lane owns
+//! provider I/O and only a newly committed claim can send text.
 use super::super::valid_uuid;
 use super::{Budget, Client, Purpose, ThreadKind, receipt};
 use anyhow::{Context, Result, bail, ensure};
@@ -10,8 +10,11 @@ use serde_json::{Value, json};
 
 mod adapter;
 mod approval;
+mod lane;
+#[cfg(test)]
 mod tests;
-mod window;
+pub(crate) mod window;
+pub(crate) use lane::Lanes;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 struct Binding {
@@ -61,6 +64,16 @@ struct Send {
     source: Source,
     mode: Mode,
     text: String,
+}
+
+impl Send {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            valid_uuid(&self.client) && !self.text.trim().is_empty() && self.text.len() <= 65536,
+            "Invalid submission"
+        );
+        Ok(())
+    }
 }
 
 fn draft(db: &Connection, rig: &str) -> Result<String> {
@@ -132,6 +145,16 @@ fn lookup(db: &Connection, client: &str) -> Result<Option<Saved>> {
     }))
 }
 
+impl Saved {
+    fn retryable(&self) -> bool {
+        self.removal.is_none()
+            && self.diagnostic.is_none()
+            && self.conflict.is_none()
+            && matches!(self.request.source, Source::Window | Source::Again { .. })
+            && matches!(self.evidence, Evidence::Unknown | Evidence::Refused)
+    }
+}
+
 enum Claim {
     Replay(Saved),
     New(Permit),
@@ -157,12 +180,7 @@ fn claim(
         ensure!(saved.request == request, "Conflicting submission");
         return Ok(Claim::Replay(saved));
     }
-    ensure!(
-        valid_uuid(&request.client)
-            && !request.text.trim().is_empty()
-            && request.text.len() <= 65536,
-        "Invalid submission"
-    );
+    request.validate()?;
     let state = current(&tx)?;
     let mut retry = None;
     match &request.source {
@@ -171,18 +189,12 @@ fn claim(
         }
         Source::Again { view, parent } => {
             ensure!(view == &state.view, "Conversation changed");
-            let previous: String = tx.query_one(
-                "SELECT client FROM attempt WHERE id=? AND rig=? AND binding=?
-                 AND evidence IN ('refused','unknown') AND diagnostic IS NULL
-                 AND conflict IS NULL AND removal IS NULL",
-                params![parent, request.rig, serde_json::to_string(&state.binding)?],
-                |r| r.get(0),
-            )?;
-            let original = lookup(&tx, &previous)?.context("Missing attempt")?.request;
+            let previous = lane::by_id(&tx, &request.rig, *parent)?;
             ensure!(
-                matches!(original.source, Source::Window | Source::Again { .. })
-                    && original.text == request.text
-                    && original.mode == request.mode,
+                previous.binding == state.binding
+                    && previous.retryable()
+                    && previous.request.text == request.text
+                    && previous.request.mode == request.mode,
                 "Retry changed"
             );
             retry = Some(parent);

@@ -1,4 +1,4 @@
--- Applied by the isolated Act tests only until See and the import land.
+-- One draft per Rig conversation. Only a new Window claim clears it.
 CREATE TABLE draft (
     rig TEXT PRIMARY KEY REFERENCES conversations(rig),
     text TEXT NOT NULL

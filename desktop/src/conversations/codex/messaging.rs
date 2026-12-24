@@ -3,8 +3,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-#[cfg(test)]
-mod act;
+pub(crate) mod act;
 mod history;
 mod usage;
 

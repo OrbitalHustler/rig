@@ -11,7 +11,7 @@ use std::{
 };
 use tokio_tungstenite::tungstenite::Message;
 
-mod facts;
+pub(super) mod facts;
 pub(crate) mod history;
 #[cfg(test)]
 mod proof;
@@ -215,10 +215,18 @@ impl Session {
             return Ok(());
         };
         if let Some(method) = msg["method"].as_str() {
-            if matches!(
-                method,
-                "thread/status/changed" | "thread/goal/updated" | "thread/goal/cleared"
-            ) && let Some(t) = msg["params"]["threadId"].as_str()
+            let message =
+                method == "item/completed" && msg["params"]["item"]["type"] == "userMessage";
+            if (message
+                || matches!(
+                    method,
+                    "thread/status/changed"
+                        | "thread/goal/updated"
+                        | "thread/goal/cleared"
+                        | "thread/queue/changed"
+                        | "turn/completed"
+                ))
+                && let Some(t) = msg["params"]["threadId"].as_str()
                 && let Some(target) = threads.get(t)
             {
                 emit(target, Update::Checking);

@@ -36,26 +36,34 @@ impl Session {
         self.budget.wait(self.client.call(method, args))
     }
 
-    fn check(&mut self, current: &Current) -> Result<()> {
-        ensure!(current.binding == self.binding, "Binding changed");
+    fn latest(&mut self) -> Result<(Option<String>, bool)> {
         let page = self.call(
             "thread/turns/list",
             json!({"sortDirection":"desc","itemsView":"notLoaded","limit":1}),
         )?;
-        let last = page["data"].as_array().context("Missing turns")?.first();
-        let id = last
-            .map(|t| t["id"].as_str().context("Missing turn"))
+        let last = page["data"]
+            .as_array()
+            .context("Missing turns")?
+            .first()
+            .map(|t| crate::conversations::codex::listener::facts::turn(t, None))
             .transpose()?;
+        Ok((
+            last.map(|t| t.id.to_string()),
+            last.is_some_and(|t| matches!(t.phase, rig_rules::Phase::Running(_))),
+        ))
+    }
+
+    fn check(&mut self, current: &Current) -> Result<()> {
         ensure!(
-            id == current.view.turn.as_deref()
-                && last.is_some_and(|t| t["status"] == "inProgress") == current.running,
+            current.binding == self.binding
+                && self.latest()? == (current.view.turn.clone(), current.running),
             "Turn changed"
         );
         Ok(())
     }
 
     // Before claim. The lane owner rechecks the displayed See change in claim.
-    pub(super) fn prepare(&mut self, request: &Send, current: &Current) -> Result<()> {
+    pub(super) fn prepare(&mut self, request: &Send, current: &mut Current) -> Result<()> {
         ensure!(current.binding == self.binding, "Binding changed");
         if request.mode == Mode::Now {
             self.call("thread/resume", json!({"excludeTurns":true}))?;
@@ -73,7 +81,9 @@ impl Session {
             metadata["canAcceptDirectInput"].is_null() || metadata["canAcceptDirectInput"] == true,
             "Input unavailable"
         );
-        if !matches!(request.source, Source::Window) {
+        if matches!(request.source, Source::Window) {
+            (current.view.turn, current.running) = self.latest()?;
+        } else {
             self.check(current)?;
         }
         Ok(())

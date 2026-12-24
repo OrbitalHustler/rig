@@ -5,7 +5,6 @@ use std::env;
 pub(super) const RIG: &str = "51663061-f865-4888-85ef-0717ec965d93";
 const ID: &str = "869853a8-2068-486c-a376-47445f16615f";
 const WORDS: &str = "  Walk the cliffs.\n潮\n";
-const MIGRATION: &str = include_str!("../../../../migrations/11.sql");
 
 pub(super) fn binding() -> Binding {
     Binding {
@@ -18,7 +17,7 @@ pub(super) fn binding() -> Binding {
 
 pub(super) fn init(db: &mut Connection, b: &Binding) -> Result<()> {
     crate::versions::startup(db)?;
-    db.execute_batch(MIGRATION)?;
+
     db.execute(
         "INSERT INTO conversations(rig,cwd,account,root,session,provider)
          VALUES(?,?,'Local',?,?,'codex')",
@@ -227,7 +226,7 @@ fn private_act() -> Result<()> {
                 // Simulate a different screen and a fresh claim after preparation.
                 s.prepare(
                     &r,
-                    &Current {
+                    &mut Current {
                         binding: b.clone(),
                         running: !c.running,
                         ..current()

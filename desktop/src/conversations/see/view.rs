@@ -2,6 +2,7 @@ use super::{
     Live,
     record::{Record, SOURCE, Selection},
 };
+use crate::conversations::codex::act::window;
 use crate::{conversations::codex::listener::TurnLine, pages::read_outline};
 use anyhow::Result;
 use rig_rules::{
@@ -19,6 +20,8 @@ struct View {
     #[serde(flatten)]
     dashboard: Dashboard,
     checked_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    issues: Vec<window::DeliveryIssue>,
     put_away_undo: Vec<Selection>,
 }
 
@@ -78,7 +81,10 @@ pub(super) fn dashboard(
     let mut rows = query.query([])?;
     let mut chats = Vec::new();
     let mut next = None;
-    let mut view = View::default();
+    let mut view = View {
+        issues: window::issues(tx)?,
+        ..View::default()
+    };
     while let Some(r) = rows.next()? {
         let key = r.get_ref("rig")?.as_str()?;
         let places = links.remove(key);

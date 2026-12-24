@@ -1,13 +1,15 @@
 use super::*;
+use crate::conversations::{codex::listener::now, see::See};
 use adapter::Session;
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
+use window::{Network, Permission};
 
 const COMMAND: &str = "item/commandExecution/requestApproval";
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Choice {
+pub enum Choice {
     Accept,
     Decline,
 }
@@ -105,7 +107,9 @@ impl Session {
         })
     }
 
-    fn permission(&mut self, db: &Connection, rig: &str, view: &View) -> Result<Live> {
+    // A fresh join reissues outstanding requests. Use a following metadata
+    // reply as the boundary, retaining requests received during both calls.
+    fn permissions(&mut self, db: &Connection, rig: &str, view: &View) -> Result<Vec<Live>> {
         let status = &self.metadata()?["status"];
         ensure!(
             status["type"] == "active"
@@ -114,36 +118,37 @@ impl Session {
                     .is_some_and(|a| a.iter().any(|f| f == "waitingOnApproval")),
             "No approval waiting"
         );
-        self.client.next += 1;
-        self.write(json!({"id":self.client.next,"method":"thread/resume",
-            "params":{"threadId":self.binding.thread,"excludeTurns":true}}))?;
         let daemon = serde_json::to_string(&self.client.daemon)?;
-        let mut joined = false;
-        let mut live = None;
-        loop {
-            let m = self.receive()?;
-            if m.get("method").is_none() && m["id"] == self.client.next {
-                ensure!(
-                    m["result"]["thread"]["id"] == self.binding.thread,
-                    "Cannot join"
-                );
-                joined = true;
-            } else if m["method"] == COMMAND {
-                ensure!(live.is_none(), "Multiple requests, answer in the terminal");
-                live = Some(Live::register(db, rig, &self.binding, &daemon, view, m)?);
-            } else if let Some(ref a) = live
-                && a.resolved(&m)
-            {
-                db.execute(
-                    "UPDATE approval SET resolved=unixepoch() WHERE key=?",
-                    [&a.key],
-                )?;
-                bail!("Resolved elsewhere")
+        let mut pending = Vec::<Live>::new();
+        for method in ["thread/resume", "thread/read"] {
+            self.client.next += 1;
+            let mut params = json!({"threadId":self.binding.thread});
+            if method == "thread/resume" {
+                params["excludeTurns"] = json!(true)
             }
-            if joined && let Some(a) = live {
-                return Ok(a);
+            self.write(json!({"id":self.client.next,"method":method,"params":params}))?;
+            loop {
+                let m = self.receive()?;
+                if m.get("method").is_none() {
+                    ensure!(
+                        m["id"] == self.client.next
+                            && m["result"]["thread"]["id"] == self.binding.thread,
+                        "Cannot join"
+                    );
+                    break;
+                }
+                if m["method"] == COMMAND {
+                    pending.push(Live::register(db, rig, &self.binding, &daemon, view, m)?);
+                } else if let Some(i) = pending.iter().position(|a| a.resolved(&m)) {
+                    db.execute(
+                        "UPDATE approval SET resolved=unixepoch() WHERE key=?",
+                        [pending.remove(i).key],
+                    )?;
+                }
             }
         }
+        ensure!(!pending.is_empty(), "Answer in the terminal");
+        Ok(pending)
     }
 
     fn answer(&mut self, db: &Connection, live: Live) -> Result<()> {
@@ -170,6 +175,7 @@ impl Session {
     }
 }
 
+#[cfg(test)]
 pub(super) fn trial(
     mut s: Session,
     db: &mut Connection,
@@ -177,7 +183,7 @@ pub(super) fn trial(
     view: &View,
     allow: bool,
 ) -> Result<()> {
-    let live = s.permission(db, rig, view)?;
+    let live = s.permissions(db, rig, view)?.remove(0);
     let d = Decision {
         key: live.key.clone(),
         choice: if allow {
@@ -241,4 +247,75 @@ fn command_and_daemon_and_typed_id_all_belong_to_the_click() -> Result<()> {
             .is_err()
     );
     Ok(())
+}
+
+pub(super) fn inspect(db: &Connection, rig: &str, current: &Current) -> Result<Vec<Permission>> {
+    let mut s = lane::session(&current.binding)?;
+    let mut requests = vec![];
+    for live in s.permissions(db, rig, &current.view)? {
+        let p = &live.request["params"];
+        let answering = db.query_one(
+            "SELECT choice IS NOT NULL FROM approval WHERE key=?",
+            [&live.key],
+            |r| r.get(0),
+        )?;
+        let opt = |k: &str| p[k].as_str().map(str::to_owned);
+        let network = &p["networkApprovalContext"];
+        requests.push(Permission::Command {
+            key: live.key.clone(),
+            command: p["command"].as_str().unwrap().into(),
+            cwd: p["cwd"].as_str().unwrap().into(),
+            reason: opt("reason"),
+            environment_id: opt("environmentId"),
+            network: if network.is_null() {
+                None
+            } else {
+                Some(Network {
+                    host: network["host"].as_str().context("Missing host")?.into(),
+                    protocol: network["protocol"]
+                        .as_str()
+                        .context("Missing protocol")?
+                        .into(),
+                })
+            },
+            additional: p.get("additionalPermissions").cloned(),
+            accept: p["availableDecisions"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v == "accept")),
+            answering,
+        });
+        if answering {
+            s.answer(db, live)?
+        }
+    }
+    Ok(requests)
+}
+
+pub(super) fn respond(
+    see: &See,
+    db: &mut Connection,
+    rig: &str,
+    key: String,
+    choice: Choice,
+) -> Result<()> {
+    let state = lane::checked(see, db, rig)?;
+    ensure!(
+        state.need == Some(rig_rules::Need::Permission),
+        "No permission waiting"
+    );
+    let mut s = lane::session(&state.current.binding)?;
+    let live = s
+        .permissions(db, rig, &state.current.view)?
+        .into_iter()
+        .find(|l| l.key == key)
+        .context("Request changed")?;
+    see.watched(rig, |watch| {
+        ensure!(
+            watch == rig_rules::Watch::Current
+                && lane::observed(db, rig)?.current.view == state.current.view,
+            "Conversation changed"
+        );
+        live.decide(db, &Decision { key, choice }, now() as i64)
+    })?;
+    s.answer(db, live).context("Decision unconfirmed")
 }

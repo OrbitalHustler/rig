@@ -213,7 +213,7 @@ class Listing(unittest.TestCase):
         self.assertEqual(reopened["sequence"], second["sequence"] + 1)
         self.assertEqual(reopened["tree"]["pages"][0], dict(page, body="edited", revision=page["revision"]+1))
         schema = [BIN / "rig-core", "schema"]
-        self.assertEqual(subprocess.check_output(schema, env=self.env), b"10\n")
+        self.assertEqual(subprocess.check_output(schema, env=self.env), b"11\n")
         before = self.db.read_bytes(), backup.read_bytes()
         copy = self.root / "restore-copy"
         shutil.copy(backup, copy)
@@ -241,7 +241,7 @@ class Listing(unittest.TestCase):
         self.assertEqual(self.db.read_bytes(), before)
         self.assertGreater(self.page("list")["value"]["tree"]["pages"][0]["revision"], 1)
         with contextlib.closing(sqlite3.connect(self.db)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (10,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (11,))
 
     def test_copy_retry_keeps_later_edits(self):
         version = self.page("snapshot")["value"]["tree"]["treeVersion"]
@@ -439,8 +439,29 @@ class Listing(unittest.TestCase):
         (self.root / "rig").symlink_to(sys.executable)
         with self.core(binary) as self.pid, self.db.open("rb") as db:
             for request in [dict(op="dashboard"), dict(op="seeHistory", number=1),
-                            dict(op="dashboardAction", click=click)]:
+                            dict(op="dashboardAction", click=click),
+                            dict(op="act", rig="hidden", request=dict(kind="read")),
+                            dict(op="act", rig="hidden", request=dict(kind="edit", text="denied")),
+                            dict(op="act", rig="hidden", request=dict(kind="answer", key="x", decision="accept"))]:
                 self.assertFalse(self.submit(request, db.fileno()))
+
+    def test_act_keeps_the_draft_through_offline_sends_and_reopen(self):
+        self.populate()
+        words = "  Keep this draft.\n潮  "
+        with self.window() as peer:
+            def act(kind, **fields):
+                return self.page("act", peer, rig=KEY, request=dict(kind=kind, **fields))["value"]
+
+            first = self.page("snapshot", peer)["value"]["sequence"]
+            self.assertEqual(act("edit", text=words)["outcome"], "applied")
+            result = act("send", client=THREAD, text=words, mode="Now")
+            self.assertEqual(result["outcome"], "rejected")
+            self.assertEqual(result["snapshot"]["draft"], words)
+            self.assertEqual(act("read", client=THREAD)["outcome"], "missing")
+            self.assertEqual(self.page("snapshot", peer)["value"]["sequence"], first)
+        saved = self.page("act", rig=KEY, request=dict(kind="read"))["value"]["snapshot"]
+        self.assertEqual(saved["draft"], words)
+        self.assertFalse(saved["attempts"])
 
     def test_window_receives_cli_changes_and_reconnects_at_the_same_sequence(self):
         with self.window() as peer:

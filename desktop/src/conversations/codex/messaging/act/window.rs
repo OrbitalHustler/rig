@@ -1,18 +1,19 @@
-#![allow(dead_code)] // Wire types until registration in Core.
 //! Window IPC payloads. The admitted channel supplies the conversation UUID.
 //! Agent and wake submissions cannot be constructed on this channel.
-use serde::{Deserialize, Serialize};
+use super::*;
+use crate::conversations::see::See;
+use rig_rules::{Need, Watch};
 use ts_rs::TS;
 
 #[derive(Deserialize, Serialize, TS)]
-enum SendMode {
+pub enum SendMode {
     Now,
     Later,
 }
 
-#[derive(Deserialize, TS)]
+#[derive(Deserialize, Serialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
-enum ActRequest {
+pub enum ActRequest {
     // With a client ID, check that submission even after it left the queue.
     Read {
         client: Option<String>,
@@ -51,14 +52,14 @@ enum ActRequest {
 
 #[derive(Serialize, TS)]
 #[serde(rename_all = "camelCase")]
-struct Network {
-    host: String,
-    protocol: String,
+pub(super) struct Network {
+    pub(super) host: String,
+    pub(super) protocol: String,
 }
 
 #[derive(Serialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
-enum Permission {
+pub(super) enum Permission {
     Terminal {
         key: String,
     },
@@ -142,7 +143,7 @@ struct ActReply {
 
 // A dashboard issue can outlive the visible turn or its last linked page.
 #[derive(Serialize, TS)]
-struct DeliveryIssue {
+pub(crate) struct DeliveryIssue {
     id: String,
     name: String,
     attempt: String,
@@ -174,4 +175,243 @@ fn generated_act_contract() {
         std::fs::write(&path, &output).unwrap()
     }
     assert_eq!(std::fs::read_to_string(path).unwrap(), output);
+}
+
+impl ActRequest {
+    pub(crate) fn execute(
+        self,
+        see: &See,
+        db: &mut Connection,
+        rig: &str,
+    ) -> anyhow::Result<Value> {
+        let lanes = see.lanes.get(rig);
+        let mut lane = lanes.lock().unwrap();
+        let state = lane::observed(db, rig)?;
+        let notify = !matches!(self, Self::Read { .. } | Self::Edit { .. });
+        let (outcome, message) = match self.apply(see, db, rig, &state.current, &mut lane) {
+            Ok(outcome) => (outcome, None),
+            Err(e) if e.is::<rusqlite::Error>() => (
+                Outcome::Unconfirmed,
+                Some("Could not save. Checking the result.".into()),
+            ),
+            Err(e) => (Outcome::Rejected, Some(e.to_string())),
+        };
+        if notify {
+            see.changed()
+        }
+        let mut requests = Vec::new();
+        if let Ok(view) = lane::checked(see, db, rig)
+            && view.need == Some(Need::Permission)
+        {
+            requests = approval::inspect(db, rig, &view.current).unwrap_or_else(|_| {
+                vec![Permission::Terminal {
+                    key: "terminal".into(),
+                }]
+            });
+        }
+        see.watched(rig, |watch| {
+            let tx = db.transaction()?;
+            let view = lane::observed(&tx, rig)?;
+            if view.need != Some(Need::Permission) || watch != Watch::Current {
+                requests.clear()
+            }
+            let c = view.current;
+            if lane.stopping.as_ref() != Some(&c.view) {
+                lane.stopping = None
+            }
+            let work = c.view.turn.and_then(|turn| {
+                if c.running {
+                    Some(if lane.stopping.is_some() {
+                        Work::Stopping { turn }
+                    } else {
+                        Work::Running { turn }
+                    })
+                } else if c.held {
+                    Some(Work::Stopped { turn })
+                } else {
+                    None
+                }
+            });
+            let snapshot = ActSnapshot {
+                change: c.view.change.to_string(),
+                draft: draft(&tx, rig)?,
+                current: watch == Watch::Current,
+                work,
+                attempts: outgoing(&tx, rig)?,
+                requests,
+                warning: None,
+            };
+            Ok(serde_json::to_value(ActReply {
+                outcome,
+                snapshot,
+                message,
+            })?)
+        })
+    }
+
+    fn apply(
+        self,
+        see: &See,
+        db: &mut Connection,
+        rig: &str,
+        c: &Current,
+        lane: &mut lane::Lane,
+    ) -> anyhow::Result<Outcome> {
+        let send = |client, text, mode, source| Send {
+            rig: rig.into(),
+            client,
+            text,
+            mode,
+            source,
+        };
+        let shown = |turn, change: String| -> anyhow::Result<View> {
+            Ok(View {
+                turn: Some(turn),
+                change: change.parse()?,
+            })
+        };
+        match self {
+            Self::Read { client } => {
+                if let Some(id) = client
+                    && !lookup(db, &id)?.is_some_and(|a| {
+                        a.request.rig == rig && matches!(a.request.source, Source::Window)
+                    })
+                {
+                    return Ok(Outcome::Missing);
+                }
+            }
+            Self::Edit { text } => save(db, rig, &text)?,
+            Self::Send { client, text, mode } => {
+                let mode = match mode {
+                    SendMode::Now => Mode::Now,
+                    SendMode::Later => Mode::Later,
+                };
+                lane::submit(see, db, send(client, text, mode, Source::Window))?;
+            }
+            Self::Resume {
+                turn,
+                change,
+                client,
+            } => {
+                let view = shown(turn, change)?;
+                let text = c.resume.context("Cannot resume")?.into();
+                lane::submit(
+                    see,
+                    db,
+                    send(client, text, Mode::Now, Source::Resume { view }),
+                )?;
+            }
+            Self::Retry {
+                attempt,
+                change,
+                client,
+            } => {
+                let parent = attempt.parse()?;
+                let original = lane::by_id(db, rig, parent)?.request;
+                let view = View {
+                    turn: c.view.turn.clone(),
+                    change: change.parse()?,
+                };
+                lane::submit(
+                    see,
+                    db,
+                    send(
+                        client,
+                        original.text,
+                        original.mode,
+                        Source::Again { parent, view },
+                    ),
+                )?;
+            }
+            Self::Stop { turn, change } => {
+                let view = shown(turn, change)?;
+                ensure!(
+                    view == c.view && c.running && lane.stopping.as_ref() != Some(&view),
+                    "Conversation changed"
+                );
+                let mut s = lane::session(&c.binding)?;
+                let current = lane::checked(see, db, rig)?.current;
+                s.stop(Stop { view: view.clone() }, &current)
+                    .context("Stop unconfirmed")?;
+                lane.stopping = Some(view);
+            }
+            Self::Remove { attempt, queue } => {
+                let a = lane::by_id(db, rig, attempt.parse()?)?;
+                let current = lane::checked(see, db, rig)?.current;
+                let mut s = lane::session(&current.binding)?;
+                s.remove(
+                    db,
+                    Remove {
+                        client: a.request.client,
+                        queue,
+                    },
+                )
+                .context("Removal unconfirmed")?;
+            }
+            Self::Answer { key, decision } => approval::respond(see, db, rig, key, decision)?,
+        }
+        Ok(Outcome::Applied)
+    }
+}
+
+fn outgoing(db: &Connection, rig: &str) -> anyhow::Result<Vec<Outgoing>> {
+    let mut q = db.prepare(
+        "SELECT client,created, EXISTS(SELECT 1 FROM attempt child WHERE child.retry_of=a.id)
+    FROM attempt a WHERE rig=? AND evidence!='read' AND removal IS NOT 'deleted' ORDER BY id",
+    )?;
+    let mut rows = q.query([rig])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        let a = lookup(db, row.get_ref(0)?.as_str()?)?.context("Missing attempt")?;
+        let retried: bool = row.get(2)?;
+        let removing = a.removal.is_some();
+        let retryable = !retried && a.retryable();
+        let state = match a.evidence {
+            _ if a.conflict.is_some() || a.diagnostic.is_some() => DeliveryState::Checking,
+            Evidence::Queued => DeliveryState::Queued,
+            Evidence::Pending => DeliveryState::Sending,
+            Evidence::Refused => DeliveryState::Refused,
+            _ => DeliveryState::Unknown,
+        };
+        out.push(Outgoing {
+            id: a.id.to_string(),
+            client: a.request.client,
+            text: a.request.text,
+            mode: match a.request.mode {
+                Mode::Now => SendMode::Now,
+                Mode::Later => SendMode::Later,
+            },
+            state,
+            at_ms: row.get::<_, i64>(1)? as f64 * 1000.,
+            queue: a.queue,
+            removing,
+            retryable,
+            warning: a
+                .conflict
+                .or(a.diagnostic)
+                .or_else(|| removing.then(|| "Removal unconfirmed".into())),
+        });
+    }
+    Ok(out)
+}
+
+pub(crate) fn issues(db: &Connection) -> anyhow::Result<Vec<DeliveryIssue>> {
+    let mut q = db.prepare(
+        "SELECT c.number, n.name, a.id FROM attempt a JOIN conversations c USING(rig)
+        LEFT JOIN conversation_names n USING(rig) WHERE a.removal IS NOT 'deleted'
+        AND (a.evidence IN ('unknown','refused') OR a.conflict IS NOT NULL OR a.removal='requested'
+        OR (a.evidence='pending' AND a.diagnostic IS NOT NULL))
+        AND NOT EXISTS(SELECT 1 FROM attempt child WHERE child.retry_of=a.id) ORDER BY a.id",
+    )?;
+    Ok(q.query_map([], |r| {
+        let id = r.get::<_, i64>(0)?.to_string();
+        Ok(DeliveryIssue {
+            name: r
+                .get::<_, Option<String>>(1)?
+                .unwrap_or_else(|| format!("Codex #{id}")),
+            id,
+            attempt: r.get::<_, i64>(2)?.to_string(),
+        })
+    })?
+    .collect::<rusqlite::Result<_>>()?)
 }

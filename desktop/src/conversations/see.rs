@@ -21,7 +21,8 @@ use std::{
 };
 use tokio::sync::watch;
 
-mod record;
+pub(crate) mod record;
+use codex::act;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -35,6 +36,7 @@ struct Live {
 }
 
 pub(crate) struct See {
+    pub(crate) lanes: act::Lanes,
     live: Mutex<Live>,
     bindings: AtomicBool,
     changed: watch::Sender<()>,
@@ -43,6 +45,7 @@ pub(crate) struct See {
 impl Default for See {
     fn default() -> Self {
         Self {
+            lanes: Default::default(),
             live: Mutex::default(),
             bindings: AtomicBool::new(true),
             changed: watch::channel(()).0,
@@ -57,7 +60,7 @@ impl CoreStore {
 
     /// The worker owns its connection. No SQLite transaction or watch lock
     /// spans provider I/O. An unavailable provider never stops the editor.
-    pub fn observe_conversations(&self) {
+    pub fn observe_conversations(self: &std::sync::Arc<Self>) {
         let mut listener = Listener::default();
         loop {
             let Ok(mut pages) = self.writer() else {
@@ -80,13 +83,28 @@ impl CoreStore {
             let root = root.unwrap_or_default();
             while !self.see.bindings.load(Ordering::Acquire) {
                 self.see.expire();
-                listener.poll(&root, |target, update| self.see.receive(db, target, update));
+                listener.poll(&root, |target, update| {
+                    let read = matches!(update, Update::Read(_));
+                    self.see.receive(db, target, update);
+                    if read && let Err(e) = self.reconcile(db, &target.key) {
+                        eprintln!("Delivery sweep failed: {e}")
+                    }
+                });
             }
         }
     }
 }
 
 impl See {
+    pub(crate) fn watched<T>(&self, rig: &str, f: impl FnOnce(Watch) -> Result<T>) -> Result<T> {
+        let live = self.live.lock().unwrap();
+        f(live.watch(rig))
+    }
+
+    pub(crate) fn changed(&self) {
+        self.changed.send_replace(());
+    }
+
     pub fn reload(&self) {
         self.bindings.store(true, Ordering::Release);
     }

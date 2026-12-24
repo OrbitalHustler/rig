@@ -28,6 +28,10 @@ pub enum PageOperation {
     JournalCommit(journal::Commit),
     List,
     Dashboard,
+    Act {
+        rig: String,
+        request: conversations::codex::act::window::ActRequest,
+    },
     DashboardAction {
         click: conversations::see::Selection,
     },
@@ -77,6 +81,7 @@ impl PageOperation {
             Self::JournalCommit(_) => "journalCommit",
             Self::List => "list",
             Self::Dashboard => "dashboard",
+            Self::Act { .. } => "act",
             Self::DashboardAction { .. } => "dashboardAction",
             Self::SeeHistory { .. } => "seeHistory",
             Self::Snapshot => "snapshot",
@@ -148,6 +153,7 @@ impl PageOperation {
                 Self::List
                 | Self::Snapshot
                 | Self::Dashboard
+                | Self::Act { .. }
                 | Self::DashboardAction { .. }
                 | Self::SeeHistory { .. }
                 | Self::Remember { .. }
@@ -163,6 +169,7 @@ impl PageOperation {
         }
         let pages = &mut store.writer()?;
         let value = match self {
+            Self::Act { rig, request } => return request.execute(&store.see, &mut pages.0, &rig),
             Self::Dashboard => return store.see.dashboard(&mut pages.0),
             Self::DashboardAction { click } => return store.see.act(&mut pages.0, click),
             Self::SeeHistory { number } => return store.see.history(&pages.0, number),

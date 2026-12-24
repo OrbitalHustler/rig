@@ -52,6 +52,7 @@ pub(crate) use daemon::drain;
 pub(super) mod existing;
 pub(crate) use activity::activity;
 mod messaging;
+pub(crate) use messaging::act;
 pub(super) use messaging::execute;
 pub use messaging::{Operation, Outcome};
 
