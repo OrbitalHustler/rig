@@ -166,7 +166,7 @@ function desktop(t, main = "desktop/main.cjs") {
 	const rows = () => win.getByRole("navigation").locator("button.page");
 	const create = () =>
 		win.getByRole("button", { name: "New node" }).first().click();
-	const saved = () => expect(win.getByRole("status")).toHaveText("Saved");
+	const saved = () => expect(win.locator("footer output")).toHaveText("Saved");
 	const retry = () => win.getByRole("button", { name: "Retry" }).click();
 	const shot = (name) =>
 		win.screenshot({ path: join(artifacts, `${name}.png`) });
@@ -2034,7 +2034,15 @@ async function sharedDaemon(t, home) {
 					if (fixture.fault === "lost-name") return socket.terminate();
 					return send({});
 				case "thread/goal/get":
-					return send({ goal: null });
+					return send({ goal: threads.get(params.threadId)?.goal ?? null });
+				case "thread/goal/set": {
+					const thread = threads.get(params.threadId);
+					assert.equal(params.origin, "user");
+					assert.equal(params.status, "active");
+					thread.goal = { ...thread.goal, status: "active" };
+					fixture.changed(thread);
+					return send({ goal: thread.goal });
+				}
 				case "thread/turns/list": {
 					if (params.limit === 1) {
 						assert.ok(["summary", "notLoaded"].includes(params.itemsView));
@@ -2648,6 +2656,103 @@ async function inspectPendingLaunch(win) {
 		win.locator(".session").filter({ hasText: "Uncertain" }),
 	).toHaveCount(1);
 }
+
+test("after a restart the pilot can continue exactly the paused goal from the dashboard", async (t) => {
+	const d = desktop(t);
+	const daemon = await sharedDaemon(t, d.home);
+	const db = seedTree(t, d.profile, d.database, []);
+	await stopTrial(d.profile, "SIGKILL");
+	const rig = crypto.randomUUID(),
+		id = crypto.randomUUID(),
+		turn = "01951395-4217-7000-8000-0123456789ab";
+	const root = join(d.home, ".codex");
+	const cwd = join(d.profile, "conversations", rig);
+	mkdirSync(cwd, { recursive: true });
+	const path = join(
+		root,
+		"sessions",
+		`rollout-2026-01-02T03-04-05-${id}.jsonl`,
+	);
+	writeFileSync(path, "{}");
+	const goal = {
+		status: "paused",
+		objective: "Check the editor on a small screen",
+		updatedAt: 3,
+	};
+	daemon.threads.set(id, {
+		id,
+		sessionId: id,
+		path,
+		ephemeral: false,
+		cwd,
+		goal,
+		status: { type: "idle" },
+		turns: [
+			{
+				id: turn,
+				startedAt: 2,
+				completedAt: Math.floor(Date.now() / 1000),
+				status: "completed",
+				items: [],
+			},
+		],
+	});
+	db.prepare(
+		"INSERT INTO conversations(rig,cwd,provider,root,session,account) VALUES(?,?,'codex',?,?,'Local')",
+	).run(rig, `conversations/${rig}`, root, id);
+	db.prepare("INSERT INTO see(rig,turn,phase) VALUES(?,?,?)").run(
+		rig,
+		turn,
+		JSON.stringify({ Running: null }),
+	);
+	db.prepare("INSERT INTO team_pause(caller,goal) VALUES(1,?)").run(
+		JSON.stringify(goal),
+	);
+	fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
+	const win = await d.launch();
+	const button = win.getByRole("button", { name: "Continue goal" });
+	await expect(button).toBeInViewport({ ratio: 1 });
+	await expect(win.getByText("Goal paused", { exact: true })).toBeVisible();
+	await expect(win.getByText(goal.objective)).toBeVisible();
+	await d.shot("continue-goal");
+	await d.resize(560, 360);
+	await button.scrollIntoViewIfNeeded();
+	await expect(button).toBeInViewport({ ratio: 1 });
+	await d.shot("continue-small");
+	const setters = () =>
+		daemon.calls.filter((c) => c.method === "thread/goal/set");
+	assert.equal(setters().length, 0);
+	await button.click();
+	await expect(button).toHaveCount(0);
+	assert.deepEqual(
+		setters().map((c) => c.params.threadId),
+		[id],
+	);
+	await d.close();
+});
+
+test("Pause wakes and Resume wakes survive a Core and window restart", async (t) => {
+	const d = desktop(t);
+	let win = await d.launch();
+	const control = (name) => win.getByRole("button", { name, exact: true });
+	const paused = () => win.getByText("Automatic wakes paused", { exact: true });
+	await control("Pause wakes").click();
+	await expect(paused()).toBeVisible();
+	await d.close();
+	await stopTrial(d.profile, "SIGKILL");
+	win = await d.launch(d.profile, undefined, [560, 360]);
+	await expect(paused()).toBeInViewport({ ratio: 1 });
+	await expect(control("Resume wakes")).toBeInViewport({ ratio: 1 });
+	await d.shot("paused-wakes");
+	await control("Resume wakes").click();
+	await expect(control("Pause wakes")).toBeVisible();
+	await expect(paused()).toHaveCount(0);
+	await d.close();
+	await stopTrial(d.profile);
+	win = await d.launch();
+	await expect(control("Pause wakes")).toBeVisible();
+	await d.close();
+});
 
 test("a lost first launch is visible on the dashboard after restart", async (t) => {
 	const d = desktop(t);
@@ -4319,14 +4424,6 @@ test("a waiting external child cannot outlive a deleted parent", async (t) => {
 	);
 });
 
-function delegations(db) {
-	return db
-		.prepare("SELECT name FROM sqlite_schema WHERE name='delegations'")
-		.get()
-		? db.prepare("SELECT * FROM delegations").all()
-		: [];
-}
-
 function nameConversations(database, name) {
 	const db = fixtureDatabase(database);
 
@@ -4607,9 +4704,7 @@ async function dispatchFixture(t) {
 				},
 			);
 			pid = child.pid;
-			child.stdin.end(
-				["send", "delegate"].includes(args[0]) ? "hello" : undefined,
-			);
+			child.stdin.end(args[0] === "send" ? "hello" : undefined);
 		});
 	}
 	const create = (key = crypto.randomUUID()) =>
@@ -4643,171 +4738,6 @@ async function dispatchFixture(t) {
 		inspect,
 	};
 }
-
-for (const mode of ["normal", "queued", "dropped", "observed"])
-	test(`foreground wake receipt with ${mode} delivery`, async (t) => {
-		const d = await dispatchFixture(t);
-		const worker = await d.create(),
-			coordinator = await d.create();
-		const task = crypto.randomUUID(),
-			turn = assignmentTurn(task, "Check");
-		d.daemon.threads.get(worker.threadId).turns = [turn];
-		const args = [worker.id, "--client-id", task, "--profile", d.profile];
-		const invoke = async (recover = false) => {
-			const command = recover
-				? ["reconcile", ...args]
-				: [
-						worker.id,
-						"--client-id",
-						task,
-						"--coordinator",
-						coordinator.id,
-						"--profile",
-						d.profile,
-						"--timeout",
-						"30",
-					];
-			const { code = 0, stdout } = await promisify(execFile)(
-				"target/debug/rig",
-				["wake", ...command],
-				{ env: { HOME: d.home }, timeout: 6000 },
-			).catch((e) => e);
-			return { code, ...JSON.parse(stdout) };
-		};
-		const claim = join(d.profile, `.wake-${worker.id}-${task}.json`);
-		const wait = join(d.profile, `.wait-${worker.id}-${task}.json`);
-		const read = (file) => JSON.parse(readFileSync(file));
-		let adds = 0;
-		const lost = mode === "dropped" || mode === "observed";
-		d.daemon.add = (params, reply, drop) => {
-			adds++;
-			assert.equal(read(claim).clientId, params.clientUserMessageId);
-			if (mode !== "normal") chmodSync(d.profile, 0o500);
-			if (lost) return drop();
-			reply({ queuedSubmission: { ...params, id: "confirmed" } });
-		};
-		try {
-			let result = await invoke();
-			const expected = {
-				worker: worker.id,
-				coordinator: coordinator.id,
-				task,
-				turn: turn.id,
-				clientId: read(claim).clientId,
-			};
-			assert.deepEqual(read(claim), expected);
-			if (mode !== "normal") assert.equal(read(wait).state, "pending");
-			if (lost) {
-				assert.equal(result.code, 2);
-				assert.equal(result.delivery, "uncertain");
-				assert.equal((await invoke(true)).delivery, "uncertain");
-			} else {
-				assert.equal(result.code, 0, JSON.stringify(result));
-				assert.deepEqual(result, {
-					...expected,
-					code: 0,
-					delivery: "queued",
-					queueId: "confirmed",
-					...(mode === "normal"
-						? {}
-						: { waitSaved: false, warning: result.warning }),
-				});
-			}
-			if (mode === "observed") {
-				d.daemon.threads.get(coordinator.threadId).turns = [
-					assignmentTurn(
-						expected.clientId,
-						`RIGwake worker ${worker.id} request ${task} completed turn ${turn.id}`,
-					),
-				];
-				result = await invoke(true);
-				assert.equal(result.code, 0, JSON.stringify(result));
-				assert.equal(result.state, "observed");
-				for (const field of ["worker", "coordinator", "task", "clientId"])
-					assert.equal(result[field], expected[field]);
-				assert.equal(read(wait).state, "pending");
-			}
-			if (mode === "queued" || mode === "observed") {
-				assert.equal(result.waitSaved, false);
-				assert.match(result.warning, /Do not resend/);
-			}
-		} finally {
-			chmodSync(d.profile, 0o700);
-		}
-		const [again, competing] = await Promise.all([invoke(true), invoke()]);
-		assert.equal(competing.error, "claimed");
-		assert.equal(
-			again.state ?? again.delivery,
-			mode === "normal"
-				? "queued"
-				: mode === "observed"
-					? "observed"
-					: "uncertain",
-		);
-		assert.equal(adds, 1);
-	});
-
-test("wake stays pending behind a cut until Mathieu resumes", async (t) => {
-	const d = await dispatchFixture(t);
-	const worker = await d.create(),
-		lead = await d.create(),
-		task = crypto.randomUUID();
-	const target = d.daemon.threads.get(lead.threadId);
-	d.daemon.threads.get(worker.threadId).turns = [
-		assignmentTurn(task, "Review"),
-	];
-	target.turns = [
-		{
-			id: "01951395-4217-7000-8000-0123456789ab",
-			status: "interrupted",
-			completedAt: null,
-			items: [],
-		},
-	];
-	const core = coreFixture(t, d);
-	await core.startCore();
-	const adds = [];
-	d.daemon.add = (params, reply) => {
-		adds.push(params);
-		reply({ queuedSubmission: { ...params, id: "notice" } });
-	};
-	const result = await promisify(execFile)(
-		"target/debug/rig",
-		[
-			"wake",
-			"submit",
-			worker.id,
-			"--client-id",
-			task,
-			"--coordinator",
-			lead.id,
-			"--profile",
-			d.profile,
-			"--timeout",
-			"30",
-		],
-		{ env: { HOME: d.home } },
-	);
-	const wait = () =>
-		JSON.parse(
-			readFileSync(join(d.profile, `.wait-${worker.id}-${task}.json`)),
-		);
-	await expect.poll(() => wait().reason).toBe("Coordinator unavailable");
-	assert.equal(adds.length, 0);
-	assert.ok(!existsSync(join(d.profile, `.wake-${worker.id}-${task}.json`)));
-	target.turns.push({
-		id: "01951395-4217-7000-8000-0123456789ac",
-		status: "completed",
-		completedAt: 123,
-		items: [],
-	});
-	await expect.poll(() => wait().state).toBe("queued");
-	assert.deepEqual(
-		adds.map((a) => a.clientUserMessageId),
-		[JSON.parse(result.stdout).clientId],
-	);
-	await core.stopCore();
-});
 
 test("CLI releases storage before a stalled provider read online and offline", async (t) => {
 	const d = await dispatchFixture(t);
@@ -4988,7 +4918,7 @@ test("CLI checks creation input before preparing or replaying a launch", async (
 });
 
 for (const phase of ["before", "after"])
-	test(`imported workspace removed ${phase} delegation`, async (t) => {
+	test(`imported workspace removed ${phase} send`, async (t) => {
 		const d = await dispatchFixture(t);
 		const { daemon, profile, inspect } = d;
 		const lead = await d.create(),
@@ -5019,7 +4949,7 @@ for (const phase of ["before", "after"])
 		};
 		const client = crypto.randomUUID();
 		const result = await d.invoke(
-			["delegate", worker.id, "--profile", profile, "--client-id", client],
+			["send", worker.id, "--profile", profile, "--client-id", client],
 			source,
 		);
 		assert.equal(existsSync(target.cwd), false);
@@ -5028,13 +4958,7 @@ for (const phase of ["before", "after"])
 			phase === "before" ? 0 : 1,
 		);
 		assert.equal(result.code, phase === "before" ? 1 : 0);
-		if (phase === "after") {
-			assert.equal(result.delegationSaved, true);
-			assert.equal(
-				core.db.prepare("SELECT client FROM delegations").get().client,
-				client,
-			);
-		}
+		if (phase === "after") assert.equal(result.delivery, "queued");
 	});
 
 test("CLI dispatch serializes matching IDs and rejects a changed target", async (t) => {
@@ -5058,160 +4982,133 @@ test("CLI dispatch serializes matching IDs and rejects a changed target", async 
 	assert.equal(calls, 1);
 });
 
-for (const action of ["send", "delegate"]) {
-	const delegate = action === "delegate";
-	for (const [scenario, code] of [
-		["accepted", 0],
-		["online", 0],
-		["read-only", 1],
-		["online read-only", 1],
-		["not accepted", 2],
-		["dropped", 2],
-		["mismatch", 2],
-		["unavailable", 1],
-		["cut off", 1],
-		["denied", 1],
-		["deleted", 0],
-		["deleted after queue", 0],
-	])
-		test(`CLI dispatch ${action} / ${scenario}`, async (t) => {
-			const d = await dispatchFixture(t);
-			const { daemon, profile, database, inspect } = d;
-			const lead = await d.create(),
-				worker = await d.create();
-			assert.equal(lead.code, 0);
-			assert.equal(worker.code, 0);
-			const source = daemon.threads.get(lead.threadId);
-			source.status.type = "active";
-			const client = crypto.randomUUID();
-			const accepted = [];
-			const online =
-				scenario === "online" ||
-				scenario === "online read-only" ||
-				scenario === "deleted after queue";
-			const core = online ? coreFixture(t, d) : undefined;
-			if (core) await core.startCore();
-			const previous = [];
-			if (scenario === "deleted after queue") {
-				const prior = crypto.randomUUID();
-				daemon.add = (params, reply) =>
-					reply({ queuedSubmission: { ...params, id: "prior" } });
-				const receipt = await d.invoke(
-					["delegate", worker.id, "--profile", profile, "--client-id", prior],
-					source,
-				);
-				assert.equal(receipt.delegationSaved, true);
-				previous.push({
-					coordinator: lead.id,
-					worker: worker.id,
-					client: prior,
-				});
-			}
-			const start = daemon.calls.length;
-			const edit = (sql) => inspect((db) => db.exec(sql));
-			if (scenario.endsWith("read-only")) chmodSync(database, 0o400);
-			if (scenario === "denied") chmodSync(database, 0);
-			if (scenario === "cut off")
-				daemon.threads.get(worker.threadId).turns = [
-					{
-						id: "01951395-4217-7000-8000-0123456789ab",
-						status: "interrupted",
-						completedAt: null,
-						items: [],
-					},
-				];
-			let checkpoint = false;
-			daemon.onMetadata = (thread) => {
-				if (scenario === "accepted") edit("UPDATE pages SET title=title||'x'");
-				if (thread.id === source.id) return false;
-				checkpoint = true;
-				switch (scenario) {
-					case "deleted":
-						edit("UPDATE pages SET deleted=1");
-						break;
-					case "unavailable":
-						thread.status = { type: "notLoaded" };
-						break;
-				}
-				return false;
-			};
-			daemon.add = (params, reply, drop) => {
-				if (scenario === "not accepted") return drop();
-				accepted.push(params);
-				if (scenario === "dropped") return drop();
-				if (scenario === "deleted after queue")
+for (const [scenario, code] of [
+	["accepted", 0],
+	["online", 0],
+	["read-only", 1],
+	["online read-only", 1],
+	["not accepted", 2],
+	["dropped", 2],
+	["mismatch", 2],
+	["unavailable", 1],
+	["cut off", 1],
+	["denied", 1],
+	["deleted", 0],
+	["deleted after queue", 0],
+])
+	test(`CLI dispatch send / ${scenario}`, async (t) => {
+		const d = await dispatchFixture(t);
+		const { daemon, profile, database, inspect } = d;
+		const lead = await d.create(),
+			worker = await d.create();
+		assert.equal(lead.code, 0);
+		assert.equal(worker.code, 0);
+		const source = daemon.threads.get(lead.threadId);
+		source.status.type = "active";
+		const client = crypto.randomUUID();
+		const accepted = [];
+		const online =
+			scenario === "online" ||
+			scenario === "online read-only" ||
+			scenario === "deleted after queue";
+		const core = online ? coreFixture(t, d) : undefined;
+		if (core) await core.startCore();
+		const start = daemon.calls.length;
+		const edit = (sql) => inspect((db) => db.exec(sql));
+		if (scenario.endsWith("read-only")) chmodSync(database, 0o400);
+		if (scenario === "denied") chmodSync(database, 0);
+		if (scenario === "cut off")
+			daemon.threads.get(worker.threadId).turns = [
+				{
+					id: "01951395-4217-7000-8000-0123456789ab",
+					status: "interrupted",
+					completedAt: null,
+					items: [],
+				},
+			];
+		let checkpoint = false;
+		daemon.onMetadata = (thread) => {
+			if (scenario === "accepted") edit("UPDATE pages SET title=title||'x'");
+			if (thread.id === source.id) return false;
+			checkpoint = true;
+			switch (scenario) {
+				case "deleted":
 					edit("UPDATE pages SET deleted=1");
-				if (scenario === "accepted") edit("UPDATE pages SET title=title||'y'");
-				reply({
-					queuedSubmission: {
-						...params,
-						id: "confirmed",
-						clientUserMessageId:
-							scenario === "mismatch" ? crypto.randomUUID() : client,
-					},
-				});
-			};
-			const result = await d.invoke(
-				[action, worker.id, "--profile", profile, "--client-id", client],
-				delegate ? source : undefined,
-			);
-			assert.equal(result.code, code, JSON.stringify(result));
-			if (scenario === "cut off")
-				assert.match(result.error, /cut off, Mathieu can resume it in Rig/);
-			if (!scenario.endsWith("read-only"))
-				assert.equal(checkpoint, scenario !== "denied");
-			assert.equal(
-				daemon.calls.slice(start).filter((c) => c.method === "thread/queue/add")
-					.length,
-				code === 1 ? 0 : 1,
-			);
-			assert.deepEqual(
-				accepted,
-				code === 1 || scenario === "not accepted"
-					? []
-					: [
-							{
-								threadId: worker.threadId,
-								clientUserMessageId: client,
-								input: [{ type: "text", text: "hello" }],
-							},
-						],
-			);
-			const saved = delegate && code === 0 && !scenario.endsWith("read-only");
-			if (code === 1) assert.ok(result.error);
-			else {
-				assert.equal(result.id, worker.id);
-				assert.equal(result.threadId, worker.threadId);
-				assert.equal(result.clientId, client);
-				assert.equal(result.delivery, code === 0 ? "queued" : "uncertain");
-				assert.equal(result.queueId, code === 0 ? "confirmed" : undefined);
-				assert.equal(
-					result.delegationSaved,
-					delegate && code === 0 ? saved : undefined,
-				);
-				if (delegate && code === 0) {
-					assert.equal(result.coordinator, lead.id);
-					if (!saved) assert.match(result.warning, /Do not resend/);
-				}
+					break;
+				case "unavailable":
+					thread.status = { type: "notLoaded" };
+					break;
 			}
-			if (core) await core.stopCore();
+			return false;
+		};
+		daemon.add = (params, reply, drop) => {
+			if (scenario === "not accepted") return drop();
+			accepted.push(params);
+			if (scenario === "dropped") return drop();
 			if (scenario === "deleted after queue")
-				edit("UPDATE pages SET deleted=NULL");
-			chmodSync(database, 0o600);
-			const links = inspect(delegations);
-			assert.deepEqual(
-				links.map((r) => ({ ...r })),
-				saved
-					? [{ coordinator: lead.id, worker: worker.id, client }]
-					: previous,
-			);
-		});
-}
+				edit("UPDATE pages SET deleted=1");
+			if (scenario === "accepted") edit("UPDATE pages SET title=title||'y'");
+			reply({
+				queuedSubmission: {
+					...params,
+					id: "confirmed",
+					clientUserMessageId:
+						scenario === "mismatch" ? crypto.randomUUID() : client,
+				},
+			});
+		};
+		const result = await d.invoke([
+			"send",
+			worker.id,
+			"--profile",
+			profile,
+			"--client-id",
+			client,
+		]);
+		assert.equal(result.code, code, JSON.stringify(result));
+		if (scenario === "cut off")
+			assert.match(result.error, /cut off, Mathieu can resume it in Rig/);
+		if (!scenario.endsWith("read-only"))
+			assert.equal(checkpoint, scenario !== "denied");
+		assert.equal(
+			daemon.calls.slice(start).filter((c) => c.method === "thread/queue/add")
+				.length,
+			code === 1 ? 0 : 1,
+		);
+		assert.deepEqual(
+			accepted,
+			code === 1 || scenario === "not accepted"
+				? []
+				: [
+						{
+							threadId: worker.threadId,
+							clientUserMessageId: client,
+							input: [{ type: "text", text: "hello" }],
+						},
+					],
+		);
+		if (code === 1) assert.ok(result.error);
+		else {
+			assert.equal(result.id, worker.id);
+			assert.equal(result.threadId, worker.threadId);
+			assert.equal(result.clientId, client);
+			assert.equal(result.delivery, code === 0 ? "queued" : "uncertain");
+			assert.equal(result.queueId, code === 0 ? "confirmed" : undefined);
+			assert.equal(result.delegationSaved, undefined);
+		}
+		if (core) await core.stopCore();
+		if (scenario === "deleted after queue")
+			edit("UPDATE pages SET deleted=NULL");
+		chmodSync(database, 0o600);
+		assert.deepEqual(
+			inspect((db) => db.prepare("SELECT * FROM delegations").all()),
+			[],
+		);
+	});
 
-test("explicit delegation across pages records only confirmed receipts and opens peers by ID", async (t) => {
-	const { home, profile, database, launch, create, resize, shot, close } =
-		desktop(t);
-	const daemon = await sharedDaemon(t, home);
+test("historical delegations still open the right conversation and keep its draft", async (t) => {
+	const { home, database, launch, create, resize, shot, close } = desktop(t);
+	await sharedDaemon(t, home);
 	let win = await launch();
 	const button = (name) => win.getByRole("button", { name, exact: true });
 	for (let i = 1; i <= 3; i++) {
@@ -5226,124 +5123,25 @@ test("explicit delegation across pages records only confirmed receipts and opens
 	}
 	const db = nameConversations(database, "Reviewer");
 	t.after(() => db.close());
-	const core = coreFixture(t, { profile, home, database });
-	await core.startCore();
 	const [other, lead, worker] = db
 		.prepare("SELECT rig FROM conversations ORDER BY number")
 		.all()
 		.map((r) => r.rig);
-	const [, source, target] = daemon.threads.values();
-	const text = "Check this\nexactly.\n";
-	const adds = () =>
-		daemon.calls.filter((c) => c.method === "thread/queue/add");
-	let sender;
-	async function submit(
-		code,
-		id = worker,
-		action = "delegate",
-		cwd = source.cwd,
-		session = source.id,
-	) {
-		const client = crypto.randomUUID();
-		const child = spawn(
-			resolve("target/debug/rig"),
-			["conversation", action, id, "--profile", profile, "--client-id", client],
-			{
-				cwd,
-				env: {
-					HOME: home,
-					CODEX_THREAD_ID: source.id,
-					CODEX_SESSION_ID: session,
-				},
-			},
-		);
-		sender = child.pid;
-		child.stdin.end(text);
-		let output = "";
-		for await (const data of child.stdout) output += data;
-		if (child.exitCode === null) await once(child, "exit");
-		assert.equal(child.exitCode, code, output);
-		const result = JSON.parse(output);
-		if (code !== 1) assert.equal(result.clientId, client);
-		return result;
-	}
-	await submit(1);
-	source.status.type = "active";
-	await submit(1, lead);
-	await submit(1, worker, "delegate", home);
-	await submit(1, worker, "delegate", source.cwd, target.id);
-	assert.equal(adds().length, 0);
-	const accept = (params, reply) =>
-		reply({ queuedSubmission: { ...params, id: "queued" } });
-	daemon.add = accept;
-	const ordinary = await submit(0, worker, "send");
-	assert.equal(ordinary.delegationSaved, undefined);
-	daemon.add = (_params, _reply, drop) => drop();
-	assert.equal((await submit(2)).delivery, "uncertain");
-	assert.deepEqual(delegations(db), []);
-	daemon.add = accept;
 	const sessions = () => win.locator(".session-open");
-	await sessions().first().click();
 	const links = () => win.locator(".delegations");
-	let confirmed;
-	await core.buffered(
-		"deliver",
-		() => {
-			confirmed = submit(0);
-		},
-		() => sender,
+	const link = db.prepare(
+		"INSERT INTO delegations(coordinator,worker,client) VALUES(?,?,?)",
 	);
-	const first = await confirmed;
-	core.noReplay();
-	assert.equal(first.coordinator, lead);
-	assert.equal(first.delegationSaved, true);
-	assert.deepEqual(adds().at(-1).params, {
-		threadId: target.id,
-		clientUserMessageId: first.clientId,
-		input: [{ type: "text", text }],
-	});
-	await expect(links()).toContainText(first.clientId);
-	// The queue and link both committed. The one reply for both was lost.
-	let pending;
-	await core.cut(
-		"deliver",
-		() => {
-			pending = submit(2);
-		},
-		() =>
-			db.prepare("SELECT client FROM delegations").get().client !==
-			first.clientId,
-	);
-	const last = await pending;
-	assert.equal(last.delivery, "uncertain");
-	assert.equal(adds().length, 4);
-	await core.startCore();
-	await expect(links()).toContainText(last.clientId);
-	await expect(links()).not.toContainText(first.clientId);
-	daemon.add = (params, reply) => accept({ ...params, input: [] }, reply);
-	await submit(2);
-	daemon.add = accept;
-	db.exec(
-		"CREATE TRIGGER refuse BEFORE UPDATE ON delegations BEGIN SELECT RAISE(ABORT,'fixture'); END",
-	);
-	const failed = await submit(0);
-	assert.equal(failed.delivery, "queued");
-	assert.equal(failed.delegationSaved, false);
-	assert.match(failed.warning, /Do not resend/);
-	await submit(0, worker, "send");
-	assert.equal(adds().length, 7);
-	assert.deepEqual(
-		db
-			.prepare("SELECT client FROM delegations")
-			.all()
-			.map((r) => r.client),
-		[last.clientId],
-	);
+	const client = crypto.randomUUID();
+	link.run(lead, worker, client);
+	link.run(lead, other, crypto.randomUUID());
+	await sessions().first().click();
+	await expect(win.locator(".chat-bar")).toContainText("#2");
 	await close();
 	win = await reopenTab(await launch(), 1);
 	await expect(sessions().first()).toHaveAttribute("aria-expanded", "true");
 	await expect(links()).toContainText("Delegated to");
-	await expect(links()).toContainText(last.clientId);
+	await expect(links()).toContainText(client);
 	await shot("delegation");
 	await links().getByRole("button", { name: "#3 · Reviewer" }).click();
 	await expect(win.locator(".chat-bar")).toContainText("#3");
@@ -5354,14 +5152,6 @@ test("explicit delegation across pages records only confirmed receipts and opens
 	await links().getByRole("button", { name: "#2 · Reviewer" }).click();
 	await expect(win.locator(".chat-bar")).toContainText("#2");
 	await resize(1260, 840);
-	const across = await submit(0, "rig:conversation/1");
-	assert.equal(across.delegationSaved, true);
-	assert.equal(across.coordinator, lead);
-	assert.equal(across.id, other);
-	assert.equal(
-		adds().at(-1).params.threadId,
-		[...daemon.threads.values()][0].id,
-	);
 	await links().getByRole("button", { name: "#1 · Reviewer" }).click();
 	await expect(button("All conversations")).toHaveAttribute(
 		"aria-current",
@@ -5388,7 +5178,6 @@ test("explicit delegation across pages records only confirmed receipts and opens
 	await links().getByRole("button", { name: "#1 · Reviewer" }).click();
 	await expect(win.locator(".chat-bar")).toContainText("#1");
 	await expect(win.locator(".composer textarea")).toHaveValue(draft);
-	assert.equal(adds().length, 8);
 	await close();
 });
 
@@ -5483,18 +5272,8 @@ test("Usage reads only the selected Codex snapshot and clears stale totals", asy
 	await close();
 });
 
-test("saved watches identify assignments without contacting workers", async (t) => {
-	const {
-		home,
-		profile,
-		database,
-		launch,
-		create,
-		resize,
-		shot,
-		close,
-		title,
-	} = desktop(t);
+test("conversation actions keep the current draft and dismiss on a save failure", async (t) => {
+	const { home, database, launch, create, close, title } = desktop(t);
 	const daemon = await sharedDaemon(t, home);
 	const win = await launch();
 	const button = (name) => win.getByRole("button", { name, exact: true });
@@ -5512,117 +5291,15 @@ test("saved watches identify assignments without contacting workers", async (t) 
 	const db = nameConversations(database, "Review");
 	await button("Refresh list").click();
 	t.after(() => db.close());
-	const ids = db
-		.prepare("SELECT rig FROM conversations ORDER BY number")
-		.all()
-		.map((r) => r.rig);
 	const threads = [...daemon.threads.values()];
 	const sessions = win.locator(".session-open");
 	await expect(sessions.getByText("Review")).toHaveCount(4);
-	const [a, b, c] = ids;
-	let deadlineMs = 0;
-	function save(coordinator, worker, fields) {
-		const task = crypto.randomUUID();
-		const links = [worker, coordinator].map((id) => {
-			const thread = threads[ids.indexOf(id)];
-			return {
-				page: 1,
-				cwd: threads[0].cwd,
-				root: join(home, ".codex"),
-				thread: thread?.id ?? crypto.randomUUID(),
-				imported: false,
-			};
-		});
-		const wait = {
-			worker,
-			coordinator,
-			task,
-			links,
-			clientId: crypto.randomUUID(),
-			deadlineMs: ++deadlineMs,
-			...fields,
-		};
-		writeFileSync(
-			join(profile, `.wait-${worker}-${task}.json`),
-			JSON.stringify(wait),
-		);
-		return task;
-	}
-	const first = save(a, b, { state: "pending", reason: "registered" });
-	const next = save(a, c, {
-		state: "queued",
-		turn: crypto.randomUUID(),
-		queueId: "ok",
-	});
-	const claimed = save(a, b, { state: "stopped", error: "timeout" });
-	writeFileSync(join(profile, `.wake-${b}-${claimed}.json`), "{}");
-	const other = crypto.randomUUID();
-	save(other, a, { state: "observed" });
-	save(b, c, { state: "stopped", error: "timeout" });
-	const records = () =>
-		readdirSync(profile)
-			.filter((f) => /^\.(wait|wake)-/.test(f))
-			.sort()
-			.map((f) => {
-				const path = join(profile, f);
-				return [f, statSync(path).mtimeMs, readFileSync(path, "utf8")];
-			});
-	const before = records();
 	const calls = () => daemon.calls.filter((c) => !c.observer);
-	const start = calls().length;
 	const dialog = win.getByRole("dialog");
-	const watches = dialog.locator(".watch");
 	await sessions.first().click({ button: "right" });
-	await button("Saved watches").click();
-	await expect(watches).toHaveCount(4);
-	for (const [i, task] of [first, next, claimed].entries()) {
-		await expect(watches.nth(i)).toContainText(task);
-		await expect(watches.nth(i)).toContainText("Watches");
-	}
-	await expect(watches.nth(0)).toContainText("Pending");
-	await expect(watches.nth(1)).toContainText("Notice queued");
-	await expect(watches.nth(2)).toContainText("Notice uncertain");
-	await expect(watches.last()).toContainText(other);
-	await expect(watches.last()).toContainText("Notice in history");
-	await expect(watches.last().getByRole("button")).toHaveCount(0);
-	await shot("watches");
-	const wait = join(profile, `.wait-${b}-${first}.json`);
-	chmodSync(wait, 0);
-	await button("Refresh watches").click();
-	await expect(dialog).toContainText("Saved watches unavailable");
-	await expect(watches).toHaveCount(0);
-	chmodSync(wait, 0o600);
-	await win.keyboard.press("Escape");
-	await expect(sessions.first()).toBeFocused();
-	await resize(560, 360);
-	await sessions.last().press("Shift+F10");
-	await expect(dialog).toHaveAccessibleName("Codex #4 actions");
-	await win.keyboard.press("Tab");
-	await win.keyboard.press("Enter");
-	await expect(dialog).toContainText("No saved watches");
-	await win.keyboard.press("Escape");
-	await expect(sessions.last()).toBeFocused();
-	await button("Conversation actions").nth(1).click();
-	await button("Saved watches").click();
-	await expect(watches).toHaveCount(3);
-	await expect(watches.first()).toContainText("Watched by");
-	await expect(watches.last()).toContainText("Stopped");
-	await shot("watches-narrow");
-	assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth));
-	assert.equal(calls().length, start);
-	await watches.last().getByRole("button", { name: /#3/ }).click();
-	await expect(win.locator(".delegations")).toHaveCount(0);
-	await expect(win.locator(".chat-bar")).toContainText("#3");
-	await expect(win.locator(".history")).toContainText("No messages yet");
-	// Act's first snapshot can trigger a refresh before or after paint.
-	const opened = calls()
-		.slice(start)
-		.filter((c) => c.method === "thread/read")
-		.map((c) => c.params.threadId);
-	assert.deepEqual([...new Set(opened)], [threads[2].id]);
-	assert.ok(opened.length <= 2);
-	await button("Close conversation").click();
-	await resize(1120, 760);
+	await expect(dialog).toBeVisible();
+	await expect(button("Saved watches")).toHaveCount(0);
+	await button("Close actions").click();
 	await sessions.first().click({ button: "right" });
 	await button("Read in Rig").click();
 	await expect(win.locator(".chat-bar")).toContainText("#1");
@@ -5652,7 +5329,6 @@ test("saved watches identify assignments without contacting workers", async (t) 
 	await button("Retry").click();
 	await expect(win.getByRole("status")).toHaveText("Saved");
 	await expect(dialog).toHaveCount(0);
-	assert.deepEqual(records(), before);
 	await close();
 });
 

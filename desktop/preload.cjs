@@ -10,7 +10,6 @@ contextBridge.exposeInMainWorld("pages", {
 	copyNodeNumber: (id) => ipcRenderer.invoke("copyNodeNumber", id),
 	frame: (action) => ipcRenderer.send("frame", action),
 	conversation: (request) => ipcRenderer.invoke("conversation", request),
-	watches: () => ipcRenderer.invoke("watches"),
 	journalLinks: (page, rig) => ipcRenderer.invoke("journalLinks", page, rig),
 	setJournalLink: (page, change) =>
 		ipcRenderer.invoke("journalLinks", page, change),
@@ -33,6 +32,7 @@ contextBridge.exposeInMainWorld("pages", {
 		ipcRenderer.on("dashboardChanged", signal);
 		return () => ipcRenderer.off("dashboardChanged", signal);
 	},
+	pauseWakes: (paused) => ipcRenderer.invoke("pauseWakes", paused),
 	dashboardAction: (click) => ipcRenderer.invoke("dashboardAction", click),
 	seeHistory: (id) => ipcRenderer.invoke("seeHistory", id),
 	snapshot: () => ipcRenderer.invoke("snapshot"),

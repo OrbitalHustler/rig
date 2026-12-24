@@ -69,6 +69,15 @@ export class See {
 		if (!this.snapshot.checkedIds.includes(id)) return "Not checked";
 		return row ? reasonText(row) : "Idle";
 	}
+	async pauseWakes(paused: boolean) {
+		try {
+			return await this.bridge.pauseWakes(paused);
+		} catch {
+			return "unknown";
+		} finally {
+			void this.reader?.refresh();
+		}
+	}
 	async act(click: Click) {
 		const key = JSON.stringify(click);
 		const sent = this.pending.get(key);

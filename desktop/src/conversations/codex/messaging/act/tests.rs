@@ -131,7 +131,7 @@ fn one_retry_and_no_automatic_resume() -> Result<()> {
     attempt(&mut db, r.clone())?;
     r.client = crate::conversations::uuid()?;
     assert!(attempt(&mut db, r.clone()).is_err());
-    r.source = Source::Agent { coordinator: None };
+    r.source = Source::Agent {};
     assert!(
         claim(
             &mut db,
@@ -201,13 +201,16 @@ fn private_act() -> Result<()> {
             },
             &c,
         )?,
-        "remove" => s.remove(
-            &mut db,
-            Remove {
-                client: id.clone(),
-                queue: env::var("ACT_QUEUE")?,
-            },
-        )?,
+        "remove" => ensure!(
+            s.remove(
+                &mut db,
+                Remove {
+                    client: id.clone(),
+                    queue: env::var("ACT_QUEUE")?,
+                },
+            )?,
+            "Removal unconfirmed"
+        ),
         "allow" | "deny" => approval::trial(s, &mut db, RIG, &c.view, op == "allow")?,
         _ => {
             let r = Send {
@@ -347,15 +350,10 @@ fn conflicts_and_failed_scans_cannot_replace_the_original_confirmation() -> Resu
 }
 
 #[test]
-fn expired_wake_and_resume_after_new_work_are_refused() -> Result<()> {
+fn resume_after_new_work_is_refused() -> Result<()> {
     let mut db = Connection::open_in_memory()?;
     init(&mut db, &binding())?;
     let mut r = send();
-    r.source = Source::Wake {
-        coordinator: RIG.into(),
-        deadline: 10,
-    };
-    assert!(attempt(&mut db, r.clone()).is_err());
     r.source = Source::Resume {
         view: current().view,
     };
@@ -397,15 +395,11 @@ fn only_fresh_queue_evidence_reopens_an_interrupted_removal() -> Result<()> {
 }
 
 #[test]
-fn later_success_owns_the_link_even_when_earlier_evidence_arrives_last() -> Result<()> {
+fn replay_of_a_command_has_its_own_receipt_and_keeps_the_window_draft() -> Result<()> {
     let mut db = Connection::open_in_memory()?;
     init(&mut db, &binding())?;
-    let lead = crate::conversations::uuid()?;
-    db.execute("INSERT INTO conversations(rig,cwd,account,root,session,provider) VALUES(?,'','Local','fixture',?,'codex')",params![lead,lead])?;
     let mut r = send();
-    r.source = Source::Agent {
-        coordinator: Some(lead),
-    };
+    r.source = Source::Agent {};
     attempt(&mut db, r.clone())?;
     let newer = crate::conversations::uuid()?;
     r.client = newer.clone();
@@ -419,11 +413,6 @@ fn later_success_owns_the_link_even_when_earlier_evidence_arrives_last() -> Resu
         &binding(),
         Proof::Read(ID.parse()?, "late".into()),
     )?;
-    assert_eq!(
-        db.query_one("SELECT client FROM delegations", [], |r| r
-            .get::<_, String>(0))?,
-        newer
-    );
     record(
         &mut db,
         &newer,
@@ -444,14 +433,8 @@ fn same_words_only_the_exact_read_item_has_a_sender() -> Result<()> {
     init(&mut db, &binding())?;
     for (source, expected) in [
         (Source::Window, "Window"),
-        (Source::Agent { coordinator: None }, "Command"),
-        (
-            Source::Wake {
-                coordinator: RIG.into(),
-                deadline: 1000,
-            },
-            "Wake",
-        ),
+        (Source::Agent {}, "Command"),
+        (Source::Agent {}, "Wake"),
     ] {
         let client = crate::conversations::uuid()?;
         attempt(
@@ -462,6 +445,16 @@ fn same_words_only_the_exact_read_item_has_a_sender() -> Result<()> {
                 ..send()
             },
         )?;
+        if expected == "Wake" {
+            // An existing receipt must still identify its sender after the switch.
+            db.execute(
+                "UPDATE attempt SET request=json_set(request,'$.source',json(?)) WHERE client=?",
+                params![
+                    json!({"Wake":{"coordinator":RIG,"deadline":1000}}).to_string(),
+                    client
+                ],
+            )?;
+        }
         let user = json!({"turn":ID,"client":client,"item":"a","texts":[WORDS]});
         let mut item = user.clone();
         talk::attribute(&db, RIG, &binding(), &mut item)?;

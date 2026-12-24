@@ -1,0 +1,206 @@
+//! A wake has no special transport. It is an idle-only Later, claimed
+//! together with its exact wait. Goal setters consume one permission each.
+use super::*;
+use crate::conversations::{
+    CoreStore,
+    together::{delivery, goals},
+};
+use adapter::Session;
+
+fn goal(s: &mut Session) -> Result<Value> {
+    s.call("thread/goal/get", json!({}))?
+        .get("goal")
+        .cloned()
+        .context("Missing goal")
+}
+
+fn set(s: &mut Session, status: &str) -> Result<Value> {
+    let mut reply = s.call(
+        "thread/goal/set",
+        json!({"origin":"automatic","status":status}),
+    )?;
+    ensure!(reply["goal"]["status"] == status, "Goal change unconfirmed");
+    Ok(reply["goal"].take())
+}
+
+/// No native turn ID is inherited by tools. Check Codex's v7 start in
+/// milliseconds since startedAt alone cannot distinguish back-to-back turns.
+pub(crate) struct Actor {
+    pub turn: TurnId,
+    session: Session,
+    goal: Value,
+}
+impl Actor {
+    pub fn open(db: &Connection, rig: &str, created: u64, wait: bool) -> Result<Self> {
+        let mut session = lane::session(&lane::binding(db, rig)?)?;
+        let (turn, running) = session.latest(false)?;
+        ensure!(
+            running && session.metadata()?["status"]["type"] == "active",
+            "Expected an active Codex thread"
+        );
+        let turn = TurnId::parse_str(&turn.context("Missing current turn")?)?;
+        ensure!(
+            created > (turn.as_u128() >> 80) as u64,
+            "Request predates this turn or timing is ambiguous"
+        );
+        let goal = if wait {
+            goal(&mut session)?
+        } else {
+            Value::Null
+        };
+        Ok(Self {
+            turn,
+            session,
+            goal,
+        })
+    }
+
+    pub fn active(&self) -> bool {
+        self.goal["status"] == "active"
+    }
+
+    pub fn pause(mut self, db: &Connection, caller: u64) -> Result<Value> {
+        ensure!(
+            self.session.latest(false)? == (Some(self.turn.to_string()), true),
+            "Turn changed"
+        );
+        ensure!(
+            goal(&mut self.session)? == self.goal && self.active(),
+            "Goal changed"
+        );
+        ensure!(
+            goals::pending(db, caller)? && !delivery::paused(db)?,
+            "Pause withdrawn"
+        );
+        set(&mut self.session, "paused")
+    }
+}
+
+// An explicit click goes through the same lane. Codex has no
+// conditional setter, so re-read the exact goal immediately before use.
+pub(super) fn continue_goal(
+    db: &Connection,
+    rig: &str,
+    current: &Current,
+    shown: &str,
+) -> Result<bool> {
+    let stored: Option<String> = db
+        .query_row(
+            "SELECT p.goal FROM team_pause p JOIN conversations c ON c.number=p.caller
+         WHERE c.rig=? AND p.goal IS NOT NULL",
+            [rig],
+            |row| row.get(0),
+        )
+        .optional()?;
+    ensure!(
+        stored.as_deref() == Some(shown),
+        "The paused goal has changed."
+    );
+    let mut s = lane::session(&current.binding)?;
+    ensure!(
+        s.latest(false)?.0 == current.view.turn
+            && goal(&mut s)? == serde_json::from_str::<Value>(shown)?,
+        "The conversation or goal changed. Check it in Codex."
+    );
+    Ok(s.call(
+        "thread/goal/set",
+        json!({"origin":"user","status":"active"}),
+    )
+    .is_ok_and(|v| v["goal"]["status"] == "active"))
+}
+
+pub(crate) fn lift(
+    store: &CoreStore,
+    db: &mut Connection,
+    rig: &str,
+    proof: goals::Proof,
+) -> Result<()> {
+    let mut s = lane::session(&lane::binding(db, rig)?)?;
+    let last = s.latest(true)?;
+    let same = last.0.as_ref() == Some(&proof.turn) && goal(&mut s)? == proof.goal;
+    // Give up ownership before crossing the socket. No replay on an
+    // unconfirmed reply, even across a crash.
+    let allowed = store
+        .see
+        .deciding(|live| goals::take(db, live, rig, &proof, same))?;
+    if allowed && set(&mut s, "active").is_err() {
+        store.see.deciding(|live| Ok(live.revoke(rig)))?;
+        goals::explain(db, rig, "Goal restart unconfirmed. Check Codex.")?;
+        // A rejected setter emits no goal event to reveal Continue goal.
+        store.see.changed();
+    }
+    Ok(())
+}
+
+pub(crate) fn send(
+    store: &CoreStore,
+    db: &mut Connection,
+    rig: &str,
+    wake: delivery::Wake,
+) -> Result<()> {
+    let current = lane::observed(db, rig)?.current;
+    ensure!(
+        !current.running && !current.held && current.view.turn.as_ref() == Some(&wake.turn),
+        "Turn changed"
+    );
+    let mut s = lane::session(&current.binding)?;
+    let check = |s: &mut Session| -> Result<Value> {
+        ensure!(
+            s.latest(true)? == (Some(wake.turn.clone()), false),
+            "Turn changed"
+        );
+        ensure!(goal(s)?["status"] != "active", "Active goal");
+        let meta = s.metadata()?;
+        ensure!(
+            meta["canAcceptDirectInput"].is_null() || meta["canAcceptDirectInput"] == true,
+            "Input unavailable"
+        );
+        Ok(meta["status"]["type"].clone())
+    };
+    let mut status = check(&mut s)?;
+    if status == "notLoaded" {
+        s.call("thread/resume", json!({"excludeTurns":true}))?;
+        status = check(&mut s)?;
+    }
+    ensure!(status == "idle", "Pilot is busy");
+    let send = Send {
+        rig: rig.to_owned(),
+        client: crate::uuid()?,
+        source: Source::Wake {
+            request: wake.request.clone(),
+        },
+        mode: Mode::Later,
+        text: String::new(), // Gather all results in the Act transaction.
+    };
+    let claim = store.see.deciding(|live| {
+        let client = send.client.clone();
+        let claimed = claim(
+            db,
+            send,
+            command::now_ms()?,
+            |tx, _| {
+                ensure!(
+                    delivery::eligible(tx, live, rig, &wake.request)?,
+                    "Wait changed"
+                );
+                Ok(())
+            },
+            |tx| {
+                let observed = lane::observed(tx, rig)?.current;
+                ensure!(
+                    observed.binding == s.binding && observed.view == current.view,
+                    "Turn changed"
+                );
+                Ok(observed)
+            },
+        )?;
+        if let Some(permission) = live.permit.get_mut(rig) {
+            permission.claimed(client);
+        }
+        Ok(claimed)
+    })?;
+    lane::submit_claim(db, &mut s, claim)?;
+    // The receipt may precede or follow either observation.
+    store.see.changed();
+    Ok(())
+}

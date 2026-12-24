@@ -35,12 +35,12 @@ impl Session {
         )
     }
 
-    fn call(&mut self, method: &str, mut args: Value) -> Result<Value> {
+    pub(super) fn call(&mut self, method: &str, mut args: Value) -> Result<Value> {
         args["threadId"] = json!(self.binding.thread);
         self.budget.wait(self.client.call(method, args))
     }
 
-    fn latest(&mut self, agent: bool) -> Result<(Option<String>, bool)> {
+    pub(super) fn latest(&mut self, agent: bool) -> Result<(Option<String>, bool)> {
         let page = self.call(
             "thread/turns/list",
             json!({"sortDirection":"desc","itemsView":"notLoaded","limit":1}),
@@ -53,6 +53,9 @@ impl Session {
             .transpose()?;
         if agent {
             match last.map(|t| t.phase) {
+                Some(rig_rules::Phase::UsageLimited) => {
+                    bail!("Usage limited. Mathieu can resume it in Rig")
+                }
                 Some(rig_rules::Phase::Abandoned) => {
                     bail!("Conversation cut off, Mathieu can resume it in Rig")
                 }
@@ -84,7 +87,7 @@ impl Session {
             self.call("thread/resume", json!({"excludeTurns":true}))?;
         }
         let metadata = self.metadata()?;
-        let agent = matches!(request.source, Source::Agent { .. } | Source::Wake { .. });
+        let agent = matches!(request.source, Source::Agent { .. });
         if agent {
             (current.view.turn, current.running) = self.latest(true)?;
             current.held = false;
@@ -165,7 +168,7 @@ impl Session {
         &mut self,
         db: &mut Connection,
         Remove { client, queue }: Remove,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let tx = db.transaction_with_behavior(Immediate)?;
         let n = tx.execute(
             "UPDATE attempt SET removal='requested'
@@ -175,14 +178,21 @@ impl Session {
         )?;
         ensure!(n == 1, "Queue changed");
         tx.commit()?;
-        let reply = self.call("thread/queue/delete", json!({"queuedSubmissionId":queue}))?;
-        ensure!(reply["deleted"] == true, "Removal unconfirmed");
-        db.execute(
+        let reply = self.call("thread/queue/delete", json!({"queuedSubmissionId":queue}));
+        if !reply.is_ok_and(|v| v["deleted"] == true) {
+            return Ok(false);
+        }
+        let tx = db.transaction_with_behavior(Immediate)?;
+        if tx.execute(
             "UPDATE attempt SET removal='deleted'
              WHERE client=? AND removal='requested' AND evidence!='read'",
-            [client],
-        )?;
-        Ok(())
+            [&client],
+        )? == 1
+        {
+            crate::conversations::together::delivery::removed(&tx, &client)?;
+        }
+        tx.commit()?;
+        Ok(true)
     }
 
     // One scan per binding. Only a complete scan can prove absence.

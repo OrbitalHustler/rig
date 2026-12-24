@@ -211,7 +211,26 @@ function openWindow(diagnostics) {
 		if (trusted(event) && decimal(id))
 			return readWindow({ op: "seeHistory", number: Number(id) });
 	});
-	ipcMain.handle("dashboardAction", async (event, click) => {
+	async function changeDashboard(operation) {
+		const session = core.current;
+		if (
+			stopping ||
+			!session ||
+			!(await session.ready) ||
+			core.current !== session
+		)
+			return "failed";
+		try {
+			return await session.request(operation);
+		} catch (error) {
+			return error instanceof Disconnected ? "unknown" : "failed";
+		}
+	}
+	ipcMain.handle("pauseWakes", (event, paused) => {
+		if (!trusted(event) || typeof paused !== "boolean") return "failed";
+		return changeDashboard({ op: "pauseWakes", paused });
+	});
+	ipcMain.handle("dashboardAction", (event, click) => {
 		if (
 			!trusted(event) ||
 			stopping ||
@@ -221,18 +240,11 @@ function openWindow(diagnostics) {
 			!["Done", "Undo"].includes(click.action)
 		)
 			return "failed";
-		const session = core.current;
-		if (!session || !(await session.ready) || core.current !== session)
-			return "failed";
 		const { id, turn, history, action } = click;
-		try {
-			return await session.request({
-				op: "dashboardAction",
-				click: { id, turn, history, action },
-			});
-		} catch (error) {
-			return error instanceof Disconnected ? "unknown" : "failed";
-		}
+		return changeDashboard({
+			op: "dashboardAction",
+			click: { id, turn, history, action },
+		});
 	});
 
 	let conversation;
@@ -421,27 +433,8 @@ function openWindow(diagnostics) {
 			return journal[channel](id, to);
 		});
 	}
-	// Keep daemon waits outside the storage queue and its health probe.
+	// Keep provider reads outside the storage queue and its health probe.
 	const jobs = new Map();
-	let inspection;
-	ipcMain.handle("watches", async (event) => {
-		if (!trusted(event) || stopping || closing || inspection) return;
-		try {
-			inspection = boundedJob(
-				"rig",
-				["wake", "list", "--profile", directory],
-				3000,
-			);
-			const { code, stdout } = await inspection.closed;
-			if (code !== 0) return;
-			const { waits } = JSON.parse(stdout);
-			return waits.map(savedWatch);
-		} catch {
-			return;
-		} finally {
-			inspection = undefined;
-		}
-	});
 	ipcMain.handle("act", async (event, rig, request) => {
 		if (process.env.RIG_INSTALL_TRIAL) return;
 		if (!trusted(event) || stopping || !valid(rig) || !validAction(request))
@@ -511,10 +504,8 @@ function openWindow(diagnostics) {
 		if (stopping) return;
 		stopping = true;
 		core.pause();
-		inspection?.child.kill("SIGKILL");
 		for (const reader of jobs.values()) reader?.kill("SIGKILL");
 		await Promise.allSettled([
-			inspection?.closed,
 			core.current?.stop(),
 			conversation?.closed,
 			journal.stop(),
@@ -643,6 +634,8 @@ function validAction(r) {
 				Buffer.byteLength(r.text) <= 65536 &&
 				["Now", "Later"].includes(r.mode)
 			);
+		case "continueGoal":
+			return token(r.goal);
 		case "stop":
 			return valid(r.turn) && number(r.change);
 		case "resume":
@@ -656,10 +649,6 @@ function validAction(r) {
 		default:
 			return false;
 	}
-}
-
-function savedWatch({ worker, coordinator, task, state, deadlineMs }) {
-	return { worker, coordinator, task, state, deadlineMs };
 }
 
 // Only the profile lock holder reaches here. Keep the socket private even
