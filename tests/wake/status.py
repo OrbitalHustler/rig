@@ -68,68 +68,12 @@ class Status(unittest.TestCase):
                     self.assertEqual(child.returncode, 1)
                     self.assertEqual(json.loads(output), {"error": error, "outcome": "notDispatched"})
 
-    def test_wait_inspection_and_replay_require_live_owner(self):
-        worker, task, recipient, other, client = (str(uuid.uuid4()) for _ in range(5))
-        link = dict(page=1, cwd="nodes/1", root="fixture", imported=False)
-        observed = dict(worker=worker, task=task, coordinator=recipient, clientId=client,
-                        executor=self.profile, deadlineMs=123456789, state="observed",
-                        links=[dict(link, thread=str(uuid.uuid4())) for _ in range(2)])
-        record = self.root / f".wait-{worker}-{task}.json"
-        claim = self.root / f".wake-{worker}-{task}.json"
-        record.write_text(json.dumps(observed))
-        fd = os.open(self.root, os.O_DIRECTORY)
-        self.addCleanup(os.close, fd)
-        owner = dict(profile=self.profile, pid=os.getpid(), fd=fd)
-        with socket.socket(socket.AF_UNIX) as server:
-            server.settimeout(5)
-            server.bind("\0rig-wake-%s-%s" % tuple(self.profile["directory"]))
-            server.listen()
-
-            def exchange(binary, dest=None, task_id=task, code=1, disconnect=False):
-                args = [binary, "wake", "submit" if dest else "inspect", worker,
-                        "--client-id", task_id]
-                if dest:
-                    args.extend(["--coordinator", dest, *self.args, "--timeout", "10"])
-                else:
-                    args.extend(self.args)
-                with subprocess.Popen(args, env=self.env, stdout=subprocess.PIPE) as child:
-                    peer, _ = server.accept()
-                    with peer:
-                        peer.settimeout(5)
-                        self.assertEqual(json.loads(peer.makefile("rb").read()),
-                                         dict(op="status", profile=self.profile))
-                        if not disconnect:
-                            peer.sendall(json.dumps({"Ok": owner}).encode())
-                    output, _ = child.communicate(timeout=5)
-                    self.assertEqual(child.returncode, code, output)
-                    result = json.loads(output)
-                    if code:
-                        self.assertEqual(result.pop("outcome"), "notDispatched")
-                        self.assertEqual(set(result), {"error"})
-                    return result
-
-            cli = self.root / "rig"
-            shutil.copy(BIN / "rig", cli)
-            (self.root / "rig-core").symlink_to(sys.executable)
-            self.assertEqual(exchange(cli, recipient), {"error": "Unverified core lock"})
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self.assertEqual(exchange(BIN / "rig"), {"error": "Wrong peer executable"})
-            exchange(cli, recipient, disconnect=True)
-            self.assertEqual(exchange(cli, task_id=other), {"error": "Unknown wait"})
-            self.assertEqual(exchange(cli, other), {"error": "Coordinator changed"})
-            self.assertEqual(exchange(cli, code=0), observed)
-            self.assertEqual(exchange(cli, recipient, code=0), observed)
-            record.write_text(json.dumps(dict(observed, state="pending", reason="registered")))
-            claim.write_text(json.dumps(dict(worker=worker, task=task, coordinator=recipient,
-                                             clientId=client, turn=str(uuid.uuid4()))))
-            self.assertEqual(exchange(cli, code=0)["state"], "uncertain")
-
     def test_foreground_exec_waits_for_offline_reader_and_preserves_pid(self):
         # A sidebar may still be reading the profile when Core restarts.
         reader = os.open(self.root, os.O_DIRECTORY)
         self.addCleanup(os.close, reader)
         fcntl.flock(reader, fcntl.LOCK_SH)
-        with subprocess.Popen([BIN / "rig", "wake", "serve", *self.args],
+        with subprocess.Popen([BIN / "rig-core", "serve", *self.args],
                               env=self.env, stdout=subprocess.PIPE) as core:
             try:
                 with self.assertRaises(subprocess.TimeoutExpired):

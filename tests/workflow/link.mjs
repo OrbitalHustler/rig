@@ -97,8 +97,12 @@ export async function intercept(socket) {
 				msg.result.thread.forkedFromId = crypto.randomUUID();
 			if (msg.result?.thread && log.fault === "owner")
 				msg.result.thread.path = log.wrongOwner;
-			if (msg.result?.thread?.turns?.length && log.fault === "history")
-				msg.result.thread.path = log.original;
+			if (
+				msg.result &&
+				"itemsRevision" in msg.result &&
+				log.fault === "history"
+			)
+				msg.result.itemsRevision = crypto.randomUUID();
 			if (msg.result?.data && log.fault === "cycle")
 				msg.result.nextCursor = "repeat";
 			client.send(JSON.stringify(msg));
@@ -126,8 +130,6 @@ export async function testLink({
 	answer,
 	tool,
 	finished,
-	worker,
-	task,
 	setModel,
 }) {
 	const button = (name) =>
@@ -405,35 +407,18 @@ export async function testLink({
 	assert.equal(sent.threadId, id);
 	assert.equal(sent.delivery, "queued");
 	await finished(linked, 3);
-	const wake = JSON.parse(
-		(
-			await execute(rig, [
-				"wake",
-				worker,
-				"--client-id",
-				task,
-				"--coordinator",
-				linked.id,
-				"--profile",
-				profile,
-				"--timeout",
-				"10",
-			])
-		).stdout,
-	);
-	assert.equal(wake.delivery, "queued");
-	await finished(linked, 4);
-	// Both files belong to the same thread. A read must stay on one version.
+	// A revision change during the bounded page read invalidates that page.
 	assert.ok(existsSync(coordinator.original));
-	log.original = coordinator.original;
 	log.fault = "history";
 	await assert.rejects(
 		cli("read", linked.id),
-		(e) => e.code === 1 && JSON.parse(e.stdout).error === "Thread changed",
+		(e) =>
+			e.code === 1 &&
+			JSON.parse(e.stdout).error === "Cannot read Codex history",
 	);
 	log.fault = "";
 	const history = await cli("read", linked.id);
-	assert.equal(history.turns.length, 4);
+	assert.equal(history.turns.length, 3);
 	assert.ok(!JSON.stringify(history).includes("Discard this draft"));
 	assert.equal(history.threadId, id);
 	assert.deepEqual(history.turns[0].messages[0].texts, [
@@ -443,12 +428,11 @@ export async function testLink({
 		"Coordinate desktop releases",
 	]);
 	assert.equal(history.turns[2].messages[0].clientId, clientId);
-	assert.equal(history.turns[3].messages[0].clientId, wake.clientId);
 	assert.deepEqual(
 		log.calls
 			.filter((c) => c.method === "thread/queue/add")
 			.map((c) => c.params.threadId),
-		[id, id],
+		[id],
 	);
 	assert.deepEqual((await read(parentId)).turns, parentBefore.turns);
 	await button("New Codex").click();

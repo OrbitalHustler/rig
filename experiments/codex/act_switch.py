@@ -10,11 +10,10 @@ import shutil
 import signal
 import subprocess
 import sys
-import time
 import uuid
 from pathlib import Path
 
-from lab import private, seeded, until, users, message
+from lab import private, seeded, until, users
 
 tree = Path("artifacts/act-cut").resolve()
 points = ("before", "claimed", "written", "receipt", "saved")
@@ -65,7 +64,7 @@ thread_local! {
     # Include the response snapshot in the forced catch-up period.
     lane = "codex/messaging/act/lane.rs"
     inject(lane, "use super::*;", "use crate::conversations::codex::cut;")
-    inject(lane, "before()?;", 'cut("before");')
+    inject(lane, "s.prepare(&request, &mut state)?;", 'cut("before");')
     inject(lane, "let proof = s.submit(permit);", 'cut("claimed");', True)
     inject(lane, "let proof = s.submit(permit);", 'cut("receipt");')
     inject(lane, "Ok(receipt)", 'cut("saved");', True)
@@ -178,13 +177,9 @@ def test(f, caller):
 
         arm = f.root / "arm"
         hold = f.root / "hold"
-        for source in ["window", "send", "wake"]:
+        for source in ["window", "send"]:
             for point in points:
                 client = str(uuid.uuid4())
-                task = str(uuid.uuid4())
-                if source == "wake":
-                    c.call("turn/start", threadId=w, **message("task", task))
-                    c.wait("turn/completed", w)
                 with f.window() as peer:
                     until(
                         lambda: (
@@ -213,26 +208,11 @@ def test(f, caller):
                         if caller:
                             peer.close()
                             hold.unlink()
-                    elif source == "send":
+                    else:
                         result = cli("conversation", "send", KEY, *f.args, "--client-id", client)
                         assert result.returncode == (-signal.SIGKILL if caller else 2), (
                             result.stdout
                         )
-                    else:
-                        result = cli(
-                            "wake",
-                            worker,
-                            "--client-id",
-                            task,
-                            "--coordinator",
-                            KEY,
-                            *f.args,
-                            "--timeout",
-                            "4",
-                        )
-                        assert not arm.exists(), result.stdout
-                        claim = json.loads((f.root / f".wake-{worker}-{task}.json").read_text())
-                        client = claim["clientId"]
                     if caller:
                         until(lambda: count(client) == 1, 8)
                 expected = int(caller or point in ("written", "receipt", "saved"))
@@ -268,9 +248,6 @@ def test(f, caller):
                             ),
                             10,
                         )
-                    if source == "wake":
-                        result = cli("wake", "reconcile", worker, "--client-id", task, *f.args)
-                        assert result.returncode in (0, 2), result.stdout
                     if caller or point != "before":
                         if source == "send":
                             result = cli(
@@ -289,9 +266,7 @@ def test(f, caller):
                 row = db.execute("SELECT request FROM attempt WHERE client=?", (client,)).fetchone()
                 assert bool(row) == (caller or point != "before")
                 if row:
-                    assert json.loads(row[0])["text"].startswith(
-                        "RIGwake" if source == "wake" else "sample"
-                    )
+                    assert json.loads(row[0])["text"] == "sample"
                 assert count(client) == writes().count(client) == expected
                 print(
                     "caller" if caller else "Core",
@@ -301,65 +276,6 @@ def test(f, caller):
                     "write(s) and message(s)",
                     flush=True,
                 )
-
-        # Delay the SQLite claim across expiry after the wake file is durable.
-        if not caller:
-            for route in ([], ["submit"]):
-                task = str(uuid.uuid4())
-                c.call("turn/start", threadId=w, **message("task", task))
-                c.wait("turn/completed", w)
-                with f.window() as peer:
-                    hold.touch()
-                    arm.write_text("before")
-                    args = [
-                        rig,
-                        "wake",
-                        *route,
-                        worker,
-                        "--client-id",
-                        task,
-                        "--coordinator",
-                        KEY,
-                        *f.args,
-                        "--timeout",
-                        "3",
-                    ]
-                    with subprocess.Popen(args, env=f.env, stdout=subprocess.PIPE) as child:
-                        try:
-                            until(lambda: not arm.exists(), 5)
-                            claim = json.loads((f.root / f".wake-{worker}-{task}.json").read_text())
-                            client = claim["clientId"]
-                            # Hold Core at the check until the last half second.
-                            deadline = (
-                                json.loads((f.root / f".wait-{worker}-{task}.json").read_text())[
-                                    "deadlineMs"
-                                ]
-                                / 1000
-                            )
-                            time.sleep(max(0, deadline - time.time() - 0.5))
-                            db.execute("BEGIN IMMEDIATE")
-                            hold.unlink()
-                            time.sleep(0.7)
-                            db.rollback()
-                        finally:
-                            hold.unlink(missing_ok=True)
-                        child.wait(timeout=6)
-                    until(
-                        lambda: (
-                            db.execute(
-                                "SELECT evidence FROM attempt WHERE client=?", (client,)
-                            ).fetchone()
-                            == ("refused",)
-                        ),
-                        4,
-                    )
-                with f.window() as peer:
-                    result = cli("wake", "reconcile", worker, "--client-id", task, *f.args)
-                    assert (
-                        result.returncode == 1 and json.loads(result.stdout)["error"] == "timeout"
-                    ), result.stdout
-                assert writes().count(client) == count(client) == 0
-                print("Expired under contention", route or "foreground", "zero writes", flush=True)
 
 
 for caller in (False, True):

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
@@ -150,22 +150,6 @@ const kickoff = task(
 	"Both results received. Waiting for batching.",
 );
 const ack = "Batching reduced draw calls from 420 to 105.";
-function wakeArgs(me) {
-	return [
-		"wake",
-		batcher.id,
-		"--client-id",
-		follow.key,
-		"--coordinator",
-		me.id,
-		"--profile",
-		me.profile,
-		"--timeout",
-		"30",
-	];
-}
-let watch;
-
 function checkLink(result, link) {
 	assert.equal(result.id, link.id);
 	assert.equal(result.threadId, link.threadId);
@@ -194,8 +178,13 @@ function history(result, link, ...jobs) {
 async function finished(link, count) {
 	await expect
 		.poll(
-			async () =>
-				(await cli("read", link.id)).turns.filter((t) => t.answered).length,
+			async () => {
+				// A history page is invalidated if a running turn finishes mid-read.
+				const { status, queue } = await cli("status", link.id);
+				if (status.type === "active" || queue.length) return 0;
+				return (await cli("read", link.id)).turns.filter((t) => t.answered)
+					.length;
+			},
 			{ timeout: 20000 },
 		)
 		.toBe(count);
@@ -304,8 +293,6 @@ function send(command, profile, worker, job) {
 async function* coordinate() {
 	const { executable, profile, page } = lead.identity;
 	const command = `"${executable}" conversation`;
-	watch = [`"${executable}"`, ...wakeArgs(lead.identity)].join(" ");
-
 	for (const worker of workers) {
 		const { id } = worker;
 		const result =
@@ -369,8 +356,8 @@ async function* coordinate() {
 		);
 	}
 	queued(yield send(command, profile, batcher, follow), batcher, follow);
-	const session = yield watch;
-	assert.ok(Number.isInteger(session));
+	const wait = yield `${command} wait ${batcher.id} --in 30s`;
+	assert.equal(wait.waiting, true);
 	const notice = yield answer(kickoff.answer);
 	const completed = history(
 		await cli("read", batcher.id),
@@ -378,14 +365,9 @@ async function* coordinate() {
 		draw,
 		follow,
 	);
-	assert.equal(notice, wakeText(completed));
-	receipt = yield tool("write_stdin", {
-		session_id: session,
-		chars: "",
-		yield_time_ms: 5000,
-	});
-	assert.equal(receipt.delivery, "queued");
-	assert.equal(receipt.turn, completed);
+	assert.ok(notice.includes(completed));
+	assert.ok(notice.includes(follow.answer));
+	assert.ok(notice.includes(wait.requestId));
 	const evidence = yield `${command} read ${batcher.id} --profile ${profile}`;
 	assert.equal(history(evidence, batcher, draw, follow), completed);
 	for (const worker of workers) {
@@ -408,11 +390,10 @@ function answer(text) {
 const script = coordinate();
 
 let wakes = 0;
-let receipt;
+
 function tool(name, args, owner = lead) {
 	owner.call = {
 		id: `call_${crypto.randomUUID()}`,
-		watching: args.cmd === watch,
 	};
 	return {
 		type: "function_call",
@@ -445,7 +426,7 @@ async function respond(input, threadId) {
 				"conversation status",
 				"conversation read",
 				"conversation send",
-				"wake ",
+				"conversation wait",
 			])
 				assert.ok(instructions.includes(op), op);
 			const cmd = instructions.match(/^.+ whoami$/m)?.[0];
@@ -502,31 +483,22 @@ async function respond(input, threadId) {
 	let result;
 	if (!call) {
 		assert.equal(last.role, "user");
-		if (prompt.startsWith("RIGwake ")) wakes++;
+		if (prompt.startsWith("Rig wake · ")) wakes++;
 		else assert.equal(prompt, kickoff.prompt);
 		result = prompt;
 	} else {
 		assert.equal(last.type, "function_call_output");
 		assert.equal(last.call_id, call.id);
-		if (call.watching) {
-			const running = last.output.match(
-				/Process running with session ID (\d+)/,
-			);
-			assert.ok(running, last.output);
-			result = Number(running[1]);
-			console.log("Watcher session", result);
-		} else {
-			assert.match(last.output, /Process exited with code 0\n/);
-			result = JSON.parse(last.output.split("Output:\n")[1]);
-			console.log("Tool result", JSON.stringify(result));
-		}
+		assert.match(last.output, /Process exited with code 0\n/);
+		result = JSON.parse(last.output.split("Output:\n")[1]);
+		console.log("Tool result", JSON.stringify(result));
 	}
 	lead.call = undefined;
 	const { value } = await script.next(result);
 	if (typeof value !== "string") return value;
 	return tool("exec_command", {
 		cmd: value,
-		yield_time_ms: value === watch ? 500 : 10000,
+		yield_time_ms: 10000,
 	});
 }
 
@@ -550,9 +522,6 @@ lead.threadId = start.threadId;
 queued(start, lead, kickoff);
 await follow.started.promise;
 await finished(lead, 1);
-function wakeText(turn) {
-	return `RIGwake worker ${batcher.id} request ${follow.key} completed turn ${turn}`;
-}
 function checkIdle(result, link) {
 	checkLink(result, link);
 	assert.equal(result.status.type, "idle");
@@ -561,39 +530,20 @@ function checkIdle(result, link) {
 checkIdle(await cli("status", lead.id), lead);
 assert.equal((await cli("status", batcher.id)).status.type, "active");
 assert.equal(wakes, 0);
-await rows(["Finished", "Working", "Finished"], "follow-up");
+await rows(["Asleep", "Working", "Finished"], "follow-up");
 follow.release.resolve();
 await finished(lead, 2);
 const turn = history(await cli("read", batcher.id), batcher, draw, follow);
-assert.ok(receipt.queueId);
-const key = receipt.clientId;
+const user = (await cli("read", lead.id)).turns[1].messages[0];
+const key = user.clientId;
 assert.ok(key);
 assert.ok(![kickoff, draw, texture, follow].some((job) => job.key === key));
-const claim = {
-	worker: batcher.id,
-	task: follow.key,
-	turn,
-	coordinator: lead.id,
-	clientId: key,
-};
-assert.deepEqual(
-	JSON.parse(readFileSync(`${profile}/.wake-${batcher.id}-${follow.key}.json`)),
-	claim,
-);
-assert.deepEqual(receipt, {
-	...claim,
-	delivery: "queued",
-	queueId: receipt.queueId,
-});
-await assert.rejects(
-	execute(rig, wakeArgs(lead.identity), { timeout: 5000 }),
-	(e) => e.code === 1 && JSON.parse(e.stdout).error === "claimed",
-);
+assert.ok(user.texts[0].includes(turn));
 for (const link of [lead, ...workers])
 	checkIdle(await cli("status", link.id), link);
 history(await cli("read", lead.id), lead, kickoff, {
 	key,
-	prompt: wakeText(turn),
+	prompt: user.texts[0],
 	answer: ack,
 });
 assert.equal(wakes, 1);
@@ -611,8 +561,6 @@ await testLink({
 	answer,
 	tool,
 	finished,
-	worker: batcher.id,
-	task: draw.key,
 	setModel: (handler) => {
 		external = handler;
 	},
@@ -641,4 +589,4 @@ await stopOwner();
 assert.equal(daemon("version").status, "running");
 assert.equal(daemon("stop").status, "stopped");
 model.close();
-console.log("PASS", claim);
+console.log("PASS", wakes, "wake for", turn);

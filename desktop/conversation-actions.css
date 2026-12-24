@@ -12,15 +12,13 @@
 .conversation-actions > div {
 	padding: 12px 16px;
 }
-.watch-heading,
-.watch > div {
+.watch-heading {
 	display: flex;
 	align-items: center;
 	gap: 8px;
 	justify-content: space-between;
 }
-.watch-heading strong,
-.watch bdi {
+.watch-heading strong {
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -37,31 +35,6 @@
 	flex-wrap: wrap;
 	margin: 8px 0;
 	color: var(--accent);
-}
-.watch {
-	border-top: 1px solid var(--line);
-	padding: 8px 0;
-}
-.watch button {
-	flex: 1;
-	color: var(--ink);
-	font-weight: 550;
-	gap: 5px;
-}
-.watch svg {
-	color: var(--accent);
-	width: 13px;
-}
-.watch code {
-	display: block;
-	font-size: 11px;
-	overflow-wrap: anywhere;
-}
-.watch [data-state="pending"] {
-	color: #bdaaff;
-}
-.watch [data-state="uncertain"] {
-	color: #ffbe91;
 }
 .conversation-actions button:hover {
 	background: #ffffff10;

@@ -6,18 +6,8 @@ use anyhow::bail;
 
 #[derive(Serialize, Deserialize)]
 pub enum Query {
-    Binding {
-        key: String,
-    },
-    Caller {
-        root: String,
-        thread: String,
-        worker: Option<String>,
-    },
-    Pair {
-        worker: String,
-        coordinator: String,
-    },
+    Binding { key: String },
+    Caller { root: String, thread: String },
     Sidebar,
 }
 
@@ -29,9 +19,7 @@ pub enum Snapshot {
         id: String,
         nodes: Vec<i64>,
         source: Bound,
-        worker: Option<Bound>,
     },
-    Pair([Bound; 2]),
     Sidebar(Vec<Attachment>),
 }
 
@@ -59,14 +47,13 @@ impl Query {
         match self {
             Self::Binding { .. } => "binding",
             Self::Caller { .. } => "caller",
-            Self::Pair { .. } => "pair",
             Self::Sidebar => "sidebar",
         }
     }
 
     fn role(&self) -> StoragePeer {
         match self {
-            Self::Binding { .. } | Self::Caller { .. } | Self::Pair { .. } => StoragePeer::Cli,
+            Self::Binding { .. } | Self::Caller { .. } => StoragePeer::Cli,
             Self::Sidebar => StoragePeer::Bridge,
         }
     }
@@ -99,61 +86,18 @@ impl Query {
         check_schema(&tx)?;
         Ok(match self {
             Self::Binding { key } => Snapshot::Binding(cli::saved_bound(&tx, key)?),
-            Self::Caller {
-                root,
-                thread,
-                worker,
-            } => {
+            Self::Caller { root, thread } => {
                 let Some(id) = cli::unique_binding(&tx, root, thread)? else {
                     return Ok(Snapshot::Unbound);
                 };
-                let (source, worker) = match worker {
-                    Some(key) => {
-                        let [worker, source] = Bound::saved_pair(&tx, key, &id)?;
-                        (source, Some(worker))
-                    }
-                    None => (cli::saved_bound(&tx, &id)?, None),
-                };
                 Snapshot::Caller {
                     nodes: placement(&tx, &id)?.nodes,
+                    source: cli::saved_bound(&tx, &id)?,
                     id,
-                    source,
-                    worker,
                 }
             }
-            Self::Pair {
-                worker,
-                coordinator,
-            } => Snapshot::Pair(Bound::saved_pair(&tx, worker, coordinator)?),
             Self::Sidebar => Snapshot::Sidebar(attachments(&tx)?),
         })
-    }
-}
-
-// Foreground reconciliation can inspect a wait registered with Core. Select
-// the reader by the executing process, never by fields in that saved wait.
-#[derive(Clone, Copy)]
-pub enum Bindings<'a> {
-    Client(&'a Store),
-    Core(&'a Store, &'a RollbackReader),
-}
-
-impl Bindings<'_> {
-    pub fn pair(self, worker: &str, coordinator: &str) -> Result<[Bound; 2]> {
-        let query = Query::Pair {
-            worker: worker.into(),
-            coordinator: coordinator.into(),
-        };
-        let (store, result) = match self {
-            Self::Client(store) => (store, query.read(store)?),
-            Self::Core(store, reader) => (store, query.execute(reader, StoragePeer::Cli)?),
-        };
-        let Snapshot::Pair(pair) = result else {
-            bail!("Expected pair")
-        };
-        pair[0].check(store, worker)?;
-        pair[1].check(store, coordinator)?;
-        Ok(pair)
     }
 }
 

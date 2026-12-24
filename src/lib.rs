@@ -1,6 +1,5 @@
 mod core;
 mod page_cli;
-mod wake;
 
 use anyhow::{Context, Result, bail};
 use rig_pages::{Outcome, transport::Failure};
@@ -12,8 +11,7 @@ use std::{
     path::Path,
 };
 
-const USAGE: &str =
-    "rig page|conversation|whoami|wake|core [ARGS]\nRun rig COMMAND --help for usage.";
+const USAGE: &str = "rig page|conversation|whoami|core [ARGS]\nRun rig COMMAND --help for usage.";
 const CORE_USAGE: &str = "rig core status --profile DIR";
 
 enum Reply {
@@ -85,6 +83,9 @@ fn command(run: fn(&[&str]) -> Result<Reply>) -> i32 {
     report(args.and_then(|args| run(&args)))
 }
 
+const WAIT_USAGE: &str =
+    "rig conversation wait WHO [WHO...] [--in 20m] from the pilot’s running turn.";
+
 pub fn cli() -> i32 {
     command(|args| match *args {
         ["--help"] => Ok(Reply::Help(USAGE)),
@@ -95,7 +96,7 @@ pub fn cli() -> i32 {
             Ok(Reply::Help(rig_pages::CONVERSATION_USAGE))
         }
         ["whoami", "--help"] => Ok(Reply::Help(rig_pages::WHOAMI_USAGE)),
-        ["wake", "--help"] | ["wake", _, "--help"] => Ok(Reply::Help(wake::USAGE)),
+        ["wake", "--help"] | ["wake", _, "--help"] => Ok(Reply::Help(WAIT_USAGE)),
         ["core", "--help"] | ["core", "status", "--help"] => Ok(Reply::Help(CORE_USAGE)),
         ["page" | "node", ref rest @ ..] => {
             let (profile, request, reason) = page_cli::parse(rest)?;
@@ -115,7 +116,7 @@ pub fn cli() -> i32 {
                 }
             },
         ),
-        ["wake", ref rest @ ..] => wake::watch(rest),
+        ["wake", ..] => bail!(WAIT_USAGE),
         ["core", "status", "--profile", dir] if !dir.is_empty() => {
             core::status(Path::new(dir)).map(Reply::Success)
         }
