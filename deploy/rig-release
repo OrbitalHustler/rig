@@ -200,13 +200,17 @@ def scan(source, old, new):
                    for item in private.get(line[i:i+18], ())) or any(
                        phrase in snippets for phrase in phrases(line))
 
+    def sensitive(line):
+        return SENSITIVE.search(line) or personal(line)
+
     outgoing = f"{old}..{new}"
     ids = git("rev-list", "--objects", "--no-object-names", outgoing).decode().split()
     for oid in ids:
-        metadata = git("cat-file", "-t", oid).strip() != b"blob"
+        if git("cat-file", "-t", oid).strip() == b"blob":
+            continue
         raw = git("cat-file", "-p", oid)
         for n, line in enumerate(raw.decode(errors="replace").splitlines(), 1):
-            if SENSITIVE.search(line) or (metadata and personal(line)):
+            if sensitive(line):
                 raise Stop(f"Review possible private content in object {oid} line {n}")
 
     # A page can quote published documentation. Check new file text in
@@ -215,7 +219,7 @@ def scan(source, old, new):
                 "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv",
                 "-U0", "--text", "--output-indicator-new=>", outgoing, "--")
     for n, line in enumerate(patch.decode(errors="replace").split("\n"), 1):
-        if line.startswith(">") and personal(line[1:]):
+        if line.startswith(">") and sensitive(line[1:]):
             raise Stop(f"Review possible private content in outgoing patch line {n}")
     print(f"Scanned {len(ids)} outgoing objects including history", flush=True)
 
@@ -238,14 +242,14 @@ def release():
             git("diff", "--check", old, new)
             require(not any(profile.glob(".draft-*.json")), "Recover loose drafts first")
             print(f"Checked main {old[:10]} to {new[:10]}", flush=True)
+            if old != new:
+                scan(deploy.database(profile), old, new)
             if state.active.startswith(new + "-"):
                 step = "installed checks"
                 health(profile, previous, {}, retry=True)
                 if old == new:
                     publication = "already verified"
                     return 0
-                step = "outgoing scan"
-                scan(deploy.database(profile), old, new)
                 print("Retrying publication without switching releases", flush=True)
             else:
                 step = "stage"

@@ -66,6 +66,7 @@ class Release(unittest.TestCase):
     def test_publish_after_last_save(self):
         result = self.run_ship(0)
         self.assertIn("push verified", result)
+        self.assertEqual(result.count("Scanned "), 2)
         self.assertEqual(self.api["tip"](), self.new)
         self.lab.owner(self.d.release(self.d.selected()))
         with closing(sqlite3.connect(self.file)) as db:
@@ -123,17 +124,36 @@ class Release(unittest.TestCase):
         self.assertEqual(self.api["tip"](), self.old)
         self.lab.owner(self.previous)
 
+    def test_secret_stops_before_staging(self):
+        self.commit("token=" + "invented_fixture")
+        self.commit("removed")
+        with patch.object(self.d, "stage") as stage:
+            self.assertIn("possible private", self.run_ship())
+            stage.assert_not_called()
+
     def test_unchanged_published_line(self):
-        published = self.commit(self.private + "\nheading")
-        changed = self.commit(self.private + "\nchanged")
+        self.check_published_line(self.private)
+
+    def test_published_secret_like_line(self):
+        self.check_published_line("token=" + "invented_fixture")
+
+    def check_published_line(self, line):
+        published = self.commit(line + "\nheading")
+        changed = self.commit(line + "\nchanged")
         self.api["scan"](self.file, published, changed)
-        added = self.commit(self.private + "\nchanged\n" + self.private)
+        added = self.commit(line + "\nchanged\n" + line)
         with self.assertRaisesRegex(self.api["Stop"], "possible private"):
             self.api["scan"](self.file, published, added)
 
     def test_private_merge_resolution_and_side_history(self):
+        self.check_merge_history(self.private)
+
+    def test_secret_in_side_history_and_merge_resolution(self):
+        self.check_merge_history("token=" + "invented_fixture")
+
+    def check_merge_history(self, line):
         self.git("switch", "-qc", "side")
-        self.commit(self.private)
+        self.commit(line)
         self.commit("clean again")
         self.git("switch", "-q", "main")
         self.git("merge", "-q", "--no-ff", "-m", "merge", "side")
@@ -144,7 +164,7 @@ class Release(unittest.TestCase):
         self.commit("other")
         self.git("switch", "-q", "main")
         self.git("merge", "-q", "--no-commit", "--no-ff", "other")
-        self.commit("+++ " + self.private)
+        self.commit("+++ " + line)
         with self.assertRaisesRegex(self.api["Stop"], "possible private"):
             self.api["scan"](self.file, before, self.api["local"]())
 

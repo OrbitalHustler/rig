@@ -56,11 +56,6 @@ import json, os, socket, sqlite3, subprocess, sys, uuid, time
 from pathlib import Path
 
 tree = Path(sys.argv[1]).parent.parent
-if os.environ.get("ELECTRON_RUN_AS_NODE"):
-    active = json.loads((tree.parents[1] / "active").read_bytes())["active"]
-    with (tree / "reviews").open("a") as log:
-        print(active, sys.argv[2], file=log)
-    sys.exit()
 p = Path(os.environ["RIG_PROFILE_DIR"])
 mode = (tree / "mode").read_text()
 trial = bool(os.getenv("RIG_INSTALL_TRIAL"))
@@ -91,6 +86,8 @@ if trial:
     assert json.loads(reply)
     if mode == "review":
         assert "Dirty Ω" in reply.decode()
+        with sqlite3.connect(database) as db:
+            assert db.execute("SELECT due FROM summary").fetchone() == (0,)
         assert not (p / "nodes").exists()
         assert not (p / "starts").read_text().split()[1:]
 if mode == "exit":
@@ -516,17 +513,25 @@ test "$value" != invalid
             db.executescript("""
                 INSERT INTO conversations(rig,cwd,account,root,session,provider)
                     VALUES('task','nodes/42','Local','/fixture','thread','codex');
-                INSERT INTO journal_auto(rig,binding,version,enabled) VALUES('task','binding','v',1);
+                UPDATE reader SET enabled=1;
+                INSERT INTO see(rig,turn,phase) VALUES('task','1','{}');
+                INSERT INTO summary(rig,thread,turn,phase,generation,due)
+                    VALUES('task','thread','1','{}',0,0);
             """)
-        failed = self.install("unconfirmed", "review", code=1)
-        self.assertFalse((failed / "reviews").exists())
-        live = self.install("B", "review")
-        emitted = live / "reviews"
+
+        # The private fixture has no Codex. Only a real attempt to read the
+        # summary source defers the pending job to a later time.
+        def due():
+            with closing(sqlite3.connect(self.profile / "pages.sqlite")) as db:
+                return db.execute("SELECT due FROM summary").fetchone()[0]
+
+        self.install("unconfirmed", "review", code=1)
+        self.assertEqual(due(), 0)
+        self.install("B", "review")
         deadline = time.monotonic() + 3
-        while not emitted.exists() or not emitted.read_text():
+        while due() == 0:
             self.assertLess(time.monotonic(), deadline)
             time.sleep(.02)
-        self.assertEqual(emitted.read_text().splitlines(), [f"B {self.profile}"])
 
     def test_unverified_lock(self):
         a = self.install("A")
