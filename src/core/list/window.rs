@@ -8,7 +8,17 @@ use transport::{PAGE_LIMIT, StoragePeer, TREE_LIMIT};
 struct Call {
     id: u64,
     #[serde(flatten)]
-    operation: PageOperation,
+    operation: Operation,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Operation {
+    Talk {
+        rig: String,
+        talk: rig_pages::talk::Request,
+    },
+    Storage(PageOperation),
 }
 
 impl Storage {
@@ -28,6 +38,7 @@ impl Storage {
             .max_frame_length(TREE_LIMIT)
             .new_write(write);
         let mut calls = JoinSet::new();
+        let (talk, mut news) = rig_pages::talk::window();
         let result = async {
             loop {
                 let bytes = tokio::select! {
@@ -37,14 +48,21 @@ impl Storage {
                         observing |= subscribe;
                         frame
                     },
-                    next = input.next(), if calls.len() < 4 => {
+                    // The admitted sender limits ordinary calls to four. Keep
+                    // reading leaves and EOF even while every call is blocked.
+                    next = input.next() => {
                         let Some(frame) = next else { break };
                         let frame = frame?;
                         let server = self.clone();
+                        let talk=talk.clone();
                         calls.spawn_blocking(move || -> Result<_> {
                             let Call { id, operation } = serde_json::from_slice(&frame)?;
-                            let subscribe = matches!(operation, PageOperation::Dashboard);
-                            let reply = match server.execute(operation, StoragePeer::Window) {
+                            let subscribe = matches!(operation, Operation::Storage(PageOperation::Dashboard));
+                            let result=match operation {
+                                Operation::Talk{rig,talk:request}=>talk.execute(&server.store,id,&rig,request),
+                                Operation::Storage(operation)=>server.execute(operation, StoragePeer::Window),
+                            };
+                            let reply = match result {
                                 Ok(value) => json!({"id":id,"value":value}),
                                 Err(_) => json!({"id":id,"error":true}),
                             };
@@ -52,6 +70,7 @@ impl Storage {
                         });
                         continue;
                     }
+                    Some(event)=news.recv()=>serde_json::to_vec(&json!({"talk":event}))?,
                     changed = dashboard.changed(), if observing => {
                         changed?;
                         br#"{"dashboardChanged":true}"#.to_vec()
@@ -67,6 +86,7 @@ impl Storage {
             Ok(())
         }
         .await;
+        talk.close();
         while calls.join_next().await.is_some() {}
         result
     }

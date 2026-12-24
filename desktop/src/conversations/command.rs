@@ -67,7 +67,8 @@ pub fn command(name: &str) -> Result<Command> {
 }
 
 pub struct Budget {
-    runtime: Runtime,
+    pub(crate) runtime: Runtime,
+    pub(crate) selection: Option<tokio::sync::watch::Receiver<u64>>,
     end: Instant,
     per_call: Duration,
 }
@@ -78,6 +79,7 @@ impl Budget {
     pub fn with_limits(total: Duration, per_call: Duration) -> Result<Self> {
         Ok(Self {
             runtime: crate::runtime()?,
+            selection: None,
             end: Instant::now() + total,
             per_call,
         })
@@ -88,8 +90,18 @@ impl Budget {
     pub fn wait<T>(&self, task: impl Future<Output = Result<T>>) -> Result<T> {
         let wait = self.remaining().min(self.per_call);
         ensure!(!wait.is_zero(), "Timed out");
-        self.runtime
-            .block_on(async { timeout(wait, task).await.context("Timed out")? })
+        self.runtime.block_on(async {
+            let work = timeout(wait, task);
+            if let Some(mut selected) = self.selection.clone() {
+                tokio::select! {
+                    biased;
+                    _=selected.changed()=>anyhow::bail!("Closed"),
+                    result=work=>result.context("Timed out")?,
+                }
+            } else {
+                work.await.context("Timed out")?
+            }
+        })
     }
 
     pub fn run(&self, command: Command) -> Result<String> {

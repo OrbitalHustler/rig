@@ -107,20 +107,26 @@ impl Session {
         })
     }
 
-    // A fresh join reissues outstanding requests. Use a following metadata
-    // reply as the boundary, retaining requests received during both calls.
-    fn permissions(&mut self, db: &Connection, rig: &str, view: &View) -> Result<Vec<Live>> {
+    // Serialize the status check and immediate join with Rig's Stop. Codex
+    // has no atomic conditional join. A terminal can still interrupt in between.
+    pub(super) fn join_active(
+        &mut self,
+        approval: bool,
+        mut news: impl FnMut(Value) -> Result<()>,
+    ) -> Result<()> {
         let status = &self.metadata()?["status"];
         ensure!(
             status["type"] == "active"
-                && status["activeFlags"]
-                    .as_array()
-                    .is_some_and(|a| a.iter().any(|f| f == "waitingOnApproval")),
-            "No approval waiting"
+                && (!approval
+                    || status["activeFlags"]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|f| f == "waitingOnApproval"))),
+            "Not active"
         );
-        let daemon = serde_json::to_string(&self.client.daemon)?;
-        let mut pending = Vec::<Live>::new();
-        for method in ["thread/resume", "thread/read"] {
+        for method in ["thread/resume", "thread/read"]
+            .into_iter()
+            .take(if approval { 2 } else { 1 })
+        {
             self.client.next += 1;
             let mut params = json!({"threadId":self.binding.thread});
             if method == "thread/resume" {
@@ -137,16 +143,29 @@ impl Session {
                     );
                     break;
                 }
-                if m["method"] == COMMAND {
-                    pending.push(Live::register(db, rig, &self.binding, &daemon, view, m)?);
-                } else if let Some(i) = pending.iter().position(|a| a.resolved(&m)) {
-                    db.execute(
-                        "UPDATE approval SET resolved=unixepoch() WHERE key=?",
-                        [pending.remove(i).key],
-                    )?;
-                }
+                news(m)?;
             }
         }
+        Ok(())
+    }
+
+    // A fresh join reissues outstanding requests. Use a following metadata
+    // reply as the boundary, retaining requests received during both calls.
+    fn permissions(&mut self, db: &Connection, rig: &str, view: &View) -> Result<Vec<Live>> {
+        let daemon = serde_json::to_string(&self.client.daemon)?;
+        let mut pending = Vec::<Live>::new();
+        let binding = self.binding.clone();
+        self.join_active(true, |m| {
+            if m["method"] == COMMAND {
+                pending.push(Live::register(db, rig, &binding, &daemon, view, m)?);
+            } else if let Some(i) = pending.iter().position(|a| a.resolved(&m)) {
+                db.execute(
+                    "UPDATE approval SET resolved=unixepoch() WHERE key=?",
+                    [pending.remove(i).key],
+                )?;
+            }
+            Ok(())
+        })?;
         ensure!(!pending.is_empty(), "Answer in the terminal");
         Ok(pending)
     }

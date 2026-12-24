@@ -5,6 +5,7 @@ mod storage;
 pub mod transport;
 mod versions;
 
+pub use conversations::codex::act::talk;
 pub use pages::PageCommand;
 pub use profile::validate_profile;
 pub use storage::{PageOperation, page_command, publish_page};

@@ -1,7 +1,6 @@
 //! A saved transcript, independent of See's notification socket. Core supplies
 //! the verified thread binding and records, never a renderer-supplied cursor.
-#![allow(dead_code)] // The transcript screen follows the dashboard.
-use super::{Budget, Client, Purpose, facts};
+use super::{Budget, Client, facts};
 use anyhow::{Context, Result, ensure};
 use rig_rules::{
     Phase,
@@ -14,6 +13,7 @@ mod project;
 #[cfg(test)]
 mod tests;
 
+#[allow(dead_code)] // Peer links follow team settlement.
 pub(crate) enum Attribution {
     From(Person),
     To(Person),
@@ -27,6 +27,7 @@ pub(crate) struct Reader<'a> {
     pub known: &'a dyn Fn(&str, &str, &str) -> Option<Attribution>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Earlier {
     thread: String,
     cursor: String,
@@ -36,6 +37,9 @@ pub(crate) struct Earlier {
 pub(crate) struct Page {
     pub turns: Vec<Turn>,
     pub earlier: Option<Earlier>,
+    pub revision: Value,
+    pub users: Vec<Value>,
+    pub running: Option<String>,
 }
 
 fn data(reply: &Value) -> Result<&[Value]> {
@@ -56,15 +60,16 @@ fn id(v: &Value) -> Result<&str> {
 }
 
 impl Reader<'_> {
+    #[allow(dead_code)] // Also usable without an existing provider session.
     pub(crate) fn page(&self, earlier: Option<&Earlier>) -> Result<Page> {
         let b = Budget::new()?;
-        let mut client = Client::open(&b, self.root, Purpose::Messaging)?;
+        let mut client = Client::open(&b, self.root, super::Purpose::Messaging)?;
         self.read(earlier, |method, params| {
             b.wait(client.call(method, params))
         })
     }
 
-    fn read(
+    pub(in crate::conversations::codex) fn read(
         &self,
         earlier: Option<&Earlier>,
         mut call: impl FnMut(&str, Value) -> Result<Value>,
@@ -83,12 +88,20 @@ impl Reader<'_> {
             ensure!(old.revision == *revision, "History changed")
         }
         let next = cursor(&headers)?;
+        let mut users = Vec::new();
+        let mut running = None;
         let mut turns = vec![];
         let mut seen = HashSet::new();
         for header in data(&headers)?.iter().rev() {
             let turn = id(header)?;
             ensure!(seen.insert(turn), "Duplicate turn");
             let phase = facts::turn(header, None)?.phase;
+            if earlier.is_none()
+                && data(&headers)?.first() == Some(header)
+                && matches!(phase, Phase::Running(_))
+            {
+                running = Some(turn.to_owned());
+            }
             let mut items = vec![];
             let mut ids = HashSet::new();
             let mut cursors = HashSet::new();
@@ -106,6 +119,11 @@ impl Reader<'_> {
                     let item = &entry["item"];
                     let key = id(item)?;
                     ensure!(ids.insert(key.to_owned()), "Duplicate item");
+                    if item["type"] == "userMessage" {
+                        users.push(json!({"turn":turn,"item":key,"client":item["clientId"],
+                         "texts":item["content"].as_array().context("Invalid input")?.iter()
+                           .filter(|p|p["type"]=="text").map(|p| &p["text"]).collect::<Vec<_>>()}));
+                    }
                     items.push(SavedItem {
                         id: key.to_owned(),
                         at_ms: entry["startedAtMs"]
@@ -162,6 +180,9 @@ impl Reader<'_> {
         }
         Ok(Page {
             turns,
+            users,
+            running,
+            revision: revision.clone(),
             earlier: next.map(|c| Earlier {
                 cursor: c.into(),
                 thread: self.thread.into(),
@@ -170,9 +191,20 @@ impl Reader<'_> {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn detail(&self, turn: &str, item: &str) -> Result<Vec<Part>> {
         let b = Budget::new()?;
-        let mut client = Client::open(&b, self.root, Purpose::Messaging)?;
+        let mut client = Client::open(&b, self.root, super::Purpose::Messaging)?;
+        self.output(&b, &mut client, turn, item)
+    }
+
+    pub(in crate::conversations::codex) fn output(
+        &self,
+        b: &Budget,
+        client: &mut Client,
+        turn: &str,
+        item: &str,
+    ) -> Result<Vec<Part>> {
         let reply = b.wait(client.call(
             "thread/items/read",
             json!({"threadId":self.thread,"turnId":turn,"itemIds":[item],"deferImages":true}),

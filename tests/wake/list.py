@@ -471,6 +471,8 @@ class Listing(unittest.TestCase):
         (self.root / "rig").symlink_to(sys.executable)
         with self.core(binary) as self.pid, self.db.open("rb") as db:
             for request in [dict(op="dashboard"), dict(op="seeHistory", number=1),
+                            dict(op="talk", rig=KEY, talk=dict(kind="page", before=None)),
+                            dict(op="talk", rig=KEY, talk=dict(kind="follow", view="test", turn=None)),
                             dict(op="dashboardAction", click=click),
                             dict(op="act", rig="hidden", request=dict(kind="read")),
                             dict(op="act", rig="hidden", request=dict(kind="edit", text="denied")),

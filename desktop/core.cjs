@@ -5,13 +5,18 @@ const { resolve } = require("node:path");
 
 class Disconnected extends Error {}
 
-function start(directory, changed, dashboard = () => {}) {
+function start(directory, changed, dashboard = () => {}, talk = () => {}) {
 	const { dev, ino } = statSync(directory, { bigint: true });
 	const socket = createConnection(`\0rig-read-${dev}-${ino}`);
 	socket.pause();
 	const ready = Promise.withResolvers();
 	const closed = Promise.withResolvers();
 	const pending = new Map();
+	// Bound ordinary work here so Core can always read EOF and a leave.
+	// Sequence numbers are assigned before queuing. A late follow loses
+	// to a newer leave even if its frame had to wait for a slot.
+	const waiting = [];
+	let active = 0;
 	let next = 0;
 	let size;
 	let helper;
@@ -27,6 +32,7 @@ function start(directory, changed, dashboard = () => {}) {
 			reject(new Disconnected());
 		}
 		pending.clear();
+		waiting.length = 0;
 		closed.resolve();
 	});
 	// Only the greeting helper reads until it acknowledges the same socket.
@@ -67,6 +73,10 @@ function start(directory, changed, dashboard = () => {}) {
 					dashboard();
 					continue;
 				}
+				if (reply.talk) {
+					talk(reply.talk);
+					continue;
+				}
 				if (reply.dashboardChanged) {
 					dashboard();
 					continue;
@@ -74,6 +84,10 @@ function start(directory, changed, dashboard = () => {}) {
 				const call = pending.get(reply.id);
 				if (!call) return abort();
 				pending.delete(reply.id);
+				if (!call.leave) {
+					if (waiting.length) waiting.shift()();
+					else active--;
+				}
 				clearTimeout(call.timeout);
 				if (reply.error) call.reject(new Error("Page operation failed"));
 				else call.resolve(reply.value);
@@ -97,16 +111,30 @@ function start(directory, changed, dashboard = () => {}) {
 				// Provider work has a 12 s budget in Core. A receipt read waits
 				// behind its claim. Local work never waits on that lane.
 				const provider =
-					operation.op === "act" &&
-					operation.request.kind !== "edit" &&
-					(operation.request.kind !== "read" || operation.request.client);
+					operation.op === "talk" ||
+					(operation.op === "act" &&
+						operation.request.kind !== "edit" &&
+						(operation.request.kind !== "read" || operation.request.client));
+				const leave =
+					operation.op === "talk" &&
+					operation.talk.kind === "follow" &&
+					operation.talk.turn === null;
 				pending.set(id, {
+					leave,
 					resolve,
 					reject,
 					timeout: setTimeout(abort, provider ? 15000 : 5000),
 				});
-				socket.write(prefix);
-				socket.write(data);
+				function send() {
+					socket.write(prefix);
+					socket.write(data);
+				}
+				if (leave) send();
+				else if (active === 4) waiting.push(send);
+				else {
+					active++;
+					send();
+				}
 			});
 		},
 		stop() {
@@ -123,6 +151,7 @@ function supervise(
 	launch = start,
 	connected = () => {},
 	dashboard = () => {},
+	talk = () => {},
 ) {
 	let current;
 	let timer;
@@ -138,7 +167,7 @@ function supervise(
 		timer = undefined;
 		if (paused || current) return current;
 		try {
-			const session = launch(directory, changed, dashboard);
+			const session = launch(directory, changed, dashboard, talk);
 			current = session;
 			session.ready.then((ok) => {
 				if (ok) {

@@ -12,6 +12,7 @@ mod approval;
 pub(crate) mod command;
 mod lane;
 pub(crate) mod legacy;
+pub mod talk;
 #[cfg(test)]
 mod tests;
 pub(crate) mod window;

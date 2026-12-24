@@ -58,9 +58,40 @@ test("numbered requests share one connection and a delayed response cannot hold 
 	assert.deepEqual(changes, [5]);
 	remote.write(frame({ id: 1, value: "before" }));
 	assert.equal(await list, "before");
+	const pending = Array.from({ length: 5 }, () =>
+		storage.request({ op: "snapshot" }),
+	);
+	const leave = {
+		op: "talk",
+		rig: "test",
+		talk: { kind: "follow", turn: null, view: "reader" },
+	};
+	const cancelled = storage.request(leave);
+	const sent = Buffer.concat([
+		...[3, 4, 5, 6].map((id) => frame({ id, op: "snapshot" })),
+		frame({ id: 8, ...leave }),
+	]);
+	received = Buffer.alloc(0);
+	while (received.length < sent.length)
+		received = Buffer.concat([received, (await once(remote, "data"))[0]]);
+	assert.deepEqual(received, sent);
+	remote.write(
+		Buffer.concat([
+			frame({ id: 8, value: true }),
+			frame({ id: 3, value: true }),
+		]),
+	);
+	assert.equal(await cancelled, true);
+	assert.equal(await pending.shift(), true);
+	assert.deepEqual(
+		(await once(remote, "data"))[0],
+		frame({ id: 7, op: "snapshot" }),
+	);
 	const interrupted = storage.request({ op: "save", page: second });
+	const aborted = Promise.all(pending.map((call) => assert.rejects(call)));
 	remote.destroy();
 	await assert.rejects(interrupted);
+	await aborted;
 	await storage.closed;
 });
 

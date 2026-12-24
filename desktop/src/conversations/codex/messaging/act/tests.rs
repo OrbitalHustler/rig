@@ -437,3 +437,49 @@ fn later_success_owns_the_link_even_when_earlier_evidence_arrives_last() -> Resu
     assert_eq!(draft(&db, RIG)?, WORDS);
     Ok(())
 }
+
+#[test]
+fn same_words_only_the_exact_read_item_has_a_sender() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    init(&mut db, &binding())?;
+    for (source, expected) in [
+        (Source::Window, "Window"),
+        (Source::Agent { coordinator: None }, "Command"),
+        (
+            Source::Wake {
+                coordinator: RIG.into(),
+                deadline: 1000,
+            },
+            "Wake",
+        ),
+    ] {
+        let client = crate::conversations::uuid()?;
+        attempt(
+            &mut db,
+            Send {
+                client: client.clone(),
+                source,
+                ..send()
+            },
+        )?;
+        let user = json!({"turn":ID,"client":client,"item":"a","texts":[WORDS]});
+        let mut item = user.clone();
+        talk::attribute(&db, RIG, &binding(), &mut item)?;
+        assert!(item.get("source").is_none());
+        record(
+            &mut db,
+            &client,
+            &binding(),
+            Proof::Read(ID.parse()?, "a".into()),
+        )?;
+        for field in ["item", "turn", "client"] {
+            let mut other = user.clone();
+            other[field] = json!("unrelated");
+            talk::attribute(&db, RIG, &binding(), &mut other)?;
+            assert!(other.get("source").is_none());
+        }
+        talk::attribute(&db, RIG, &binding(), &mut item)?;
+        assert_eq!(item["source"], expected);
+    }
+    Ok(())
+}
