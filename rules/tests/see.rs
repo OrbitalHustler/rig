@@ -200,6 +200,25 @@ fn shuffled_notifications_and_readback_reach_the_same_rows() {
     eprintln!("seed {SEED:#x}");
     let mut rng = fastrand::Rng::with_seed(SEED);
     let mut live = vec![seen(Snapshot::default()); 32];
+    // Some imports begin with a provisional cut. Only the live observer
+    // necessarily sees the running correction before the final read.
+    for (i, row) in live.iter_mut().enumerate() {
+        if rng.bool() {
+            let n = i as u64 + 1000;
+            *row = Rows::default();
+            row.decide(Input::Read(turn(n, Phase::Abandoned)), 1);
+            let mut away = row.clone();
+            row.decide(Input::Read(turn(n, Phase::Running(None))), 2);
+            let end = rng
+                .choice([Phase::Completed(3), Phase::Failed(3), Phase::Interrupted(3)])
+                .unwrap();
+            let read = Input::Read(turn(n, end));
+            row.decide(read, 3);
+            away.decide(read, 3);
+            assert_eq!(away, *row);
+            row.decide(Input::Observe(Watch::Current), 3);
+        }
+    }
     let mut recovered = live.clone();
     let mut source = vec![Snapshot::default(); live.len()];
     for epoch in 1..=64 {
@@ -340,4 +359,25 @@ fn an_imported_provisional_cut_can_still_start_and_finish() {
     rows.decide(Input::Read(turn(1, Phase::Running(None))), 11);
     rows.decide(Input::Read(turn(1, Phase::Completed(12))), 12);
     assert_eq!(attention(&rows, 12).reason, Stop::Finished);
+}
+
+#[test]
+fn an_imported_cut_can_finish_while_rig_is_away() {
+    let mut r = Rows::default();
+    let cut = Input::Read(turn(1, Phase::Abandoned));
+    r.decide(cut, 1);
+    assert_eq!(r.decide(cut, 2), Reply::Unchanged);
+    assert_eq!(r.view(2).state, State::Settled);
+    r.decide(Input::Read(turn(1, Phase::Completed(3))), 3);
+    assert_eq!(attention(&r, 3).reason, Stop::Finished);
+}
+
+#[test]
+fn a_new_goal_gap_revives_a_settled_completion() {
+    let mut rows = Rows::default();
+    let mut s = turn(1, Phase::Completed(1));
+    rows.decide(Input::Read(s), 100);
+    s.goal = active(101);
+    rows.decide(Input::Read(s), 101);
+    assert_eq!(attention(&rows, 101 + GOAL_GAP).reason, Stop::GoalStalled);
 }

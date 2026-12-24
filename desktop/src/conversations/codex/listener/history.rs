@@ -1,5 +1,6 @@
 //! A saved transcript, independent of See's notification socket. Core supplies
 //! the verified thread binding and records, never a renderer-supplied cursor.
+#![allow(dead_code)] // The transcript screen follows the dashboard.
 use super::{Budget, Client, Purpose, facts};
 use anyhow::{Context, Result, ensure};
 use rig_rules::{

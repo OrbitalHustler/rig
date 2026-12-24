@@ -5,7 +5,7 @@ const { resolve } = require("node:path");
 
 class Disconnected extends Error {}
 
-function start(directory, changed) {
+function start(directory, changed, dashboard = () => {}) {
 	const { dev, ino } = statSync(directory, { bigint: true });
 	const socket = createConnection(`\0rig-read-${dev}-${ino}`);
 	socket.pause();
@@ -64,6 +64,11 @@ function start(directory, changed) {
 				const reply = JSON.parse(frame);
 				if (Number.isSafeInteger(reply.changed)) {
 					changed(reply.changed);
+					dashboard();
+					continue;
+				}
+				if (reply.dashboardChanged) {
+					dashboard();
 					continue;
 				}
 				const call = pending.get(reply.id);
@@ -102,7 +107,13 @@ function start(directory, changed) {
 }
 
 // An outage before the first read and one between two edits use the same path.
-function supervise(directory, changed, launch = start, connected = () => {}) {
+function supervise(
+	directory,
+	changed,
+	launch = start,
+	connected = () => {},
+	dashboard = () => {},
+) {
 	let current;
 	let timer;
 	let paused = false;
@@ -117,7 +128,7 @@ function supervise(directory, changed, launch = start, connected = () => {}) {
 		timer = undefined;
 		if (paused || current) return current;
 		try {
-			const session = launch(directory, changed);
+			const session = launch(directory, changed, dashboard);
 			current = session;
 			session.ready.then((ok) => {
 				if (ok) {

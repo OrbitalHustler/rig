@@ -19,7 +19,7 @@ pub struct Turn {
     pub phase: Phase,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Phase {
     Running(Option<Need>),
     Completed(Time),
@@ -29,7 +29,7 @@ pub enum Phase {
     UsageLimited,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, ts_rs::TS, serde::Deserialize)]
 pub enum Goal {
     Active,
     Complete,
@@ -41,7 +41,7 @@ pub enum Goal {
     UsageLimited,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GoalSnapshot {
     pub status: Goal,
     pub updated: Time,
@@ -119,8 +119,16 @@ impl Rows {
                 }
                 // A serialized read can legitimately move backwards or become
                 // empty after a terminal revert. Notifications never reach here.
-                if self.latest().turn != next.turn {
+                let previous = self.latest().turn;
+                if previous != next.turn {
                     self.done = None;
+                    // A correction to the enrolled turn is news. Keep its
+                    // settlement across other turns in case of a revert.
+                    if previous.map(|t| t.id) == self.baseline
+                        && next.turn.map(|t| t.id) == self.baseline
+                    {
+                        self.baseline = None;
+                    }
                 }
                 let first = self.latest.replace(next).is_none();
                 match self.current(now) {
@@ -183,13 +191,8 @@ impl Rows {
             Phase::Interrupted(_) => State::CutOff(attention(Stop::StoppedByYou)),
             Phase::Failed(_) => State::Finished(attention(Stop::Failed)),
             Phase::UsageLimited => State::CutOff(attention(Stop::UsageLimited)),
-            Phase::Completed(end) => match self.latest().goal {
-                Some(GoalSnapshot {
-                    status: Goal::Active,
-                    updated,
-                }) if now.saturating_sub(end.max(updated)) < GOAL_GAP => {
-                    State::Working(Work::WaitingForGoalTurn)
-                }
+            Phase::Completed(_) => match self.latest().goal {
+                _ if self.next_change(now).is_some() => State::Working(Work::WaitingForGoalTurn),
                 Some(GoalSnapshot {
                     status: Goal::Active,
                     ..
@@ -199,6 +202,29 @@ impl Rows {
         }
     }
 
+    /// First future time when the view can change without a new observation.
+    pub fn next_change(&self, now: Time) -> Option<Time> {
+        if let Some((_, at)) = self.done {
+            return Some(at.saturating_add(RECENT)).filter(|&at| at > now);
+        }
+        let Snapshot {
+            turn:
+                Some(Turn {
+                    phase: Phase::Completed(end),
+                    ..
+                }),
+            goal:
+                Some(GoalSnapshot {
+                    status: Goal::Active,
+                    updated,
+                }),
+        } = self.latest()
+        else {
+            return None;
+        };
+        Some(end.max(updated).saturating_add(GOAL_GAP)).filter(|&at| at > now)
+    }
+
     pub fn view(&self, now: Time) -> View {
         let state = self.state(now);
         let section = match state {
@@ -206,7 +232,7 @@ impl Rows {
             State::Working(_) => Some(Section::Working),
             State::NeedsYou(_) | State::Finished(_) => Some(Section::YourTurn),
             State::CutOff(_) => Some(Section::Interrupted),
-            State::Done { at, .. } => (now.saturating_sub(at) < RECENT).then_some(Section::Done),
+            State::Done { .. } => self.next_change(now).map(|_| Section::Done),
         };
         View {
             state,
@@ -222,7 +248,7 @@ pub enum Work {
     Running,
     WaitingForGoalTurn,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Need {
     Permission,
     Answer,

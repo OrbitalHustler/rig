@@ -1,5 +1,5 @@
 use super::*;
-use rig_rules::{Rows, State};
+use rig_rules::{Input, Rows, State};
 use std::env;
 
 #[test]
@@ -12,27 +12,31 @@ fn private_listener() {
             .unwrap()
             .join("codex")
     );
-    let threads: BTreeSet<_> = env::var("RIG_TEST_THREADS")
-        .unwrap()
-        .split(',')
-        .map(str::to_owned)
-        .collect();
+    let mut listener = Listener::default();
+    for t in env::var("RIG_TEST_THREADS").unwrap().split(',') {
+        listener.add(Target {
+            thread: t.into(),
+            key: t.into(),
+            cwd: env::current_dir().unwrap().to_str().unwrap().into(),
+            imported: false,
+        });
+    }
     let mut rows = BTreeMap::<String, (Rows, Option<TurnLine>)>::new();
-    listen(
-        &root,
-        &threads,
-        |pid, start| println!("PEER {pid} {start}"),
-        |t, input, words| {
+    let mut peer = None;
+    loop {
+        listener.poll(&root, |target, update| {
+            let t = &target.thread;
             // Both observers compare the same already-enrolled conversations.
             let (row, last) = rows.entry(t.to_owned()).or_insert_with(|| {
                 let mut row = Rows::default();
                 row.decide(Input::Read(rig_rules::Snapshot::default()), now());
                 (row, None)
             });
-            if matches!(input, Input::Read(_)) {
-                *last = words;
+            row.watch = update.watch(row.watch);
+            if let Update::Read(read) = update {
+                row.decide(Input::Read(read.snapshot), now());
+                *last = read.line;
             }
-            row.decide(input, now());
             let v = row.view(now());
             let state = match v.state {
                 State::Settled => "settled".to_owned(),
@@ -46,9 +50,15 @@ fn private_listener() {
                 "SNAP {}",
                 json!({"line":last,"thread":t,"id":row.latest().turn.map(|t|t.id.to_string()),"state":state,"goal":v.goal.map(|g|format!("{g:?}")),"watch":format!("{:?}",v.watch),"resume":v.resume_all()})
             );
-        },
-        || false,
-    );
+        });
+        if let Some(session) = &listener.session
+            && peer.as_ref() != Some(&session.client.daemon)
+        {
+            let daemon = &session.client.daemon;
+            println!("PEER {} {}", daemon.pid, daemon.start);
+            peer = Some(daemon.clone());
+        }
+    }
 }
 
 #[test]

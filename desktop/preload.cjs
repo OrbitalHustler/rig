@@ -27,6 +27,14 @@ contextBridge.exposeInMainWorld("pages", {
 		ipcRenderer.invoke("chat", "send", id, client, text),
 	activity: (page) => ipcRenderer.invoke("activity", page),
 	checkpoint: (id, draft) => ipcRenderer.invoke("checkpoint", id, draft),
+	dashboard: () => ipcRenderer.invoke("dashboard"),
+	onDashboard: (dirty) => {
+		const signal = () => dirty();
+		ipcRenderer.on("dashboardChanged", signal);
+		return () => ipcRenderer.off("dashboardChanged", signal);
+	},
+	dashboardAction: (click) => ipcRenderer.invoke("dashboardAction", click),
+	seeHistory: (id) => ipcRenderer.invoke("seeHistory", id),
 	snapshot: () => ipcRenderer.invoke("snapshot"),
 	onConnection: (connected) => {
 		ipcRenderer.on("connection", (_event, ok) => connected(ok));

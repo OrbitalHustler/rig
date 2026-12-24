@@ -25,7 +25,8 @@ function fixture(t) {
 	const home = mkdtempSync(join(tmpdir(), "rig-control-"));
 	const profile = join(home, "profile");
 	mkdirSync(profile);
-	const db = new DatabaseSync(join(profile, "pages.sqlite"));
+	// The window can still be saving its layout when the fixture installs its trigger.
+	const db = new DatabaseSync(join(profile, "pages.sqlite"), { timeout: 1000 });
 	let app, storage;
 	async function restart() {
 		await storage?.stop();

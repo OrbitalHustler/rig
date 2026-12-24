@@ -69,6 +69,16 @@ enum Purpose {
     Activity,
 }
 
+fn result(mut reply: Value) -> Result<Value> {
+    ensure!(
+        reply.get("method").is_none()
+            && reply.get("error").is_none()
+            && reply["result"].is_object(),
+        "Unexpected daemon response"
+    );
+    Ok(reply["result"].take())
+}
+
 impl Client {
     pub fn connect(b: &Budget, root: &str) -> Result<Self> {
         Self::open(b, root, Purpose::Verify)
@@ -133,18 +143,12 @@ impl Client {
         self.socket.send(Message::text(request.to_string())).await?;
         while let Some(frame) = self.socket.next().await {
             if let Message::Text(text) = frame? {
-                let mut msg: Value = serde_json::from_str(&text)?;
+                let msg: Value = serde_json::from_str(&text)?;
                 if msg.get("id").is_none() && msg["method"].is_string() {
                     continue;
                 }
-                ensure!(
-                    msg["id"] == self.next
-                        && msg.get("method").is_none()
-                        && msg.get("error").is_none()
-                        && msg["result"].is_object(),
-                    "Unexpected daemon response"
-                );
-                return Ok(msg["result"].take());
+                ensure!(msg["id"] == self.next, "Unexpected daemon response");
+                return result(msg);
             }
         }
         bail!("Daemon disconnected")
@@ -217,8 +221,7 @@ impl Client {
         let metadata = b
             .wait(self.read(kind, cwd, thread, false))
             .context("Cannot verify Codex thread")?;
-        let path = rollout_path(root, thread, &metadata)?;
-        verify_file(path).context("Missing saved history")?;
+        verify_history(root, thread, &metadata)?;
         Ok(metadata)
     }
 
@@ -296,6 +299,10 @@ fn rollout_path<'a>(root: &str, id: &str, t: &'a Value) -> Result<&'a Path> {
     );
 
     Ok(path)
+}
+
+fn verify_history(root: &str, thread: &str, metadata: &Value) -> Result<()> {
+    verify_file(rollout_path(root, thread, metadata)?).context("Missing saved history")
 }
 
 fn verify_file(path: &Path) -> Result<()> {

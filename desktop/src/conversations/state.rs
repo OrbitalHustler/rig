@@ -192,7 +192,16 @@ impl Request {
                 key,
                 session,
             } => {
-                bind(db, provider, &key, &session)?;
+                let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                // Imports use their own transaction. A replay of an old binding
+                // must leave its first successful read or existing receipt alone.
+                tx.execute(
+                    "INSERT INTO see(rig) SELECT rig FROM conversations
+                     WHERE rig=? AND provider='codex' AND session IS NULL",
+                    [&key],
+                )?;
+                bind(&tx, provider, &key, &session)?;
+                tx.commit()?;
             }
             Self::Discard { key } => discard_unbound(db, &key)?,
             Self::Excluded { root } => return Ok(json!(codex::existing::excluded(db, &root)?)),

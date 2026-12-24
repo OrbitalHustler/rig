@@ -213,7 +213,7 @@ class Listing(unittest.TestCase):
         self.assertEqual(reopened["sequence"], second["sequence"] + 1)
         self.assertEqual(reopened["tree"]["pages"][0], dict(page, body="edited", revision=page["revision"]+1))
         schema = [BIN / "rig-core", "schema"]
-        self.assertEqual(subprocess.check_output(schema, env=self.env), b"9\n")
+        self.assertEqual(subprocess.check_output(schema, env=self.env), b"10\n")
         before = self.db.read_bytes(), backup.read_bytes()
         copy = self.root / "restore-copy"
         shutil.copy(backup, copy)
@@ -241,7 +241,7 @@ class Listing(unittest.TestCase):
         self.assertEqual(self.db.read_bytes(), before)
         self.assertGreater(self.page("list")["value"]["tree"]["pages"][0]["revision"], 1)
         with contextlib.closing(sqlite3.connect(self.db)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (9,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (10,))
 
     def test_copy_retry_keeps_later_edits(self):
         version = self.page("snapshot")["value"]["tree"]["treeVersion"]
@@ -386,11 +386,11 @@ class Listing(unittest.TestCase):
         self.send_window(peer, 1, op, **fields)
         while True:
             reply = self.window_reply(peer)
-            if "changed" not in reply:
+            if "id" in reply:
                 return reply
 
-    def send_window(self, peer, number, op, **fields):
-        data = json.dumps(dict(id=number, op=op, **fields), ensure_ascii=False).encode()
+    def send_window(self, peer, request_id, op, **fields):
+        data = json.dumps(dict(id=request_id, op=op, **fields), ensure_ascii=False).encode()
         peer.sendall(len(data).to_bytes(4, "big") + data)
 
     def window_reply(self, peer):
@@ -401,6 +401,46 @@ class Listing(unittest.TestCase):
             self.assertTrue(chunk, "window disconnected during reply")
             data.extend(chunk)
         return json.loads(data)
+
+    def test_stalled_codex_handshake_does_not_hold_saves_or_shutdown(self):
+        home = self.root / ".codex"
+        directory = home / "app-server-control"
+        directory.mkdir(parents=True)
+        with self.writer as db:
+            db.execute("UPDATE conversations SET root=? WHERE provider='codex'", (str(home),))
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(directory / "app-server-control.sock"))
+            server.listen()
+            server.settimeout(4)
+            with self.window() as peer:
+                stalled, _ = server.accept()
+                self.addCleanup(stalled.close)
+                stalled.settimeout(3)
+                self.assertTrue(stalled.recv(4096).startswith(b"GET "))
+                page = self.page("snapshot", peer)["value"]["tree"]["pages"][0]
+                result = self.page("save", peer, page=dict(page, body="kept"))
+                self.assertEqual(result["value"]["status"], "saved")
+                # The peer never responds. Leaving the context must still drain Core.
+        self.assertEqual(self.writer.execute("SELECT body FROM pages WHERE id=1").fetchone(), ("kept",))
+
+    def test_see_only_uses_the_admitted_window(self):
+        click = dict(id="1", turn=THREAD, history="1", action="Done")
+        with self.window() as peer:
+            start = self.page("snapshot", peer)["value"]["sequence"]
+            board = self.page("dashboard", peer)["value"]
+            self.assertEqual((board["total"], board["checked"]), (1, 0))
+            self.assertEqual(board["terminal"], [dict(id="3", name="Claude #3")])
+            self.assertFalse(board["rows"])
+            self.assertEqual(self.page("seeHistory", peer, number=1)["value"], [])
+            self.assertEqual(self.page("dashboardAction", peer, click=click)["value"], "stale")
+            self.assertEqual(self.page("snapshot", peer)["value"]["sequence"], start)
+        binary = self.root / "fixture-server"
+        shutil.copy(BIN / "rig-core", binary)
+        (self.root / "rig").symlink_to(sys.executable)
+        with self.core(binary) as self.pid, self.db.open("rb") as db:
+            for request in [dict(op="dashboard"), dict(op="seeHistory", number=1),
+                            dict(op="dashboardAction", click=click)]:
+                self.assertFalse(self.submit(request, db.fileno()))
 
     def test_window_receives_cli_changes_and_reconnects_at_the_same_sequence(self):
         with self.window() as peer:

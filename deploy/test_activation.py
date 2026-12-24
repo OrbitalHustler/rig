@@ -967,28 +967,30 @@ exec "$0" "$@"
     def previous_release(self):
         tree = self.install("A")
         self.stop()
-        # Freeze the previous data shape, retaining a real desktop save. Only
-        # simulate the previous binary for the restore trial and interrupt at replacement.
+        # Use the real install baseline, so adding a migration never requires
+        # reverse-engineering the preceding schema in this restore fixture.
         database = self.profile / "pages.sqlite"
-        with closing(sqlite3.connect(database)) as db, db:
+        baseline = self.profile / "baseline.sqlite"
+        migrations = Path(__file__).resolve().parents[1] / "desktop/src/migrations"
+        with closing(sqlite3.connect(baseline)) as db:
+            db.executescript((migrations / "6.sql").read_text())
             db.executescript("""
-                DROP TABLE links;
-                ALTER TABLE conversations ADD COLUMN page INTEGER NOT NULL REFERENCES pages(id);
-                INSERT INTO conversations(rig,cwd,account,root,page) VALUES('old','nodes/42','a','r',42);
-                UPDATE pages SET body='Before λ' WHERE id=42;
+                INSERT INTO pages(id,token,title,body) VALUES(42,'test','Title','Before λ');
                 INSERT INTO pages(id,token,title) VALUES(43,'keep','Retained');
-                PRAGMA user_version=7;
+                INSERT INTO conversations(rig,cwd,account,root,page) VALUES('old','nodes/42','a','r',42);
+                PRAGMA user_version=6;
             """)
-        (tree / "target/debug/rig-core").write_text('#!/bin/sh\nif [ "$1" = backup ]; then exec "$TEST_CORE" "$@"; fi\ntest "$1" = schema && echo 7\n')
+        baseline.replace(database)
+        (tree / "target/debug/rig-core").write_text('#!/bin/sh\nif [ "$1" = backup ]; then exec "$TEST_CORE" "$@"; fi\ntest "$1" = schema && echo 6\n')
         launcher = tree / "launcher"
         launcher.write_text(launcher.read_text().replace(
             '        prove(tree, int(args[1]))',
-            '        assert int(args[1]) == 7 and int.from_bytes(sys.stdin.buffer.read(64)[60:], "big") == 7'))
+            '        assert int(args[1]) == 6 and int.from_bytes(sys.stdin.buffer.read(64)[60:], "big") == 6'))
         return database
 
     def test_rollback_requires_consent_for_the_exact_backup(self):
         database = self.previous_release()
-        self.install("B")
+        current = self.dispatcher["schema"](self.install("B"))
         with closing(sqlite3.connect(database)) as db, db:
             db.execute("UPDATE pages SET body='Unsent thought',deleted=1 WHERE id=43")
             db.execute("INSERT INTO pages(id,token,title) VALUES(44,'new','New')")
@@ -1009,7 +1011,7 @@ exec "$0" "$@"
                         db.execute("SELECT id,body,deleted FROM pages ORDER BY id").fetchall())
 
         latest = contents(database)
-        self.assertEqual(latest, (8, [(42, "Dirty Ω", None), (43, "Unsent thought", 1), (44, "", None)]))
+        self.assertEqual(latest, (current, [(42, "Dirty Ω", None), (43, "Unsent thought", 1), (44, "", None)]))
         old = set(self.fixture.root.glob("backup-*.sqlite"))
         self.fixture.call("/usr/bin/python3", "-I", "-c", SWITCH, self.tool, "interrupt",
                           input="RESTORE " + backup.name + "\n", code=44)
@@ -1017,7 +1019,7 @@ exec "$0" "$@"
         denied = self.fixture.call(self.fixture.bin / "rig", "wake", "serve",
                                    "--profile", self.profile, code=1)
         self.assertIn("activation is pending", denied)
-        self.assertEqual(contents(database), (7, [(42, "Before λ", None), (43, "", None)]))
+        self.assertEqual(contents(database), (6, [(42, "Before λ", None), (43, "", None)]))
         self.assertEqual(contents(database), contents(backup))
         retained, = set(self.fixture.root.glob("backup-*.sqlite")) - old
         self.assertEqual(contents(retained), latest)
@@ -1029,9 +1031,9 @@ exec "$0" "$@"
         self.assertIn("Active: A", self.manage("status"))
         self.assertEqual(database.read_bytes(), before)
         self.assertFalse(json.loads(self.record.read_bytes())["migration"])
-        self.install("C")
+        current = self.dispatcher["schema"](self.install("C"))
         with closing(sqlite3.connect(database)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (9,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (current,))
             self.assertEqual(db.execute("SELECT rig,node FROM links").fetchall(), [("old", 42)])
             self.assertEqual(db.execute("SELECT body FROM pages WHERE id=42").fetchone(), ("Before λ",))
 

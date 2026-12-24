@@ -42,10 +42,10 @@ fn page(row: &Row<'_>) -> rusqlite::Result<Page> {
 }
 
 #[derive(Serialize)]
-struct PageSummary {
-    id: i64,
-    title: String,
-    parent: Option<i64>,
+pub(crate) struct PageSummary {
+    pub(crate) id: i64,
+    pub(crate) title: String,
+    pub(crate) parent: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -564,7 +564,7 @@ fn read_tree(db: &Connection) -> Result<Tree> {
     query_tree(db, "id,title,body,parent_id,revision", page)
 }
 
-fn read_outline(
+pub(crate) fn read_outline(
     db: &Connection,
     root: Option<i64>,
     depth: Option<i64>,
