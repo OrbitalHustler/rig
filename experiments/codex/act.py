@@ -33,7 +33,7 @@ def setup(proxy=False):
         lab.db = lab.root / "act.db"
         c = lab.start()
         t = seeded(lab, c)
-        lab.params = dict(ACT_THREAD=t, ACT_TURN=c.turns(t)[-1]["id"], ACT_REV="1", ACT_ID=str(uuid.uuid4()))
+        lab.params = dict(ACT_THREAD=t, ACT_TURN=c.turns(t)[-1]["id"], ACT_CHANGE="1", ACT_ID=str(uuid.uuid4()))
         yield lab, c, t
 
 
@@ -118,11 +118,13 @@ def crash(point):
                 assert row(lab, "select text from draft") == (WORDS,)
                 assert not row(lab, "select client from attempt")
             else:
+                assert row(lab, "select text from draft") == ("",)
                 text, state = row(lab, "select request,evidence from attempt")
                 assert json.loads(text)["text"] == WORDS
                 assert state == ("queued" if point == "saved" else "pending")
                 invoke(lab, "later")
                 invoke(lab, "observe")
+                assert row(lab, "select text from draft") == ("",)
                 assert row(lab, "select evidence from attempt")[0] == (
                     "unknown" if point == "after-claim" else "queued"
                 )
@@ -135,26 +137,39 @@ def crash(point):
 
 def now():
     with setup(proxy=True) as (lab, c, t), counted(lab) as calls:
-        gate = lab.hold()
-        try:
-            start = lab.params["ACT_ID"]
-            invoke(lab, "now")
-            invoke(lab, "now")
-            until(lab.plan.empty)
-            turn = c.turns(t)[-1]["id"]
-            steer = str(uuid.uuid4())
-            lab.params.update(ACT_ID=steer, ACT_TURN=turn, ACT_RUNNING="1", ACT_REV="2")
-            invoke(lab, "now")
-            invoke(lab, "now")
-        finally:
-            gate.set()
-        c.wait("turn/completed", t)
-        for client in (start, steer):
-            lab.params.update(ACT_ID=client)
-            invoke(lab, "observe")
-            assert row(lab, "select read_turn from attempt where client=?", (client,)) == (turn,)
-        assert calls == [(start, "turn/start"), (steer, "turn/steer")], calls
-        print("start and steer once each, two IDs read in the same turn", flush=True)
+        expected = []
+        for pair in range(25):
+            gate = lab.hold()
+            try:
+                lab.params.pop("ACT_RUNNING", None)
+                start, steer = str(uuid.uuid4()), str(uuid.uuid4())
+                lab.params.update(ACT_ID=start, ACT_CHANGE=str(pair * 2 + 1))
+                invoke(lab, "now")
+                invoke(lab, "now")
+                until(lab.plan.empty)
+                turn = c.turns(t)[-1]["id"]
+                lab.params.update(ACT_ID=steer, ACT_TURN=turn, ACT_RUNNING="1", ACT_CHANGE=str(pair * 2 + 2))
+                invoke(lab, "now")
+                invoke(lab, "now")
+            finally:
+                gate.set()
+            c.wait("turn/completed", t)
+            for client in (start, steer):
+                lab.params.update(ACT_ID=client)
+                invoke(lab, "observe")
+                assert row(lab, "select read_turn from attempt where client=?", (client,)) == (turn,)
+            expected.extend([(start, "turn/start"), (steer, "turn/steer")])
+            assert calls == expected, calls
+        print("50 state changes, 50 calls, 50 reads despite replay", flush=True)
+        # The old turn finished between claim and the steer. Only a new ID can retry.
+        stale = str(uuid.uuid4())
+        lab.params.update(ACT_ID=stale, ACT_CHANGE="51")
+        invoke(lab, "now")
+        invoke(lab, "now")
+        assert calls == expected + [(stale, "turn/steer")]
+        state, original = row(lab, "select evidence,request from attempt where client=?", (stale,))
+        assert state == "refused" and json.loads(original)["text"] == WORDS
+        print("stale steer refused, words kept, no automatic retry", flush=True)
 
 
 def history():
@@ -181,7 +196,7 @@ def controls():
         invoke(lab, "now")
         until(lab.plan.empty)
         lab.params.update(ACT_TURN=c.turns(t)[-1]["id"], ACT_RUNNING="1")
-        lab.params.update(ACT_ID=str(uuid.uuid4()), ACT_REV="2")
+        lab.params.update(ACT_ID=str(uuid.uuid4()), ACT_CHANGE="2")
         invoke(lab, "later")
         assert "Queued" in invoke(lab, "observe")
         lab.params["ACT_QUEUE"] = row(lab, "select queue from attempt where id=2")[0]

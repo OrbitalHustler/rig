@@ -1,11 +1,10 @@
 -- Applied by the isolated Act tests only until See and the import land.
 CREATE TABLE draft (
     rig TEXT PRIMARY KEY REFERENCES conversations(rig),
-    revision INTEGER NOT NULL,
     text TEXT NOT NULL
 ) STRICT;
 
--- request is the original typed Send, including actor, mode, view and words.
+-- request is the original typed Send, including actor, mode and words.
 -- Confirmation survives both queue disappearance and later Read evidence.
 CREATE TABLE attempt (
     id INTEGER PRIMARY KEY,
@@ -13,6 +12,7 @@ CREATE TABLE attempt (
     rig TEXT NOT NULL REFERENCES conversations(rig),
     binding TEXT NOT NULL,
     request TEXT NOT NULL,
+    claimed_view TEXT NOT NULL,
     created INTEGER NOT NULL,
     retry_of INTEGER UNIQUE REFERENCES attempt(id),
     evidence TEXT NOT NULL CHECK(evidence IN ('pending','unknown','queued','read','refused')),

@@ -128,23 +128,29 @@ impl Client {
     }
 
     async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        let mut msg = self.exchange(method, params).await?;
+        ensure!(
+            msg.get("error").is_none() && msg["result"].is_object(),
+            "Unexpected daemon response"
+        );
+        Ok(msg["result"].take())
+    }
+
+    async fn exchange(&mut self, method: &str, params: Value) -> Result<Value> {
         self.next += 1;
         let request = json!({"id":self.next,"method":method,"params":params});
         self.socket.send(Message::text(request.to_string())).await?;
         while let Some(frame) = self.socket.next().await {
             if let Message::Text(text) = frame? {
-                let mut msg: Value = serde_json::from_str(&text)?;
+                let msg: Value = serde_json::from_str(&text)?;
                 if msg.get("id").is_none() && msg["method"].is_string() {
                     continue;
                 }
                 ensure!(
-                    msg["id"] == self.next
-                        && msg.get("method").is_none()
-                        && msg.get("error").is_none()
-                        && msg["result"].is_object(),
+                    msg["id"] == self.next && msg.get("method").is_none(),
                     "Unexpected daemon response"
                 );
-                return Ok(msg["result"].take());
+                return Ok(msg);
             }
         }
         bail!("Daemon disconnected")

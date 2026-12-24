@@ -24,7 +24,7 @@ pub(super) fn init(db: &mut Connection, b: &Binding) -> Result<()> {
          VALUES(?,?,'Local',?,?,'codex')",
         params![RIG, b.cwd, b.root, b.thread],
     )?;
-    save(db, RIG, 0, WORDS)?;
+    save(db, RIG, WORDS)?;
     Ok(())
 }
 
@@ -45,10 +45,7 @@ fn send() -> Send {
     Send {
         client: ID.into(),
         rig: RIG.into(),
-        source: Source::Window {
-            view: current().view,
-            revision: 1,
-        },
+        source: Source::Window,
         text: WORDS.into(),
         mode: Mode::Later,
     }
@@ -59,21 +56,21 @@ fn attempt(db: &mut Connection, r: Send) -> Result<Claim> {
 }
 
 #[test]
-fn words_and_revision_change_only_with_the_claim() -> Result<()> {
+fn claim_clears_draft_atomically_and_replay_preserves_new_words() -> Result<()> {
     let mut db = Connection::open_in_memory()?;
     init(&mut db, &binding())?;
     db.execute_batch(
         "CREATE TRIGGER fail BEFORE INSERT ON attempt BEGIN SELECT RAISE(ABORT,'disk full'); END",
     )?;
     assert!(attempt(&mut db, send()).is_err());
-    assert_eq!(draft(&db, RIG)?.text, WORDS);
+    assert_eq!(draft(&db, RIG)?, WORDS);
     assert!(lookup(&db, ID)?.is_none());
     db.execute_batch("DROP TRIGGER fail")?;
     let mut r = send();
     r.text.push_str("not autosaved");
     assert!(matches!(attempt(&mut db, r.clone())?, Claim::New(_)));
-    assert!(save(&db, RIG, 1, "late").is_err());
-    assert_eq!(save(&db, RIG, 2, "new")?, 3);
+    assert_eq!(draft(&db, RIG)?, "");
+    save(&db, RIG, "new")?;
     assert!(matches!(
         claim(&mut db, r.clone(), 11, |_, _| Ok(()), |_| panic!())?,
         Claim::Replay(_)
@@ -90,7 +87,7 @@ fn words_and_revision_change_only_with_the_claim() -> Result<()> {
     );
     assert!(attempt(&mut db, send()).is_err());
     assert_eq!(lookup(&db, ID)?.unwrap().request, r);
-    assert_eq!(draft(&db, RIG)?.text, "new");
+    assert_eq!(draft(&db, RIG)?, "new");
     Ok(())
 }
 
@@ -224,14 +221,19 @@ fn private_act() -> Result<()> {
                 } else {
                     Mode::Now
                 },
-                source: Source::Window {
-                    view: c.view.clone(),
-                    revision: env::var("ACT_REV")?.parse()?,
-                },
                 ..send()
             };
             if lookup(&db, &id)?.is_none() {
-                s.prepare(&r, &c)?
+                // Simulate a different screen and a fresh claim after preparation.
+                s.prepare(
+                    &r,
+                    &Current {
+                        binding: b.clone(),
+                        running: !c.running,
+                        ..current()
+                    },
+                )?;
+                c.view.change = env::var("ACT_CHANGE")?.parse()?;
             }
             stage("before-claim");
             let result = claim(&mut db, r, 1, |_, _| Ok(()), |_| Ok(c))?;
@@ -295,14 +297,27 @@ fn failed_receipt_save_preserves_words_and_cannot_rearm() -> Result<()> {
 }
 
 #[test]
-fn stale_view_cannot_clear_the_draft_or_claim() -> Result<()> {
+fn fresh_typing_follows_the_current_turn() -> Result<()> {
     let mut db = Connection::open_in_memory()?;
     init(&mut db, &binding())?;
     let mut fresh = current();
     fresh.view.change += 1;
-    assert!(claim(&mut db, send(), 0, |_, _| Ok(()), |_| Ok(fresh)).is_err());
-    assert_eq!(draft(&db, RIG)?.text, WORDS);
-    assert!(lookup(&db, ID)?.is_none());
+    fresh.view.turn = Some(ID.into());
+    fresh.running = true;
+    let Claim::New(p) = claim(
+        &mut db,
+        Send {
+            mode: Mode::Now,
+            ..send()
+        },
+        0,
+        |_, _| Ok(()),
+        |_| Ok(fresh),
+    )?
+    else {
+        panic!()
+    };
+    assert_eq!(p.current.view.turn.as_deref(), Some(ID));
     Ok(())
 }
 

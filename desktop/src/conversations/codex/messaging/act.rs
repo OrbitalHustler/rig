@@ -40,7 +40,7 @@ struct Stop {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 enum Source {
-    Window { view: View, revision: i64 },
+    Window,
     Again { view: View, parent: i64 },
     Resume { view: View },
     Agent { coordinator: String, delegate: bool },
@@ -62,44 +62,19 @@ struct Send {
     text: String,
 }
 
-#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
-struct Draft {
-    revision: i64,
-    text: String,
-}
-
-fn draft(db: &Connection, rig: &str) -> Result<Draft> {
+fn draft(db: &Connection, rig: &str) -> Result<String> {
     Ok(db
-        .query_row("SELECT revision,text FROM draft WHERE rig=?", [rig], |r| {
-            Ok(Draft {
-                revision: r.get(0)?,
-                text: r.get(1)?,
-            })
-        })
+        .query_row("SELECT text FROM draft WHERE rig=?", [rig], |r| r.get(0))
         .optional()?
-        .unwrap_or(Draft {
-            revision: 0,
-            text: String::new(),
-        }))
+        .unwrap_or_default())
 }
 
-fn save(db: &Connection, rig: &str, revision: i64, text: &str) -> Result<i64> {
-    let next = revision
-        .checked_add(1)
-        .context("Draft revision exhausted")?;
-    let changed = if revision == 0 {
-        db.execute(
-            "INSERT INTO draft VALUES (?,1,?) ON CONFLICT DO NOTHING",
-            params![rig, text],
-        )?
-    } else {
-        db.execute(
-            "UPDATE draft SET text=?,revision=? WHERE rig=? AND revision=?",
-            params![text, next, rig, revision],
-        )?
-    };
-    ensure!(changed == 1, "Draft changed");
-    Ok(next)
+fn save(db: &Connection, rig: &str, text: &str) -> Result<()> {
+    db.execute(
+        "INSERT INTO draft VALUES (?,?) ON CONFLICT(rig) DO UPDATE SET text=excluded.text",
+        params![rig, text],
+    )?;
+    Ok(())
 }
 
 struct Current {
@@ -190,9 +165,8 @@ fn claim(
     let state = current(&tx)?;
     let mut retry = None;
     match &request.source {
-        Source::Window { view, revision } => {
-            ensure!(view == &state.view, "Conversation changed");
-            save(&tx, &request.rig, *revision, "")?;
+        Source::Window => {
+            save(&tx, &request.rig, "")?;
         }
         Source::Again { view, parent } => {
             ensure!(view == &state.view, "Conversation changed");
@@ -205,10 +179,8 @@ fn claim(
             )?;
             let original = lookup(&tx, &previous)?.context("Missing attempt")?.request;
             ensure!(
-                matches!(
-                    original.source,
-                    Source::Window { .. } | Source::Again { .. }
-                ) && original.text == request.text
+                matches!(original.source, Source::Window | Source::Again { .. })
+                    && original.text == request.text
                     && original.mode == request.mode,
                 "Retry changed"
             );
@@ -232,13 +204,14 @@ fn claim(
         }
     }
     tx.execute(
-        "INSERT INTO attempt(client,rig,binding,request,created,retry_of,evidence)
-         VALUES(?,?,?,?,?,?,'pending')",
+        "INSERT INTO attempt(client,rig,binding,request,claimed_view,created,retry_of,evidence)
+         VALUES(?,?,?,?,?,?,?,'pending')",
         params![
             request.client,
             request.rig,
             serde_json::to_string(&state.binding)?,
             serde_json::to_string(&request)?,
+            serde_json::to_string(&state.view)?,
             now,
             retry
         ],

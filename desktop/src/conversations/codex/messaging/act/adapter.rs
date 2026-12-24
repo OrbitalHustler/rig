@@ -65,7 +65,7 @@ impl Session {
         ensure!(
             loaded
                 || (request.mode == Mode::Later
-                    && matches!(request.source, Source::Window { .. } | Source::Again { .. })
+                    && matches!(request.source, Source::Window | Source::Again { .. })
                     && metadata["status"]["type"] == "notLoaded"),
             "Thread unavailable"
         );
@@ -73,7 +73,10 @@ impl Session {
             metadata["canAcceptDirectInput"].is_null() || metadata["canAcceptDirectInput"] == true,
             "Input unavailable"
         );
-        self.check(current)
+        if !matches!(request.source, Source::Window) {
+            self.check(current)?;
+        }
+        Ok(())
     }
 
     pub(super) fn submit(&mut self, permit: Permit) -> Proof {
@@ -93,7 +96,17 @@ impl Session {
                     return Proof::Refused;
                 };
                 args["expectedTurnId"] = json!(turn);
-                "turn/steer"
+                args["threadId"] = json!(self.binding.thread);
+                let reply = self.budget.wait(self.client.exchange("turn/steer", args));
+                return match reply {
+                    Ok(m) if m.get("result").is_none() && refused_steer(&m["error"], &turn) => {
+                        Proof::Refused
+                    }
+                    Ok(m) if m.get("error").is_none() && m["result"].is_object() => {
+                        Proof::Checking("Awaiting message in history".into())
+                    }
+                    _ => Proof::Checking("Steer unconfirmed".into()),
+                };
             }
             Mode::Now => "turn/start",
         };
@@ -220,4 +233,16 @@ fn item(entry: &Value, text: &str) -> Result<Proof> {
         .filter(|s| !s.is_empty())
         .context("Missing item ID")?;
     Ok(Proof::Read(turn, id.to_owned()))
+}
+
+// Only the two explicit precondition failures observed on Codex 0.179.0.
+// A timeout, disconnect or unfamiliar error never authorizes another send.
+fn refused_steer(error: &Value, expected: &str) -> bool {
+    error["code"] == -32600
+        && error["message"].as_str().is_some_and(|m| {
+            m == "no active turn to steer"
+                || m.strip_prefix(&format!("expected active turn id `{expected}` but found `"))
+                    .and_then(|s| s.strip_suffix('`'))
+                    .is_some_and(valid_uuid)
+        })
 }
