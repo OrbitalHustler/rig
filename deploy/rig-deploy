@@ -735,8 +735,6 @@ def switch_desktop(state, profile, name, operation, lock, rollback):
                     launcher["ensure_core"](old, profile, lock)
             raise
         print("Confirmed:", name, flush=True)
-        if state.active:
-            print("Repeat any pending foreground rig wake command with the selected rig before its original deadline.")
         if staged:
             exchange_sidebar(staged)
     open_session(profile, tree, lock, (), require_ready=True)

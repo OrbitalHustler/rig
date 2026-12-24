@@ -2,7 +2,7 @@
 
 Rig is a desktop workspace for notes and coding agents. Start with a page, launch a conversation, then bring in an investigator, reviewer or journal keeper when the work calls for one.
 
-The Linux app stores Markdown pages locally and opens Claude Code and Codex conversations. In Rig you can [delegate between Codex conversations](docs/CLI.md#delegate-on-the-same-page), [request a completion notice](docs/WAKE.md) and keep a [journal](#keep-a-codex-journal-with-the-window-closed). `mise run dev` runs the earlier [ACP chat prototype](docs/archive/RUN.md).
+The Linux app stores Markdown pages locally and opens Claude Code and Codex conversations. In Rig you can [delegate between Codex conversations](docs/CLI.md#delegate-to-another-conversation), [request a completion notice](docs/WAKE.md) and keep a [journal](#keep-a-codex-journal-with-the-window-closed). `mise run dev` runs the earlier [ACP chat prototype](docs/archive/RUN.md).
 
 ## Try the desktop
 

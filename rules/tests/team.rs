@@ -435,7 +435,6 @@ fn until(ids: &[Id], until: Option<Time>) -> Wait {
         targets: ids.iter().map(|&i| (i, None)).collect(),
         request: None,
         until,
-        paused: None,
     }
 }
 #[test]
@@ -661,66 +660,25 @@ fn pause_and_recovery_recompute_once() {
 }
 
 #[test]
-fn a_goal_only_restarts_on_its_own_wake_with_continuous_proof() {
-    let mut t = setup(1);
-    read(&mut t, 1, 1, Phase::Running(None));
-    t.chats
-        .get_mut(&1)
-        .unwrap()
-        .see
-        .latest
-        .get_or_insert_default()
-        .goal = Some(GoalSnapshot {
-        status: Goal::Active,
-        updated: 1,
-    });
-    t.wait(1, id(1), until(&[], Some(5)), 1).unwrap();
-    assert_eq!(t.goal_action(1), Some(GoalAction::Pause));
-    let goal = GoalSnapshot {
-        status: Goal::Paused,
-        updated: 2,
-    };
-    t.chats.get_mut(&1).unwrap().wait.as_mut().unwrap().1.paused = Some(goal);
-    let chat = t.chats.get_mut(&1).unwrap();
-    chat.see.latest.get_or_insert_default().goal = Some(goal);
-    chat.see
-        .latest
-        .get_or_insert_default()
-        .turn
-        .as_mut()
-        .unwrap()
-        .phase = Phase::Completed(3);
-    t.settle(3);
-    assert!(t.asleep(1));
-    let mut gap = t.clone();
-    gap.chats
-        .get_mut(&1)
-        .unwrap()
-        .wait
-        .as_mut()
-        .unwrap()
-        .1
-        .paused = None;
-    gap.settle(5);
-    assert_eq!(gap.goal_action(1), None);
-    assert!(gap.cards.contains_key(&Cause::GoalReview(1, id(1))));
+fn replacing_a_wait_is_atomic_and_unrelated_chats_do_not_block_it() {
+    let mut t = setup(4);
+    for i in 1..=3 {
+        read(&mut t, i, i, Phase::Running(None));
+    }
+    t.chats.get_mut(&4).unwrap().see.watch = Watch::NotWatching { since: 1 };
+    t.wait(1, id(1), until(&[2], None), 2).unwrap();
+    let replacement = until(&[3], Some(8));
+    t.wait(1, id(1), replacement.clone(), 2).unwrap();
+    assert!(t.wait(1, id(1), until(&[1], Some(6)), 3).is_err());
+    assert_eq!(t.chats[&1].wait, Some((id(1), replacement)));
+    read(&mut t, 1, 1, Phase::Completed(4));
+    read(&mut t, 2, 2, Phase::Completed(5));
     t.settle(5);
-    assert_eq!(t.goal_action(1), Some(GoalAction::Start));
-    assert!(t.claim(5, 1, 5).is_none());
-    t.chats
-        .get_mut(&1)
-        .unwrap()
-        .see
-        .latest
-        .get_or_insert_default()
-        .turn = Some(Turn {
-        id: id(6),
-        phase: Phase::Running(None),
-    });
-    t.settle(6);
-    assert_eq!(t.goal_action(1), None);
-    assert!(t.cards.contains_key(&Cause::GoalReview(1, id(1))));
+    assert!(t.asleep(1));
+    t.settle(8);
+    assert!(t.claim(1, 1, 8).is_some());
 }
+
 #[test]
 fn a_read_card_can_stay_open_during_sleep() {
     let mut t = setup(1);

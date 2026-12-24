@@ -110,3 +110,26 @@ fn only_explicit_help_is_plain_text() {
     let invalid = rig().arg(OsStr::from_bytes(&[0xff])).output().unwrap();
     assert!(refused(invalid).contains("UTF-8"));
 }
+
+#[test]
+fn retired_commands_point_to_the_replacement_without_dispatching() {
+    for args in [
+        "wake",
+        "wake list",
+        "wake serve",
+        "wake submit",
+        "conversation delegate",
+    ] {
+        let error = refused(
+            Command::new(RIG)
+                .args(args.split_whitespace())
+                .env_clear()
+                .output()
+                .unwrap(),
+        );
+        assert!(error.contains("rig conversation wait"));
+        if args == "conversation delegate" {
+            assert!(error.contains("rig conversation send"));
+        }
+    }
+}

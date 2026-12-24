@@ -5,8 +5,8 @@ umask 077
 cd "$(dirname "$0")/../.."
 testdir="$PWD/experiments/codex"
 case ${1:-} in
-  clients|approvals|delivery|goals|missed|shutdown|managed|reboot|readback|workspace|lifetime) ;;
-  *) echo "Choose clients, approvals, delivery, goals, missed, shutdown, managed, reboot, readback, workspace or lifetime." >&2; exit 1 ;;
+  clients|approvals|delivery|goals|missed|shutdown|managed|reboot|readback|workspace|lifetime|together) ;;
+  *) echo "Choose clients, approvals, delivery, goals, missed, shutdown, managed, reboot, readback, workspace, lifetime or together." >&2; exit 1 ;;
 esac
 export UV_CACHE_DIR="$PWD/artifacts/codex-uv"
 venv="$PWD/artifacts/codex-probe-env"

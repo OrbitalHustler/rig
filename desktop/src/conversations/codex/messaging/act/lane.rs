@@ -17,12 +17,13 @@ use std::{
 #[derive(Default)]
 pub(crate) struct Lanes(Mutex<HashMap<String, Arc<Lane>>>);
 #[derive(Default)]
-pub(super) struct Lane {
+pub(crate) struct Lane {
     pub provider: Mutex<()>,
-    pub stopping: Mutex<Option<View>>,
+    pub wake_pending: std::sync::atomic::AtomicBool,
+    pub(super) stopping: Mutex<Option<View>>,
 }
 impl Lanes {
-    pub(super) fn get(&self, rig: &str) -> Arc<Lane> {
+    pub(crate) fn get(&self, rig: &str) -> Arc<Lane> {
         self.0
             .lock()
             .unwrap()
@@ -91,14 +92,13 @@ pub(super) fn session(b: &Binding) -> Result<Session> {
 }
 
 pub(super) fn submit(state: Current, db: &mut Connection, request: Send) -> Result<()> {
-    deliver(state, db, request, |_| Ok(()), || Ok(())).map(drop)
+    deliver(state, db, request, |_| Ok(())).map(drop)
 }
 pub(super) fn deliver(
     mut state: Current,
     db: &mut Connection,
     request: Send,
     authority: impl Fn(&Connection) -> Result<()>,
-    before: impl FnOnce() -> Result<()>,
 ) -> Result<Option<String>> {
     authority(db)?;
     let rig = request.rig.clone();
@@ -123,8 +123,6 @@ pub(super) fn deliver(
         ensure!(by_id(db, &rig, *parent)?.retryable(), "Delivery changed");
     }
     s.prepare(&request, &mut state)?;
-    before()?;
-    let client = request.client.clone();
     let claim = claim(
         db,
         request,
@@ -135,17 +133,18 @@ pub(super) fn deliver(
             Ok(state)
         },
     )?;
+    submit_claim(db, &mut s, claim)
+}
+
+pub(super) fn submit_claim(
+    db: &mut Connection,
+    s: &mut Session,
+    claim: Claim,
+) -> Result<Option<String>> {
     match claim {
         Claim::Replay(a) => Ok(a.receipt()),
         Claim::New(permit) => {
-            // SQLite contention and syncing the claim can consume the last
-            // of a wake's budget. Never start a late provider call.
-            if let Source::Wake { deadline, .. } = &permit.request.source
-                && command::now_ms()? >= *deadline
-            {
-                record(db, &client, &s.binding, Proof::Refused)?;
-                bail!("Wake expired")
-            }
+            let client = permit.request.client.clone();
             let proof = s.submit(permit);
             let receipt = match &proof {
                 Proof::Receipt(q) => Some(q.clone()),

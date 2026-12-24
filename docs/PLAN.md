@@ -54,20 +54,15 @@ Start with the smallest working loop. Get feedback on it before expanding the tr
 - [ ] Usage reads only the last 8 MiB of the verified rollout. Revisit if large tool results hide measurements. Verify bounded retrieval behind a large result while still rejecting an incomplete tail.
 - [ ] A page reads all linked entries and outgoing link IDs in one bounded reply. Revisit if large collections approach 8 MiB. Page the incoming entries separately and verify the oldest entry remains reachable and removable without losing outbound selections.
 
-- [ ] Desktop notification confirmation rechecks full history and the profile conversation list with a three second, 8 MiB limit per read. Revisit if large histories or profiles prevent registration. Verify the exact assignment and both bindings still match under load before submitting.
-- [ ] [Delegation](CLI.md#delegate-to-another-conversation) shows only the last saved confirmed client ID per pair and direction. Revisit if overlapping assignments need separate navigation. Verify both receipts remain independently accessible without replay.
-
-- [ ] Saved watch inspection reads the entire profile through wake list. A list exceeding three seconds or 8 MiB makes the snapshot unavailable. Revisit when retained history interferes with inspection. Verify bounded access to a late match and distinguish incomplete results from absence.
+- [ ] Historical delegations keep the latest confirmed client ID for each pair. Revisit presentation if the conversation design needs earlier relationships.
 
 - [ ] [Core](WAKE.md#installed-core-on-linux) starts on installed desktop launch. Before unattended use, verify logout and crash recovery with a disposable user manager and confirm one notice after restart.
-
-- [ ] The [wait executor](WAKE.md) scans retained waits and checks pending work serially. Revisit if slow reads or profile growth delay short waits. Verify a healthy assignment still gets its notice before deadline during a stalled read on another worker.
 
 - [ ] Desktop send recovery can show uncertainty after a crash before dispatch or a failed cleanup after acceptance. Revisit if Codex offers authoritative submission lookup. Verify both cases resolve without another queue add.
 
 - [ ] The Rig sidebar groups consecutive Spaces on a page to preserve manual moves and leaves checkout families intact. If users need one header across intervening spaces, verify drag destinations and keyboard selection against native order before combining runs.
 
-- [ ] A [wake](WAKE.md) can remain uncertain after a crash between exclusive claim and queue submission. Revisit when Codex offers authoritative idempotent submission. Verify recovery after both pre-add death and lost acceptance produces exactly one notice.
+- [ ] A [wake](WAKE.md) may stay uncertain between Act’s claim and receipt. Revisit if Codex adds authoritative idempotent submission. Check that one wake reaches history after recovery.
 
 - [ ] The Codex picker scans up to 100 pages of 100 entries within the foreground daemon budget. Revisit when a large home stalls or fails to load. Verify incremental search can find a late match while earlier pages stay usable and incomplete results are clearly marked.
 
@@ -107,7 +102,7 @@ Keep live Herdr App settings untouched. Keep the old chat off the desktop startu
 
 - [x] [Install committed local main](LAUNCHER.md) after a disposable Core and editor prove the final backup. [Kill the installer at each step](../deploy/test_activation.py), [drain a real draft](../deploy/session.test.mjs), keep compatible edits on rollback and require explicit consent before restoring an older backup.
 - [x] **#77 Desktop and Core lifecycle** shipped in `a4c8e0e`. A session-only user service restarts Core with bounded retries. Verified reconnect, tray Quit, close vetoes, restored tabs and reading position, and [incident history](LAUNCHER.md#start-and-check-core) across restarts.
-- [x] [Recover exact assignments](WAKE.md) with the desktop closed. Save wait intent, retain uncertain claims and verify one notice after downtime. On Linux the [installed launcher](LAUNCHER.md#start-and-check-core) starts Core on demand and managed desktop switches replace it.
+- [x] [Wait for conversations](WAKE.md) with the desktop closed. A pilot can end its turn and hear several workers in one wake. Core resumes saved waits after restart.
 
 ## 2. Start and find conversations
 
@@ -135,26 +130,24 @@ Local Claude and Codex are available for personal testing. The [native checks](A
 
 ## 4. Link conversations as needed
 
-- [x] [Delegate across pages](CLI.md#delegate-to-another-conversation) and navigate between both chats using the latest saved queue receipt. Check that an ordinary follow-up leaves the delegation intact.
-- [x] [Request a notification](WAKE.md#keep-a-wait-running-with-the-desktop-closed) for an exact assignment from chat, confirm the recipient and inspect the saved result.
-- [x] [Delegate explicitly](CLI.md#delegate-to-another-conversation) from the CLI and open either peer from the saved queue receipt in desktop.
-- [x] Inspect saved watches from a Codex row and open a related conversation in the profile. A saved watch records an assignment notification request. It does not prove who delegated the work.
+- [x] [Send work](CLI.md#delegate-to-another-conversation) across pages and open the peers of historical assignments by ID.
+- [x] [Wait inside a turn](WAKE.md#keep-a-wait-running-with-the-desktop-closed). Check the Asleep row, Done and Pause wakes. Use the latest transcript page for long conversations.
 - [x] Exercise a [scripted journal keeper](../experiments/journal/README.md) with two overlapping assignments, a newer reply, a quiet outcome and replay. The fixture owns publication.
 - [ ] Start with a one-off investigator tied to a message. Link existing conversations, inspect the relationship and share a result deliberately.
 - [x] Generate a journal entry on request from completed text. Store the entry independently of provider retention, inspect its verified source range and link it to affected pages. Show the latest saved Codex token counters separately from helper costs.
 
 ### Rig Core and automatic journaling (#43)
 
-The desktop can close or restart without ending accepted work. Keep intent and progress in the profile. One Rust process owns background execution per profile. Start with the existing [wait executor](WAKE.md). Keep native identity checks tied to their original caller.
+The desktop can close or restart without ending accepted work. Keep intent and progress in the profile. One Rust process owns background execution per profile. Keep native identity checks tied to their original caller.
 
-1. [x] #44 Promote the wait executor to `rig-core`. Keep `rig wake` as a client. Prove ownership, status, exact notifications and recovery through release replacement.
+1. [x] #44 Move background work into `rig-core`. Verify one owner per profile, status, notifications and recovery through release replacement.
 2. [x] #45 Extract a single headless journal review from the desktop in parallel. Reuse the manual entry path and check keeper isolation, quiet outcomes and uncertain generation.
 3. [x] #46 Complete #40 using Core for opt-in automatic journaling. Use the [recovery rules](CONVERSATIONS.md#journal-recovery) from #48 and the five-turn or five-minute policy in #49. Verify catch-up with the desktop closed, pause during shutdown, restart after interruption and no duplicate provider requests on uncertain outcomes. The desktop-only scheduling prototype is held out of releases.
 4. [x] Define and verify the [Core operation contract](ARCHITECTURE.md#storage-exchange-lifetime) through #63, #64, #65, #66 and #67. The [public CLI list](CLI.md#listing-through-core) requires proof of caller access (#50, #53).
 5. [x] #68 Verify the combined lifecycle and storage changes including #59. Check interruption and recovery with CLI and desktop together.
 6. [x] #60 Move remaining storage callers to the verified owner. Keep caller permissions and document local access.
 7. [x] #61 Retire the separate page executable. A fresh two-binary install passed concurrent desktop and CLI use, sidebar lookup, owner restart and [interrupted activation recovery](../deploy/test_activation.py).
-8. [x] #58 Consolidate validation and storage ownership. [Caller checks](../tests/wake/list.py), interrupted saves, [journal drain](../desktop/journal-core.mjs) and [wake recovery](../tests/wake/offline.mjs) passed after full review and focused verification.
+8. [x] #58 Consolidate validation and storage ownership. [Caller checks](../tests/wake/list.py), interrupted saves, [journal drain](../desktop/journal-core.mjs) and [wake recovery](../experiments/codex/together.py) passed after full review and focused verification.
 
 ### Further experiments
 
@@ -176,7 +169,7 @@ Keep the [lessons from missed failures](REVIEW.md#detect-what-reviews-miss) here
 - **Installation.** A process can die before the first schema commits or while a later save grows the database. [Exercise both](../deploy/test_activation.py) through the installed launcher. Require a usable first launch or the last committed note and its backup. On direct Core restart, check the first read before any client writes.
 - **Drafts and navigation.** Closing, switching and tree commands must wait for pending edits. Check [failed saves, focus, selection and scroll](../desktop/pages.test.mjs) in the running editor. Wait for the next action to be enabled even after an error disappears.
 - **Provider actions.** Preserve a confirmed launch or send when the next local write fails. [Replay a creation request](CLI.md) by its original ID. After an uncertain send, inspect queue and history by client ID before acting. Verify the active thread before focusing a terminal, including after a native switch.
-- **Background work.** A saved claim can outlive the process that created it. Exercise [one notice after restart](../tests/wake/offline.mjs) and [journal attempts](../tests/journal.rs) that finish after pause or explicit resolution. Late results must respect the current owner.
+- **Background work.** A saved claim can outlive the process that created it. Exercise [one notice after restart](../experiments/codex/together.py) and [journal attempts](../tests/journal.rs) that finish after pause or explicit resolution. Late results must respect the current owner.
 - **Shutdown.** Test Ctrl+C in a separate process group with a pending edit, a veto and retry. [Tray checks](../tests/wake/tray.py) cover orderly Core shutdown with a live editor. A visible window alone cannot establish storage readiness.
 - **Journal settings.** The original shutdown check lost a receipt after commit. Killing the writer before commit or letting it time out left automatic reviews enabled after exit. [Electron checks](../desktop/pages.test.mjs) now require a close veto, a visible decision even after switching panels, and no second write when the pause already committed.
 - **Real use.** [The friction log](FRICTION.md) still calls for a morning with named terminals, external page refresh and interrupted watches. Disposable tests cannot establish whether those interactions feel right.

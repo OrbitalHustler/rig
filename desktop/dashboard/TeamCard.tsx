@@ -154,7 +154,7 @@ function Paths({
 	);
 }
 
-type Actions = Pick<DashboardProps, "now" | "open"> & {
+type Actions = Pick<DashboardProps, "now" | "open" | "pausedGoal"> & {
 	act?: (click: Click) => void;
 };
 
@@ -166,6 +166,7 @@ function ConversationLine({
 	now,
 	act,
 	open,
+	pausedGoal,
 }: { line: Line; tops: NodeRef[] } & Actions) {
 	const { row, depth } = line;
 	const { id, name, reason, watch, since, action, turn, history } = row;
@@ -226,6 +227,11 @@ function ConversationLine({
 					{reason !== "Working" && (
 						<span className="db-reason">{reasonText(row)}</span>
 					)}
+					{row.activity === "Asleep" && row.watches.length > 0 && (
+						<span className="db-goal">
+							Waiting for {row.watches.map((n) => `#${n}`).join(", ")}
+						</span>
+					)}
 					{mail.length > 0 && (
 						<span className="db-reason">{mail.join(" · ")}</span>
 					)}
@@ -237,6 +243,7 @@ function ConversationLine({
 						)}
 					{stale && <span className="db-stale">{stale}</span>}
 				</div>
+				{pausedGoal?.(id)}
 				{words && (
 					<div className="db-words" data-kind={row.line?.kind} data-tip={words}>
 						{words}

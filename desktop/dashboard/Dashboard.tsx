@@ -141,6 +141,7 @@ export function Dashboard({
 	now,
 	act,
 	open,
+	pausedGoal,
 }: DashboardProps) {
 	const { rows, checked, total, failed, terminal } = snapshot ?? {
 		rows: [],
@@ -338,6 +339,7 @@ export function Dashboard({
 													now={now}
 													open={open}
 													act={connected ? change : undefined}
+													pausedGoal={connected ? pausedGoal : undefined}
 												/>
 											))}
 										</div>

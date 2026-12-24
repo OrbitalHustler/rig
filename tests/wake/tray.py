@@ -7,6 +7,7 @@ import select
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -195,10 +196,25 @@ class Tray(unittest.TestCase):
                               stdout=subprocess.PIPE)
 
     def test_quit(self):
-        # A write lease gates the real sweep at open(), after profile verification.
+        # Keep one real journal job in flight until the window drains.
+        seed = self.start()
+        seed.terminate()
+        self.assertEqual(seed.wait(timeout=5), 0)
+        with sqlite3.connect(self.db) as db:
+            db.executescript("""
+                INSERT INTO conversations(rig,cwd,account,root,session,provider)
+                    VALUES('task','nodes/42','Local','/fixture','thread','codex');
+                INSERT INTO journal_auto(rig,binding,version,enabled) VALUES('task','binding','v',1);
+            """)
+        db.close()
+        self.stage_editor()
+        (self.tree / "desktop/journal-review.cjs").write_text("""
+            require('node:fs').readFileSync(process.argv[2] + '/test-gate')
+            console.log(JSON.stringify({outcome: 'quiet'}))
+        """)
         mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGIO})
         self.addCleanup(signal.pthread_sigmask, signal.SIG_SETMASK, mask)
-        gate = (self.profile / ".wait-gate.json").open("wb")
+        gate = (self.profile / "test-gate").open("wb")
         fcntl.fcntl(gate, fcntl.F_SETLEASE, fcntl.F_WRLCK)
         try:
             core = self.start()
@@ -218,7 +234,6 @@ class Tray(unittest.TestCase):
         running = self.icons()
         key = self.action("Quit Rig Core")
         self.assert_owner()
-        self.stage_editor()
         editor = self.editor("open")
         self.assertEqual(self.line(editor), "ready")
         profile = dict(path=str(self.profile), directory=identity(self.profile),
@@ -229,9 +244,6 @@ class Tray(unittest.TestCase):
         self.click(self.action("Stopping Rig Core…", False))
         self.assertIn("Stopping", self.item.Get(ITEM, "ToolTip")[3])
         self.assertNotEqual(self.icons(), running)
-        with socket.socket(socket.AF_UNIX) as client:
-            with self.assertRaises(ConnectionRefusedError):
-                client.connect("\0rig-wake-%s-%s" % tuple(profile["directory"]))
         duplicate = subprocess.run([BIN / "rig-core", "serve", *self.args], env=self.env,
                                    capture_output=True, timeout=5)
         self.assertEqual(duplicate.returncode, 1)
@@ -251,7 +263,6 @@ class Tray(unittest.TestCase):
             queued.settimeout(5)
             self.assertEqual(receive(queued)["pid"], self.pid)
             gate.close()
-            Path(gate.name).unlink()
             self.assertEqual(core.wait(timeout=6), 0)
             self.assertEqual(stalled.recv(1), b"")
             self.assertEqual(queued.recv(1), b"")

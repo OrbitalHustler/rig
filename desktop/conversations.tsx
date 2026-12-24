@@ -590,7 +590,6 @@ export function Conversations({
 					}
 					key={target.key}
 					row={target}
-					rows={peers}
 					close={() => setActions(undefined)}
 					read={(key) => {
 						setActions(undefined);

@@ -56,7 +56,7 @@ export function useWriting(id: string, name: string, connected: boolean) {
 		warning:
 			!connected || !editor.available
 				? "Writing unavailable. Checking for updates…"
-				: s?.warning || editor.warning || undefined,
+				: editor.warning || s?.warning || undefined,
 		act: (_, action) => editor.act(action, s?.change),
 	};
 	return {

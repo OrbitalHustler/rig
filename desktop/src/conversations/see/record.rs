@@ -1,5 +1,6 @@
 use super::{Live, Target};
 use crate::conversations::codex::listener::{Reading, TurnLine};
+use crate::conversations::together;
 use anyhow::{Context, Result};
 use rig_rules::{
     Input, Rows, Snapshot, Time, Turn, TurnId,
@@ -143,6 +144,7 @@ pub(super) fn observe(
     target: &Target,
     reading: Reading,
     now: Time,
+    live: &mut Live,
 ) -> Result<bool> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (number, mut record) = {
@@ -153,25 +155,95 @@ pub(super) fn observe(
         let row = rows.next()?.context("Binding unavailable")?;
         (row.get::<_, Id>("number")?, Record::read(row)?)
     };
+    let previous = record.rows.latest();
+    if reading.gap
+        && let Some(turn) = previous.turn
+    {
+        together::record(
+            &tx,
+            number,
+            turn.id,
+            "History changed, check the conversation",
+            now,
+        )?;
+    }
+    // A goal continuation has no new request. Never apply the current
+    // goal retroactively to a turn that finished before it started.
+    let mut earlier = reading.earlier.into_iter().peekable();
+    while let Some((turn, line)) = earlier.next() {
+        let next = earlier.peek().map(|(t, _)| *t).or(reading.snapshot.turn);
+        let boundary = next.is_some_and(|t| reading.requests.contains(&t.id));
+        let before_goal = match turn.phase {
+            rig_rules::Phase::Completed(end) => {
+                reading.goal_started.is_some_and(|start| end < start)
+            }
+            _ => false,
+        };
+        // The goal may already be complete when we catch up. A new request
+        // or a later goal separates runs, a change in status alone does not.
+        let goal = if boundary || before_goal {
+            None
+        } else if previous.turn.is_some_and(|t| t.id == turn.id) {
+            previous.goal
+        } else {
+            reading.snapshot.goal.or(previous.goal)
+        };
+        let snapshot = Snapshot {
+            turn: Some(turn),
+            goal,
+        };
+        let (reply, changes) = record.rows.observe(number, Input::Read(snapshot), now);
+        if reply != rig_rules::Reply::Unchanged {
+            record.line = line;
+            record.started = None;
+            record.save(&tx, &target.key, now, "Observed", &changes)?;
+        }
+        // A paused completion can be either the sleeping turn or a wake
+        // awaiting continuation. Only the former asked to sleep.
+        let completed = matches!(turn.phase, rig_rules::Phase::Completed(_));
+        let slept = completed
+            && previous.turn == Some(turn)
+            && together::ended_asleep(&tx, number, turn.id)?;
+        if !slept && (goal.is_none() || !completed) {
+            together::remember(&tx, number, &record.rows, now)?;
+        }
+    }
     let (reply, changes) = record
         .rows
         .observe(number, Input::Read(reading.snapshot), now);
-    if reply == rig_rules::Reply::Unchanged
-        && record.line == reading.line
-        && record.started == reading.started
-    {
-        return Ok(false);
+    let withdrawn = together::delivery::settle(&tx, number, &record.rows)?;
+    let changed = reply != rig_rules::Reply::Unchanged
+        || record.line != reading.line
+        || record.started != reading.started;
+    if changed {
+        record.line = reading.line;
+        record.started = reading.started;
+        record.save(&tx, &target.key, now, "Observed", &changes)?;
     }
-    record.line = reading.line;
-    record.started = reading.started;
-    record.save(&tx, &target.key, now, "Observed", &changes)?;
+    let goal = reading.snapshot.goal;
+    let unpaused = if !goal.is_some_and(|g| g.status == rig_rules::Goal::Paused) {
+        tx.execute(
+            "DELETE FROM team_pause WHERE caller=? AND goal IS NOT NULL",
+            [number],
+        )? > 0
+    } else {
+        false
+    };
+    if unpaused || withdrawn {
+        live.revoke(&target.key);
+    }
+    let result = !live.permit.contains_key(&target.key)
+        && together::remember(&tx, number, &record.rows, now)?;
     tx.commit()?;
-    Ok(true)
+    target
+        .previous
+        .set(Some(reading.snapshot.turn.map(|t| t.id)));
+    Ok(changed || result || withdrawn || unpaused)
 }
 
 pub(super) fn act(
     db: &mut Connection,
-    live: &Live,
+    live: &mut Live,
     selection: Selection,
     now: Time,
 ) -> Result<bool> {
@@ -191,6 +263,9 @@ pub(super) fn act(
         (row.get::<_, String>("rig")?, Record::read(row)?)
     };
     record.rows.watch = live.watch(&key);
+    if together::sleeping(&tx, number, &record.rows)? {
+        return Ok(false);
+    }
     let Ok(change) = record.rows.act(number, record.history, click, now) else {
         return Ok(false);
     };
@@ -198,8 +273,12 @@ pub(super) fn act(
         Action::Done => "Done",
         Action::Undo => "Undone",
     };
+    if let Change::Done { turn, .. } = change {
+        together::record(&tx, number, turn, "Done", now)?;
+    }
     record.save(&tx, &key, now, cause, &[change])?;
     tx.commit()?;
+    live.revoke(&key);
     Ok(true)
 }
 

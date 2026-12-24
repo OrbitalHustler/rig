@@ -57,13 +57,6 @@ export type Usage = {
 	reasoning: number | null;
 	total: number;
 };
-export type Watch = {
-	worker: string;
-	coordinator: string;
-	task: string;
-	deadlineMs: number;
-	state: "pending" | "stopped" | "uncertain" | "queued" | "observed";
-};
 export type Candidate = {
 	id: string;
 	name: string | null;
@@ -113,7 +106,6 @@ declare global {
 			usage(id: string): Promise<{ usage?: Usage }>;
 			talk: import("./conversation/talk").Bridge["talk"];
 			onTalk: import("./conversation/talk").Bridge["onTalk"];
-			watches(): Promise<Watch[] | undefined>;
 			onConnection(listener: (connected: boolean) => void): void;
 			checkpoint(id: number, draft: Draft | null): Promise<boolean>;
 			onChange(listener: (sequence: number) => void): void;

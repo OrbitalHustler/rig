@@ -2,7 +2,7 @@
 use super::{Budget, Client, Purpose, ThreadKind, verify_history};
 use anyhow::{Result, bail, ensure};
 use futures_util::{SinkExt, StreamExt};
-use rig_rules::{Snapshot, Time, Watch};
+use rig_rules::{Snapshot, Time, Turn, TurnId, Watch};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -20,6 +20,8 @@ pub(crate) struct Target {
     pub(crate) thread: String,
     pub(crate) cwd: String,
     pub(crate) imported: bool,
+    // Advanced only by the writer, after its observation commits.
+    pub(crate) previous: std::cell::Cell<Option<Option<TurnId>>>,
 }
 
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -41,12 +43,20 @@ pub(crate) struct Reading {
     pub snapshot: Snapshot,
     pub started: Option<Time>,
     pub line: Option<TurnLine>,
+    pub earlier: Vec<(Turn, Option<TurnLine>)>,
+    /// Includes the latest turn. A new request closes the preceding run,
+    /// whereas a goal continuation has no initiating user message.
+    pub requests: std::collections::HashSet<TurnId>,
+    pub goal_started: Option<Time>,
+    pub gap: bool,
 }
 
 pub(crate) enum Update {
     Checking,
     Lost,
     Read(Reading),
+    GoalChanged { paused: bool },
+    Input { client: Option<String> },
 }
 
 impl Update {
@@ -54,14 +64,14 @@ impl Update {
         match self {
             Self::Read(_) => Watch::Current,
             _ if matches!(previous, Watch::NotWatching { .. }) => previous,
-            Self::Checking => Watch::CatchingUp,
+            Self::Checking | Self::Input { .. } | Self::GoalChanged { .. } => Watch::CatchingUp,
             Self::Lost => Watch::NotWatching { since: now() },
         }
     }
 }
 
 const TICK: Duration = Duration::from_millis(200);
-const REPAIR: Duration = Duration::from_secs(10);
+pub(crate) const REPAIR: Duration = Duration::from_secs(10);
 const DEADLINE: Duration = Duration::from_secs(5);
 // Private Codex rejected simultaneous reads at 200. Keep room for other
 // clients and let stalled replies occupy only their own places in the queue.
@@ -117,7 +127,80 @@ enum Stage {
     Metadata,
     Goal(Value),
     Latest(Value, Value),
+    Earlier(Box<CatchUp>),
     Invalidated,
+}
+
+struct CatchUp {
+    read: Reading,
+    through: Option<TurnId>,
+    cursor: String,
+}
+
+fn initiated(header: &Value) -> bool {
+    header["items"]
+        .as_array()
+        .is_some_and(|items| items.iter().any(|item| item["type"] == "userMessage"))
+}
+
+impl CatchUp {
+    fn begin(target: &Target, mut read: Reading, next: &Value) -> Result<StageResult> {
+        // Enrollment settles historical work. An enrolled empty conversation,
+        // by contrast, owes us all the turns since it was created.
+        if let Some(through) = target.previous.get()
+            && through != read.snapshot.turn.map(|t| t.id)
+        {
+            if let Some(cursor) = next.as_str() {
+                return Ok(StageResult::More(Box::new(Self {
+                    read,
+                    through,
+                    cursor: cursor.into(),
+                })));
+            }
+            read.gap = through.is_some();
+        }
+        Ok(StageResult::Ready(read))
+    }
+
+    fn page(mut self: Box<Self>, result: Value) -> Result<StageResult> {
+        let turns = result["data"]
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("Missing turns"))?;
+        for value in turns {
+            let turn = facts::turn(value, None)?;
+            if initiated(value) {
+                self.read.requests.insert(turn.id);
+            }
+            self.read
+                .earlier
+                .push((turn, facts::turn_line(value, &Value::Null)));
+            if Some(turn.id) == self.through {
+                self.read.earlier.reverse();
+                return Ok(StageResult::Ready(self.read));
+            }
+        }
+        if let Some(next) = result["nextCursor"].as_str() {
+            ensure!(
+                !turns.is_empty() && self.cursor != next,
+                "Stuck history cursor"
+            );
+            self.cursor = next.to_owned();
+            return Ok(StageResult::More(self));
+        }
+        if self.through.is_some() {
+            // A rollback can remove the boundary. Older history is not news.
+            self.read.earlier.clear();
+            self.read.gap = true;
+        } else {
+            self.read.earlier.reverse();
+        }
+        Ok(StageResult::Ready(self.read))
+    }
+}
+
+enum StageResult {
+    More(Box<CatchUp>),
+    Ready(Reading),
 }
 
 struct Pending {
@@ -150,12 +233,16 @@ impl Session {
     }
 
     fn send(&mut self, thread: String, stage: Stage) -> Result<()> {
-        let (method, params) = match stage {
+        let (method, params) = match &stage {
             Stage::Metadata => ("thread/read", json!({"threadId":thread})),
             Stage::Goal(_) => ("thread/goal/get", json!({"threadId":thread})),
             Stage::Latest(..) => (
                 "thread/turns/list",
                 json!({"threadId":thread,"sortDirection":"desc","limit":1,"itemsView":"summary"}),
+            ),
+            Stage::Earlier(page) => (
+                "thread/turns/list",
+                json!({"threadId":thread,"sortDirection":"desc","limit":12,"itemsView":"summary","cursor":page.cursor}),
             ),
             Stage::Invalidated => unreachable!(),
         };
@@ -235,7 +322,18 @@ impl Session {
                 && let Some(t) = msg["params"]["threadId"].as_str()
                 && let Some(target) = threads.get(t)
             {
-                emit(target, Update::Checking);
+                let update = if message {
+                    Update::Input {
+                        client: msg["params"]["item"]["clientId"].as_str().map(String::from),
+                    }
+                } else if matches!(method, "thread/goal/updated" | "thread/goal/cleared") {
+                    Update::GoalChanged {
+                        paused: msg["params"]["goal"]["status"] == "paused",
+                    }
+                } else {
+                    Update::Checking
+                };
+                emit(target, update);
                 if let Some(read) = self.pending.values_mut().find(|read| read.thread == t) {
                     read.stage = Stage::Invalidated;
                 } else if !self.ready.iter().any(|other| other == t) {
@@ -267,7 +365,7 @@ impl Session {
             return Ok(());
         };
         let target = &threads[&thread];
-        let Ok(result) = super::result(msg) else {
+        let Ok(mut result) = super::result(msg) else {
             emit(target, Update::Lost);
             return Ok(());
         };
@@ -279,19 +377,42 @@ impl Session {
             }
             Stage::Metadata => emit(target, Update::Lost),
             Stage::Goal(meta) => self.send(thread, Stage::Latest(meta, result))?,
-            Stage::Latest(meta, goal) => {
-                let started = result["data"][0]["startedAt"].as_u64();
-                emit(
-                    target,
-                    match facts::snapshot(&thread, meta, result, goal) {
-                        Ok((snapshot, line)) => Update::Read(Reading {
-                            snapshot,
-                            started,
-                            line,
-                        }),
-                        Err(_) => Update::Lost,
-                    },
-                );
+            Stage::Latest(..) | Stage::Earlier(_) => {
+                let page = match stage {
+                    Stage::Latest(meta, goal) => {
+                        let started = result["data"][0]["startedAt"].as_u64();
+                        let cursor = result["nextCursor"].take();
+                        let request = initiated(&result["data"][0]);
+                        let goal_started = goal["goal"]["createdAt"].as_u64();
+                        facts::snapshot(&thread, meta, result, goal).and_then(|(snapshot, line)| {
+                            CatchUp::begin(
+                                target,
+                                Reading {
+                                    snapshot,
+                                    started,
+                                    line,
+                                    earlier: vec![],
+                                    requests: snapshot
+                                        .turn
+                                        .filter(|_| request)
+                                        .map(|t| t.id)
+                                        .into_iter()
+                                        .collect(),
+                                    goal_started,
+                                    gap: false,
+                                },
+                                &cursor,
+                            )
+                        })
+                    }
+                    Stage::Earlier(page) => page.page(result),
+                    _ => unreachable!(),
+                };
+                match page {
+                    Ok(StageResult::Ready(read)) => emit(target, Update::Read(read)),
+                    Ok(StageResult::More(page)) => self.send(thread, Stage::Earlier(page))?,
+                    Err(_) => emit(target, Update::Lost),
+                }
             }
         }
         Ok(())

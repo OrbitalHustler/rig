@@ -35,3 +35,42 @@
 	overflow: hidden;
 	text-align: left;
 }
+
+.wake-control {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 12px;
+	padding: 4px 16px;
+	border-top: 1px solid var(--line);
+	background: #0b0c0e;
+	color: var(--muted);
+	font-size: 12px;
+}
+.wake-control button {
+	color: inherit;
+	font-size: inherit;
+	white-space: nowrap;
+}
+.wake-control[data-paused="true"] {
+	color: #f3c37f;
+	background: #211f1b;
+}
+
+.db-continue {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 4px 10px;
+	margin-block: 4px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.db-continue button {
+	color: #93bcff;
+	font-size: inherit;
+	padding: 2px 0;
+}
+.db-continue [role="status"] {
+	color: var(--muted);
+}
