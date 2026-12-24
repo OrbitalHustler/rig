@@ -1,10 +1,12 @@
 import {
 	type DragEvent,
 	type KeyboardEvent,
+	useImperativeHandle,
 	useLayoutEffect,
 	useRef,
 	useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { Icon } from "./icon";
 import { revealOnResize } from "./reveal";
 
@@ -49,7 +51,7 @@ function TreeDialog({
 		}
 		return () => dialog.close();
 	}, [menu]);
-	return (
+	return createPortal(
 		<dialog
 			ref={ref}
 			onKeyDown={onKeyDown}
@@ -61,7 +63,8 @@ function TreeDialog({
 			}}
 		>
 			{children}
-		</dialog>
+		</dialog>,
+		document.body,
 	);
 }
 
@@ -71,12 +74,15 @@ export function revealPage(row: HTMLElement | null) {
 	row?.scrollIntoView({ block: "nearest" });
 }
 
+export type ShowMenu = (id: number, x: number, y: number) => void;
 export function NodeTree({
+	menuRef,
 	workspace,
 	alerts,
 }: {
 	workspace: Workspace;
 	alerts: Set<number>;
+	menuRef: React.RefObject<ShowMenu | null>;
 }) {
 	const { pages, active, collapsed, failure, busy } = workspace;
 	const tree = indexTree(pages, collapsed);
@@ -140,6 +146,11 @@ export function NodeTree({
 		document.getElementById(`page-${id}`)?.focus();
 		setDialog({ id, x, y });
 	}
+	useImperativeHandle(menuRef, () => (id, x, y) => {
+		if (!workspace.canManage || !tree.byId.has(id)) return;
+		setSelection({ anchor: id });
+		setDialog({ id, x, y });
+	});
 	function askDelete(page: Page) {
 		if (!workspace.canManage || (ids?.size === 0 && anchor === page.id)) return;
 		const branches = tree.branches(ids?.size ? ids : new Set([page.id]));

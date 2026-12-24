@@ -138,7 +138,7 @@ export function Nodes({ snapshot, open }: { snapshot: Snapshot; open: Open }) {
 	});
 	const loose = people.filter((p) => !p.nodes.length);
 	return (
-		<main className="db nodes">
+		<div className="db nodes">
 			<h1>Nodes</h1>
 			<section aria-label="Nodes">
 				<ol>{rows}</ol>
@@ -153,6 +153,6 @@ export function Nodes({ snapshot, open }: { snapshot: Snapshot; open: Open }) {
 				)}
 			</section>
 			<Tip />
-		</main>
+		</div>
 	);
 }

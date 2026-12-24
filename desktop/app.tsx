@@ -12,10 +12,12 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { Conversations } from "./conversations";
 import { Inbox } from "./dashboard/Inbox";
+import { NodeList } from "./frame/NodeList";
 import { Side } from "./frame/Side";
 import { Icon } from "./icon";
 import { Incidents } from "./incidents";
 import { JournalRecovery } from "./journal-auto";
+import type { ShowMenu } from "./node-tree";
 import { revealPage } from "./node-tree";
 import { PageHistory } from "./page-history";
 import { TabBar } from "./tab-bar";
@@ -405,6 +407,7 @@ function App() {
 		});
 	});
 
+	const menu = useRef<ShowMenu>(null);
 	const [search, setSearch] = useState(false);
 	const [sessions] = useState<EditorSessions>(() => new Map());
 	useLayoutEffect(() => {
@@ -447,7 +450,7 @@ function App() {
 				<b>R</b> All of this computer
 			</div>
 			<TabBar workspace={workspace} search={search} setSearch={setSearch} />
-			<Side workspace={workspace} find={() => setSearch(true)}>
+			<Side menu={menu} workspace={workspace} find={() => setSearch(true)}>
 				{workspace.undo !== null && (
 					<button
 						type="button"
@@ -476,21 +479,17 @@ function App() {
 							All conversations
 						</button>
 					)}
-					{workspace.navigation.dashboard ? null : workspace.navigation
-							.nodes ? (
-						<div className="empty">
-							<h1>Nodes</h1>
-							{workspace.pages.map((p) => (
-								<button
-									type="button"
-									key={p.id}
-									onClick={() => workspace.select(p.id)}
-								>
-									{nameOf(p)}
-								</button>
-							))}
-						</div>
-					) : documentPage ? (
+					<div className="nodes-host" hidden={!workspace.navigation.nodes}>
+						{loaded && (
+							<NodeList
+								visible={workspace.navigation.nodes}
+								workspace={workspace}
+								menu={menu}
+							/>
+						)}
+					</div>
+					{workspace.navigation.dashboard ||
+					workspace.navigation.nodes ? null : documentPage ? (
 						<Editor
 							key={documentPage.id}
 							page={documentPage}

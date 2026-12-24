@@ -3,16 +3,18 @@ import { Badge } from "../dashboard/Badge";
 import { attention, groups, reasonText } from "../dashboard/groups";
 import { age, full } from "../dashboard/TeamCard";
 import { Icon } from "../icon";
-import { NodeTree } from "../node-tree";
+import { NodeTree, type ShowMenu } from "../node-tree";
 import type { Workspace } from "../workspace";
 import { Rail } from "./Rail";
 
 export function Side({
 	workspace,
+	menu,
 	children,
 	find,
 }: {
 	workspace: Workspace;
+	menu: React.RefObject<ShowMenu | null>;
 	children: ReactNode;
 	find: () => void;
 }) {
@@ -116,7 +118,9 @@ export function Side({
 							<Icon name="plus" />
 						</button>
 					),
-					items: <NodeTree workspace={workspace} alerts={alerts} />,
+					items: (
+						<NodeTree menuRef={menu} workspace={workspace} alerts={alerts} />
+					),
 				},
 			]}
 		>

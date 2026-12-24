@@ -8387,3 +8387,29 @@ test("Act panel sends once, keeps drafts and exposes the exact approval and unce
 	await field.fill("Keep at close");
 	await Promise.all([closed, d.close()]);
 });
+
+test("Nodes counts Markdown tasks, shares the menu and returns to the folded branch", async (t) => {
+	const d = desktop(t);
+	seedTree(t, d.profile, d.database, [
+		[1, "a", "Coast", "- [ ] a\n- [x] b\n\n~~~\n- [ ] sample\n~~~", null],
+		[2, "b", "Cliff", "- [ ] c\n- [ ] d", 1],
+	]);
+	const win = await d.launch();
+	const button = (name) => win.getByRole("button", { name, exact: true });
+	await button("Nodes").click();
+	const list = win.locator(".nodes");
+	await expect(list.locator("li > small")).toHaveText(["1 to do", "2 to do"]);
+	await button("Fold Coast").click();
+	await expect(list.locator("li > small")).toHaveText("3 to do");
+	await button("Hide Nodes").click();
+	await button("Actions for Coast").click();
+	await expect(button("Add child")).toBeVisible();
+	await win.keyboard.press("Escape");
+	await list.getByRole("link", { name: "Coast" }).click();
+	await expect(d.title()).toHaveValue("Coast");
+	await button("Back").click();
+	await expect(button("Unfold Coast")).toBeVisible();
+	await button("New conversation on Coast").click();
+	await expect(button("New Claude")).toBeFocused();
+	await d.close();
+});

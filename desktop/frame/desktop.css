@@ -181,3 +181,18 @@
 		max-width: 104px;
 	}
 }
+.nodes-host {
+	flex: 1;
+	min-height: 0;
+}
+.nodes-host .nodes {
+	height: 100%;
+}
+.nodes .node-options {
+	padding: 0 6px;
+	color: var(--sub);
+	letter-spacing: 1px;
+}
+.nodes .node-options:hover {
+	background: #282c33;
+}
