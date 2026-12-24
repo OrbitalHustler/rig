@@ -2,6 +2,7 @@ body {
 	background: #0b0c0e;
 }
 .reader {
+	container: reader / inline-size;
 	--faint: #9499a4;
 	--raised: #21242a;
 	--edge: #282b31;
@@ -39,6 +40,9 @@ body {
 	align-items: baseline;
 	gap: 9px;
 	color: #bdc3cc;
+}
+.read-alert {
+	color: #efb75c;
 }
 .read-status [role="status"],
 .read-note[data-error="true"],
@@ -350,7 +354,7 @@ summary.work-toggle {
 .work-step span:first-child {
 	text-transform: capitalize;
 }
-@media (max-width: 540px) {
+@container reader (max-width: 540px) {
 	.read-log {
 		padding-inline: 10px;
 	}
@@ -381,4 +385,28 @@ summary.work-toggle {
 	background: #292c32;
 	padding: 1px 4px;
 	border-radius: 4px;
+}
+.wait-links {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	flex-wrap: wrap;
+	font-size: 13px;
+	color: var(--faint);
+	max-height: 12dvh;
+	overflow: auto;
+	--size: 18px;
+}
+.reader .wait-links a,
+.side-summary .wait-links a {
+	display: inline-flex;
+	gap: 4px;
+	align-items: center;
+	color: var(--ink);
+	text-decoration: none;
+	overflow-wrap: anywhere;
+}
+.reader .wait-links a:hover,
+.side-summary .wait-links a:hover {
+	text-decoration: underline;
 }

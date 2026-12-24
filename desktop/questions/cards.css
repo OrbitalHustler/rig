@@ -262,7 +262,7 @@
 	outline: 3px solid #293244;
 	border-radius: 5px;
 }
-@media (max-width: 650px) {
+@container reader (max-width: 650px) {
 	.question-sheet {
 		margin-inline: 6px;
 	}
@@ -278,7 +278,8 @@
 		flex: 1;
 		min-width: 66px;
 	}
-	.question-top button {
+	.question-top > button {
+		flex: none;
 		padding-inline: 5px;
 	}
 	.question-marks button {

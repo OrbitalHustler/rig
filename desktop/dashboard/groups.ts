@@ -17,7 +17,7 @@ export type Team = {
 };
 type Group = { nodes: NodeRef[]; teams: Team[] };
 
-export function groups(rows: Conversation[]) {
+export function branches(rows: Conversation[]) {
 	const byId = new Map(rows.map((row) => [row.id, row]));
 	const children = new Map<string, Conversation[]>();
 	const roots: Conversation[] = [];
@@ -35,7 +35,6 @@ export function groups(rows: Conversation[]) {
 			children.set(parent.id, list);
 		}
 	}
-	const bySection = new Map<Section, Team[]>();
 	function visit(
 		row: Conversation,
 		ancestors: string[],
@@ -50,6 +49,11 @@ export function groups(rows: Conversation[]) {
 			),
 		];
 	}
+	return { byId, children, roots, visit };
+}
+export function groups(rows: Conversation[]) {
+	const { roots, visit } = branches(rows);
+	const bySection = new Map<Section, Team[]>();
 	for (const root of roots) {
 		const lines = visit(root, []);
 		const section = sections.find((s) =>

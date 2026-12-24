@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { TeamPreview } from "../beside/example";
 import "../style.css";
 import type { Target } from "../dashboard/contract";
 import { useExample } from "../writing/example";
@@ -84,6 +85,7 @@ function Preview() {
 							mode === "extras"
 								? {
 										...guide,
+										activity: "Interrupted",
 										reason: "Cut off",
 										section: "Interrupted",
 										watch: "catching up",
@@ -92,6 +94,7 @@ function Preview() {
 									? {
 											...guide,
 											section: "Your turn",
+											activity: "Finished",
 											reason: "Finished",
 											since: now,
 										}
@@ -119,4 +122,5 @@ function Preview() {
 	);
 }
 const root = document.getElementById("root");
-if (root) createRoot(root).render(<Preview />);
+if (root)
+	createRoot(root).render(mode === "team" ? <TeamPreview /> : <Preview />);

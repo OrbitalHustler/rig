@@ -3,7 +3,7 @@ import { Icon } from "../icon";
 import { Badge } from "./Badge";
 import type { Click, DashboardProps, Snapshot } from "./contract";
 import { attention, groups } from "./groups";
-import { clock, Open, TeamCard } from "./TeamCard";
+import { clock, Open, reasonText, TeamCard } from "./TeamCard";
 import { Tip } from "./Tip";
 import "./dashboard.css";
 
@@ -66,7 +66,7 @@ function Shortcuts({
 								key={row.id}
 								type="button"
 								data-ancestor={!attention(row)}
-								data-tip={`${row.name}\n${row.reason}`}
+								data-tip={`${row.name}\n${reasonText(row)}`}
 								style={{ paddingLeft: Math.min(depth, 5) * 15 }}
 								onClick={() => {
 									setExpanded(false);
@@ -76,7 +76,7 @@ function Shortcuts({
 							>
 								<Badge row={row} />
 								<span>{row.name}</span>
-								{attention(row) && <small>{row.reason}</small>}
+								{attention(row) && <small>{reasonText(row)}</small>}
 							</button>
 						))}
 					</div>

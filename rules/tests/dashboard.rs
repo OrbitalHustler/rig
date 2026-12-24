@@ -80,6 +80,7 @@ fn generated_dashboard() {
     for declaration in [
         NodeRef::decl(),
         Agent::decl(),
+        Activity::decl(),
         Line::decl(),
         Placement::decl(),
         Stop::decl(),
@@ -305,4 +306,74 @@ fn see_and_an_independent_team_member_show_the_same_row() {
             );
         }
     }
+}
+
+#[test]
+fn a_question_leaves_the_active_wait_and_its_direction_intact() {
+    let mut t = Team::default();
+    for i in 1..=3 {
+        let chat = t.chats.entry(i).or_default();
+        chat.see.watch = Watch::Current;
+        chat.see.latest.get_or_insert_default().turn = Some(Turn {
+            id: TurnId::from_u128(i.into()),
+            phase: Phase::Running(None),
+        });
+    }
+    t.wait(
+        1,
+        TurnId::from_u128(1),
+        Wait {
+            targets: [(2, None), (3, None)].into(),
+            ..Wait::default()
+        },
+        2,
+    )
+    .unwrap();
+    t.ask(
+        1,
+        1,
+        Question {
+            text: "Which?".into(),
+            why: None,
+            choices: vec![],
+        },
+        2,
+    )
+    .unwrap();
+    t.decide(
+        Event::Observe(
+            1,
+            Input::Read(Snapshot {
+                turn: Some(Turn {
+                    id: TurnId::from_u128(1),
+                    phase: Phase::Completed(3),
+                }),
+                goal: None,
+            }),
+        ),
+        3,
+    )
+    .unwrap();
+    let rows = t.dashboard(3, |_| Details::default());
+    assert_eq!(rows[0].section, Placement::YourTurn);
+    assert_eq!(rows[0].activity, Activity::Asleep);
+    assert_eq!(rows[0].questions, 1);
+    assert_eq!(rows[0].watches, ["2", "3"]);
+    assert!(rows[1..].iter().all(|r| r.watches.is_empty()));
+    t.decide(
+        Event::Observe(
+            2,
+            Input::Read(Snapshot {
+                turn: Some(Turn {
+                    id: TurnId::from_u128(2),
+                    phase: Phase::Completed(4),
+                }),
+                goal: None,
+            }),
+        ),
+        4,
+    )
+    .unwrap();
+    let rows = t.dashboard(4, |_| Details::default());
+    assert!(rows[0].watches.is_empty());
 }

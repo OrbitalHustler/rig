@@ -1,12 +1,14 @@
 import { memo, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Badge } from "../dashboard/Badge";
+import { reasonText } from "../dashboard/TeamCard";
 import { Tip } from "../dashboard/Tip";
 import { Icon } from "../icon";
 import type { Moment } from "../questions/contract";
 import { Inbox } from "../questions/Inbox";
 import { type Controls, Panel } from "../questions/Panel";
 import type { Item, ReaderProps, Step, Turn } from "./contract";
-import { age, Message, Time } from "./Message";
+import { peer } from "./contract";
+import { age, Message, Time, WaitingFor } from "./Message";
 import { Work } from "./Work";
 import "../dashboard/dashboard.css";
 import "./reader.css";
@@ -16,7 +18,7 @@ type Entry =
 	| Exclude<Item, Step>
 	| { kind: "work"; id: string; steps: (Item & Step)[] };
 type Run = {
-	voice: "user" | "agent" | "notice" | ReaderProps["conversation"];
+	voice: "user" | "agent" | "notice" | { id: string };
 	entries: Entry[];
 };
 function runs(turn: Turn) {
@@ -61,7 +63,7 @@ const Transcript = memo(function Transcript({
 	return runs(turn).map(({ voice, entries }) => {
 		const person =
 			typeof voice === "object"
-				? voice
+				? peer(links, voice.id)
 				: voice === "agent"
 					? conversation
 					: null;
@@ -244,8 +246,16 @@ export function Conversation({
 				<Badge row={conversation} />
 				<div>
 					<h1>{name}</h1>
+					<WaitingFor row={conversation} open={open} links={links} />
 					<div className="read-status">
-						{reason}{" "}
+						{conversation.questions ? (
+							<>
+								<span>{conversation.activity}</span>
+								<span className="read-alert">{reasonText(conversation)}</span>
+							</>
+						) : (
+							reason
+						)}{" "}
 						{since !== null && (
 							<Time at={since * 1000} label={age(now, since * 1000)} />
 						)}

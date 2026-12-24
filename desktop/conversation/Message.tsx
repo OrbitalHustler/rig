@@ -3,6 +3,7 @@ import { Fragment, memo, type ReactNode } from "react";
 import { Badge } from "../dashboard/Badge";
 import { Open } from "../dashboard/TeamCard";
 import type { Item, Part, ReaderProps, Message as Speech } from "./contract";
+import { peer } from "./contract";
 
 type Links = Pick<ReaderProps, "links" | "open">;
 const Markdown = memo(function Markdown({
@@ -146,16 +147,19 @@ export function Message({
 	links,
 	open,
 }: Links & { item: Item & Speech; first: boolean; label: string }) {
-	const { from, to, parts } = item;
+	const { parts } = item;
+	const from =
+		typeof item.from === "string" ? undefined : peer(links, item.from.id);
+	const to = item.to && peer(links, item.to.id);
 	return (
 		<div
 			className="read-message"
-			data-voice={typeof from === "string" ? from : "peer"}
+			data-voice={typeof item.from === "string" ? item.from : "peer"}
 			data-writing={item.writing}
 			data-sent={!!to}
 		>
 			<Time at={item.atMs} label={label} />
-			{first && typeof from !== "string" && (
+			{first && from && (
 				<div className="read-by">
 					<Open
 						target={{ kind: "conversation", id: from.id, name: from.name }}
@@ -184,6 +188,26 @@ export function Message({
 					<Markdown key={i} text={part.text} links={links} open={open} />
 				),
 			)}
+		</div>
+	);
+}
+
+export function WaitingFor({
+	row,
+	links,
+	open,
+}: Links & { row: ReaderProps["conversation"] }) {
+	const list = row.watches.flatMap((id) => peer(links, id) ?? []);
+	if (!list.length) return null;
+	return (
+		<div className="wait-links">
+			Waiting for{" "}
+			{list.map((target) => (
+				<Open key={target.id} target={target} open={open}>
+					<Badge row={target} />
+					{target.name}
+				</Open>
+			))}
 		</div>
 	);
 }

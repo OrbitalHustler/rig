@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { build, preview } from "vite";
+import { beside } from "../beside/check.mjs";
 import { questions } from "../questions/check.mjs";
 import { writing } from "../writing/check.mjs";
 
@@ -266,6 +267,7 @@ async function paging() {
 	await p.close();
 }
 try {
+	for (const width of [1440, 760]) await beside(visit, proof, width);
 	for (const width of [1440, 760]) await questions(visit, proof, width);
 	for (const width of [1440, 760]) await writing(visit, proof, width);
 	for (const width of [1440, 760]) await reading(width);

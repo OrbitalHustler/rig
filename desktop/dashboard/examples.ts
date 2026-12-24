@@ -17,29 +17,40 @@ const rig = path(work),
 	appliances = path(kitchen, "Layout", "Appliances"),
 	savings = path(personal, "Savings");
 
-type Status = Pick<Row, "section" | "reason" | "action" | "line">;
-const working: Status = { section: "Working", reason: "Working", action: null };
+type Status = Partial<Pick<Row, "questions">> &
+	Pick<Row, "section" | "activity" | "reason" | "action" | "line">;
+const working: Status = {
+	activity: "Working",
+	section: "Working",
+	reason: "Working",
+	action: null,
+};
 const finished: Status = {
+	activity: "Finished",
 	section: "Your turn",
 	reason: "Finished",
 	action: "Done",
 };
 const permission: Status = {
+	activity: "Waiting",
 	section: "Your turn",
 	reason: "Asks permission",
 	action: null,
 };
 const done: Status = {
+	activity: "Done",
 	section: "Done recently",
 	reason: "Done",
 	action: "Undo",
 };
 const cut: Status = {
+	activity: "Interrupted",
 	section: "Interrupted",
 	reason: "Cut off",
 	action: "Done",
 };
 const returned: Status = {
+	activity: "Finished",
 	section: "Member",
 	reason: "Finished",
 	action: null,
@@ -58,6 +69,8 @@ function row(
 		name,
 		turn: `turn-${id}`,
 		mail: [],
+		watches: [],
+		questions: 0,
 		since: now - min * 60,
 		nodes,
 		...status,
@@ -122,6 +135,8 @@ const scene = [
 		[rig],
 		task("Prepare the chapters of the user guide.", "You", {
 			...permission,
+			activity: "Asleep",
+			questions: 2,
 			reason: "Needs an answer",
 		}),
 	),

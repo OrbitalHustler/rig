@@ -15,6 +15,7 @@ function Preview() {
 			? initial.rows.map((r) => ({
 					...r,
 					history: "3",
+					activity: "Finished" as const,
 					reason: "Finished" as const,
 					line: { kind: "reply" as const, text: "The shelves fit." },
 					section: "Your turn" as const,

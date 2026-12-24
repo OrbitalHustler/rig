@@ -335,6 +335,14 @@ export function useExample(scene: string) {
 		...guide,
 		turn,
 		watch: event === "#offline" ? "catching up" : "current",
+		activity: stopped
+			? "Interrupted"
+			: state.status === "finished"
+				? "Finished"
+				: state.requests.length ||
+						state.cards?.groups.some((g) => g.native?.blocking)
+					? "Waiting"
+					: "Working",
 		section: stopped
 			? "Interrupted"
 			: state.status === "finished"

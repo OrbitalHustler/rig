@@ -10,28 +10,28 @@ const logos = {
 };
 
 type Row = Pick<Conversation, "agent" | "id"> &
-	Partial<Pick<Conversation, "reason" | "section">>;
+	Partial<Pick<Conversation, "reason" | "activity">>;
 
-function dot(row: Row) {
-	switch (row.reason) {
-		case "Asks permission":
-		case "Needs an answer":
-			return "Your turn";
-		default:
-			return row.section;
-	}
+function badgeHue(id: string) {
+	// Rotate neighbouring numbers by 137 degrees, even beyond Number precision.
+	if (/^\d+$/.test(id)) return Number((BigInt(id) * 137n) % 360n);
+	let hue = 7;
+	for (const ch of id) hue = (hue * 31 + ch.charCodeAt(0)) % 360;
+	return (hue * 137) % 360;
 }
 
 export function Badge({ row }: { row: Row }) {
-	let hue = 7;
-	for (const ch of row.id) hue = (hue * 31 + ch.charCodeAt(0)) % 360;
+	const hue = badgeHue(row.id);
+	const label =
+		[...new Set([row.activity, row.reason].filter(Boolean))].join(", ") ||
+		"status unknown";
 	return (
 		<span
 			className="db-badge"
 			role="img"
-			aria-label={`${row.agent === "rig" ? "Rig" : row.agent === "codex" ? "Codex" : "Claude"}, ${row.reason ?? "status unknown"}`}
-			data-tip={row.reason}
-			data-section={dot(row)}
+			aria-label={`${row.agent === "rig" ? "Rig" : row.agent === "codex" ? "Codex" : "Claude"}, ${label}`}
+			data-tip={label}
+			data-activity={row.activity}
 		>
 			<span
 				style={{
@@ -47,9 +47,9 @@ export function Badge({ row }: { row: Row }) {
 					</svg>
 				)}
 			</span>
-			{row.reason === "Finished" ? (
+			{row.activity === "Finished" ? (
 				<Icon name="saved" />
-			) : row.reason ? (
+			) : row.activity ? (
 				<i />
 			) : null}
 		</span>

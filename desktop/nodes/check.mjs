@@ -49,6 +49,40 @@ try {
 		await page.evaluate(() => document.fonts.ready);
 		await item("Rig development").hover();
 		await snapshot("tree");
+		const marker = (name) =>
+			page
+				.locator(".node-people a")
+				.filter({ hasText: name })
+				.first()
+				.locator(".db-badge i");
+		await expect(marker("Guide pilot")).toHaveCSS(
+			"background-color",
+			"rgba(0, 0, 0, 0)",
+		);
+		await expect(marker("Guide pilot")).toHaveCSS("border-top-style", "solid");
+		await expect(marker("Move pilot")).toHaveCSS(
+			"background-color",
+			"rgb(95, 191, 138)",
+		);
+		const colors = await page
+			.locator(".node-people a")
+			.evaluateAll((links) =>
+				links.map((a) => [
+					Number(a.hash.split("/")[1]),
+					getComputedStyle(a.querySelector(".db-badge > span")).backgroundColor,
+				]),
+			);
+		const byId = new Map(colors);
+		assert(byId.has(30) && byId.has(31));
+		for (const [id, color] of colors) {
+			assert.equal(byId.get(id), color);
+			const other = byId.get(id + 1);
+			if (!other) continue;
+			const rgb = (s) => s.match(/\d+/g).map(Number);
+			assert(
+				Math.max(...rgb(color).map((c, i) => Math.abs(c - rgb(other)[i]))) > 30,
+			);
+		}
 		await expect(branch("Live pages")).toContainText("Migration tests");
 		await expect(branch("Rig development")).toContainText("2 questions");
 		await expect(page.getByText("Trip planning")).toHaveCount(0);

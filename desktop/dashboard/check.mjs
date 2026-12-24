@@ -118,6 +118,20 @@ try {
 	await expect(row("runner").locator(".db-words")).toHaveText(
 		"Live page sequence asked: Run the migration tests.",
 	);
+	await expect(row("docs").locator(".db-badge i")).toHaveCSS(
+		"background-color",
+		"rgba(0, 0, 0, 0)",
+	);
+	await expect(row("docs")).toContainText("2 questions");
+	const guide = page
+		.locator(".db-shortcuts button")
+		.filter({ hasText: "Guide pilot" });
+	await expect(guide).toContainText("2 questions");
+	await expect(guide).toHaveAttribute("data-tip", /2 questions/);
+	await expect(guide.locator(".db-badge i")).toHaveCSS(
+		"background-color",
+		"rgba(0, 0, 0, 0)",
+	);
 	await expect(row("docs").locator(".db-words")).toHaveText(
 		"You asked: Prepare the chapters of the user guide.",
 	);

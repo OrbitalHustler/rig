@@ -74,7 +74,7 @@ function visible(value: string) {
 				: `⟦U+${c.codePointAt(0)?.toString(16).toUpperCase().padStart(4, "0")}⟧`,
 	);
 }
-function Permission({
+export function Permission({
 	request,
 	disabled,
 	act,

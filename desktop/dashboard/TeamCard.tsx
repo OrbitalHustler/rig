@@ -11,7 +11,7 @@ import { attention, type Line, type Team } from "./groups";
 import "./team.css";
 
 const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" });
-function excerpt(line: NonNullable<Conversation["line"]>) {
+export function excerpt(line: NonNullable<Conversation["line"]>) {
 	const { text } = line;
 	if (line.kind === "goal") return `Goal: ${text}`;
 	if (line.kind === "task")
@@ -64,7 +64,20 @@ export function Open({
 			aria-label={`Open ${target.name}`}
 			onClick={(e) => {
 				e.preventDefault();
-				open(target);
+				open(
+					target,
+					e.ctrlKey || e.metaKey
+						? "background"
+						: e.altKey
+							? "middle"
+							: undefined,
+				);
+			}}
+			onAuxClick={(e) => {
+				if (e.button === 1) {
+					e.preventDefault();
+					open(target, "background");
+				}
 			}}
 		>
 			{children}
@@ -118,6 +131,12 @@ function Paths({
 type Actions = Pick<DashboardProps, "now" | "open"> & {
 	act?: (click: Click) => void;
 };
+export function reasonText(row: Pick<Conversation, "reason" | "questions">) {
+	const count = row.questions;
+	if (!count) return row.reason;
+	const words = `${count} question${count === 1 ? "" : "s"}`;
+	return row.reason === "Needs an answer" ? words : `${words} · ${row.reason}`;
+}
 function ConversationLine({
 	line,
 	tops,
@@ -128,6 +147,10 @@ function ConversationLine({
 	const { row, depth } = line;
 	const { id, name, reason, watch, since, action, turn, history } = row;
 	const words = row.line && excerpt(row.line);
+	// Question cards already appear as a count in the reason.
+	const mail = [...new Set(row.mail)].filter(
+		(status) => !row.questions || status !== "Needs an answer",
+	);
 	const exact = since === null ? null : full.format(since * 1000);
 	const stale =
 		watch === "current"
@@ -155,7 +178,9 @@ function ConversationLine({
 							<Open
 								target={{ kind: "conversation", id, name }}
 								open={open}
-								tip={[`Open ${name}`, reason, exact].filter(Boolean).join("\n")}
+								tip={[`Open ${name}`, reasonText(row), exact]
+									.filter(Boolean)
+									.join("\n")}
 							>
 								{name}
 							</Open>
@@ -174,9 +199,11 @@ function ConversationLine({
 			</div>
 			<div className="db-what">
 				<div className="db-status">
-					{reason !== "Working" && <span className="db-reason">{reason}</span>}
-					{row.mail.length > 0 && (
-						<span className="db-reason">{row.mail.join(" · ")}</span>
+					{reason !== "Working" && (
+						<span className="db-reason">{reasonText(row)}</span>
+					)}
+					{mail.length > 0 && (
+						<span className="db-reason">{mail.join(" · ")}</span>
 					)}
 					{row.goal &&
 						row.goal !== "Active" &&

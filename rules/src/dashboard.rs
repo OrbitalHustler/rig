@@ -104,6 +104,18 @@ pub enum Watching {
     Lost(#[ts(type = "number")] Time),
 }
 
+/// The marker describes the turn even when an open card changes placement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+pub enum Activity {
+    Working,
+    Asleep,
+    Waiting,
+    Finished,
+    Interrupted,
+    Done,
+    Idle,
+}
+
 #[derive(Serialize, TS)]
 pub struct Conversation {
     pub id: String,
@@ -118,7 +130,10 @@ pub struct Conversation {
     #[ts(optional)]
     pub line: Option<Line>,
     pub section: Placement,
+    pub activity: Activity,
     pub reason: Status,
+    pub questions: usize,
+    pub watches: Vec<String>,
     // Other open user cards, excluding any result already shown as the reason.
     pub mail: Vec<Status>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -309,6 +324,17 @@ fn project(
         agent: d.agent,
         line: d.line,
         section,
+        activity: match view.state {
+            State::NeedsYou(_) => Activity::Waiting,
+            State::CutOff(_) => Activity::Interrupted,
+            State::Working(_) => Activity::Working,
+            _ if context.asleep => Activity::Asleep,
+            State::Finished(_) => Activity::Finished,
+            State::Done { .. } => Activity::Done,
+            _ => Activity::Idle,
+        },
+        questions: 0,
+        watches: vec![],
         reason,
         mail: open.into_iter().map(|(_, key)| notice(key)).collect(),
         goal: view.goal,
@@ -362,9 +388,21 @@ impl Team {
                 open,
                 undo,
             };
-            let Some(row) = project(i, turn, view, d, context) else {
+            let questions = context
+                .open
+                .iter()
+                .filter(|(_, k)| matches!(self.cards[k].content, Content::Question(_)))
+                .count();
+            let Some(mut row) = project(i, turn, view, d, context) else {
                 continue;
             };
+            row.questions = questions;
+            // A saved paused goal may outlive the wait until dispatch.
+            if let Some((turn, wait)) = &chat.wait
+                && !self.cards.contains_key(&Cause::Wake(i, *turn))
+            {
+                row.watches = wait.targets.keys().map(Id::to_string).collect();
+            }
             sections.insert(i, row.section);
             rows.push((order, i, row));
         }
@@ -396,6 +434,9 @@ impl Team {
                 agent: Agent::Rig,
                 line: None,
                 section: YourTurn,
+                activity: Activity::Idle,
+                questions: 0,
+                watches: vec![],
                 reason: notice(key),
                 mail: cards.into_iter().map(|(_, key)| notice(key)).collect(),
                 goal: None,
@@ -433,6 +474,7 @@ pub struct Person {
     pub name: String,
     pub agent: Agent,
     pub section: Placement,
+    pub activity: Activity,
     pub reason: Status,
     pub questions: usize,
     pub nodes: Vec<String>,
@@ -465,12 +507,6 @@ impl Team {
             }
             d
         });
-        let mut counts = BTreeMap::new();
-        for (_, card) in self.inbox(None) {
-            if matches!(card.content, Content::Question(_)) {
-                *counts.entry(card.from).or_default() += 1usize;
-            }
-        }
         let mut people = Vec::new();
         for row in rows {
             if matches!(row.section, Placement::Done | Placement::Member)
@@ -495,7 +531,8 @@ impl Team {
                 agent: row.agent,
                 section: row.section,
                 reason: row.reason,
-                questions: counts.get(&Some(id)).copied().unwrap_or_default(),
+                questions: row.questions,
+                activity: row.activity,
                 nodes: links.get(&owner).cloned().unwrap_or_default(),
             });
         }

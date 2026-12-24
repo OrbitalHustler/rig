@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Badge } from "../dashboard/Badge";
 import type { Target } from "../dashboard/contract";
 import { attention } from "../dashboard/groups";
+import { reasonText } from "../dashboard/TeamCard";
 import { Tip } from "../dashboard/Tip";
 import { Icon } from "../icon";
 import { outline } from "../tree";
@@ -52,18 +53,7 @@ function People({ people, open }: { people: Person[]; open: Open }) {
 				>
 					<Badge row={p} />
 					<span>{p.name}</span>
-					{attention(p) && (
-						<small>
-							{p.questions
-								? `${p.questions} question${p.questions === 1 ? "" : "s"}`
-								: ""}
-							{p.questions && p.reason === "Needs an answer"
-								? null
-								: p.questions
-									? ` · ${p.reason}`
-									: p.reason}
-						</small>
-					)}
+					{attention(p) && <small>{reasonText(p)}</small>}
 				</Link>
 			))}
 			{shown.length < people.length && (

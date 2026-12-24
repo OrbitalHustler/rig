@@ -7,6 +7,7 @@ export type Target = {
 	id: string;
 	name: string;
 };
+export type Navigate = (target: Target, mode?: "middle" | "background") => void;
 export type Click = {
 	id: string;
 	turn: string;
@@ -17,6 +18,6 @@ export type DashboardProps = {
 	snapshot: Dashboard | null;
 	connected: boolean;
 	now: number;
-	open: (target: Target) => void;
+	open: Navigate;
 	act: (click: Click) => Promise<"applied" | "stale" | "failed" | "unknown">;
 };

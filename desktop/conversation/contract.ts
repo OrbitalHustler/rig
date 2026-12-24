@@ -1,4 +1,4 @@
-import type { Conversation, NodeRef, Target } from "../dashboard/contract";
+import type { Conversation, Navigate, NodeRef } from "../dashboard/contract";
 
 type Link =
 	| ({ kind: "conversation" } & Conversation)
@@ -10,8 +10,8 @@ export type Part =
 
 export type Message = {
 	kind: "message";
-	from: "user" | "agent" | Conversation;
-	to?: Conversation;
+	from: "user" | "agent" | { id: string };
+	to?: { id: string };
 	parts: Part[];
 	writing?: boolean;
 };
@@ -51,7 +51,17 @@ export type ReaderProps = {
 	now: number;
 	turns: Turn[];
 	earlier?: () => void;
-	open: (target: Target) => void;
+	open: Navigate;
 	links: Partial<Record<string, Link>>;
 	detail: (turn: string, item: string) => Promise<Part[]>;
 };
+
+export function peopleLinks(rows: Conversation[]): ReaderProps["links"] {
+	return Object.fromEntries(
+		rows.map((r) => [`rig:chat/${r.id}`, { kind: "conversation", ...r }]),
+	);
+}
+export function peer(links: ReaderProps["links"], id: string) {
+	const row = links[`rig:chat/${id}`];
+	return row?.kind === "conversation" ? row : undefined;
+}

@@ -30,13 +30,13 @@
 	border-radius: 50%;
 	background: #8d93a0;
 }
-.db-badge[data-section="Working"] i {
+.db-badge[data-activity="Working"] i {
 	background: #5fbf8a;
 }
-.db-badge[data-section="Your turn"] i {
+.db-badge[data-activity="Waiting"] i {
 	background: #ecb354;
 }
-.db-badge[data-section="Interrupted"] i {
+.db-badge[data-activity="Interrupted"] i {
 	background: #f08a7c;
 }
 .db-badge > svg {
@@ -50,4 +50,9 @@
 .db-badge span svg:not([fill-rule]) {
 	fill: none;
 	stroke: currentColor;
+}
+
+.db-badge[data-activity="Asleep"] i {
+	background: transparent;
+	border: 1.5px solid #a6abb5;
 }

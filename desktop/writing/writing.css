@@ -96,7 +96,7 @@
 .outgoing > div:first-child {
 	white-space: pre-wrap;
 }
-@media (max-width: 480px) {
+@container reader (max-width: 480px) {
 	.composer {
 		padding: 8px;
 	}

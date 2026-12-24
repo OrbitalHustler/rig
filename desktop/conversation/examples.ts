@@ -1,5 +1,6 @@
 import type { Conversation } from "../dashboard/contract";
 import type { Item, Message, ReaderProps, Step, Turn } from "./contract";
+import { peopleLinks } from "./contract";
 
 export const now = new Date(2026, 11, 23, 15, 30).getTime() / 1000;
 function person(
@@ -12,6 +13,9 @@ function person(
 		name,
 		agent,
 		section: "Working",
+		activity: "Working",
+		questions: 0,
+		watches: [],
 		reason: "Working",
 		since: now - 4140,
 		action: null,
@@ -25,6 +29,7 @@ export const guide = person("guide", "Coastal field guide");
 const maps = person("maps", "Map checks", "claude");
 const print = person("print", "Print layout", "claude");
 export const links: ReaderProps["links"] = {
+	...peopleLinks([guide, maps, print]),
 	"rig:node/maps": { kind: "conversation", ...maps },
 	"rig:node/print": { kind: "conversation", ...print },
 };
@@ -39,8 +44,8 @@ function message(
 		kind: "message",
 		id,
 		atMs: (now - minutes * 60) * 1000,
-		from,
-		to,
+		from: typeof from === "string" ? from : { id: from.id },
+		to: to && { id: to.id },
 		parts: [{ kind: "text", text }],
 	};
 }
@@ -221,7 +226,7 @@ export function sample(): Turn[] {
 					"update",
 					"agent",
 					25,
-					"I updated the route index and sent the corrected names to <rig:node/print>.",
+					"I updated the route index and sent the corrected names to <rig:chat/print>.",
 				),
 				message(
 					"fix",
