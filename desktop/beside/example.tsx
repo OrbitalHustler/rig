@@ -2,8 +2,14 @@ import { useEffect, useState } from "react";
 import { Conversation as Reader } from "../conversation/Conversation";
 import { peopleLinks, type Turn } from "../conversation/contract";
 import { detail, guide, now } from "../conversation/examples";
+import { Badge } from "../dashboard/Badge";
 import type { Conversation, Navigate, Target } from "../dashboard/contract";
+import { urgency } from "../dashboard/generated";
+import { attention } from "../dashboard/groups";
 import { Open } from "../dashboard/TeamCard";
+import { page } from "../nodes/inside";
+import { type Launch, NodePage, type Start } from "../nodes/NodePage";
+import { Nodes } from "../nodes/Nodes";
 import { Permission } from "../writing/Composer";
 import type { Request, Writing } from "../writing/contract";
 import { useExample } from "../writing/example";
@@ -11,6 +17,11 @@ import { Beside } from "./Beside";
 import { chat, key } from "./related";
 
 const node = { id: "walks", name: "Coastal walks" };
+const parent = { id: "books", name: "Field guides" };
+const tree = [
+	{ ...parent, parent: null, tasks: 0 },
+	{ ...node, parent: parent.id, tasks: 3 },
+];
 function person(
 	id: string,
 	name: string,
@@ -114,7 +125,7 @@ function turns(row: Conversation): Turn[] {
 					parts: [
 						{
 							kind: "text",
-							text: `Work on **${row.name}** for the coastal guide. Check the previous edition.`,
+							text: `Work on **${row.name}** for the coastal guide. Check [Coastal walks](rig:node/walks).`,
 						},
 					],
 					atMs: (now - 1800) * 1000,
@@ -147,13 +158,63 @@ function turns(row: Conversation): Turn[] {
 		},
 	];
 }
-export function TeamPreview() {
+const history = [
+	"First edition",
+	"Survey records",
+	"Retired footpaths",
+	"Old route labels",
+].map(
+	(name, i): Conversation => ({
+		...person(`old${i}`, name, "Checked against the field notes."),
+		nodes: i === 3 ? [[parent]] : [[parent, node]],
+		since: now - [2, 3, 10, 1][i] * 86400,
+		section: "Done recently",
+		activity: "Done",
+		reason: "Done",
+	}),
+);
+export function TeamPreview({ inside = false }: { inside?: boolean }) {
+	const initial = inside ? page(node) : chat(guide);
+	const [index, list] = useState(false);
+	const [starts, save] = useState<Start[]>([]);
+	const launch: Launch = async (request, check) => {
+		const found = starts.find((s) => s.key === request.key);
+		if (check && !found) return null;
+		if (!found) {
+			if (location.hash === "#deleted")
+				return {
+					refused: "This node was deleted. Your message has not been sent.",
+				};
+			if (location.hash === "#refused")
+				return {
+					refused: "Codex refused to start. Your message has not been sent.",
+				};
+			if (
+				location.hash === "#pending" &&
+				!request.acknowledged.includes("earlier")
+			)
+				return { pending: ["earlier"] };
+			save((old) => [request, ...old]);
+			if (location.hash === "#lost") return null;
+		}
+		return { started: chat(started(found ?? request)) };
+	};
+	function started(s: Start): Conversation {
+		return {
+			...guide,
+			id: s.key,
+			name: s.text.trim().split(/\s+/).slice(0, 6).join(" ").slice(0, 60),
+			nodes: s.node === node.id ? [[parent, node]] : [[parent]],
+			since: now,
+			line: { kind: "task", text: s.text },
+		};
+	}
 	const demo = useExample("questions");
 	const [request, setRequest] = useState<Request | undefined>(permission);
 	const [news, update] = useState(false);
 	const [last, notify] = useState("");
-	const [tabs, visit] = useState([chat(guide)]);
-	const [current, show] = useState(chat(guide));
+	const [tabs, visit] = useState([initial]);
+	const [current, show] = useState(initial);
 	useEffect(() => {
 		function change() {
 			if (location.hash === "#news") update(true);
@@ -170,15 +231,19 @@ export function TeamPreview() {
 	const count = demo.cards?.groups.flatMap((g) => g.questions).length ?? 0;
 	const main: Conversation = {
 		...demo.conversation,
-		nodes: [[node]],
+		nodes: [[parent, node]],
 		questions: count,
 		...(count && demo.conversation.activity === "Working"
 			? { section: "Your turn", reason: "Needs an answer" }
 			: {}),
 	};
 	const rows = [
+		...starts.map(started),
+		...history,
 		main,
 		...people.map((p): Conversation => {
+			if (p.id === "1") return { ...p, nodes: [[parent, node]] };
+			if (p.id === "print") return { ...p, nodes: [[parent]] };
 			if (p.id === "8")
 				return {
 					...p,
@@ -206,6 +271,7 @@ export function TeamPreview() {
 		}),
 	];
 	const targets = peopleLinks(rows);
+	targets["rig:node/walks"] = { kind: "node", ...node };
 	function writing(id: string): Writing | undefined {
 		if (id === guide.id) return demo.writing;
 		if (id !== "maps" || !request) return;
@@ -229,19 +295,52 @@ export function TeamPreview() {
 		if (mode === "background") notify(`Background tab · ${target.name}`);
 		else {
 			notify("");
+			list(false);
 			show(target);
 		}
 	};
-	function render(target: Target, open: Navigate) {
+	function render(target: Target, open: Navigate, middle = false) {
 		if (target.kind === "node")
 			return (
-				<div className="side-node">
-					<h2>{target.name}</h2>
-					<p>Six walks, a foldout map and the winter diversions.</p>
-					<Open target={chat(main)} open={open}>
-						Coastal field guide
-					</Open>
-				</div>
+				<NodePage
+					node={target}
+					open={open}
+					launch={middle ? launch : undefined}
+				>
+					{target.id === node.id ? (
+						<>
+							<p>Six walks, a foldout map and the winter diversions.</p>
+							<p>
+								□ Check the route names with{" "}
+								<Open target={chat(main)} open={open}>
+									<Badge row={main} />
+									Coastal field guide
+								</Open>
+								.
+							</p>
+							<p>
+								□ Mark the last ferry home.{" "}
+								<Open target={chat(people[0])} open={open}>
+									Map review
+								</Open>
+							</p>
+							<p>
+								□ Compare the cover with{" "}
+								<Open target={chat(history[0])} open={open}>
+									First edition
+								</Open>
+								.
+							</p>
+						</>
+					) : (
+						<p>
+							Next edition ·{" "}
+							<Open target={page(node)} open={open}>
+								Coastal walks
+							</Open>
+						</p>
+					)}
+				</NodePage>
 			);
 		if (target.id === guide.id)
 			return (
@@ -257,11 +356,28 @@ export function TeamPreview() {
 		const row = rows.find((r) => r.id === target.id);
 		if (!row) return <p>Conversation unavailable</p>;
 		const pending = writing(row.id);
+		const first = starts.find((s) => s.key === row.id);
+		const transcript: Turn[] = first
+			? [
+					{
+						id: "new",
+						items: [
+							{
+								id: "first",
+								kind: "message",
+								from: "user",
+								parts: [{ kind: "text", text: first.text }],
+								atMs: now * 1000,
+							},
+						],
+					},
+				]
+			: turns(row);
 		return (
 			<div className="peer-reading">
 				<Reader
 					conversation={row}
-					turns={turns(row)}
+					turns={transcript}
 					now={now}
 					links={targets}
 					detail={detail}
@@ -280,17 +396,60 @@ export function TeamPreview() {
 	}
 	return (
 		<>
+			{index && (
+				<Nodes
+					snapshot={{
+						tree,
+						// Mirror the synthetic team’s known links only in its Nodes fixture.
+						people: urgency.flatMap((section) =>
+							rows
+								.filter(
+									(r) =>
+										r.section === section &&
+										r.activity !== "Done" &&
+										(r.nodes.length || !r.pilot || attention(r)),
+								)
+								.map((r) => ({
+									...r,
+									nodes: r.nodes.length
+										? r.nodes.flatMap((p) => p.slice(-1).map((n) => n.id))
+										: r.pilot
+											? [node.id]
+											: [],
+								})),
+						),
+					}}
+					open={(target, mode) => {
+						navigate(target, mode === "background" ? "background" : "middle");
+						if (mode === "compose")
+							requestAnimationFrame(() =>
+								document
+									.querySelector<HTMLTextAreaElement>(
+										".pair:not([hidden] *) .node-start textarea",
+									)
+									?.focus(),
+							);
+					}}
+				/>
+			)}
 			{tabs.map((target) => {
 				const row =
 					target.kind === "conversation" &&
 					rows.find((r) => r.id === target.id);
 				return (
-					<div key={key(target)} hidden={key(target) !== key(current)}>
-						{row ? (
+					<div key={key(target)} hidden={index || key(target) !== key(current)}>
+						{row || target.kind === "node" ? (
 							<Beside
-								middle={row}
+								middle={
+									row || {
+										node: target,
+										path: target.id === node.id ? [parent] : [],
+										ended: target.id === node.id ? ["print", "old3"] : [],
+										index: () => list(true),
+									}
+								}
 								rows={rows}
-								cwd={row.id === guide.id ? "/work/coastal" : undefined}
+								cwd={row && row.id === guide.id ? "/work/coastal" : undefined}
 								now={now}
 								writing={writing}
 								navigate={navigate}
@@ -310,6 +469,7 @@ export function TeamPreview() {
 						key={key(t)}
 						aria-current={key(t) === key(current)}
 						onClick={() => {
+							list(false);
 							show(t);
 							notify("");
 						}}

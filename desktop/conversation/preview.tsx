@@ -123,4 +123,10 @@ function Preview() {
 }
 const root = document.getElementById("root");
 if (root)
-	createRoot(root).render(mode === "team" ? <TeamPreview /> : <Preview />);
+	createRoot(root).render(
+		mode === "team" || mode === "node" ? (
+			<TeamPreview inside={mode === "node"} />
+		) : (
+			<Preview />
+		),
+	);

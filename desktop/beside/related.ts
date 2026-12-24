@@ -9,7 +9,12 @@ export const chat = (row: Conversation): Target => ({
 });
 export const key = (target: Target) => `${target.kind}/${target.id}`;
 export type Card = { target: Target; lines: Line[]; source?: Target };
-export type Group = { name: string; cards: Card[]; limit: number };
+export type Group = {
+	name: string;
+	cards: Card[];
+	form?: "line" | "older";
+	limit: number;
+};
 
 export function priority(card: Card) {
 	const present = new Set(card.lines.map((l) => l.row.section));
@@ -32,10 +37,6 @@ export function related(main: Conversation, rows: Conversation[]) {
 			for (const line of lines) covered.add(line.row.id);
 			cards.push({ target: chat(row), lines });
 		}
-		const rank = (card: Card) => {
-			const section = priority(card);
-			return section ? urgency.indexOf(section) : urgency.length;
-		};
 		if (cards.length)
 			groups.push({
 				name,
@@ -71,3 +72,8 @@ export function contains(card: Card, target: Target) {
 	);
 }
 export const alerts = (c: Card) => c.lines.filter((l) => attention(l.row));
+
+export const rank = (card: Card) => {
+	const section = priority(card);
+	return section ? urgency.indexOf(section) : urgency.length;
+};

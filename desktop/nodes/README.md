@@ -1,8 +1,8 @@
 # Nodes and the right side
 
-**Keep my place.** Nodes and Conversations are fixed dashboards. A row opens or selects a tab. Reserve two equal, independently scrolling columns from first paint, even when everything is folded. At 760 px the team sits above its chat. Opening a card never moves the middle or headings.
+**Keep my place.** Nodes and Conversations are fixed dashboards. A row opens or selects a tab. Reserve two equal, independently scrolling columns from first paint, even when everything is folded. The team sits below its pilot and above the chat at every width. Opening a card never moves the middle or headings.
 
-One handler takes kind, ID and origin. Recorded links in either column open beside. An open target scrolls into view and lights up for 650 ms. The path, Open and Alt+click change the middle. Ctrl+click and middle click open background tabs. Remember scroll, folds and one expanded card per middle in the tab. Unrelated targets stay in **Also open** with source and ×. Show three, N more and Close all. Never repeat a regular card there.
+One handler takes kind, ID and origin. Recorded links in either column open beside. An open target scrolls into view and lights up for 650 ms. The path, diagonal arrow, double click on a header and Alt+click change the middle. Ctrl+click and middle click open background tabs. Remember scroll, folds and one expanded card per middle in the tab. Unrelated targets stay in **Also open** with source and ×. Show three, N more and Close all. Never repeat a regular card there.
 
 **Beside a conversation.** Show node links (three then more), Reports to, Working for it, Watching it and It watches. Show four people per list plus everyone needing Mathieu. A team card takes its most urgent status. Indent two levels and five lines plus deeper requests with “for [pilot]”. Keep question counts and permission actions by the name, with full command and request checks. Folded, say “1 in its team needs you”. Expanded, keep the tree fixed. Selecting a worker changes only the right chat and highlight. Within the same team show the branch below the middle. Show known cwd as a path. Rig has no workspace records yet.
 
@@ -14,6 +14,14 @@ One handler takes kind, ID and origin. Recorded links in either column open besi
 
 ## Nodes preview
 
-Open `/nodes/` for the synthetic 63-node tree. Links and New conversation report their destination in the preview. The host supplies the actual tab and composer. Only this dashboard is implemented here. Watch relationships belong to the conversation side and will be sent once, from watcher to target.
+Open `/nodes/` for the synthetic 63-node tree. Links and New conversation report their destination in the preview. The host supplies the actual tab and composer. For a working example of that handoff, follow Nodes in the path of the node preview.
 
 Run `RIG_CHROMIUM=/usr/sbin/chromium node desktop/nodes/check.mjs` at the repository root. Regenerate both contracts and examples with `RIG_UPDATE_DASHBOARD=1 cargo test -p rig-rules --test dashboard --test nodes`. The fixture in `rules/tests/many.txt` keeps the mockup’s node and link structure. It uses representative turn endings, requests and timed waits.
+
+## Inside a node preview
+
+Open `/conversation/?scene=node`. The path leads to a two-node example of Nodes with working New conversation. The paper is a read-only stand-in. The editor, its saving and history, real launch and process recovery stay outside this preview. Drafts and checks live in their mounted node tab until reload. No provider or profile is contacted.
+
+The host passes ancestors, the node and conversation IDs with recorded ended links to `inside`. It supplies the current rows plus history in the same Conversation shape. For history, activity is Done and since is the time of Done, even outside the dashboard and Undo windows. A current link wins over a past one. No workspaces are inferred from folders.
+
+Start passes the first message and the node to read under one key. The host supplies a user-owned conversation. This example names it from up to six words. Append `#deleted`, `#refused`, `#pending` or `#lost` before Start to exercise each outcome. Check launch looks up the existing key only. A pending launch needs explicit confirmation for the IDs the host returned. The conversation Chromium suite checks both widths, the three-day boundary, links, drafts, refusal and lost replies.

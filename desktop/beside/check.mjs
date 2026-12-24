@@ -103,18 +103,20 @@ export async function beside(visit, proof, width) {
 		assert.deepEqual(actual, before, label);
 		console.log(width, label, "column width", before.rects[0][2], "drift 0");
 	}
-	await link(side, "Map review").click();
+	const head = await button(review, "Map review").elementHandle();
+	await button(review, "Map review").click();
+	assert(await head.evaluate((el) => el.isConnected));
 	const tree = side.locator(".side-tree");
 	await expect(tree).toBeVisible();
 	await unchanged("open");
 	const at = await tree.boundingBox();
 	const reader = side.locator(".side-reader");
 	const box = await reader.boundingBox();
-	assert(width === 760 ? box.y >= at.y + at.height : box.x >= at.x + at.width);
+	assert(box.y >= at.y + at.height);
 	await link(reader.locator(".wait-links"), "Route index").click();
-	await expect(reader.locator("h1")).toHaveText("Route index");
+	await expect(tree.locator("[aria-current=true] b")).toHaveText("Route index");
 	await link(tree, "Map checks").click();
-	await expect(reader.locator("h1")).toHaveText("Map checks");
+	await expect(tree.locator("[aria-current=true] b")).toHaveText("Map checks");
 	assert.deepEqual(await tree.boundingBox(), at);
 	await unchanged("worker");
 	await shot("worker");
@@ -122,7 +124,7 @@ export async function beside(visit, proof, width) {
 	await expect(side.getByText("Second proof", { exact: true })).toBeVisible();
 	await expect(side).toContainText("1 question");
 	await unchanged("news");
-	await button(side, "Fold").click();
+	await side.locator(".side-head [aria-expanded=true]").click();
 	await expect(tree).toHaveCount(0);
 	await unchanged("fold");
 	const allow = button(side, "Allow");
@@ -145,7 +147,7 @@ export async function beside(visit, proof, width) {
 	await expect(side.locator("article").first()).toHaveAccessibleName(
 		"Second proof",
 	);
-	await link(side, "Map review").click();
+	await button(review, "Map review").click();
 	for (const name of [
 		"Print layout",
 		"Tide tables",
@@ -153,33 +155,41 @@ export async function beside(visit, proof, width) {
 		"Old maps",
 	]) {
 		await link(reader, name).click();
-		await expect(reader.locator("h1")).toHaveText(name);
+		await expect(side.locator(".side-head [aria-expanded=true] b")).toHaveText(
+			name,
+		);
 	}
 	const also = side.getByRole("region", { name: "Also open" });
-	await button(side, "Fold").click();
+	await side.locator(".side-head [aria-expanded=true]").click();
 	await button(also, "1 more").click();
 	await expect(also.locator("article")).toHaveCount(4);
 	await button(also, "Close Old maps").click();
 	await expect(also.locator("article")).toHaveCount(3);
 	await button(also, "Close all").click();
 	await expect(also).toHaveCount(0);
-	await link(side, "Coastal walks").click();
-	await expect(reader.locator("h2")).toHaveText("Coastal walks");
+	await button(side, "Coastal walks").click();
+	await expect(reader.locator(".node-copy")).toContainText("Six walks");
 	await link(reader, "Coastal field guide").click();
 	await unchanged("node");
-	await link(side, "Map review").click();
-	await button(side, "Open").click();
+	await button(review, "Map review").click();
+	await button(side, "Open Map review in middle").click();
 	await expect(middle.locator("h1")).toHaveText("Map review");
 	await expect(side.getByRole("region", { name: "Reports to" })).toContainText(
 		"Coastal field guide",
 	);
-	await link(
+	const watcher = button(
 		side.getByRole("region", { name: "It watches" }),
 		"Route index",
-	).click();
-	await expect(reader.locator("h1")).toHaveText("Route index");
+	);
+	await watcher.click();
+	await expect(watcher).toHaveAttribute("aria-expanded", "true");
+	await expect(
+		side.getByRole("region", { name: "It watches" }).locator(".side-reader"),
+	).toContainText("Matching signs");
+	await watcher.click();
+	await expect(reader).toHaveCount(0);
 	await button(p.locator(".side-tabs"), "Coastal field guide").click();
-	await expect(reader.locator("h1")).toHaveText("Map review");
+	await expect(tree.locator("[aria-current=true] b")).toHaveText("Map review");
 	await unchanged("return");
 	assert.deepEqual(
 		await pair
@@ -203,5 +213,9 @@ export async function beside(visit, proof, width) {
 	await expect(path).toHaveText("Coastal field guide / … / Map checks");
 	await path.getByRole("button").first().click();
 	await expect(middle.locator("h1")).toHaveText("Coastal field guide");
+	await p.emulateMedia({ reducedMotion: "reduce" });
+	await button(side, "Walk distances").dblclick();
+	await expect(middle.locator("h1")).toHaveText("Walk distances");
+	assert.equal(await middle.evaluate((el) => el.getAnimations().length), 0);
 	await p.close();
 }

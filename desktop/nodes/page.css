@@ -1,0 +1,91 @@
+.node-page {
+	height: 100%;
+	display: flex;
+	flex-direction: column;
+	background: #231f1a;
+	color: #f6eee3;
+	overflow-wrap: anywhere;
+}
+.side-middle > .node-page {
+	clip-path: polygon(0 0, calc(100% - 28px) 0, 100% 28px, 100% 100%, 0 100%);
+}
+.side-middle > .node-page:before {
+	content: "";
+	position: absolute;
+	right: 0;
+	top: 0;
+	border: 14px solid #474036;
+}
+.node-copy {
+	overflow: auto;
+	flex: 1;
+	padding: clamp(18px, 6cqw, 36px);
+	font-size: 16px;
+	line-height: 1.7;
+}
+.node-copy h2 {
+	margin: 0 0 22px;
+	font:
+		600 32px / 1.2 Georgia,
+		serif;
+}
+.side-reader .node-copy h2 {
+	display: none;
+}
+.node-copy a {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 14px;
+	background: #ffffff10;
+	color: inherit;
+	padding: 1px 7px;
+	text-decoration: none;
+	border-radius: 6px;
+	max-width: 100%;
+	--size: 18px;
+}
+.node-copy a:hover {
+	background: #ffffff20;
+}
+.node-page .node-start {
+	border-top: 1px solid #ffffff18;
+	display: flex;
+	align-items: end;
+	gap: 8px;
+	flex-wrap: wrap;
+	padding: 12px;
+}
+.node-start textarea {
+	font: inherit;
+	resize: none;
+	field-sizing: content;
+	flex: 1;
+	min-width: 120px;
+	background: #171410;
+	color: inherit;
+	border: 1px solid #ffffff22;
+	border-radius: 9px;
+	max-height: 30dvh;
+	padding: 9px 12px;
+}
+.node-start button {
+	height: auto;
+	background: #233829;
+	color: #91ddaa;
+	font-weight: 550;
+	padding: 8px 12px;
+	border-radius: 8px;
+}
+.node-start button:disabled {
+	opacity: 0.6;
+}
+.node-start [role="status"] {
+	width: 100%;
+	color: #ffbd79;
+}
+.pair a[data-paired] {
+	background: #54452d;
+	color: #ffe5b4;
+	border-radius: 4px;
+}

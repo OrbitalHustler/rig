@@ -1,4 +1,5 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { peopleLinks, type ReaderProps } from "../conversation/contract";
 import { age, WaitingFor } from "../conversation/Message";
 import { Badge } from "../dashboard/Badge";
@@ -6,6 +7,7 @@ import type { Conversation, Navigate, Target } from "../dashboard/contract";
 import { attention } from "../dashboard/groups";
 import { excerpt, Open, reasonText } from "../dashboard/TeamCard";
 import { Icon } from "../icon";
+import { inside, type NodeMiddle, page } from "../nodes/inside";
 import { Permission } from "../writing/Composer";
 import type { Writing } from "../writing/contract";
 import {
@@ -20,12 +22,12 @@ import {
 import "./beside.css";
 
 type Props = {
-	middle: Conversation;
+	middle: Conversation | NodeMiddle;
 	rows: Conversation[];
 	now: number;
 	cwd?: string;
 	navigate: Navigate;
-	render: (target: Target, open: Navigate) => ReactNode;
+	render: (target: Target, open: Navigate, middle?: boolean) => ReactNode;
 	writing: (id: string) => Writing | undefined;
 };
 
@@ -60,6 +62,78 @@ function Requests({ row, writing }: { row: Conversation; writing?: Writing }) {
 	));
 }
 
+function Head({
+	card,
+	active,
+	open,
+	toggle,
+	now,
+}: {
+	card: Card;
+	active?: Target;
+	open: Navigate;
+	toggle: () => void;
+	now: number;
+}) {
+	const target = active ?? card.target;
+
+	const row = card.lines[0]?.row;
+	const count = alerts(card).filter((l) => l.row !== row).length;
+	return (
+		<div className="side-head">
+			<button
+				type="button"
+				className="side-name"
+				aria-label={card.target.name}
+				aria-expanded={!!active}
+				onAuxClick={(e) => {
+					if (e.button === 1) open(target, "background");
+				}}
+				onClick={(e) => {
+					if (e.metaKey || e.ctrlKey) return open(target, "background");
+					if (e.altKey) return open(target, "middle");
+
+					const head = e.currentTarget;
+					const top = head.getBoundingClientRect().top;
+					flushSync(toggle);
+					head
+						.closest(".side-list")
+						?.scrollBy(0, head.getBoundingClientRect().top - top);
+				}}
+			>
+				{row ? (
+					<Badge row={row} />
+				) : target.kind === "node" ? (
+					<Icon name="page" />
+				) : null}
+				<b>{row?.name ?? card.target.name}</b>
+				{row && row.since !== null && <span>{age(now, row.since * 1000)}</span>}
+				{row && attention(row) && <em>{reasonText(row)}</em>}
+				{!row && target.kind === "conversation" && "Unavailable"}
+				{count > 0 && (
+					<em>
+						{count} in its team {count === 1 ? "needs" : "need"} you
+					</em>
+				)}
+				<Icon name="chevron" />
+			</button>
+			<button
+				type="button"
+				className="side-promote"
+				title={`Open ${target.name}`}
+				aria-label={`Open ${target.name} in middle`}
+				onClick={(e) =>
+					open(target, e.ctrlKey || e.metaKey ? "background" : "middle")
+				}
+			>
+				<svg viewBox="0 0 12 12" aria-hidden="true">
+					<path d="M3.5 8.5l5-5M4.5 3.5h4v4" />
+				</svg>
+			</button>
+		</div>
+	);
+}
+
 function Summary({
 	links,
 	card,
@@ -75,43 +149,21 @@ function Summary({
 } & Pick<Props, "now" | "writing">) {
 	const [all, setAll] = useState(false);
 	const [root, ...team] = card.lines;
-	if (!root && card.target.kind === "conversation")
-		return <span>{card.target.name} · Unavailable</span>;
-	if (!root)
-		return (
-			<div className="side-name">
-				<Open target={card.target} open={open}>
-					<Icon name="page" />
-					{card.target.name}
-				</Open>
-			</div>
-		);
+	if (!root || slim) return null;
 	const near = team.filter((l) => l.depth <= 2).slice(0, 5);
 	const shown = all
 		? team
 		: team.filter((l) => near.includes(l) || attention(l.row));
-	const count = team.filter((l) => attention(l.row)).length;
+
 	const row = root.row;
 	return (
 		<div className="side-summary">
 			<div>
-				<div className="side-name">
-					<Name row={row} open={open} now={now} />
-					{count > 0 && (
-						<em>
-							{count} in its team {count === 1 ? "needs" : "need"} you
-						</em>
-					)}
-				</div>
-				{!slim && (
-					<>
-						<WaitingFor row={row} links={links} open={open} />
-						{row.line && <p>{excerpt(row.line)}</p>}
-						<Requests row={row} writing={writing(row.id)} />
-					</>
-				)}
+				<WaitingFor row={row} links={links} open={open} />
+				{row.line && <p>{excerpt(row.line)}</p>}
+				<Requests row={row} writing={writing(row.id)} />
 			</div>
-			{!slim && team.length > 0 && (
+			{team.length > 0 && (
 				<div className="side-team">
 					{shown.map(({ row, depth }) => {
 						const parent = team.find((l) => l.row.id === row.pilot);
@@ -161,12 +213,21 @@ export function Beside({
 	writing,
 	cwd,
 }: Props) {
-	const [selected, select] = useState<Target>();
+	const [selection, select] = useState<{
+		target: Target;
+		group?: string;
+		root?: string;
+	}>();
+	const selected = selection?.target;
+	const first = useRef<Target | undefined>(undefined);
 	const [extras, remember] = useState<{ target: Target; source: Target }[]>([]);
 	const [more, expand] = useState(new Set<string>());
 	const side = useRef<HTMLDivElement>(null);
 	const center = useRef<HTMLDivElement>(null);
-	const groups = related(middle, rows);
+	const [query, search] = useState("");
+	const node = "node" in middle ? middle : undefined;
+	const groups =
+		"node" in middle ? inside(middle, rows, now) : related(middle, rows);
 	const links = peopleLinks(rows);
 	const regular = groups.flatMap((g) => g.cards);
 	const extra = extras
@@ -184,14 +245,22 @@ export function Beside({
 		groups.unshift({ name: "Also open", limit: 3, cards: extra });
 	const activeCard =
 		selected &&
-		groups.flatMap((g) => g.cards).find((c) => contains(c, selected));
-	const main = chat(middle);
-	const byId = new Map(rows.map((r) => [r.id, r]));
-	const path = [middle];
-	while (path[0].pilot) {
-		const parent = byId.get(path[0].pilot);
-		if (!parent) break;
-		path.unshift(parent);
+		(groups
+			.find((g) => g.name === selection?.group)
+			?.cards.find(
+				(c) => key(c.target) === selection?.root && contains(c, selected),
+			) ??
+			groups.flatMap((g) => g.cards).find((c) => contains(c, selected)));
+	const main = "node" in middle ? page(middle.node) : chat(middle);
+	const path: Target[] = node ? node.path.map(page) : [];
+	path.push(main);
+	if (!node) {
+		const byId = new Map(rows.map((r) => [r.id, r]));
+		let row = byId.get(main.id);
+		while (row?.pilot) {
+			row = byId.get(row.pilot);
+			if (row) path.unshift(chat(row));
+		}
 	}
 	function light(el: HTMLElement | null) {
 		el?.scrollIntoView({ block: "nearest" });
@@ -203,11 +272,34 @@ export function Beside({
 			650,
 		);
 	}
-	function from(source: Target): Navigate {
+	function from(source: Target, group?: string, card?: Card): Navigate {
 		return (target, mode) => {
-			if (mode) return navigate(target, mode);
+			if (mode === "background") return navigate(target, mode);
+			if (mode === "middle") {
+				const before = side.current?.getBoundingClientRect();
+				flushSync(() => navigate(target, mode));
+				const next = document.querySelector<HTMLElement>(
+					".pair:not([hidden] *) .side-middle",
+				);
+				if (
+					before &&
+					next &&
+					!matchMedia("(prefers-reduced-motion: reduce)").matches
+				) {
+					const dx = before.left - next.getBoundingClientRect().left;
+					next.animate(
+						[{ transform: `translateX(${dx}px)` }, { transform: "none" }],
+						{ duration: 230, easing: "ease-out" },
+					);
+				}
+				return;
+			}
 			if (key(target) === key(main)) return light(center.current);
-			if (selected && key(selected) === key(target))
+			if (
+				selected &&
+				key(selected) === key(target) &&
+				(!card || card === activeCard)
+			)
 				return light(
 					side.current?.querySelector("[data-expanded=true]") ?? null,
 				);
@@ -216,7 +308,20 @@ export function Beside({
 					? old
 					: [{ target, source }, ...old],
 			);
-			select(target);
+			if (
+				groups.some(
+					(g) => g.form === "older" && g.cards.some((c) => contains(c, target)),
+				)
+			) {
+				if (!target.name.toLowerCase().includes(query.trim().toLowerCase()))
+					search("");
+				expand(new Set(more).add("Older"));
+			}
+			select(
+				card && contains(card, target)
+					? { target, group, root: key(card.target) }
+					: { target },
+			);
 		};
 	}
 	useLayoutEffect(() => {
@@ -228,7 +333,26 @@ export function Beside({
 		active
 			?.querySelector('[aria-current="true"]')
 			?.scrollIntoView({ block: "nearest" });
-	}, [selected]);
+		const mark = (
+			container: HTMLElement | null | undefined,
+			target: Pick<Target, "kind" | "id">,
+		) => {
+			const links = Array.from(container?.querySelectorAll("a") ?? []).filter(
+				(a) => a.hash === `#${target.kind}/${encodeURIComponent(target.id)}`,
+			);
+			for (const link of links) link.setAttribute("data-paired", "");
+			if (container?.querySelector(".node-copy"))
+				links[0]?.scrollIntoView({ block: "nearest" });
+			return links;
+		};
+		const marked = [
+			...mark(center.current, selected),
+			...mark(active, { id: main.id, kind: main.kind }),
+		];
+		return () => {
+			for (const a of marked) a.removeAttribute("data-paired");
+		};
+	}, [selected, main.id, main.kind]);
 	function close(target?: Target) {
 		const remove = (t: Target) => !target || key(target) === key(t);
 		if (
@@ -242,11 +366,16 @@ export function Beside({
 	return (
 		<div className="pair">
 			<nav aria-label="Path" title={path.map((r) => r.name).join(" / ")}>
-				{(path.length > 3 ? [path[0], middle] : path).map((row, i) => (
+				{node && (
+					<button type="button" onClick={node.index}>
+						Nodes /{" "}
+					</button>
+				)}
+				{(path.length > 3 ? [path[0], main] : path).map((row, i) => (
 					<button
 						type="button"
 						key={row.id}
-						onClick={() => navigate(chat(row), "middle")}
+						onClick={() => navigate(row, "middle")}
 					>
 						{i > 0 ? (path.length > 3 ? " / … / " : " / ") : ""}
 						{row.name}
@@ -255,85 +384,160 @@ export function Beside({
 				{cwd && <span title={cwd}>{cwd}</span>}
 			</nav>
 			<div ref={center} className="side-middle">
-				{render(main, open)}
+				{render(main, open, true)}
 			</div>
-			<div ref={side} className="side-list">
+			<div
+				ref={side}
+				className="side-list"
+				onClickCapture={(e) => {
+					// Folding can move another head under the second click at either scroll limit.
+					const target = first.current;
+					first.current = undefined;
+					if (
+						e.detail === 2 &&
+						target &&
+						!e.ctrlKey &&
+						!e.metaKey &&
+						!e.altKey
+					) {
+						e.preventDefault();
+						e.stopPropagation();
+						open(target, "middle");
+					}
+				}}
+			>
 				{groups.map((group) => {
-					const visible = group.cards.filter(
+					const older = group.form === "older";
+					const expanded = more.has(group.name);
+					const matching = older
+						? group.cards.filter((c) =>
+								c.target.name
+									.toLowerCase()
+									.includes(query.trim().toLowerCase()),
+							)
+						: group.cards;
+					const visible = matching.filter(
 						(card, i) =>
-							i < group.limit ||
+							(!older && i < group.limit) ||
 							more.has(group.name) ||
 							alerts(card).length ||
 							(selected && contains(card, selected)),
 					);
+					const active = activeCard && group.cards.includes(activeCard);
+					if (older && !expanded && !active)
+						return (
+							<button
+								key={group.name}
+								className="side-older"
+								type="button"
+								aria-expanded={false}
+								onClick={() => expand(new Set(more).add(group.name))}
+							>
+								Older · {group.cards.length}{" "}
+								{group.cards.length === 1 ? "conversation" : "conversations"}
+							</button>
+						);
 					return (
-						<section key={group.name} aria-label={group.name}>
+						<section
+							key={group.name}
+							data-form={group.form}
+							aria-label={group.name}
+						>
 							<h2>
 								{group.name} <span>{group.cards.length}</span>
+								{older && (
+									<button
+										type="button"
+										onClick={() => {
+											if (active) select(undefined);
+											search("");
+											const next = new Set(more);
+											next.delete(group.name);
+											expand(next);
+										}}
+									>
+										Hide older
+									</button>
+								)}
 								{group.name === "Also open" && (
 									<button type="button" onClick={() => close()}>
 										Close all
 									</button>
 								)}
 							</h2>
+							{older && (
+								<>
+									<input
+										className="side-search"
+										type="search"
+										placeholder="Search older conversations"
+										aria-label="Search older conversations"
+										value={query}
+										onChange={(e) => {
+											search(e.target.value);
+											if (active) select(undefined);
+											expand(new Set(more).add(group.name));
+										}}
+									/>
+									{matching.length === 0 && <p>No conversations found</p>}
+								</>
+							)}
 							{visible.map((card) => {
+								const here = from(main, group.name, card);
 								const active = card === activeCard ? selected : undefined;
 								return (
 									<article
 										key={key(card.target)}
 										data-expanded={!!active}
 										data-urgency={priority(card)}
+										data-alert={alerts(card).length > 0}
 										aria-label={card.target.name}
 									>
+										<Head
+											card={card}
+											active={active}
+											open={here}
+											toggle={() => {
+												first.current = active ?? card.target;
+												if (active) select(undefined);
+												else here(card.target);
+											}}
+											now={now}
+										/>
 										{active ? (
-											<>
-												<div className="side-tools">
-													<button
-														type="button"
-														onClick={() => select(undefined)}
-													>
-														<Icon name="chevron" />
-														Fold
-													</button>
-													<button
-														type="button"
-														onClick={() => navigate(active, "middle")}
-													>
-														Open
-													</button>
+											<div className="side-inside">
+												{card.lines.length > 1 && (
+													<fieldset className="side-tree" aria-label="Team">
+														{card.lines.map(({ row, depth }) => (
+															<div
+																key={row.id}
+																className={depth ? "side-worker" : undefined}
+																aria-current={row.id === active.id}
+																style={{
+																	marginInlineStart:
+																		6 + Math.min(depth, 5) * 12,
+																}}
+															>
+																<Name row={row} open={here} now={now} />
+															</div>
+														))}
+													</fieldset>
+												)}
+												<div key={key(active)} className="side-reader">
+													{render(active, from(active, group.name, card))}
 												</div>
-												<div className="side-inside">
-													{card.lines.length > 1 && (
-														<fieldset className="side-tree" aria-label="Team">
-															{card.lines.map(({ row, depth }) => (
-																<div
-																	key={row.id}
-																	aria-current={row.id === active.id}
-																	style={{
-																		paddingInlineStart:
-																			6 + Math.min(depth, 5) * 12,
-																	}}
-																>
-																	<Name row={row} open={open} now={now} />
-																</div>
-															))}
-														</fieldset>
-													)}
-													<div key={key(active)} className="side-reader">
-														{render(active, from(active))}
-													</div>
-												</div>
-											</>
+											</div>
 										) : (
 											<Summary
 												links={links}
 												card={card}
 												slim={
+													!!group.form ||
 													!!activeCard ||
 													!!card.source ||
 													card !== regular.find((c) => contains(c, card.target))
 												}
-												open={open}
+												open={here}
 												now={now}
 												writing={writing}
 											/>
@@ -356,7 +560,7 @@ export function Beside({
 									</article>
 								);
 							})}
-							{visible.length < group.cards.length && (
+							{visible.length < matching.length && (
 								<button
 									className="side-more"
 									type="button"

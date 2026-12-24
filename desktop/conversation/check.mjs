@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { build, preview } from "vite";
 import { beside } from "../beside/check.mjs";
+import { inside } from "../nodes/inside-check.mjs";
 import { questions } from "../questions/check.mjs";
 import { writing } from "../writing/check.mjs";
 
@@ -38,7 +39,7 @@ async function visit(scene, width = 1440) {
 		if (["warning", "error"].includes(m.type())) errors.push(m.text());
 	});
 	await p.goto(scene ? `${root}?scene=${scene}` : root);
-	await p.locator(".read-log").waitFor();
+	await p.locator(scene === "node" ? ".node-page" : ".read-log").waitFor();
 	await p.evaluate(() => document.fonts.ready);
 	return p;
 }
@@ -268,6 +269,7 @@ async function paging() {
 }
 try {
 	for (const width of [1440, 760]) await beside(visit, proof, width);
+	for (const width of [1440, 760]) await inside(visit, proof, width);
 	for (const width of [1440, 760]) await questions(visit, proof, width);
 	for (const width of [1440, 760]) await writing(visit, proof, width);
 	for (const width of [1440, 760]) await reading(width);
