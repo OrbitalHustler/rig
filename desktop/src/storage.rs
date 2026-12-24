@@ -28,10 +28,16 @@ pub enum PageOperation {
     JournalCommit(journal::Commit),
     List,
     Dashboard,
+    Team {
+        request: conversations::together::Request,
+    },
     Deliver(Box<conversations::codex::act::command::Delivery>),
     Act {
         rig: String,
         request: conversations::codex::act::window::ActRequest,
+    },
+    PauseWakes {
+        paused: bool,
     },
     DashboardAction {
         click: conversations::see::Selection,
@@ -82,6 +88,8 @@ impl PageOperation {
             Self::JournalCommit(_) => "journalCommit",
             Self::List => "list",
             Self::Dashboard => "dashboard",
+            Self::PauseWakes { .. } => "pauseWakes",
+            Self::Team { .. } => "team",
             Self::Deliver(_) => "deliver",
             Self::Act { .. } => "act",
             Self::DashboardAction { .. } => "dashboardAction",
@@ -143,7 +151,8 @@ impl PageOperation {
         ensure!(
             match &self {
                 Self::State { request } => role != StoragePeer::Window && request.allowed(role),
-                Self::Deliver(_) | Self::Command { .. } => role == StoragePeer::Cli,
+                Self::Team { .. } | Self::Deliver(_) | Self::Command { .. } =>
+                    role == StoragePeer::Cli,
                 Self::PageHistory { command } =>
                     role == StoragePeer::Window
                         && matches!(
@@ -156,6 +165,7 @@ impl PageOperation {
                 | Self::Snapshot
                 | Self::Dashboard
                 | Self::Act { .. }
+                | Self::PauseWakes { .. }
                 | Self::DashboardAction { .. }
                 | Self::SeeHistory { .. }
                 | Self::Remember { .. }
@@ -177,9 +187,11 @@ impl PageOperation {
             }
         })?;
         let value = match self {
+            Self::Team { request } => return request.execute(store, &mut pages.0),
             Self::Deliver(delivery) => delivery.execute(store, &mut pages.0)?,
             Self::Act { rig, request } => return request.execute(&store.see, &mut pages.0, &rig),
             Self::Dashboard => return store.see.dashboard(&mut pages.0),
+            Self::PauseWakes { paused } => return store.see.pause_wakes(&pages.0, paused),
             Self::DashboardAction { click } => return store.see.act(&mut pages.0, click),
             Self::SeeHistory { number } => return store.see.history(&pages.0, number),
             Self::State { request } => {
