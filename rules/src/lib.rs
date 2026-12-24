@@ -263,6 +263,13 @@ pub enum State {
     CutOff(Attention),
     Done { turn_id: TurnId, at: Time },
 }
+impl State {
+    /// A worker can still produce news even before its assignment starts a turn.
+    pub fn can_progress(self, permit: bool, sleeping: bool, mail_in_flight: bool) -> bool {
+        permit || matches!(self, Self::Working(_) | Self::NeedsYou(_)) || sleeping || mail_in_flight
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     Working,

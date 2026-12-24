@@ -131,9 +131,17 @@ fn an_assignment_bridges_the_gap_between_a_read_receipt_and_observing_the_turn()
 }
 
 #[test]
-fn uncertain_delivery_stops_an_untimed_wait_without_retrying_the_assignment() -> Result<()> {
-    let mut db = assignment()?;
-    assert_eq!(apply(&mut db, &untimed())?["waiting"], true);
+fn only_in_flight_assignments_keep_an_untimed_wait_open() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    crate::pages::Pages::open(&dir.path().join("pages.sqlite"))?;
+    let store = std::sync::Arc::new(CoreStore::open(
+        dir.path(),
+        std::fs::File::open(dir.path())?,
+    )?);
+    store.see.deciding(|live| {
+        *live = Live::checked(&["a", "b"]);
+        Ok(())
+    })?;
     for (evidence, hint, receipt, open) in [
         ("pending", None, "pending", true),
         ("pending", Some("Lost reply"), "unknown", false),
@@ -141,6 +149,12 @@ fn uncertain_delivery_stops_an_untimed_wait_without_retrying_the_assignment() ->
         ("refused", None, "refused", false),
         ("queued", Some("Scan unavailable"), "queued", true),
     ] {
+        let mut db = assignment()?;
+        // Admit on queued mail itself or before the send result comes back.
+        if evidence == "queued" {
+            db.execute("UPDATE attempt SET evidence='queued',queue='q'", [])?;
+        }
+        assert_eq!(apply(&mut db, &untimed())?["waiting"], true);
         db.execute(
             "UPDATE attempt SET evidence=?,diagnostic=?",
             params![evidence, hint],
@@ -150,6 +164,29 @@ fn uncertain_delivery_stops_an_untimed_wait_without_retrying_the_assignment() ->
             receipt
         );
         assert_eq!(mail::in_flight(&db, 2)?, open);
+        // The caller is still working, so it takes its own notice by read.
+        for at in [5, 6] {
+            delivery::due(&store, &mut db, at)?;
+        }
+        if open {
+            assert!(
+                db.query_one("SELECT notice IS NULL FROM team_wait", [], |r| r
+                    .get::<_, bool>(0))?
+            );
+        } else {
+            let first = apply(&mut db, &read("first", "a"))?;
+            assert_eq!(
+                first["notice"]["reason"],
+                "No worker can make further progress. Check the results."
+            );
+            assert_eq!(first["sent"][0]["delivery"], receipt);
+            delivery::due(&store, &mut db, 7)?;
+            assert!(apply(&mut db, &read("again", "a"))?["notice"].is_null());
+        }
+        assert_eq!(
+            db.query_one("SELECT count(*) FROM attempt", [], |r| r.get::<_, i64>(0))?,
+            1
+        );
         assert!(delivery::freeze(&db.transaction()?, "b", None).is_err());
     }
     Ok(())

@@ -9,7 +9,7 @@ use super::{
     },
 };
 use anyhow::{Context, Result, ensure};
-use rig_rules::{Phase, State, Watch, team::wait_cycle};
+use rig_rules::{Phase, Watch, team::wait_cycle};
 use serde_json::Value;
 use std::collections::BTreeMap;
 pub(crate) mod delivery;
@@ -352,6 +352,21 @@ fn cycle(db: &Connection, caller: Id, targets: &[Id]) -> Result<bool> {
     }))
 }
 
+fn can_progress(
+    db: &Connection,
+    live: &Live,
+    at: Time,
+    id: Id,
+    rig: &str,
+    rows: &Rows,
+) -> Result<bool> {
+    Ok(rows.view(at).state.can_progress(
+        live.permit.contains_key(rig),
+        sleeping(db, id, rows)?,
+        mail::in_flight(db, id)?,
+    ))
+}
+
 pub(super) fn sleeping(db: &Connection, number: Id, rows: &Rows) -> Result<bool> {
     match rows.latest().turn {
         Some(turn) if matches!(turn.phase, Phase::Completed(_)) => {
@@ -588,10 +603,9 @@ impl Request {
             if look(tx, caller, id)?.is_none() {
                 cursors.insert(id, ResultAt::latest(tx, id)?.map_or(0, |s| s.id));
             }
-            reachable |= live.permit.contains_key(&key)
-                || matches!(rows.view(at).state, State::Working(_) | State::NeedsYou(_))
-                || sleeping(tx, id, &rows)?
-                || mail::in_flight(tx, id)?;
+            if !reachable {
+                reachable = can_progress(tx, live, at, id, &key, &rows)?;
+            }
         }
         if !results.is_empty() {
             results.sort_by_key(|r| r.id);

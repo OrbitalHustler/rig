@@ -415,11 +415,8 @@ fn check_exits(db: &Connection, live: &Live, at: Time) -> Result<()> {
             let n = row.get(0)?;
             let (rig, rows) = subject(db, n)?;
             if live.watch(&rig) != Watch::Current
-                || live.permit.contains_key(&rig)
                 || rows.held()
-                || matches!(rows.view(at).state, State::Working(_) | State::NeedsYou(_))
-                || sleeping(db, n, &rows)?
-                || mail::in_flight(db, n)?
+                || can_progress(db, live, at, n, &rig, &rows)?
             {
                 open = true;
                 break;
