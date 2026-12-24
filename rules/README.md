@@ -96,7 +96,7 @@ The first command includes seeded random lives. The second runs the ignored list
 Core serializes facts, authorized requests and deadlines with supplied time. Supply all live rows and the switch every time. Finished conversations with nothing outstanding can be omitted. Include referenced targets and the subject of each request.
 
 1. Reject reporting cycles. Taking over another pilot’s worker requires your yes. Deletion moves reporters, cards and unreported parked work up, skipping each subject. Preserve uncertain attempts.
-2. Only the holder closes a card with words. Read means entry into a turn. Neither Read nor Later closes anything. Permissions require your answer or resolution.
+2. Only the holder closes a card with words. Read means entry into a turn or handoff by `rig read`. Neither Read nor Later closes anything. Permissions require your answer or resolution.
 3. Trace waits through targets and holders to running work, deadlines or actionable user cards. Explain and refuse cycles even with clocks, dead ends, user-stopped targets and waits with unseen mail or unresolved cards needed for progress. Return unseen results immediately.
 4. Sleep requires a successful declaring turn and a valid wait. Pause active goals first. Restart on wake only if Rig paused a freshly active goal, the returned snapshot matches and no later pause intervened. Recheck paths after every change. Replace satisfied, expired or broken waits with the reason on incoming mail or one wake card, even when busy.
 5. User stops and cuts hold mail for user Resume. A user stop leaves existing waits intact. Done closes held mail and tells waiters it is over. Local failures report immediately. Otherwise a continuing goal gets its minute.
@@ -153,3 +153,11 @@ For teams, settle then call `Team::dashboard(now, details)`. Core sets `Details.
 - A sleeping conversation has its own section. A wake or reminder awaiting delivery shows as pending.
 
 `ts-rs` reads the same Serde attributes used for JSON. Its default features add four lockfile packages. The integration test compares declarations and a typed, serialized example against `desktop/dashboard/generated.ts`. Use the same derives and fixture check when the reader’s Rust type exists. See the [preview instructions](../desktop/dashboard/README.md).
+
+### Questions and command delivery
+
+A question is an open user card keyed by its Rig message number. Apply the selected answers in one transaction and settle once. Each successful answer closes the question and links one new card. A prior withdrawal refuses just that answer. Keep withdrawn drafts available for copying. Only the asking conversation can withdraw. Later leaves the card open and carries no deadline.
+
+Use a fresh shared attempt number for `read_mail`. Save its exact reply with the command receipt so replay returns the original list. Include the caller’s own open questions separately. Handing over the inbox is delivery, even without a provider turn. Open mail can be read again. Only the provider turn receives the reminder to check the list. The command returns the work itself. Edit takes an unclaimed user message out of both dispatch and command read. Put back the original on cancel, disconnect or restart. A claim or command receipt wins against a later edit even after handoff. Retain those attempts with open cards.
+
+While a turn runs, claim answers together for Now against that turn. Notes still wait. Keep the normal pause, hold and catch-up gates. A command can see an answer already in flight. It cannot recall the text. Preserve the provider attempt for reconciliation. A later failure must never dispose of mail handed over by command.

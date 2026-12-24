@@ -84,7 +84,7 @@ fn s4_question_goes_straight_to_the_user() {
     let mut t = setup(2);
     t.report_to(2, Some(1), false).unwrap();
     read(&mut t, 2, 1, Phase::Running(None));
-    t.send(1, Some(2), None, "why?".into(), 1).unwrap();
+    t.ask(2, 1, day(), 1).unwrap();
     assert_eq!(t.inbox(None).count(), 1);
     assert_eq!(
         t.close(Some(1), Cause::Message(1), "ok".into(), 2),
@@ -149,7 +149,7 @@ fn check_dashboard(t: &Team, now: Time) {
             | Cause::Lost(i) => Some(i),
         };
         let status = match c.content {
-            Content::Note(_) => Status::Answer,
+            Content::Note(_) | Content::Question(_) | Content::Answer { .. } => Status::Answer,
             Content::Stop(stop) => {
                 if who.and_then(|i| {
                     t.chats
@@ -261,12 +261,53 @@ fn random_lives() {
     }
 }
 fn life(seed: u64) {
+    run_life(seed, false);
+    run_life(seed, true);
+}
+fn run_life(seed: u64, questions: bool) {
     let mut rng = fastrand::Rng::with_seed(seed);
     let mut t = setup(20);
     for n in 1..=400 {
         let i = *t.chats.keys().nth(rng.usize(..20)).unwrap();
         let j = *t.chats.keys().nth(rng.usize(..20)).unwrap();
-        match rng.u8(0..22) {
+        match rng.u8(0..if questions { 29 } else { 22 }) {
+            22 | 23 => t.ask(i, n, day(), n).unwrap(),
+            24 | 25 => {
+                let question = t.inbox(None).find_map(|(k, c)| match k {
+                    Cause::Message(q) if matches!(c.content, Content::Question(_)) => {
+                        Some((c.from.unwrap(), q))
+                    }
+                    _ => None,
+                });
+                if let Some((who, q)) = question {
+                    if rng.bool() {
+                        t.take_back(who, q, n).unwrap();
+                    } else if t.chats.contains_key(&who) {
+                        t.answer(who, q, n, "Friday".into(), n).unwrap();
+                        assert!(t.take_back(who, q, n).unwrap().is_some());
+                    }
+                }
+            }
+            26..=28 => {
+                if matches!(
+                    t.chats[&i].see.latest().turn,
+                    Some(Turn {
+                        phase: Phase::Running(_),
+                        ..
+                    })
+                ) {
+                    let mail = t.read_mail(n, i, n).unwrap();
+                    for k in mail {
+                        assert!(t.read(i, k));
+                        if let Cause::Message(m) = k {
+                            assert!(t.edit(i, m).is_err());
+                        }
+                        if t.cards[&k].closed.is_none() {
+                            t.later(i, k, "next".into()).unwrap();
+                        }
+                    }
+                }
+            }
             17 => read(&mut t, i, n, Phase::Failed(n)),
             18 => {
                 if let Some(turn) = t.chats[&i].see.latest().turn {
@@ -1149,4 +1190,199 @@ fn a_new_goal_after_import_holds_mail_until_the_gap_ends() {
     assert!(with_mail.due(1, 101 + GOAL_GAP).is_some());
     t.settle(101 + GOAL_GAP);
     dashboard(&t, 101 + GOAL_GAP, &[stop(1, Stop::GoalStalled)]);
+}
+fn day() -> Question {
+    Question {
+        text: "Which day?".into(),
+        why: Some("Book the van".into()),
+        choices: vec!["Friday".into(), "Saturday".into()],
+    }
+}
+#[test]
+fn s4_ten_questions_with_withdrawal_in_both_orders() {
+    let mut t = setup(2);
+    read(&mut t, 2, 1, Phase::Running(None));
+    for n in 1..=10 {
+        t.ask(2, n, day(), n).unwrap();
+    }
+    let mut t = t.clone();
+    assert_eq!(t.take_back(1, 1, 11), Err(Refusal::NotHolder));
+    assert_eq!(t.take_back(2, 1, 11), Ok(None));
+    assert_eq!(t.answer(2, 1, 11, "Friday".into(), 12), Err(Refusal::Stale));
+    t.answer(2, 2, 12, "Friday".into(), 12).unwrap();
+    assert_eq!(
+        t.answer(2, 2, 13, "Saturday".into(), 12),
+        Err(Refusal::Stale)
+    );
+    assert_eq!(t.take_back(2, 2, 13), Ok(Some(12)));
+    assert_eq!(t.inbox(None).count(), 8);
+    assert_eq!(t.inbox(Some(2)).count(), 1);
+    assert_eq!(t.chats[&2].see.latest().turn.unwrap().id, id(1));
+    t.delete(2, 14).unwrap();
+    assert_eq!(
+        t.answer(2, 3, 14, "Friday".into(), 14),
+        Err(Refusal::Missing)
+    );
+    assert!(t.cards[&Cause::Message(3)].closed.is_none());
+}
+
+#[test]
+fn s2_s12_answers_join_work_as_one_batch_and_notes_wait() {
+    let mut t = setup(1);
+    read(&mut t, 1, 1, Phase::Running(None));
+    t.send(1, None, Some(1), "note".into(), 1).unwrap();
+    for n in 2..=3 {
+        t.ask(1, n, day(), n).unwrap();
+        t.answer(1, n, n + 2, "Saturday".into(), 4).unwrap();
+    }
+    let [a, b] = [Cause::Message(4), Cause::Message(5)];
+    assert_eq!(t.claim(1, 1, 4).unwrap().mail, [a, b]);
+    assert!(t.edit(1, 4).is_err());
+    t.outcome(1, Evidence::Read(id(1)), 5);
+    t.later(1, a, "after the quote".into()).unwrap();
+    t.close(Some(1), b, "booked".into(), 6).unwrap();
+    assert!(t.wake(1, 6).is_empty());
+    read(&mut t, 1, 1, Phase::Completed(7));
+    assert_eq!(
+        t.claim(2, 1, 7).unwrap().mail,
+        [Cause::Message(1), Cause::Reminder(1, id(1))]
+    );
+    t.outcome(2, Evidence::Read(id(8)), 8);
+    read(&mut t, 1, 8, Phase::Completed(9));
+    assert_eq!(t.cards[&a].later.as_deref(), Some("after the quote"));
+    assert_eq!(t.leftovers(1).0, [Cause::Message(1), a]);
+    assert!(t.wake(1, 9).is_empty());
+}
+#[test]
+fn s4_answer_wakes_a_waiter_but_respects_a_stop() {
+    let mut t = setup(1);
+    read(&mut t, 1, 1, Phase::Running(None));
+    t.ask(1, 1, day(), 1).unwrap();
+    t.wait(
+        1,
+        id(1),
+        Wait {
+            request: Some(Cause::Message(1)),
+            ..Wait::default()
+        },
+        1,
+    )
+    .unwrap();
+    read(&mut t, 1, 1, Phase::Completed(2));
+    assert!(t.asleep(1));
+    t.answer(1, 1, 2, "Saturday".into(), 3).unwrap();
+    t.settle(3);
+    assert!(!t.asleep(1));
+    assert!(t.wake(1, 3).contains(&Cause::Message(2)));
+    read(&mut t, 1, 4, Phase::Interrupted(4));
+    assert!(t.wake(1, 4).is_empty());
+}
+#[test]
+fn command_hands_over_the_edited_answer_before_any_turn_receipt() {
+    let mut t = setup(1);
+    t.ask(1, 1, day(), 1).unwrap();
+    t.answer(1, 1, 2, "Friday".into(), 2).unwrap();
+    let k = Cause::Message(2);
+    t.edit(1, 2).unwrap();
+    assert!(t.read_mail(1, 1, 3).unwrap().is_empty());
+    assert!(t.claim(2, 1, 3).is_none());
+    assert!(!t.read(1, k));
+    t.put_back(1, 2, Some("Saturday".into())).unwrap();
+    assert_eq!(t.read_mail(3, 1, 4).unwrap(), [k]);
+    assert!(t.read(1, k));
+    assert_eq!(
+        t.cards[&k].content,
+        Content::Answer {
+            question: 1,
+            text: "Saturday".into()
+        }
+    );
+    assert!(t.edit(1, 2).is_err());
+    assert!(t.claim(4, 1, 4).is_none());
+    t.later(1, k, "after quote".into()).unwrap();
+    t.close(Some(1), k, "booked".into(), 5).unwrap();
+    check(&t, 5);
+}
+#[test]
+fn a_command_receipt_survives_an_earlier_failed_send() {
+    for late in [false, true] {
+        let mut t = setup(1);
+        read(&mut t, 1, 1, Phase::Running(None));
+        t.ask(1, 1, day(), 1).unwrap();
+        t.answer(1, 1, 2, "Friday".into(), 2).unwrap();
+        let k = Cause::Message(2);
+        t.claim(1, 1, 2).unwrap();
+        if !late {
+            t.outcome(1, Evidence::Unknown, 3);
+        }
+        assert_eq!(t.read_mail(2, 1, 4).unwrap(), [k]);
+        t.outcome(1, Evidence::Refused, 5);
+        assert!(t.read(1, k));
+        assert_eq!(t.inbox(None).count(), 0);
+        assert_eq!(t.inbox(Some(1)).count(), 1);
+        assert!(t.wake(1, 6).is_empty());
+        check(&t, 6);
+    }
+}
+
+#[test]
+fn edited_answer_survives_agent_done_but_not_user_done_on_an_interruption() {
+    let mut t = setup(1);
+    read(&mut t, 1, 1, Phase::Running(None));
+    t.ask(1, 1, day(), 1).unwrap();
+    t.answer(1, 1, 2, "Friday".into(), 2).unwrap();
+    t.edit(1, 2).unwrap();
+    let k = Cause::Message(t.take_back(1, 1, 3).unwrap().unwrap());
+    assert_eq!(t.close(Some(1), k, "ok".into(), 3), Err(Refusal::Stale));
+    assert_eq!(t.later(1, k, "later".into()), Err(Refusal::Stale));
+    t.put_back(1, 2, Some("Saturday".into())).unwrap();
+    t.edit(1, 2).unwrap();
+    read(&mut t, 1, 2, Phase::Interrupted(4));
+    t.decide(Event::Observe(1, Input::Done(id(2))), 5).unwrap();
+    assert!(t.cards[&k].closed.is_some());
+    assert!(!t.cards[&k].editing);
+}
+#[test]
+fn handoff_does_not_make_claimed_words_editable() {
+    for how in 0..3 {
+        let mut t = setup(2);
+        t.report_to(2, Some(1), false).unwrap();
+        t.ask(2, 1, day(), 1).unwrap();
+        t.answer(2, 1, 2, "Friday".into(), 2).unwrap();
+        match how {
+            0 => {
+                t.read_mail(1, 2, 3).unwrap();
+            }
+            1 => {
+                t.claim(1, 2, 3).unwrap();
+            }
+            _ => {}
+        }
+        t.delete(2, 4).unwrap();
+        assert_eq!(t.edit(1, 2).is_ok(), how == 2);
+        assert_eq!(t.wake(1, 4).contains(&Cause::Message(2)), how != 2);
+    }
+}
+#[test]
+fn reading_mail_during_a_reminder_does_not_start_another_turn() {
+    for early in [false, true] {
+        let mut t = setup(1);
+        read(&mut t, 1, 1, Phase::Running(None));
+        t.send(1, None, Some(1), "later".into(), 1).unwrap();
+        t.read_mail(1, 1, 1).unwrap();
+        read(&mut t, 1, 1, Phase::Completed(2));
+        assert_eq!(t.claim(2, 1, 2).unwrap().mail, [Cause::Reminder(1, id(1))]);
+        t.outcome(2, Evidence::Unknown, 2);
+        read(&mut t, 1, 3, Phase::Running(None));
+        if early {
+            t.outcome(2, Evidence::Read(id(3)), 3);
+        }
+        t.read_mail(3, 1, 3).unwrap();
+        read(&mut t, 1, 3, Phase::Completed(4));
+        assert!(t.wake(1, 4).is_empty());
+        t.outcome(2, Evidence::Read(id(3)), 5);
+        t.settle(5);
+        assert!(t.cards.contains_key(&Cause::Result(1, id(3))));
+        assert!(t.wake(1, 5).is_empty());
+    }
 }

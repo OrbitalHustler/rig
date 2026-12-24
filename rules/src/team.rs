@@ -26,6 +26,8 @@ pub enum Cause {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Content {
     Note(String),
+    Question(Question),
+    Answer { question: u64, text: String },
     Stop(Stop),
     Woke(Reason),
     Reminder,
@@ -40,6 +42,8 @@ pub struct Card {
     pub holder: Party,
     pub at: Time,
     pub content: Content,
+    pub later: Option<String>,
+    pub editing: bool,
     pub closed: Option<(String, Time)>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -100,6 +104,8 @@ impl Team {
             at,
             content,
             closed: None,
+            later: None,
+            editing: false,
         });
     }
 
@@ -114,7 +120,7 @@ impl Team {
         if card.holder != holder {
             return Err(Refusal::NotHolder);
         }
-        if card.closed.is_some() || reason.trim().is_empty() {
+        if card.editing || card.closed.is_some() || reason.trim().is_empty() {
             return Err(Refusal::Stale);
         }
         // Resolving a delivery explicitly disposes of its still-undelivered
@@ -130,7 +136,12 @@ impl Team {
             c.closed = Some((reason.clone(), now));
             if let Cause::Delivery(id) = k {
                 let a = &self.attempts[&id];
-                closing.extend(a.mail.iter().map(|&m| (Some(a.who), m)));
+                closing.extend(
+                    a.mail
+                        .iter()
+                        .filter(|&&m| !self.read(a.who, m))
+                        .map(|&m| (Some(a.who), m)),
+                );
             }
         }
         Ok(())
@@ -147,7 +158,7 @@ impl Team {
     pub fn leftovers(&self, i: Id) -> (Vec<Cause>, Vec<Id>) {
         let open = self
             .inbox(Some(i))
-            .filter_map(|(k, _)| (!matches!(k, Cause::Reminder(..))).then_some(k))
+            .filter_map(|(k, c)| (!c.editing && !matches!(k, Cause::Reminder(..))).then_some(k))
             .collect();
         (open, self.running_workers(i))
     }
@@ -293,6 +304,7 @@ impl Team {
         rows.decide(Input::Done(turn), now);
         let held: Vec<_> = self.inbox(Some(who)).map(|(k, _)| k).collect();
         for cause in held {
+            self.cards.get_mut(&cause).unwrap().editing = false;
             self.close(Some(who), cause, "it is over".into(), now)?;
         }
         Ok(())
@@ -310,6 +322,7 @@ impl Team {
             if card.holder != Some(who) {
                 continue;
             }
+            card.editing = false;
             if card.closed.is_some() {
                 if matches!(key, Cause::Result(..)) {
                     parked.push(key);
@@ -512,6 +525,8 @@ impl Rows {
     }
 }
 
+mod questions;
+pub use questions::*;
 mod dispatch;
 pub use dispatch::*;
 

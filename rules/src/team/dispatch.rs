@@ -7,6 +7,7 @@ pub enum Evidence {
     Queued,
     Refused,
     Read(TurnId),
+    ByCommand,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attempt {
@@ -17,9 +18,11 @@ pub struct Attempt {
 
 impl Team {
     pub fn read(&self, who: Id, k: Cause) -> bool {
-        self.attempts
-            .values()
-            .any(|a| a.who == who && a.mail.contains(&k) && matches!(a.evidence, Evidence::Read(_)))
+        self.attempts.values().any(|a| {
+            a.who == who
+                && a.mail.contains(&k)
+                && matches!(a.evidence, Evidence::Read(_) | Evidence::ByCommand)
+        })
     }
 
     pub(super) fn running_workers(&self, who: Id) -> Vec<Id> {
@@ -55,7 +58,10 @@ impl Team {
     pub fn due(&self, who: Id, now: Time) -> Option<Attempt> {
         let chat = self.eligible(who)?;
         if self.goal_action(who).is_some()
-            || matches!(chat.see.state(now), State::Working(_) | State::NeedsYou(_))
+            || matches!(
+                chat.see.state(now),
+                State::Working(Work::WaitingForGoalTurn)
+            )
             || self
                 .attempts
                 .values()
@@ -63,7 +69,19 @@ impl Team {
         {
             return None;
         }
-        let mut mail: Vec<_> = self.unsent(who).collect();
+        let running = matches!(
+            chat.see.latest().turn,
+            Some(Turn {
+                phase: Phase::Running(_),
+                ..
+            })
+        );
+        let mut mail: Vec<_> = self
+            .unsent(who)
+            .filter(|(_, c)| {
+                !c.editing && (!running || matches!(c.content, Content::Answer { .. }))
+            })
+            .collect();
         mail.sort_by_key(|(_, c)| (c.from.is_some(), c.at));
         (!mail.is_empty()).then(|| Attempt {
             who,
@@ -92,13 +110,44 @@ impl Team {
         self.attempts.get(&id)
     }
 
+    /// Commit this receipt and the exact command reply together. No Codex turn is required.
+    pub fn read_mail(&mut self, id: u64, who: Id, now: Time) -> Result<Vec<Cause>, Refusal> {
+        if !self.chats.contains_key(&who) {
+            return Err(Refusal::Missing);
+        }
+        if self.attempts.contains_key(&id) {
+            return Err(Refusal::Stale);
+        }
+        // List actual work. Only a turn receives the instruction to check this list.
+        let (mail, _) = self.leftovers(who);
+        self.attempts.insert(
+            id,
+            Attempt {
+                who,
+                mail: mail.clone(),
+                evidence: Evidence::ByCommand,
+            },
+        );
+        for (n, a) in &self.attempts {
+            if a.who == who
+                && a.mail.iter().all(|k| mail.contains(k) || !self.open(*k))
+                && let Some(c) = self.cards.get_mut(&Cause::Delivery(*n))
+            {
+                c.closed.get_or_insert(("read by command".into(), now));
+            }
+        }
+        Ok(mail)
+    }
+
     /// On recovery reconcile every Pending attempt against history and queue.
     pub fn outcome(&mut self, id: u64, evidence: Evidence, now: Time) {
         let Some(a) = self.attempts.get_mut(&id) else {
             return;
         };
-        if matches!(a.evidence, Evidence::Read(_) | Evidence::Refused)
-            || evidence == Evidence::Pending
+        if matches!(
+            a.evidence,
+            Evidence::Read(_) | Evidence::ByCommand | Evidence::Refused
+        ) || matches!(evidence, Evidence::Pending | Evidence::ByCommand)
         {
             return;
         }
@@ -117,6 +166,9 @@ impl Team {
                 card.closed.get_or_insert(("confirmed".into(), now));
             }
         } else {
+            if self.attempts[&id].mail.iter().all(|&k| self.read(who, k)) {
+                return;
+            }
             let holder = if evidence == Evidence::Refused {
                 self.chats.get(&who).and_then(|c| c.pilot)
             } else {
