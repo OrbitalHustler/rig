@@ -56,14 +56,16 @@ class Observer:
             self.proc.stdout.close()
             self.proc = None
 
-    def see(self, t, state, turn=None, goal=None):
+    def see(self, t, state, turn=None, goal=None, line=None):
         def matches():
             row = self.rows.get(t)
             if row and row["state"] == state and row["watch"] == "Current" and row["goal"] == goal:
+                if line and row["line"] != line:
+                    return None
                 if turn is None or row["id"] == turn:
                     return row
         try:
-            return until(matches, 6)
+            return until(matches, 12 if line else 6)
         except TimeoutError:
             raise AssertionError((t, state, turn, goal, self.rows, self.proc.poll())) from None
 
@@ -81,12 +83,15 @@ def trial(index):
         stack.callback(live.stop)
         stack.callback(cut.stop)
 
-        def agree(t, state, goal=None):
+        def agree(t, state, goal=None, task=None):
             last = c.turns(t)[-1]["id"]
-            expected = live.see(t, state, last, goal)
+            # Active can precede the message. Allow the existing ten-second
+            # refresh to see it before comparing live and cold readers.
+            line = dict(kind="task", text=task) if task else None
+            expected = live.see(t, state, last, goal, line)
             if not cut.proc:
                 cut.start()
-            assert cut.see(t, state, last, goal) == expected
+            assert cut.see(t, state, last, goal, line) == expected
             assert live.peer == cut.peer == lab.server.pid
             return expected
 
@@ -101,7 +106,7 @@ def trial(index):
             term.submit("hold")
             until(lab.plan.empty)
             maybe_cut()
-            agree(a, "Running")
+            agree(a, "Running", task="hold")
             gate.set()
             agree(a, "Finished")
             lab.plan.put(dict(cmd="printf ok > receipt", sandbox_permissions="require_escalated",
@@ -110,18 +115,18 @@ def trial(index):
             term.submit("test question")
             term.see("Create the disposable receipt?")
             cut.stop()
-            agree(a, "Permission")
+            agree(a, "Permission", task="test question")
             cut.stop()
             term.enter()
             until(lab.plan.empty)
-            agree(a, "Running")
+            agree(a, "Running", task="test question")
             gate.set()
             agree(a, "Finished")
             assert (lab.cwd / "receipt").read_text() == "ok"
             gate = lab.hold()
             term.submit("cancel")
             until(lab.plan.empty)
-            agree(a, "Running")
+            agree(a, "Running", task="cancel")
             term.see("esc to interrupt")
             maybe_cut()
             os.write(term.fd, b"\x1b")
@@ -134,17 +139,17 @@ def trial(index):
             before = len(c.turns(a))
             c.call("thread/goal/set", threadId=a, status="active", objective="Keep working.", origin="user")
             until(lambda: lab.plan.qsize() == 1)
-            agree(a, "Running", "Active")
+            assert agree(a, "Running", "Active")["line"] == dict(kind="goal", text="Keep working.")
             maybe_cut()
             first.set()
             until(lab.plan.empty)
             assert len(c.turns(a)) >= before + 2
-            agree(a, "Running", "Active")
+            assert agree(a, "Running", "Active")["line"] == dict(kind="goal", text="Keep working.")
             term.submit("/goal pause")
-            agree(a, "Running", "Paused")
+            assert agree(a, "Running", "Paused")["line"] is None
             maybe_cut()
             second.set()
-            agree(a, "Finished", "Paused")
+            assert agree(a, "Finished", "Paused")["line"] == dict(kind="reply", text="ACK")
             c.call("thread/goal/set", threadId=a, status="complete", origin="user")
             agree(a, "Finished", "Complete")
             c.call("thread/goal/clear", threadId=a)
@@ -155,15 +160,15 @@ def trial(index):
                 one = lab.hold()
                 term.submit("one")
                 until(lab.plan.empty)
-                agree(a, "Running")
+                agree(a, "Running", task="one")
                 two = lab.hold()
                 other.submit("two")
                 until(lab.plan.empty)
                 maybe_cut()
-                agree(b, "Running")
+                agree(b, "Running", task="two")
                 two.set()
                 agree(b, "Finished")
-                agree(a, "Running")
+                agree(a, "Running", task="one")
                 one.set()
                 agree(a, "Finished")
                 print(index, "interleaved turns")
@@ -183,7 +188,7 @@ def trial(index):
         lab.stop()
         until(lambda: live.rows[a]["watch"].startswith("NotWatching"))
         c = lab.start()
-        agree(a, "Finished")
+        assert agree(a, "Finished")["line"] == dict(kind="reply", text="cold-answer")
         assert a not in c.call("thread/loaded/list")["data"]
         print(index, "missed turns, sleeping readback")
 
@@ -191,7 +196,7 @@ def trial(index):
             gate = lab.hold()
             term.submit("kill")
             until(lab.plan.empty)
-            agree(b, "Running")
+            agree(b, "Running", task="kill")
             maybe_cut()
             lab.server.kill()
             lab.server.wait(5)

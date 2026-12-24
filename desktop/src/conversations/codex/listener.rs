@@ -15,6 +15,14 @@ mod facts;
 #[cfg(test)]
 mod proof;
 
+#[derive(Debug, PartialEq, serde::Serialize)]
+#[serde(tag = "kind", content = "text", rename_all = "camelCase")]
+pub(crate) enum TurnLine {
+    Task(String),
+    Goal(String),
+    Reply(String),
+}
+
 fn now() -> Time {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -72,7 +80,7 @@ impl<'a> Session<'a> {
 
     fn follow(
         &mut self,
-        emit: &mut impl FnMut(&str, Input),
+        emit: &mut impl FnMut(&str, Input, Option<TurnLine>),
         stop: &impl Fn() -> bool,
         failed: &mut BTreeMap<String, Time>,
     ) -> Result<()> {
@@ -99,24 +107,25 @@ impl<'a> Session<'a> {
             // of the timed-out thread when we enqueue the full set again.
             if let Some(t) = self.dirty.pop_front() {
                 let metadata = self.read("thread/read", json!({"threadId":t}))?;
+                let goal = self.read("thread/goal/get", json!({"threadId":t}))?;
+                // The first message can appear just after the active notification.
                 let history = self.read(
                     "thread/turns/list",
-                    json!({"threadId":t,"sortDirection":"desc","limit":1,"itemsView":"notLoaded"}),
+                    json!({"threadId":t,"sortDirection":"desc","limit":1,"itemsView":"summary"}),
                 )?;
-                let goal = self.read("thread/goal/get", json!({"threadId":t}))?;
                 // Discard a mixed snapshot if Codex changed during any of the three reads.
                 if self.dirty.contains(&t) {
                     continue;
                 }
                 match facts::snapshot(&t, metadata, history, goal) {
-                    Ok(snapshot) => {
-                        emit(&t, Input::Read(snapshot));
+                    Ok((snapshot, words)) => {
+                        emit(&t, Input::Read(snapshot), words);
                         failed.remove(&t);
-                        emit(&t, Input::Observe(Watch::Current));
+                        emit(&t, Input::Observe(Watch::Current), None);
                     }
                     Err(_) => {
                         let since = *failed.entry(t.clone()).or_insert_with(now);
-                        emit(&t, Input::Observe(Watch::NotWatching { since }));
+                        emit(&t, Input::Observe(Watch::NotWatching { since }), None);
                     }
                 }
             }
@@ -154,12 +163,13 @@ async fn receive(client: &mut Client) -> Result<Value> {
 }
 
 /// Run on a dedicated blocking worker. The caller routes each thread to its Rig
-/// conversation and consumes inputs synchronously in the order supplied.
+/// conversation and consumes inputs synchronously in the order supplied. Replace the
+/// line on each Read (including None). Observe changes only watch status.
 pub(crate) fn listen(
     root: &str,
     threads: &BTreeSet<String>,
     mut connected: impl FnMut(u32, &str),
-    mut emit: impl FnMut(&str, Input),
+    mut emit: impl FnMut(&str, Input, Option<TurnLine>),
     stop: impl Fn() -> bool,
 ) {
     let mut failed = BTreeMap::new();
@@ -173,7 +183,7 @@ pub(crate) fn listen(
             }
             for t in threads {
                 if !failed.contains_key(t) {
-                    emit(t, Input::Observe(Watch::CatchingUp));
+                    emit(t, Input::Observe(Watch::CatchingUp), None);
                 }
             }
             let _ = session.follow(&mut emit, &stop, &mut failed);
@@ -185,7 +195,7 @@ pub(crate) fn listen(
             if !failed.contains_key(t) {
                 let since = now();
                 failed.insert(t.clone(), since);
-                emit(t, Input::Observe(Watch::NotWatching { since }));
+                emit(t, Input::Observe(Watch::NotWatching { since }), None);
             }
         }
         std::thread::sleep(Duration::from_millis(250));

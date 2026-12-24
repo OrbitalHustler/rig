@@ -7,7 +7,7 @@ The dashboard and command both use the same view.
 ## One call
 
 1. Core loads that conversation’s live `Rows` and supplies Unix seconds.
-2. `rows.decide(input, now)` applies one fact or an authorized Done request.
+2. Use `rows.observe(id, input, now)` for listener facts and `rows.act(id, history, click, now)` for Window actions. Both use the same row decisions. Save returned journal changes with the causing event.
 3. On `Changed`, Core commits the updated rows with author, cause and previous values. `Unchanged` and `Stale` need no write.
 4. `rows.view(now)` derives state, reason, section, goal and watch status. Refresh on changes and time boundaries. A deadline needs no write.
 
@@ -18,7 +18,7 @@ Core maps each thread to the same Rig conversation on both paths.
 
 | Input field | Source |
 | --- | --- |
-| Read.turn.id | First ID in descending `thread/turns/list` with limit 1 and itemsView notLoaded. An empty list means no turns. Codex orders the history and UUIDv7 identifies its latest turn. A revert can return an older ID or empty history. A non-v7 ID makes this conversation unavailable. |
+| Read.turn.id | First ID in descending `thread/turns/list` with limit 1 and itemsView summary. An empty list means no turns. Codex orders the history and UUIDv7 identifies its latest turn. A revert can return an older ID or empty history. A non-v7 ID makes this conversation unavailable. |
 | Read.turn.phase | `status` inProgress gives Running. Any ended turn missing `completedAt` gives Abandoned. Otherwise interrupted gives Interrupted(time), completed gives Completed(time), failed gives Failed(time) or UsageLimited for `error.codexErrorInfo = usageLimitExceeded` |
 | Running(need) | `thread/read` status.activeFlags, with waitingOnApproval first, then waitingOnUserInput, otherwise neither |
 | Read.goal.status, updated | `thread/goal/get` returns null (clear) or `ThreadGoal.status` and `updatedAt` in seconds |
@@ -32,12 +32,14 @@ If a notification arrives during a read, repeat the read. A failed read leaves t
 A ten-second refresh repairs missed notifications. Test notification delivery separately with refresh disabled. Queued threads keep their place across reconnects. See projects only the latest turn, including for a sleeping conversation.
 The listener reports peer changes by PID and process start identity outside the rules.
 
-Only a turn end creates attention. Show the current goal beside the turn, even after Done.
+Only a new turn end creates a stop. Show the current goal beside the turn, even after Done.
 An active goal gives a completed turn one minute for continuation. A usage-limit turn error qualifies for Resume all.
 A goal status alone cannot prove a cut. Codex handles [usage errors during a turn](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/ext/goal/src/extension.rs#L429-L456) and can [apply a lower budget immediately](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/state/src/runtime/goals.rs#L1342-L1386).
 A same-second change and reversal while disconnected may be invisible.
 
-See keeps one latest snapshot, watch phase and Done receipt per conversation.
+Core saves the optional latest snapshot, the ID of any turn settled at enrollment and the Done receipt. Watch lives in memory and restarts catching up. A missing snapshot means first read. Even an empty read counts. The first read of an already ended turn settles it without a card, journal change or Done time, including after restart or revert. A live turn, native request or goal gap still counts. A running correction or new goal gap on the same turn cancels its historical settlement. A historical interruption still holds new mail for human action.
+
+For a new chat persist its initial empty read before work begins. For an existing or imported chat, start with no saved snapshot. Reconnect always uses the saved rows. The listener comparison starts both observers from the same empty enrollment.
 No native request IDs, question counts or answers are needed until Act.
 
 ## Invariants
@@ -94,7 +96,7 @@ The first command includes seeded random lives. The second runs the ignored list
 Core serializes facts, authorized requests and deadlines with supplied time. Supply all live rows and the switch every time. Finished conversations with nothing outstanding can be omitted. Include referenced targets and the subject of each request.
 
 1. Reject reporting cycles. Taking over another pilot’s worker requires your yes. Deletion moves reporters, cards and unreported parked work up, skipping each subject. Preserve uncertain attempts.
-2. Only the holder closes a card with words. Read means entry into a turn. Neither Read nor Later closes anything. Permissions require your answer or resolution.
+2. Only the holder closes a card with words. Read means entry into a turn or handoff by `rig read`. Neither Read nor Later closes anything. Permissions require your answer or resolution.
 3. Trace waits through targets and holders to running work, deadlines or actionable user cards. Explain and refuse cycles even with clocks, dead ends, user-stopped targets and waits with unseen mail or unresolved cards needed for progress. Return unseen results immediately.
 4. Sleep requires a successful declaring turn and a valid wait. Pause active goals first. Restart on wake only if Rig paused a freshly active goal, the returned snapshot matches and no later pause intervened. Recheck paths after every change. Replace satisfied, expired or broken waits with the reason on incoming mail or one wake card, even when busy.
 5. User stops and cuts hold mail for user Resume. A user stop leaves existing waits intact. Done closes held mail and tells waiters it is over. Local failures report immediately. Otherwise a continuing goal gets its minute.
@@ -136,3 +138,26 @@ Read one latest snapshot per conversation. Earlier stops remain in history. Look
 - **Message with no promised answer.** Require a named open request or deadline. Closing without replying wakes the waiter with that fact.
 - **Unreachable pilot.** Send failure immediately to the pilot’s owner. No elapsed-time escalation.
 - **Uncertain goal ownership.** After a gap that could hide another pause in the same second, ask you before restarting.
+
+## Dashboard
+
+For See, use `Dashboard::default()` and `push(id, rows, now, details)` once per bound Codex conversation in tree order, including quiet and put-away chats. Append visible bound Claude names and IDs to `terminal`. For All, use `Rows::dashboard` with put-away filtering off to get the action even on a hidden Done row. Preserve the listing when no dashboard row exists.
+
+Core supplies `Details.history` from the last committed history entry for this conversation. Advance it on every changed read (including excerpt corrections) and receipt, never on an identical read. Echo that ID, the Rig number and turn UUID as strings. Resolve the number and pass the parsed click and current history ID to `act` inside one write transaction. A delayed Done after a cut was corrected and a delayed Undo after a second Done must both fail even if the turn UUID and second match. Undo expires exactly 24 hours after Done.
+
+For teams, settle then call `Team::dashboard(now, details)`. Core sets `Details.put_away` when there is at least one node link and all linked nodes are deleted. Derive it for each projection. Hide quiet delegated results and recent Done rows until a node returns. Show work, waits, pending mail and user attention regardless. Supply each live conversation’s tree order, title, ordered node paths, agent, current line and known start time from the same snapshot. Core supplies string node IDs. The rules stringify conversation and turn IDs and leave unknown times null. Native requests have no known start time.
+
+- The user’s open cards appear once per conversation, alongside any native request or interruption. The primary reason accounts for one need and `mail` lists the others.
+- A result follows its actual holder even after reassignment. A delegated result is context under a visible pilot, never an alert. A deleted sender’s open mail remains visible without a link.
+- Done targets the current user result or interruption. Undo follows a recent user receipt, even beside a question. Stale rows keep their reason without actions.
+- A sleeping conversation has its own section. A wake or reminder awaiting delivery shows as pending.
+
+`ts-rs` reads the same Serde attributes used for JSON. Its default features add four lockfile packages. The integration test compares declarations and a typed, serialized example against `desktop/dashboard/generated.ts`. Use the same derives and fixture check when the reader’s Rust type exists. See the [preview instructions](../desktop/dashboard/README.md).
+
+### Questions and command delivery
+
+A question is an open user card keyed by its Rig message number. Apply the selected answers in one transaction and settle once. Each successful answer closes the question and links one new card. A prior withdrawal refuses just that answer. Keep withdrawn drafts available for copying. Only the asking conversation can withdraw. Later leaves the card open and carries no deadline.
+
+Use a fresh shared attempt number for `read_mail`. Save its exact reply with the command receipt so replay returns the original list. Include the caller’s own open questions separately. Handing over the inbox is delivery, even without a provider turn. Open mail can be read again. Only the provider turn receives the reminder to check the list. The command returns the work itself. Edit takes an unclaimed user message out of both dispatch and command read. Put back the original on cancel, disconnect or restart. A claim or command receipt wins against a later edit even after handoff. Retain those attempts with open cards.
+
+While a turn runs, claim answers together for Now against that turn. Notes still wait. Keep the normal pause, hold and catch-up gates. A command can see an answer already in flight. It cannot recall the text. Preserve the provider attempt for reconciliation. A later failure must never dispose of mail handed over by command.

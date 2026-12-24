@@ -1,0 +1,205 @@
+.db-team {
+	padding: 15px 20px 16px;
+}
+.db-team + .db-team {
+	border-top: 1px solid var(--edge);
+}
+.db-row {
+	display: grid;
+	grid-template-columns: 252px minmax(0, 1fr) 60px;
+	align-items: start;
+	gap: 0 24px;
+}
+.db-who,
+.db-name,
+.db-status {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+.db-who {
+	align-items: start;
+	gap: 12px;
+}
+.db-who > .db-badge {
+	margin-top: -4px;
+}
+.db-meta,
+.db-what {
+	min-width: 0;
+}
+.db-name {
+	align-items: baseline;
+	flex-wrap: wrap;
+	gap: 1px 8px;
+}
+.db-name a {
+	font-weight: 500;
+	max-width: 100%;
+}
+.db-row time,
+.db-paths {
+	font-size: 12.5px;
+	color: var(--quiet);
+}
+.db-row time {
+	flex: none;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+.db-name a,
+.db-paths a,
+.db-words {
+	display: block;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	overflow: hidden;
+}
+.db-words {
+	color: var(--sub);
+}
+.db-words:not([data-kind="reply"]) {
+	color: var(--quiet);
+	font-size: 13px;
+}
+.db-status {
+	flex-wrap: wrap;
+	gap: 4px 10px;
+	font-weight: 500;
+	line-height: 21px;
+}
+.db-status:not(:empty) + .db-words {
+	margin-top: 3px;
+}
+.db-goal,
+.db-stale,
+.db-reason {
+	font-size: 13px;
+}
+.db-goal {
+	color: var(--quiet);
+	font-weight: 400;
+}
+.db-row[data-section="Your turn"] .db-reason {
+	font-size: 14px;
+}
+.db-row[data-section="Interrupted"] .db-reason {
+	color: #f08a7c;
+}
+.db-row:is([data-reason="Asks permission"], [data-reason="Needs an answer"])
+	.db-reason,
+.db-stale {
+	background: #392b15;
+	color: #ecb354;
+	border-radius: 5px;
+	padding: 1px 7px;
+	font-size: 12px;
+	line-height: 18px;
+}
+.db .db-action {
+	align-self: center;
+	justify-content: center;
+	background: #202227;
+	border: 1px solid #343740;
+	height: 30px;
+	border-radius: 8px;
+	font-size: 13px;
+	font-weight: 500;
+}
+.db .db-action:hover {
+	background: #2b2e34;
+	border-color: #484b55;
+}
+.db-row:not(:has(.db-action)) .db-what {
+	grid-column: 2 / -1;
+}
+.db-row[data-child="true"] {
+	--size: 20px;
+	font-size: 13.5px;
+	align-items: center;
+	padding: 4px 0;
+}
+.db-row[data-child="true"] .db-who {
+	padding-left: calc(20px + var(--depth) * 18px);
+	gap: 10px;
+	align-items: center;
+}
+.db-row[data-child="true"] .db-badge,
+.db-row[data-section="Done recently"] .db-badge {
+	margin: 0;
+}
+.db-row[data-child="true"] .db-what,
+.db-row:has(.db-words:not([data-kind="reply"])) .db-what {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.db-row .db-status {
+	flex: none;
+}
+.db-row .db-words:not([data-kind="reply"]),
+.db-row[data-child="true"] .db-words {
+	margin: 0;
+}
+.db-status:empty {
+	display: none;
+}
+.db-row:first-child + .db-row {
+	margin-top: 10px;
+}
+.db .db-more {
+	font-size: 13px;
+	color: var(--quiet);
+	margin: 7px 0 0 38px;
+}
+.db-group[data-flat="true"] .db-team {
+	padding-block: 9px;
+}
+.db-row[data-section="Done recently"] {
+	--size: 20px;
+	align-items: center;
+}
+@container (max-width: 740px) {
+	.db-row {
+		grid-template-columns: minmax(0, 1fr) 60px;
+		gap: 5px 14px;
+	}
+	.db-row .db-what,
+	.db-row:not(:has(.db-action)) .db-what {
+		grid-column: 1 / -1;
+		grid-row: 2;
+		padding-left: 40px;
+		flex-wrap: wrap;
+	}
+	.db-row:not(:has(.db-action)) .db-who {
+		grid-column: 1 / -1;
+	}
+	.db-action {
+		grid-column: 2;
+		grid-row: 1;
+	}
+	.db-row[data-child="true"] .db-what {
+		padding-left: calc(50px + var(--depth) * 18px);
+	}
+	.db-row .db-status {
+		flex: 0 1 auto;
+	}
+	.db-row .db-what:has(> .db-status:only-child:empty) {
+		display: none;
+	}
+}
+@container (max-width: 460px) {
+	.db-team {
+		padding-inline: 12px;
+	}
+	.db-row {
+		column-gap: 8px;
+	}
+	.db-row[data-child="true"] .db-who {
+		padding-left: calc(var(--depth) * 8px);
+	}
+	.db-row[data-child="true"] .db-what {
+		padding-left: calc(30px + var(--depth) * 8px);
+	}
+}

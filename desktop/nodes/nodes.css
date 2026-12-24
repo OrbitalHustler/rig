@@ -1,0 +1,152 @@
+.nodes {
+	--size: 21px;
+	align-items: center;
+}
+.nodes h1,
+.nodes section {
+	width: 100%;
+	max-width: 1100px;
+	padding-inline: 26px;
+}
+.nodes h1 {
+	margin: 0;
+	padding-block: 15px;
+	font-size: 15px;
+	font-weight: 550;
+}
+.nodes section {
+	overflow: auto;
+	scrollbar-gutter: stable;
+	padding-bottom: 90px;
+}
+.nodes ol {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+.nodes li {
+	isolation: isolate;
+	position: relative;
+	display: grid;
+	grid-template-columns: 22px minmax(0, 1fr) auto 70px;
+	align-items: start;
+	gap: 4px;
+	padding-block: 8px 10px;
+	border-bottom: 1px solid #ffffff0b;
+}
+.nodes .fold {
+	height: 24px;
+	color: var(--sub);
+}
+.nodes .fold svg {
+	width: 19px;
+	height: 19px;
+}
+.node-title,
+.node-people,
+.node-people a {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+.node-title,
+.node-people {
+	flex-wrap: wrap;
+}
+.node-title {
+	min-height: 24px;
+	font-weight: 550;
+	font-size: 15px;
+	gap: 10px;
+}
+.nodes a {
+	overflow-wrap: anywhere;
+}
+.nodes small,
+.node-people button {
+	font-size: 13px;
+	font-weight: 400;
+	color: var(--quiet);
+}
+.nodes :where(li) > small {
+	line-height: 24px;
+	text-align: right;
+}
+.node-people {
+	margin-top: 4px;
+	gap: 5px;
+}
+.node-people a {
+	min-width: 0;
+	padding: 3px 9px 3px 5px;
+	background: #1a1c21;
+	border-radius: 8px;
+}
+.node-people small {
+	flex-shrink: 0;
+	max-width: 46%;
+	overflow-wrap: normal;
+	color: #edb75d;
+}
+.node-people button {
+	padding: 3px 6px;
+}
+.nodes .node-start {
+	font-size: 13px;
+	padding: 3px 9px;
+	border: 1px solid #34363c;
+	gap: 4px;
+	color: var(--sub);
+}
+.nodes .node-start svg {
+	width: 14px;
+}
+.nodes .node-people a:hover,
+.nodes :where(.node-start):hover {
+	background: #282c33;
+	text-decoration: none;
+}
+@media (hover: hover) {
+	.nodes li:not(:hover, :focus-within) .node-start {
+		opacity: 0;
+	}
+}
+.nodes h2 {
+	font-size: 15px;
+	font-weight: 550;
+	padding-block: 22px 5px;
+}
+.node-preview {
+	position: fixed;
+	bottom: 12px;
+	left: 50%;
+	transform: translateX(-50%);
+	padding: 8px 12px;
+	background: #252930;
+	border-radius: 10px;
+	box-shadow: 0 4px 24px #0008;
+	color: var(--ink);
+}
+.node-preview > button {
+	color: var(--accent);
+}
+@media (max-width: 800px) {
+	.nodes h1,
+	.nodes section {
+		padding-inline: 14px;
+	}
+	.nodes li {
+		grid-template-columns: 20px minmax(0, 1fr) auto 56px;
+	}
+}
+
+/* Extend the node link behind the other controls without nesting links. */
+.node-title a::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+}
+.nodes li :is(button, .node-people a) {
+	position: relative;
+	z-index: 1;
+}

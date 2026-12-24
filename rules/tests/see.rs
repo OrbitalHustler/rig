@@ -17,6 +17,7 @@ fn active(since: Time) -> Option<GoalSnapshot> {
 }
 fn seen(snapshot: Snapshot) -> Rows {
     let mut r = Rows::default();
+    r.decide(Input::Read(Snapshot::default()), 0);
     r.decide(Input::Read(snapshot), 10);
     r.decide(Input::Observe(Watch::Current), 10);
     r
@@ -131,7 +132,7 @@ fn an_unchanged_goal_continues_across_turns_without_extending_the_deadline_on_re
         r.decide(Input::Read(snapshot), i);
         assert_eq!(r.view(i).state, State::Working(Work::WaitingForGoalTurn));
     }
-    r.decide(Input::Read(r.latest), GOAL_GAP);
+    r.decide(Input::Read(r.latest()), GOAL_GAP);
     assert_eq!(
         r.view(GOAL_GAP + 3).state,
         State::Working(Work::WaitingForGoalTurn)
@@ -186,7 +187,7 @@ fn deliver(world: &mut [Rows], i: usize, input: Input, now: Time) {
     assert_ne!(isolated.decide(input, now), Reply::Changed);
     assert_eq!(world[i], isolated);
     let v = isolated.view(now);
-    if isolated.latest.turn.is_some() {
+    if isolated.latest().turn.is_some() {
         assert_ne!(v.state, State::NoTurns);
         assert!(v.section.is_some() || matches!(v.state, State::Done { .. }));
     }
@@ -198,7 +199,7 @@ fn shuffled_notifications_and_readback_reach_the_same_rows() {
     const SEED: u64 = 0x17_2026_1223;
     eprintln!("seed {SEED:#x}");
     let mut rng = fastrand::Rng::with_seed(SEED);
-    let mut live = vec![Rows::default(); 32];
+    let mut live = vec![seen(Snapshot::default()); 32];
     let mut recovered = live.clone();
     let mut source = vec![Snapshot::default(); live.len()];
     for epoch in 1..=64 {
@@ -288,7 +289,7 @@ fn a_provisional_cut_is_corrected_when_the_same_turn_starts() {
 }
 
 #[test]
-fn a_revert_while_away_matches_a_cold_read_even_when_history_is_empty() {
+fn a_revert_while_away_matches_readback_even_when_history_is_empty() {
     for mut current in [turn(1, Phase::Completed(5)), Snapshot::default()] {
         current.goal = Some(GoalSnapshot {
             status: Goal::Paused,
@@ -299,4 +300,44 @@ fn a_revert_while_away_matches_a_cold_read_even_when_history_is_empty() {
         warm.decide(Input::Read(current), 31);
         assert_eq!(warm, seen(current));
     }
+}
+
+#[test]
+fn first_read_is_history_except_for_live_work() {
+    for phase in [
+        Phase::Running(None),
+        Phase::Running(Some(Need::Permission)),
+        Phase::Running(Some(Need::Answer)),
+        Phase::Completed(10),
+    ] {
+        let mut r = Rows::default();
+        r.decide(Input::Observe(Watch::Current), 10);
+        let mut s = turn(1, phase);
+        s.goal = active(10);
+        r.decide(Input::Read(s), 10);
+        assert_eq!(r.view(10), seen(s).view(10));
+        if matches!(phase, Phase::Running(_)) {
+            r.decide(Input::Read(turn(1, Phase::Completed(11))), 11);
+            assert_eq!(attention(&r, 11).reason, Stop::Finished);
+        } else {
+            assert_eq!(attention(&r, 10 + GOAL_GAP).reason, Stop::GoalStalled);
+        }
+    }
+    let mut r = Rows::default();
+    assert_eq!(
+        r.decide(Input::Read(Snapshot::default()), 1),
+        Reply::Changed
+    );
+    r.decide(Input::Read(turn(1, Phase::Completed(2))), 2);
+    assert_eq!(attention(&r, 2).reason, Stop::Finished);
+}
+
+#[test]
+fn an_imported_provisional_cut_can_still_start_and_finish() {
+    let mut rows = Rows::default();
+    rows.decide(Input::Read(turn(1, Phase::Abandoned)), 10);
+    assert_eq!(rows.view(10).state, State::Settled);
+    rows.decide(Input::Read(turn(1, Phase::Running(None))), 11);
+    rows.decide(Input::Read(turn(1, Phase::Completed(12))), 12);
+    assert_eq!(attention(&rows, 12).reason, Stop::Finished);
 }

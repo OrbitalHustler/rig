@@ -17,16 +17,25 @@ fn private_listener() {
         .split(',')
         .map(str::to_owned)
         .collect();
-    let mut rows = BTreeMap::<String, Rows>::new();
+    let mut rows = BTreeMap::<String, (Rows, Option<TurnLine>)>::new();
     listen(
         &root,
         &threads,
         |pid, start| println!("PEER {pid} {start}"),
-        |t, input| {
-            let row = rows.entry(t.to_owned()).or_default();
+        |t, input, words| {
+            // Both observers compare the same already-enrolled conversations.
+            let (row, last) = rows.entry(t.to_owned()).or_insert_with(|| {
+                let mut row = Rows::default();
+                row.decide(Input::Read(rig_rules::Snapshot::default()), now());
+                (row, None)
+            });
+            if matches!(input, Input::Read(_)) {
+                *last = words;
+            }
             row.decide(input, now());
             let v = row.view(now());
             let state = match v.state {
+                State::Settled => "settled".to_owned(),
                 State::NoTurns => "empty".to_owned(),
                 State::Working(work) => format!("{work:?}"),
                 State::NeedsYou(need) => format!("{need:?}"),
@@ -35,7 +44,7 @@ fn private_listener() {
             };
             println!(
                 "SNAP {}",
-                json!({"thread":t,"id":row.latest.turn.map(|t|t.id.to_string()),"state":state,"goal":v.goal.map(|g|format!("{g:?}")),"watch":format!("{:?}",v.watch),"resume":v.resume_all()})
+                json!({"line":last,"thread":t,"id":row.latest().turn.map(|t|t.id.to_string()),"state":state,"goal":v.goal.map(|g|format!("{g:?}")),"watch":format!("{:?}",v.watch),"resume":v.resume_all()})
             );
         },
         || false,
@@ -46,16 +55,49 @@ fn private_listener() {
 fn read_only_flags_apply_only_to_a_running_turn() {
     let metadata = json!({"thread":{"id":"t","status":{"type":"active","activeFlags":["waitingOnUserInput"]}}});
     let mut history = json!({"data":[{"id":"019abc00-0000-7000-8000-000000000001","status":"inProgress","completedAt":null}]});
-    let snapshot =
+    let (snapshot, _) =
         facts::snapshot("t", metadata.clone(), history.clone(), json!({"goal":null})).unwrap();
     assert_eq!(
         snapshot.turn.unwrap().phase,
         rig_rules::Phase::Running(Some(rig_rules::Need::Answer))
     );
     history["data"][0]["status"] = json!("interrupted");
-    let snapshot =
+    let (snapshot, _) =
         facts::snapshot("t", metadata.clone(), history.clone(), json!({"goal":null})).unwrap();
     assert_eq!(snapshot.turn.unwrap().phase, rig_rules::Phase::Abandoned);
     history["data"][0]["id"] = json!("019abc00-0000-4000-8000-000000000001");
     assert!(facts::snapshot("t", metadata, history, json!({"goal":null})).is_err());
+}
+
+#[test]
+fn the_same_turn_switches_from_its_first_task_to_its_last_reply() {
+    let read = |status: &str, items: Value| {
+        let metadata = json!({"thread":{"id":"t","status":{"type":"idle"}}});
+        let history = json!({"data":[{"id":"019abc00-0000-7000-8000-000000000001","status":status,"completedAt":12,"items":items}]});
+        facts::snapshot("t", metadata, history, json!({"goal":null}))
+            .unwrap()
+            .1
+    };
+    let items = json!([{"type":"agentMessage","text":"early"},{"type":"agentMessage","text":"final"},{"type":"userMessage","content":[{"type":"text","text":"  \nFirst line\nSecond line"}]}, {"type":"userMessage","content":[{"type":"text","text":"later"}]}]);
+    assert_eq!(
+        read("inProgress", items.clone()),
+        Some(TurnLine::Task("First line".into()))
+    );
+    assert_eq!(
+        read("completed", items),
+        Some(TurnLine::Reply("final".into()))
+    );
+    assert_eq!(read("inProgress", json!([])), None);
+    let long = json!([{"type":"userMessage","content":[{"type":"text","text":"é".repeat(4000)}]}]);
+    assert_eq!(
+        read("inProgress", long),
+        Some(TurnLine::Task(format!("{}…", "é".repeat(159))))
+    );
+    assert_eq!(
+        read(
+            "interrupted",
+            json!([{"type":"userMessage","text":"prompt"}])
+        ),
+        None
+    );
 }

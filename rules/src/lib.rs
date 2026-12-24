@@ -29,13 +29,15 @@ pub enum Phase {
     UsageLimited,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
 pub enum Goal {
     Active,
     Complete,
     Blocked,
     Paused,
+    #[serde(rename = "Budget limited")]
     BudgetLimited,
+    #[serde(rename = "Usage limited")]
     UsageLimited,
 }
 
@@ -68,13 +70,17 @@ pub enum Input {
     Done(TurnId),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
 pub enum Stop {
     Finished,
     Failed,
+    #[serde(rename = "Stopped by you")]
     StoppedByYou,
+    #[serde(rename = "Cut off")]
     CutOff,
+    #[serde(rename = "Usage limited")]
     UsageLimited,
+    #[serde(rename = "Goal stalled")]
     GoalStalled,
 }
 
@@ -87,7 +93,9 @@ pub struct Attention {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rows {
     pub watch: Watch,
-    pub latest: Snapshot,
+    pub latest: Option<Snapshot>,
+    /// A settled historical turn, with no user Done time or result card.
+    pub baseline: Option<TurnId>,
     pub done: Option<(TurnId, Time)>,
 }
 
@@ -99,18 +107,33 @@ pub enum Reply {
 }
 
 impl Rows {
+    pub fn latest(&self) -> Snapshot {
+        self.latest.unwrap_or_default()
+    }
+
     pub fn decide(&mut self, input: Input, now: Time) -> Reply {
         match input {
             Input::Read(next) => {
-                if self.latest == next {
+                if self.latest == Some(next) {
                     return Reply::Unchanged;
                 }
                 // A serialized read can legitimately move backwards or become
                 // empty after a terminal revert. Notifications never reach here.
-                if self.latest.turn != next.turn {
+                if self.latest().turn != next.turn {
                     self.done = None;
                 }
-                self.latest = next;
+                let first = self.latest.replace(next).is_none();
+                match self.current(now) {
+                    State::Finished(a) | State::CutOff(a) if first => {
+                        self.baseline = Some(a.turn_id);
+                    }
+                    State::Working(_) | State::NeedsYou(_)
+                        if next.turn.map(|t| t.id) == self.baseline =>
+                    {
+                        self.baseline = None;
+                    }
+                    _ => {}
+                }
             }
             Input::Observe(watch) => {
                 if self.watch == watch {
@@ -134,10 +157,19 @@ impl Rows {
     }
 
     fn state(&self, now: Time) -> State {
+        match self.current(now) {
+            State::Finished(a) | State::CutOff(a) if self.baseline == Some(a.turn_id) => {
+                State::Settled
+            }
+            state => state,
+        }
+    }
+
+    fn current(&self, now: Time) -> State {
         if let Some((turn_id, at)) = self.done {
             return State::Done { turn_id, at };
         }
-        let Some(Turn { id, phase }) = self.latest.turn else {
+        let Some(Turn { id, phase }) = self.latest().turn else {
             return State::NoTurns;
         };
         let attention = |reason| Attention {
@@ -151,7 +183,7 @@ impl Rows {
             Phase::Interrupted(_) => State::CutOff(attention(Stop::StoppedByYou)),
             Phase::Failed(_) => State::Finished(attention(Stop::Failed)),
             Phase::UsageLimited => State::CutOff(attention(Stop::UsageLimited)),
-            Phase::Completed(end) => match self.latest.goal {
+            Phase::Completed(end) => match self.latest().goal {
                 Some(GoalSnapshot {
                     status: Goal::Active,
                     updated,
@@ -170,7 +202,7 @@ impl Rows {
     pub fn view(&self, now: Time) -> View {
         let state = self.state(now);
         let section = match state {
-            State::NoTurns => None,
+            State::NoTurns | State::Settled => None,
             State::Working(_) => Some(Section::Working),
             State::NeedsYou(_) | State::Finished(_) => Some(Section::YourTurn),
             State::CutOff(_) => Some(Section::Interrupted),
@@ -179,7 +211,7 @@ impl Rows {
         View {
             state,
             section,
-            goal: self.latest.goal.map(|g| g.status),
+            goal: self.latest().goal.map(|g| g.status),
             watch: self.watch,
         }
     }
@@ -198,6 +230,7 @@ pub enum Need {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     NoTurns,
+    Settled,
     Working(Work),
     NeedsYou(Need),
     Finished(Attention),
@@ -223,4 +256,5 @@ impl View {
         matches!(self.state,State::CutOff(a) if a.reason!=Stop::StoppedByYou)
     }
 }
+pub mod dashboard;
 pub mod team;

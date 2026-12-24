@@ -25,6 +25,47 @@ pub enum Change {
     Undone(Id, TurnId),
 }
 
+impl Rows {
+    /// The returned facts belong to the same commit as the changed row.
+    pub fn observe(&mut self, i: Id, input: Input, now: Time) -> (Reply, Vec<Change>) {
+        let mut changes = vec![];
+        let old = self.latest().turn;
+        let held = self.held();
+        let reply = self.decide(input, now);
+        if let Some(turn) = self.latest().turn
+            && Some(turn) != old
+        {
+            if held
+                && let Some(prev) = old
+                && turn.id > prev.id
+            {
+                changes.push(Change::Resumed {
+                    who: i,
+                    previous: prev.id,
+                    turn: turn.id,
+                });
+            }
+            if let State::CutOff(a) = self.state(now) {
+                changes.push(if self.user_stopped() {
+                    Change::Interrupted(i, a.turn_id)
+                } else {
+                    Change::Cut(i, a)
+                });
+            }
+        }
+        if let Input::Done(turn) = input
+            && reply == Reply::Changed
+        {
+            changes.push(Change::Done {
+                who: i,
+                turn,
+                by: None,
+            });
+        }
+        (reply, changes)
+    }
+}
+
 impl Team {
     /// Serialize with other team requests. Core stores the event with returned facts.
     pub fn decide(&mut self, event: Event, now: Time) -> Result<Vec<Change>, Refusal> {
@@ -48,30 +89,7 @@ impl Team {
             }
             Event::Observe(i, input) => {
                 let chat = self.chats.get_mut(&i).ok_or(Refusal::Missing)?;
-                let old = chat.see.latest.turn;
-                let held = chat.held();
-                chat.see.decide(input, now);
-                if let Some(turn) = chat.see.latest.turn
-                    && Some(turn) != old
-                {
-                    if held
-                        && let Some(prev) = old
-                        && turn.id > prev.id
-                    {
-                        changes.push(Change::Resumed {
-                            who: i,
-                            previous: prev.id,
-                            turn: turn.id,
-                        });
-                    }
-                    if let State::CutOff(a) = chat.see.state(now) {
-                        changes.push(if chat.user_stopped() {
-                            Change::Interrupted(i, a.turn_id)
-                        } else {
-                            Change::Cut(i, a)
-                        });
-                    }
-                }
+                changes = chat.see.observe(i, input, now).1;
             }
             Event::Close(holder, key, words) => {
                 by = holder;

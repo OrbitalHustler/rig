@@ -14,3 +14,9 @@ A fresh read can correct that provisional cut. Discard a read invalidated before
 
 Only Codex orders its history. Reverting can make an earlier UUID current again, so accept a fresh latest read even when it moves backwards.
 Keep refresh order across connections and retain each thread’s first loss time until its next successful read.
+
+Read the latest turn last with `itemsView: "summary"`. Replace the optional line on every Read alongside the rules input. For ended turns use the last agentMessage.text. For running turns take the first userMessage and its first text content. Codex does not identify the sender reliably. Without a message, label the current active goal.objective as a goal. Otherwise leave the line blank. A passive client can hear active before the initiating item exists, without any further notification when it appears. The next status change or ten-second refresh picks it up.
+
+Private Codex 0.179.0 returned the entire initiating text during work. After 32 commands printing 4 KiB each, the running summary was 4,858 bytes including a 4,000-character second line. The listener keeps only the first nonblank line up to 160 characters. Two successive goal turns returned empty items and the objective came from thread/goal/get.
+
+On private Codex 0.179.0 a turn with 32 commands printing 4 KiB each returned just the user and agent messages in summary. Compact UTF-8 JSON results measured 648 bytes without items, 3,741 in summary and 147,708 in full. Message size can still vary.

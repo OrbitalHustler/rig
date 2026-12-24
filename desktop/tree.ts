@@ -13,10 +13,13 @@ export type Change = Move | Deletion | { kind: "restore"; id: number };
 export type Placement = "before" | "after" | "inside";
 export type Direction = "up" | "down" | "indent" | "outdent";
 
-export function indexTree(pages: Page[], collapsed: Set<number>) {
+export function outline<
+	Id extends number | string,
+	T extends { id: Id; parent: Id | null },
+>(pages: T[], collapsed: Set<Id>) {
 	const byId = new Map(pages.map((page) => [page.id, page]));
 	const children = Map.groupBy(pages, (page) => page.parent);
-	function* ancestors(id: number): Generator<number> {
+	function* ancestors(id: Id): Generator<Id> {
 		let parent = byId.get(id)?.parent;
 		while (parent != null) {
 			yield parent;
@@ -24,15 +27,23 @@ export function indexTree(pages: Page[], collapsed: Set<number>) {
 		}
 	}
 	function* walk(
-		parent: number | null = null,
+		parent: Id | null = null,
 		includeCollapsed = false,
-	): Generator<number> {
+	): Generator<Id> {
 		for (const page of children.get(parent) ?? []) {
 			yield page.id;
 			if (includeCollapsed || !collapsed.has(page.id))
 				yield* walk(page.id, includeCollapsed);
 		}
 	}
+	return { byId, children, ancestors, walk };
+}
+
+export function indexTree(pages: Page[], collapsed: Set<number>) {
+	const { byId, children, ancestors, walk } = outline<number, Page>(
+		pages,
+		collapsed,
+	);
 	function adjacent(page: Page, offset: number) {
 		const siblings = children.get(page.parent);
 		if (!siblings) return;

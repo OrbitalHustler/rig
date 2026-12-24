@@ -1,0 +1,19 @@
+# Nodes and the right side
+
+**Keep my place.** Nodes and Conversations are fixed dashboards. A row opens or selects a tab. Reserve two equal, independently scrolling columns from first paint, even when everything is folded. At 760 px the team sits above its chat. Opening a card never moves the middle or headings.
+
+One handler takes kind, ID and origin. Recorded links in either column open beside. An open target scrolls into view and lights up for 650 ms. The path, Open and Alt+click change the middle. Ctrl+click and middle click open background tabs. Remember scroll, folds and one expanded card per middle in the tab. Unrelated targets stay in **Also open** with source and ×. Show three, N more and Close all. Never repeat a regular card there.
+
+**Beside a conversation.** Show node links (three then more), Reports to, Working for it, Watching it and It watches. Show four people per list plus everyone needing Mathieu. A team card takes its most urgent status. Indent two levels and five lines plus deeper requests with “for [pilot]”. Keep question counts and permission actions by the name, with full command and request checks. Folded, say “1 in its team needs you”. Expanded, keep the tree fixed. Selecting a worker changes only the right chat and highlight. Within the same team show the branch below the middle. Show known cwd as a path. Rig has no workspace records yet.
+
+**Nodes.** Share tree.ts ordering and ancestry with page-tree.tsx. Leave moves and deletion there. Start expanded. Each row has unchecked task count, four badges plus all needing Mathieu, N more and New conversation. Fold a branch to total tasks and union people by ID. Show each actual link. A worker without one appears on the nearest linked pilot’s nodes only when it needs Mathieu. Put unattached roots and remaining alerts last. Finished awaiting Mathieu stays as in the mockup. Done leaves. Keep put-away rules.
+
+**Inside a node.** Path starts at Nodes. Keep the app.tsx editor, drafts, save errors and scroll restoration. Replace embedded Conversations with Here now once per team, Finished lately for three days after Done, Moved elsewhere for recorded ended links and searchable Older. Mentions never change links. New conversation focuses the node’s bottom composer. Send starts a conversation reporting to Mathieu with the node to read and first words as name. Reuse keyed start and pending-launch confirmation. Open beside on success. Keep text on refusal or uncertainty and reconcile before retry.
+
+**Contract and proof.** Core supplies ordered nodes with parent, title and saved Markdown task count, cwd and link history where recorded. Generate types and fixtures alongside dashboard rows with ts-rs. Rules supplies Conversation, open question counts and active wait target IDs. Reverse those edges for watchers, separate from pilot and freshness. Include history summaries past the dashboard’s 24-hour cutoff. Reuse Badge, TeamCard and reader. At 1440 and 760 fold House move over a deep permission and twice-linked worker. Expect one chip each. Follow Move pilot’s watchers and back. Compare headings, draft, selection and scroll. Delete before Send or lose the reply. Expect intact text and at most one launch.
+
+## Nodes preview
+
+Open `/nodes/` for the synthetic 63-node tree. Links and New conversation report their destination in the preview. The host supplies the actual tab and composer. Only this dashboard is implemented here. Watch relationships belong to the conversation side and will be sent once, from watcher to target.
+
+Run `RIG_CHROMIUM=/usr/sbin/chromium node desktop/nodes/check.mjs` at the repository root. Regenerate both contracts and examples with `RIG_UPDATE_DASHBOARD=1 cargo test -p rig-rules --test dashboard --test nodes`. The fixture in `rules/tests/many.txt` keeps the mockup’s node and link structure. It uses representative turn endings, requests and timed waits.
