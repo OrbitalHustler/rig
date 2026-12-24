@@ -1,5 +1,5 @@
 use super::{
-    Budget, Launch, Preview, Profile, Refusal, State, Store, check_schema,
+    Budget, Launch, Preview, Profile, Refusal, Store, check_schema,
     codex::{self, Operation, Outcome, ThreadKind},
     load,
     reads::{Access, Bindings, Query, Snapshot, placement, single},
@@ -292,49 +292,22 @@ fn dispatch(
     } else {
         (binding(store, worker)?, None)
     };
-    let verify = || {
-        if let Some((caller, _)) = &coordinator {
-            Bindings::Client(store).pair(worker, &caller.id)?;
-        } else {
-            binding(store, worker)?;
-        }
-        Ok(())
-    };
     if let Some((_, source)) = &coordinator {
         verify_caller(source)?;
-        verify()?;
     }
-    let mut outcome = codex::execute(
-        &link.root,
-        &link.cwd,
+    let thread = link.thread.clone();
+    codex::act::command::Delivery::agent(
+        store,
         worker,
-        &link.thread,
-        link.kind(),
-        Operation::Send {
-            client,
-            text,
-            before_add: &verify,
-        },
-    )?;
-    // A local write failure after acceptance must never turn into a send refusal.
-    if let (Some((caller, _)), Outcome::Success(receipt)) = (coordinator, &mut outcome) {
-        let saved = State::Delegate {
-            coordinator: caller.id.clone(),
-            worker: worker.into(),
-            client: client.into(),
-        }
-        .write(store);
-        receipt["coordinator"] = json!(caller.id);
-        receipt["delegationSaved"] = json!(saved.is_ok());
-        if saved.is_err() {
-            receipt["warning"] =
-                json!("Queued but could not confirm the delegation link. Do not resend.");
-        }
-    }
-    Ok(outcome)
+        client,
+        text,
+        link,
+        coordinator.map(|(caller, b)| (caller.id, b)),
+        &thread,
+    )
 }
 
-#[derive(PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Bound {
     cwd: String,
     root: String,

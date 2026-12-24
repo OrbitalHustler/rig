@@ -36,7 +36,7 @@ impl Session {
         self.budget.wait(self.client.call(method, args))
     }
 
-    fn latest(&mut self) -> Result<(Option<String>, bool)> {
+    fn latest(&mut self, agent: bool) -> Result<(Option<String>, bool)> {
         let page = self.call(
             "thread/turns/list",
             json!({"sortDirection":"desc","itemsView":"notLoaded","limit":1}),
@@ -47,6 +47,17 @@ impl Session {
             .first()
             .map(|t| crate::conversations::codex::listener::facts::turn(t, None))
             .transpose()?;
+        if agent {
+            match last.map(|t| t.phase) {
+                Some(rig_rules::Phase::Abandoned) => {
+                    bail!("Conversation cut off, Mathieu can resume it in Rig")
+                }
+                Some(rig_rules::Phase::Interrupted(_)) => {
+                    bail!("Conversation stopped, Mathieu can resume it in Rig")
+                }
+                _ => (),
+            }
+        }
         Ok((
             last.map(|t| t.id.to_string()),
             last.is_some_and(|t| matches!(t.phase, rig_rules::Phase::Running(_))),
@@ -56,7 +67,7 @@ impl Session {
     fn check(&mut self, current: &Current) -> Result<()> {
         ensure!(
             current.binding == self.binding
-                && self.latest()? == (current.view.turn.clone(), current.running),
+                && self.latest(false)? == (current.view.turn.clone(), current.running),
             "Turn changed"
         );
         Ok(())
@@ -69,6 +80,12 @@ impl Session {
             self.call("thread/resume", json!({"excludeTurns":true}))?;
         }
         let metadata = self.metadata()?;
+        let agent = matches!(request.source, Source::Agent { .. } | Source::Wake { .. });
+        if agent {
+            (current.view.turn, current.running) = self.latest(true)?;
+            current.held = false;
+            ensure!(metadata["status"]["type"] != "notLoaded", "notLoaded");
+        }
         let loaded = matches!(metadata["status"]["type"].as_str(), Some("idle" | "active"));
         ensure!(
             loaded
@@ -82,8 +99,8 @@ impl Session {
             "Input unavailable"
         );
         if matches!(request.source, Source::Window) {
-            (current.view.turn, current.running) = self.latest()?;
-        } else {
+            (current.view.turn, current.running) = self.latest(false)?;
+        } else if !agent {
             self.check(current)?;
         }
         Ok(())

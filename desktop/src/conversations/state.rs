@@ -100,11 +100,6 @@ pub enum Request {
         ticket: Option<String>,
         wait: Duration,
     },
-    Delegate {
-        coordinator: String,
-        worker: String,
-        client: String,
-    },
 }
 
 impl Request {
@@ -122,7 +117,6 @@ impl Request {
             Self::Release { .. } => "release",
             Self::Claim { .. } => "attachmentClaim",
             Self::Enrich { .. } => "enrich",
-            Self::Delegate { .. } => "delegate",
         }
     }
 
@@ -139,7 +133,6 @@ impl Request {
                 preview,
                 origin: Origin::Cli { .. },
             } => matches!(role, Cli) && matches!(preview.profile, Profile::Codex { .. }),
-            Self::Delegate { .. } => matches!(role, Cli),
             Self::Reserve {
                 origin: Origin::Desktop { .. },
                 ..
@@ -221,11 +214,7 @@ impl Request {
                     label.as_deref()
                 )?));
             }
-            Self::Delegate {
-                coordinator,
-                worker,
-                client,
-            } => save_delegation(db, &coordinator, &worker, &client)?,
+
             Self::Release { key, nonce, pin } => release(db, &key, &nonce, pin.as_deref())?,
             Self::Attempt {
                 key,
@@ -312,24 +301,6 @@ impl Store {
     pub(super) fn check(&self, row: &Link) -> Result<()> {
         check_path(&self.path, &row.key, &row.cwd, row.imported)
     }
-}
-
-fn save_delegation(
-    db: &mut Connection,
-    coordinator: &str,
-    worker: &str,
-    client: &str,
-) -> Result<()> {
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    cli::Bound::saved_pair(&tx, worker, coordinator)?;
-
-    tx.execute(
-        "INSERT INTO delegations(coordinator,worker,client) VALUES(?,?,?)
-        ON CONFLICT(coordinator,worker) DO UPDATE SET client=excluded.client",
-        [coordinator, worker, client],
-    )?;
-    tx.commit()?;
-    Ok(())
 }
 
 #[test]

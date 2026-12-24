@@ -1956,10 +1956,11 @@ async function sharedDaemon(t, home) {
 				case "thread/goal/get":
 					return send({ goal: null });
 				case "thread/turns/list":
-					assert.equal(params.itemsView, "summary");
+					assert.ok(["summary", "notLoaded"].includes(params.itemsView));
 					assert.equal(params.limit, 1);
 					assert.equal(params.sortDirection, "desc");
 					return send({ data: threads.get(params.threadId).turns.slice(-1) });
+				case "thread/items/list":
 				case "thread/queue/list":
 					return send({ data: [], nextCursor: null });
 				case "thread/queue/add":
@@ -5035,6 +5036,68 @@ for (const mode of ["normal", "queued", "dropped", "observed"])
 		assert.equal(adds, 1);
 	});
 
+test("wake stays pending behind a cut until Mathieu resumes", async (t) => {
+	const d = await dispatchFixture(t);
+	const worker = await d.create(),
+		lead = await d.create(),
+		task = crypto.randomUUID();
+	const target = d.daemon.threads.get(lead.threadId);
+	d.daemon.threads.get(worker.threadId).turns = [
+		assignmentTurn(task, "Review"),
+	];
+	target.turns = [
+		{
+			id: "01951395-4217-7000-8000-0123456789ab",
+			status: "interrupted",
+			completedAt: null,
+			items: [],
+		},
+	];
+	const core = coreFixture(t, d);
+	await core.startCore();
+	const adds = [];
+	d.daemon.add = (params, reply) => {
+		adds.push(params);
+		reply({ queuedSubmission: { ...params, id: "notice" } });
+	};
+	const result = await promisify(execFile)(
+		"target/debug/rig",
+		[
+			"wake",
+			"submit",
+			worker.id,
+			"--client-id",
+			task,
+			"--coordinator",
+			lead.id,
+			"--profile",
+			d.profile,
+			"--timeout",
+			"30",
+		],
+		{ env: { HOME: d.home } },
+	);
+	const wait = () =>
+		JSON.parse(
+			readFileSync(join(d.profile, `.wait-${worker.id}-${task}.json`)),
+		);
+	await expect.poll(() => wait().reason).toBe("Coordinator unavailable");
+	assert.equal(adds.length, 0);
+	assert.ok(!existsSync(join(d.profile, `.wake-${worker.id}-${task}.json`)));
+	target.turns.push({
+		id: "01951395-4217-7000-8000-0123456789ac",
+		status: "completed",
+		completedAt: 123,
+		items: [],
+	});
+	await expect.poll(() => wait().state).toBe("queued");
+	assert.deepEqual(
+		adds.map((a) => a.clientUserMessageId),
+		[JSON.parse(result.stdout).clientId],
+	);
+	await core.stopCore();
+});
+
 test("CLI releases storage before a stalled provider read online and offline", async (t) => {
 	const d = await dispatchFixture(t);
 	const { daemon, profile, database, home, invoke } = d;
@@ -5270,17 +5333,39 @@ for (const phase of ["before", "after"])
 		}
 	});
 
+test("CLI dispatch serializes matching IDs and rejects a changed target", async (t) => {
+	const d = await dispatchFixture(t);
+	const a = await d.create(),
+		b = await d.create();
+	const client = crypto.randomUUID();
+	const send = (id) =>
+		d.invoke(["send", id, "--profile", d.profile, "--client-id", client]);
+	let calls = 0;
+	d.daemon.add = (params, reply) => {
+		calls++;
+		reply({ queuedSubmission: { ...params, id: "first" } });
+	};
+	const [first, second] = await Promise.all([send(a.id), send(a.id)]);
+	assert.equal(first.queueId, "first");
+	assert.deepEqual(second, first);
+	d.daemon.threads.get(a.threadId).status = { type: "notLoaded" };
+	assert.deepEqual(await send(a.id), first);
+	assert.equal((await send(b.id)).code, 1);
+	assert.equal(calls, 1);
+});
+
 for (const action of ["send", "delegate"]) {
 	const delegate = action === "delegate";
 	for (const [scenario, code] of [
 		["accepted", 0],
 		["online", 0],
-		["read-only", 0],
-		["online read-only", 0],
+		["read-only", 1],
+		["online read-only", 1],
 		["not accepted", 2],
 		["dropped", 2],
 		["mismatch", 2],
 		["unavailable", 1],
+		["cut off", 1],
 		["denied", 1],
 		["deleted", 0],
 		["deleted after queue", 0],
@@ -5322,6 +5407,15 @@ for (const action of ["send", "delegate"]) {
 			const edit = (sql) => inspect((db) => db.exec(sql));
 			if (scenario.endsWith("read-only")) chmodSync(database, 0o400);
 			if (scenario === "denied") chmodSync(database, 0);
+			if (scenario === "cut off")
+				daemon.threads.get(worker.threadId).turns = [
+					{
+						id: "01951395-4217-7000-8000-0123456789ab",
+						status: "interrupted",
+						completedAt: null,
+						items: [],
+					},
+				];
 			let checkpoint = false;
 			daemon.onMetadata = (thread) => {
 				if (scenario === "accepted") edit("UPDATE pages SET title=title||'x'");
@@ -5358,7 +5452,10 @@ for (const action of ["send", "delegate"]) {
 				delegate ? source : undefined,
 			);
 			assert.equal(result.code, code, JSON.stringify(result));
-			assert.equal(checkpoint, scenario !== "denied");
+			if (scenario === "cut off")
+				assert.match(result.error, /cut off, Mathieu can resume it in Rig/);
+			if (!scenario.endsWith("read-only"))
+				assert.equal(checkpoint, scenario !== "denied");
 			assert.equal(
 				daemon.calls.slice(start).filter((c) => c.method === "thread/queue/add")
 					.length,
@@ -5479,7 +5576,7 @@ test("explicit delegation across pages records only confirmed receipts and opens
 	daemon.add = accept;
 	let confirmed;
 	await core.buffered(
-		"delegate",
+		"deliver",
 		() => {
 			confirmed = submit(0);
 		},
@@ -5498,21 +5595,19 @@ test("explicit delegation across pages records only confirmed receipts and opens
 	await sessions().first().click();
 	const links = () => win.locator(".delegations");
 	await expect(links()).toContainText(first.clientId);
-	// The queue and link both committed. Only the link receipt was lost.
+	// The queue and link both committed. The one reply for both was lost.
 	let pending;
 	await core.cut(
-		"delegate",
+		"deliver",
 		() => {
-			pending = submit(0);
+			pending = submit(2);
 		},
 		() =>
 			db.prepare("SELECT client FROM delegations").get().client !==
 			first.clientId,
 	);
 	const last = await pending;
-	assert.equal(last.delivery, "queued");
-	assert.equal(last.delegationSaved, false);
-	assert.match(last.warning, /Do not resend/);
+	assert.equal(last.delivery, "uncertain");
 	assert.equal(adds().length, 4);
 	await core.startCore();
 	await expect(links()).toContainText(last.clientId);
@@ -6184,8 +6279,7 @@ function coreFixture(t, d) {
 	const db = fixtureDatabase(d.database);
 	let service;
 	const args = ["--profile", d.profile];
-	const env = { HOME: join(d.home, "core-home") };
-	mkdirSync(env.HOME);
+	const env = { HOME: d.home };
 	const preload = receiptGate(d.home);
 	const gate = preload.CUT_RECEIPT;
 	async function startCore() {

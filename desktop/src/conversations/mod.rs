@@ -901,7 +901,8 @@ impl RollbackReader {
             &self.path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
-        db.busy_timeout(Duration::ZERO)?;
+        // A short See or Act commit may own the exclusive SQLite lock.
+        db.busy_timeout(Duration::from_secs(1))?;
         Ok(db)
     }
 }

@@ -1,5 +1,4 @@
-//! Only the admitted Window reaches this path. The conversation lane owns
-//! provider I/O and only a newly committed claim can send text.
+//! Window, command and wake share one lane and claim per delivery.
 use super::super::valid_uuid;
 use super::{Budget, Client, Purpose, ThreadKind, receipt};
 use anyhow::{Context, Result, bail, ensure};
@@ -10,6 +9,7 @@ use serde_json::{Value, json};
 
 mod adapter;
 mod approval;
+pub(crate) mod command;
 mod lane;
 #[cfg(test)]
 mod tests;
@@ -47,7 +47,7 @@ enum Source {
     Window,
     Again { view: View, parent: i64 },
     Resume { view: View },
-    Agent { coordinator: String, delegate: bool },
+    Agent { coordinator: Option<String> },
     Wake { coordinator: String, deadline: i64 },
 }
 
@@ -146,6 +146,9 @@ fn lookup(db: &Connection, client: &str) -> Result<Option<Saved>> {
 }
 
 impl Saved {
+    fn receipt(self) -> Option<String> {
+        self.queue.filter(|_| self.confirmed)
+    }
     fn retryable(&self) -> bool {
         self.removal.is_none()
             && self.diagnostic.is_none()
@@ -225,7 +228,7 @@ fn claim(
             serde_json::to_string(&state.binding)?,
             serde_json::to_string(&request)?,
             serde_json::to_string(&state.view)?,
-            now,
+            now / 1000,
             retry
         ],
     )?;
@@ -296,6 +299,19 @@ fn record(db: &mut Connection, client: &str, binding: &Binding, proof: Proof) ->
         "UPDATE attempt SET queue=?,confirmed=?,diagnostic=?,conflict=? WHERE id=?",
         params![a.queue, a.confirmed, diagnostic, a.conflict, a.id],
     )?;
+    if let Source::Agent {
+        coordinator: Some(coordinator),
+    } = &a.request.source
+        && (a.confirmed || matches!(a.evidence, Evidence::Read(_)))
+        && let Err(error) = tx.execute(
+            "INSERT INTO delegations(coordinator,worker,client) VALUES(?,?,?)
+            ON CONFLICT(coordinator,worker) DO UPDATE SET client=excluded.client
+            WHERE COALESCE((SELECT id FROM attempt WHERE client=delegations.client),0) < ?",
+            params![coordinator, a.request.rig, client, a.id],
+        )
+    {
+        eprintln!("Could not save delegation: {error}");
+    }
     tx.commit()?;
     Ok(())
 }

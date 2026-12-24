@@ -183,13 +183,13 @@ Choose a peer from the list and save a fresh client ID. The command is identical
 printf '%s' "$message" | "$rig" conversation delegate "$worker" --profile "$profile" --client-id "$client"
 ```
 
-After queue confirmation the response includes the coordinator’s Rig UUID in `coordinator` and a `delegationSaved` flag. Open either chat in desktop and select the numbered peer to switch conversations. Rig shows the client ID of the last saved receipt in each direction. Queue acceptance alone says nothing about completion. Ordinary sends and saved watches leave this evidence unchanged. Delegating never registers a watch.
+After queue confirmation the response includes the coordinator’s Rig UUID in `coordinator` and a `delegationSaved` flag. Open either chat in desktop and select the numbered peer to switch conversations. Rig shows the latest successful delegation in each direction, ordered by submission. A matching message in history can establish the link even if Core lost the queue receipt. Queue acceptance alone says nothing about completion. Ordinary sends and saved watches leave this evidence unchanged. Delegating never registers a watch.
 
 **Do not resend to repair a missing link.** A failed or unconfirmed save leaves delivery queued with a warning. If Core committed before the reply was lost, the link can still appear on refresh. Interruption between acceptance and saving can leave no link or an earlier receipt. Follow the same uncertainty checks as for send.
 
 ## Interpret the JSON
 
-Follow the [output contract](#output-contract). Keep the client ID if a send receipt is missing. Codex can run the same client ID multiple times.
+Follow the [output contract](#output-contract). Keep the client ID if a send receipt is missing. Once Core has claimed a message, repeating the same request returns its saved result without sending again. Reusing the ID for different work fails. An uncertain result can persist after a message reaches history if the original queue receipt was lost. A stopped or cut off worker needs Mathieu to resume it in Rig.
 
 - `list` shows bound Codex conversations. It includes the Rig UUID in `id`, `number`, live IDs in `nodes`, an optional `name` and, for one live node, `page` and `title`. Pass `list --all --profile DIR` to include [put-away conversations](#deleted-pages) with `putAway: true`. It uses [Core when running](#listing-through-core) and requires your own read access to a current rollback-journal database. It refuses WAL databases and stray `pages.sqlite-wal` files to avoid creating SQLite sidecars. It never contacts Codex or starts a service. A saved link makes no claim about reachability.
 - `status` returns the verified `threadId`, native `status` and pending `queue` entries with `queueId` and `clientId`. A busy thread can accept more work. A saved `notLoaded` thread stays asleep.
@@ -206,7 +206,7 @@ Deleting a page does not stop work. Sends, saved waits and enabled journals cont
 
 ## Limits and offline verification
 
-Keep the CLI with its matching Core. Whoami and targeted conversation commands use [verified read access](ARCHITECTURE.md#read-ownership-and-direct-sqlite-access) to the existing rollback database. With Core stopped they use the same queries under a shared profile lock. A busy lock without a verified owner blocks the lookup. Send and delegate only need read access for the binding checks. Saving the delegation link also needs Core and the profile write grant. A failed link save never authorizes repeating a confirmed send.
+Keep the CLI with its matching Core. Whoami and targeted conversation commands use [verified read access](ARCHITECTURE.md#read-ownership-and-direct-sqlite-access) to the existing rollback database. With Core stopped they use the same queries under a shared profile lock. A busy lock without a verified owner blocks the lookup. Send, delegate and wake delivery require Core and the profile write grant. Core saves the exact text and ID before it contacts the queue. A failed link save never authorizes repeating a confirmed send.
 
 Linux only. Targeted operations verify the original working directory, default shared daemon under `$HOME/.codex`, exact thread ID and saved rollout. The Codex home scopes identity. Accounts within it can change. Rig releases SQLite before contacting Codex. A thread unload can race the final send. An add accepted during unload may wait for a future native resume.
 

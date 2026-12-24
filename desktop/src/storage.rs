@@ -28,6 +28,7 @@ pub enum PageOperation {
     JournalCommit(journal::Commit),
     List,
     Dashboard,
+    Deliver(Box<conversations::codex::act::command::Delivery>),
     Act {
         rig: String,
         request: conversations::codex::act::window::ActRequest,
@@ -81,6 +82,7 @@ impl PageOperation {
             Self::JournalCommit(_) => "journalCommit",
             Self::List => "list",
             Self::Dashboard => "dashboard",
+            Self::Deliver(_) => "deliver",
             Self::Act { .. } => "act",
             Self::DashboardAction { .. } => "dashboardAction",
             Self::SeeHistory { .. } => "seeHistory",
@@ -141,7 +143,7 @@ impl PageOperation {
         ensure!(
             match &self {
                 Self::State { request } => role != StoragePeer::Window && request.allowed(role),
-                Self::Command { .. } => role == StoragePeer::Cli,
+                Self::Deliver(_) | Self::Command { .. } => role == StoragePeer::Cli,
                 Self::PageHistory { command } =>
                     role == StoragePeer::Window
                         && matches!(
@@ -167,8 +169,15 @@ impl PageOperation {
         if role == StoragePeer::Window {
             self.validate_input()?;
         }
-        let pages = &mut store.writer()?;
+        let pages = &mut store.writer().map_err(|e| {
+            if matches!(self, Self::Deliver(_)) {
+                transport::Refusal("Could not open storage for delivery".into()).into()
+            } else {
+                e
+            }
+        })?;
         let value = match self {
+            Self::Deliver(delivery) => return delivery.execute(store, &mut pages.0),
             Self::Act { rig, request } => return request.execute(&store.see, &mut pages.0, &rig),
             Self::Dashboard => return store.see.dashboard(&mut pages.0),
             Self::DashboardAction { click } => return store.see.act(&mut pages.0, click),

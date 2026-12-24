@@ -131,10 +131,7 @@ fn one_retry_and_no_automatic_resume() -> Result<()> {
     attempt(&mut db, r.clone())?;
     r.client = crate::conversations::uuid()?;
     assert!(attempt(&mut db, r.clone()).is_err());
-    r.source = Source::Agent {
-        coordinator: RIG.into(),
-        delegate: false,
-    };
+    r.source = Source::Agent { coordinator: None };
     assert!(
         claim(
             &mut db,
@@ -379,5 +376,46 @@ fn expired_wake_and_resume_after_new_work_are_refused() -> Result<()> {
         .is_err()
     );
     assert!(lookup(&db, ID)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn later_success_owns_the_link_even_when_earlier_evidence_arrives_last() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    init(&mut db, &binding())?;
+    let lead = crate::conversations::uuid()?;
+    db.execute("INSERT INTO conversations(rig,cwd,account,root,session,provider) VALUES(?,'','Local','fixture',?,'codex')",params![lead,lead])?;
+    let mut r = send();
+    r.source = Source::Agent {
+        coordinator: Some(lead),
+    };
+    attempt(&mut db, r.clone())?;
+    let newer = crate::conversations::uuid()?;
+    r.client = newer.clone();
+    attempt(&mut db, r.clone())?;
+    record(&mut db, ID, &binding(), Proof::Miss)?;
+    record(&mut db, &newer, &binding(), Proof::Receipt("new".into()))?;
+    record(
+        &mut db,
+        ID,
+        &binding(),
+        Proof::Read(ID.parse()?, "late".into()),
+    )?;
+    assert_eq!(
+        db.query_one("SELECT client FROM delegations", [], |r| r
+            .get::<_, String>(0))?,
+        newer
+    );
+    record(
+        &mut db,
+        &newer,
+        &binding(),
+        Proof::Read(RIG.parse()?, "next".into()),
+    )?;
+    let Claim::Replay(saved) = attempt(&mut db, r)? else {
+        panic!()
+    };
+    assert_eq!(saved.receipt().as_deref(), Some("new"));
+    assert_eq!(draft(&db, RIG)?, WORDS);
     Ok(())
 }

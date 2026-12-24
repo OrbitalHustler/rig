@@ -214,7 +214,7 @@ async fn run_executor(
             return (Ok(()), Ok(()));
         }
         tokio::join!(
-            run(&stop, background::poll(&owner.profile, reader, &stop)),
+            run(&stop, background::poll(&owner.profile, store, &stop)),
             run(&stop, checks.poll(&owner.profile, reader, &stop)),
         )
     };

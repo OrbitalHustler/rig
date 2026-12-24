@@ -1,5 +1,5 @@
 use super::*;
-use rig_pages::RollbackReader;
+use rig_pages::CoreStore;
 use std::sync::Arc;
 
 pub(super) fn request(dir: &Path, worker: &str, task: &str, start: Option<Start>) -> Result<Reply> {
@@ -29,14 +29,14 @@ pub(super) fn request(dir: &Path, worker: &str, task: &str, start: Option<Start>
 
 pub(crate) async fn poll(
     profile: &Profile,
-    reader: &Arc<RollbackReader>,
+    store: &Arc<CoreStore>,
     stop: &tokio_util::sync::CancellationToken,
 ) -> Result<()> {
     while !stop.is_cancelled() {
         let p = profile.clone();
-        let reader = Arc::clone(reader);
+        let store = Arc::clone(store);
         let cancelled = stop.clone();
-        tokio::task::spawn_blocking(move || sweep(&p, &reader, &cancelled)).await??;
+        tokio::task::spawn_blocking(move || sweep(&p, &store, &cancelled)).await??;
         tokio::select! {
             _ = stop.cancelled() => break,
             _ = tokio::time::sleep(Duration::from_secs(1)) => (),
@@ -47,7 +47,7 @@ pub(crate) async fn poll(
 
 fn sweep(
     profile: &Profile,
-    reader: &RollbackReader,
+    store: &CoreStore,
     stop: &tokio_util::sync::CancellationToken,
 ) -> Result<()> {
     for entry in fs::read_dir(&profile.path)? {
@@ -56,14 +56,14 @@ fn sweep(
             break;
         }
         let path = entry?.path();
-        if wait_record(&path) && check(profile, reader, &path).is_err() {
+        if wait_record(&path) && check(profile, store, &path).is_err() {
             eprintln!("Could not reconcile a wait");
         }
     }
     Ok(())
 }
 
-fn check(profile: &Profile, reader: &RollbackReader, path: &Path) -> Result<()> {
+fn check(profile: &Profile, store: &CoreStore, path: &Path) -> Result<()> {
     let pending = |w: &Wait| w.executor.is_some() && matches!(w.state, State::Pending { .. });
     let w = load(path)?;
     if !pending(&w) {
@@ -78,7 +78,7 @@ fn check(profile: &Profile, reader: &RollbackReader, path: &Path) -> Result<()> 
     }
     let mut current = load(path)?;
     if pending(&current) {
-        let next = current.step(&files, Bindings::Core(profile, reader))?;
+        let next = current.step(&files, profile, Some(store))?;
         current.record(&files, next)?;
     }
     Ok(())

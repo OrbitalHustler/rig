@@ -17,11 +17,6 @@ pub enum Operation<'a> {
         last: &'a str,
         fingerprint: Option<&'a str>,
     },
-    Send {
-        client: &'a str,
-        text: String,
-        before_add: &'a dyn Fn() -> Result<()>,
-    },
 }
 
 pub enum Outcome {
@@ -42,7 +37,7 @@ pub(crate) fn execute(
         Client::open(&b, root, Purpose::Messaging).context("Cannot verify Codex daemon")?;
     let metadata = daemon.metadata(&b, root, cwd, thread, kind)?;
     let status = &metadata["status"];
-    let state = status["type"].as_str().context("Missing thread status")?;
+    status["type"].as_str().context("Missing thread status")?;
     let mut output = json!({"id":id,"threadId":thread});
     match op {
         Operation::Status => {
@@ -85,41 +80,6 @@ pub(crate) fn execute(
             let current = daemon.metadata(&b, root, cwd, thread, kind)?;
             ensure!(current["path"] == metadata["path"], "Thread changed");
             source.verify(rollout_path(root, thread, &current)?)?;
-        }
-        Operation::Send {
-            client,
-            text,
-            before_add,
-        } => {
-            ensure!(state != "notLoaded", "notLoaded");
-            ensure!(
-                matches!(state, "idle" | "active")
-                    && matches!(
-                        metadata.get("canAcceptDirectInput"),
-                        None | Some(Value::Null | Value::Bool(true))
-                    ),
-                "Thread unavailable"
-            );
-            output["clientId"] = json!(client);
-            // Once we attempt the add even the outer deadline can lose a receipt.
-            let params = json!({
-                "threadId": thread, "clientUserMessageId": client,
-                "input": [{"type":"text","text":text}]
-            });
-            before_add()?;
-            match b
-                .wait(daemon.call("thread/queue/add", params))
-                .and_then(|reply| receipt(reply, client, &text))
-            {
-                Ok(queue_id) => {
-                    output["delivery"] = json!("queued");
-                    output["queueId"] = json!(queue_id);
-                }
-                Err(_) => {
-                    output["delivery"] = json!("uncertain");
-                    return Ok(Outcome::Uncertain(output));
-                }
-            }
         }
     }
     Ok(Outcome::Success(output))

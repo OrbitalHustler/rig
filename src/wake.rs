@@ -2,7 +2,8 @@ pub(crate) mod background;
 use crate::{Reply, Unconfirmed, core::Profile};
 use anyhow::{Context, Result, bail, ensure};
 use rig_pages::{
-    Bindings, Bound, MessageOperation as Operation, Outcome, transport::Failure, uuid, valid_uuid,
+    Bindings, Bound, CoreStore, MessageOperation as Operation, Outcome, Wake, transport::Failure,
+    uuid, valid_uuid,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -307,7 +308,6 @@ fn key_lock(files: &Files) -> Result<fs::File> {
 
 fn reconcile(profile: &Path, worker: &str, task: &str, start: Option<Start>) -> Result<Reply> {
     let store = Profile::open(profile)?;
-    let bindings = Bindings::Client(&store);
     let files = Files::new(profile, worker, task);
     register(&files, worker, task, start.as_ref(), &store, false)?;
     let lock = key_lock(&files)?;
@@ -320,7 +320,7 @@ fn reconcile(profile: &Path, worker: &str, task: &str, start: Option<Start>) -> 
         if let Some(start) = &start {
             ensure!(w.coordinator == start.coordinator, "Coordinator changed");
         }
-        let next = w.step(&files, bindings);
+        let next = w.step(&files, &store, None);
         // Only a successful step can confirm delivery. A later wait-file
         // error cannot revoke a queue receipt or an exact history match.
         let confirmed = matches!(next, Ok(State::Queued { .. } | State::Observed));
@@ -346,6 +346,9 @@ fn reconcile(profile: &Path, worker: &str, task: &str, start: Option<Start>) -> 
             State::Stopped { .. } => return Ok(Reply::Failed(Failure::NotDispatched, json!(w))),
             State::Uncertain => {
                 let mut output = w.claim_on_disk(&files).unwrap_or_else(|_| json!({}));
+                if let Some(turn) = output["turn"].as_str() {
+                    output["text"] = json!(w.wake(turn).text());
+                }
                 output["delivery"] = json!("uncertain");
                 output["error"] =
                     json!("Could not confirm wake delivery. Check coordinator history.");
@@ -381,13 +384,6 @@ fn decide(observation: Result<Observation>, expired: bool) -> Observation {
     observation.unwrap_or(Observation::Pending("unavailable"))
 }
 
-fn notice(w: &Wait, turn: &str) -> String {
-    format!(
-        "RIGwake worker {} request {} completed turn {turn}",
-        w.worker, w.task
-    )
-}
-
 impl Wait {
     // Call with the stable key lock held, after reloading the record.
     fn record(&mut self, files: &Files, next: State) -> Result<()> {
@@ -399,7 +395,18 @@ impl Wait {
     }
 
     fn claim(&self, turn: &str) -> Value {
-        json!({"worker":self.worker,"task":self.task,"coordinator":self.coordinator,"turn":turn,"clientId":self.client_id})
+        self.wake(turn).claim()
+    }
+    fn wake(&self, turn: &str) -> Wake {
+        Wake {
+            worker: self.worker.clone(),
+            task: self.task.clone(),
+            coordinator: self.coordinator.clone(),
+            turn: turn.into(),
+            client: self.client_id.clone(),
+            deadline: self.deadline_ms,
+            links: self.links.clone(),
+        }
     }
 
     fn claim_on_disk(&self, files: &Files) -> Result<Value> {
@@ -455,9 +462,30 @@ impl Wait {
         }
     }
 
-    fn step(&self, files: &Files, bindings: Bindings) -> Result<State> {
+    fn step(&self, files: &Files, profile: &Profile, core: Option<&CoreStore>) -> Result<State> {
+        let bindings = match core {
+            Some(store) => Bindings::Core(profile, &store.reader),
+            None => Bindings::Client(profile),
+        };
+        let submit = |turn: &str, recover: bool| {
+            ensure!(
+                bindings.pair(&self.worker, &self.coordinator)? == self.links,
+                "Conversation changed"
+            );
+            self.wake(turn).submit(profile, core, recover)
+        };
         match self.state {
             State::Uncertain => {
+                let claim = self.claim_on_disk(files)?;
+                let turn = claim["turn"].as_str().context("Missing turn")?;
+                if let Ok(v) = submit(turn, true)
+                    && let Some(queue_id) = v["queueId"].as_str()
+                {
+                    return Ok(State::Queued {
+                        turn: turn.into(),
+                        queue_id: queue_id.into(),
+                    });
+                }
                 return Ok(if self.confirm(files, bindings).unwrap_or(false) {
                     State::Observed
                 } else {
@@ -483,29 +511,18 @@ impl Wait {
             Observation::Stopped(error) => return Ok(State::Stopped { error }),
             Observation::Completed(turn) => turn,
         };
-        let claim_failed = std::cell::Cell::new(false);
-        let op = Operation::Send {
-            client: &self.client_id,
-            text: notice(self, &turn),
-            before_add: &|| {
-                ensure!(
-                    bindings.pair(&self.worker, &self.coordinator)? == self.links,
-                    "Conversation changed"
-                );
-                ensure!(!expired()?, "timeout");
-                publish(&files.claim, &self.claim(&turn), true)
-                    .inspect_err(|_| claim_failed.set(true))?;
-                ensure!(!expired()?, "timeout after claim");
-                Ok(())
-            },
-        };
-        match bindings.execute(&self.worker, &self.coordinator, false, op) {
-            Ok(Outcome::Success(v)) => Ok(State::Queued {
+        match submit(&turn, false) {
+            Ok(v) if v["delivery"] == "queued" => Ok(State::Queued {
                 turn,
                 queue_id: v["queueId"].as_str().context("Missing queue ID")?.into(),
             }),
-            Ok(Outcome::Uncertain(_)) => Ok(State::Uncertain),
-            Err(e) if claim_failed.get() => Err(e).context("Could not save the local wake claim"),
+            Ok(_) => Ok(State::Uncertain),
+            Err(e)
+                if e.to_string()
+                    .contains("Could not save the local wake claim") =>
+            {
+                Err(e)
+            }
             Err(_) if files.claim.try_exists()? => Ok(State::Uncertain),
             Err(_) if expired()? => Ok(timeout()),
             Err(_) => Ok(State::Pending {
@@ -520,7 +537,7 @@ impl Wait {
         let status = self.snapshot(bindings, false, Operation::Status)?;
         let history = self.snapshot(bindings, false, Operation::Read)?;
         Ok(matches_in_queue(&status, &self.client_id)? == 0
-            && exact_notice(&history, &self.client_id, &notice(self, turn))?)
+            && exact_notice(&history, &self.client_id, &self.wake(turn).text())?)
     }
 }
 

@@ -4,7 +4,7 @@ use super::adapter::Session;
 use super::*;
 use crate::conversations::{
     CoreStore, IMPORTED,
-    codex::{home, listener::now},
+    codex::home,
     see::{
         See,
         record::{Record, SOURCE},
@@ -99,14 +99,27 @@ pub(super) fn session(b: &Binding) -> Result<Session> {
     Session::open(b.clone())
 }
 
-pub(super) fn submit(see: &See, db: &mut Connection, request: Send) -> Result<Saved> {
+pub(super) fn submit(see: &See, db: &mut Connection, request: Send) -> Result<()> {
+    deliver(see, db, request, |_| Ok(()), || Ok(())).map(drop)
+}
+pub(super) fn deliver(
+    see: &See,
+    db: &mut Connection,
+    request: Send,
+    authority: impl Fn(&Connection) -> Result<()>,
+    before: impl FnOnce() -> Result<()>,
+) -> Result<Option<String>> {
+    authority(db)?;
     let rig = request.rig.clone();
     if let Some(a) = lookup(db, &request.client)? {
         ensure!(a.request == request, "Conflicting submission");
-        return Ok(a);
+        return Ok(a.receipt());
     }
     request.validate()?;
-    let fresh = matches!(request.source, Source::Window);
+    let fresh = matches!(
+        request.source,
+        Source::Window | Source::Agent { .. } | Source::Wake { .. }
+    );
     let mut state = if fresh {
         observed(db, &rig)?
     } else {
@@ -127,6 +140,7 @@ pub(super) fn submit(see: &See, db: &mut Connection, request: Send) -> Result<Sa
         ensure!(by_id(db, &rig, *parent)?.retryable(), "Delivery changed");
     }
     s.prepare(&request, &mut state)?;
+    before()?;
     let client = request.client.clone();
     // Joining can invalidate the passive read. The joined socket has just
     // checked the binding and latest turn. Only targeted actions also need
@@ -134,8 +148,8 @@ pub(super) fn submit(see: &See, db: &mut Connection, request: Send) -> Result<Sa
     let claim = claim(
         db,
         request,
-        now() as i64,
-        |_, _| Ok(()),
+        command::now_ms()?,
+        |tx, _| authority(tx),
         |tx| {
             let current = observed(tx, &rig)?.current;
             ensure!(current.binding == s.binding, "Binding changed");
@@ -143,16 +157,20 @@ pub(super) fn submit(see: &See, db: &mut Connection, request: Send) -> Result<Sa
         },
     )?;
     match claim {
-        Claim::Replay(a) => Ok(a),
+        Claim::Replay(a) => Ok(a.receipt()),
         Claim::New(permit) => {
             see.changed();
             let proof = s.submit(permit);
+            let receipt = match &proof {
+                Proof::Receipt(q) => Some(q.clone()),
+                _ => None,
+            };
             // A committed claim remains applied even when recording its receipt
             // fails. The passive sweep will look for evidence, never resubmit.
             if let Err(e) = record(db, &client, &s.binding, proof) {
                 eprintln!("Act receipt not saved: {e}");
             }
-            lookup(db, &client)?.context("Missing committed submission")
+            Ok(receipt)
         }
     }
 }

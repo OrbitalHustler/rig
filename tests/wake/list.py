@@ -747,6 +747,22 @@ class Listing(unittest.TestCase):
                                             env=self.env, timeout=5)
             self.assertEqual(json.loads(saved)["task"], task)
 
+    def test_registration_across_a_short_commit(self):
+        other, task = self.wake_pair(), str(uuid.uuid4())
+        args = [BIN / "rig", "wake", "submit", KEY, "--client-id", task,
+                "--coordinator", other, *self.args, "--timeout", "20"]
+        with self.core():
+            self.writer.execute("BEGIN EXCLUSIVE")
+            with subprocess.Popen(args, env=self.env, stdout=subprocess.PIPE) as child:
+                try:
+                    time.sleep(.15)
+                    self.assertIsNone(child.poll())
+                finally:
+                    self.writer.rollback()
+                output, _ = child.communicate(timeout=4)
+                self.assertEqual(child.returncode, 0, output)
+                self.assertEqual(json.loads(output)["task"], task)
+
     def test_registration_requires_caller_read_access(self):
         other, task = self.wake_pair(), str(uuid.uuid4())
 
@@ -935,15 +951,17 @@ class Listing(unittest.TestCase):
             self.assertFalse(bind(KEY, str(uuid.uuid4())))
         self.assertEqual([r["id"] for r in self.listing()["conversations"]], [KEY])
 
-        # The same valid receipt is private to the CLI sibling.
+        # Only the CLI sibling reaches delivery preparation.
         worker, session, client = (str(uuid.uuid4()) for _ in range(3))
         cwd = self.root / "nodes/1"
         cwd.mkdir(parents=True)
         with self.writer as writer:
             writer.execute("""INSERT INTO conversations(rig,cwd,account,root,session,provider)
                               VALUES(?,'nodes/1','Local','synthetic',?,'codex')""", (worker, session))
-        delegate = dict(coordinator=KEY, worker=worker, client=client)
-        payload = dict(op="state", request=dict(Delegate=delegate))
+        target = dict(cwd=str(cwd), root="synthetic", thread=session, imported=False)
+        caller = dict(cwd=preview["cwd"], root="synthetic", thread=THREAD, imported=False)
+        payload = dict(op="deliver", Agent=dict(rig=worker, target=target, caller=[KEY, caller],
+                                               client=client, text="sample"))
         (self.root / "rig").unlink()
         (self.root / "rig-core").symlink_to(sys.executable)
         with self.core(binary) as self.pid, self.db.open("rb") as db:
@@ -955,12 +973,10 @@ class Listing(unittest.TestCase):
         (self.root / "rig-core").unlink()
         (self.root / "rig").symlink_to(sys.executable)
         with self.core(binary) as self.pid, self.db.open("rb") as db:
-            self.assertIsNone(json.loads(self.submit(payload, db.fileno()))["result"]["Ok"])
-            delegate["client"] = str(uuid.uuid4())
-            with self.writer as writer:
-                writer.execute("UPDATE pages SET deleted=2 WHERE id=1")
-            self.assertIsNone(json.loads(self.submit(payload, db.fileno()))["result"]["Ok"])
-        self.assertEqual(self.writer.execute("SELECT client FROM delegations").fetchall(), [(delegate["client"],)])
+            result = json.loads(self.submit(payload, db.fileno()))["result"]
+            self.assertEqual(result["Err"], "Missing Codex home")
+            self.assertFalse(self.submit(dict(op="act", rig=worker, request=dict(kind="read")), db.fileno()))
+        self.assertFalse(self.writer.execute("SELECT client FROM delegations").fetchall())
 
     def test_pending_launch_ownership_across_restart(self):
         with self.writer as writer:

@@ -90,7 +90,7 @@ fn handle(profile: &transport::Profile, operation: Operation) -> transport::Outc
 pub use conversations::{
     CoreStore, RollbackReader,
     cli::{Bound, ConversationList, USAGE as CONVERSATION_USAGE, WHOAMI_USAGE, conversation_cli},
-    codex::{Operation as MessageOperation, Outcome},
+    codex::{Operation as MessageOperation, Outcome, act::command::Wake},
     reads::{Bindings, Query as ReadQuery},
     uuid, valid_uuid,
 };
