@@ -13,7 +13,14 @@ const turn = (id, status = "completed") => ({
 const reply = (value) => ({ code: 0, stdout: JSON.stringify(value) });
 
 function fixture() {
-	const saved = { rig, threadId, observed: 0, published: 0, entries: [] };
+	const saved = {
+		rig,
+		threadId,
+		observed: 0,
+		published: 0,
+		entries: [],
+		edits: [],
+	};
 	const f = {
 		saved,
 		turns: [turn("a")],
@@ -109,6 +116,7 @@ test("quiet overlap, frozen upper bound, exact published source and current", as
 		observed: 0,
 		published: 0,
 		entries: [],
+		edits: [],
 	});
 	assert.equal(f.requests.length, 1);
 	f.generate = () => null;

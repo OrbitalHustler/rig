@@ -1,0 +1,158 @@
+.page-heading {
+	display: flex;
+	align-items: center;
+	padding-right: 16px;
+}
+.page-heading input {
+	flex: 1;
+}
+.page-heading > button {
+	color: var(--muted);
+}
+.page-history {
+	inset: 0;
+	margin: auto;
+	width: min(900px, 94vw);
+	height: min(610px, 88vh);
+	background: #191c22;
+	color: #cbd0d8;
+}
+.page-history[open] {
+	display: flex;
+	flex-direction: column;
+}
+.page-history::backdrop {
+	background: #06090e99;
+}
+.history-top,
+.history-bottom {
+	display: flex;
+	align-items: center;
+	gap: 16px;
+	min-height: 52px;
+	padding: 10px 16px;
+}
+.history-top {
+	border-bottom: 1px solid var(--line);
+	background: #20242c;
+	color: var(--ink);
+	font-size: 15px;
+}
+.history-top strong {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.history-bottom {
+	border-top: 1px solid var(--line);
+}
+.history-top button,
+.history-bottom button {
+	margin-left: auto;
+	font-size: 13px;
+}
+.history-bottom button {
+	background: #99bcff;
+	color: #111821;
+	font-weight: 600;
+	padding: 0 14px;
+}
+.history-bottom button:where(:disabled) {
+	opacity: 0.55;
+}
+.history-content {
+	display: grid;
+	grid-template-columns: min(32%, 280px) minmax(0, 1fr);
+	flex: 1;
+	min-height: 0;
+}
+.history-list {
+	padding: 8px;
+	background: #16191f;
+	border-right: 1px solid var(--line);
+	overflow: auto;
+}
+.history-list button,
+.page-edit {
+	display: block;
+	text-align: left;
+	width: 100%;
+	padding: 11px;
+	height: auto;
+	overflow-wrap: anywhere;
+}
+.history-list button[aria-pressed="true"] {
+	background: #2b3950;
+	color: var(--ink);
+}
+.history-list small,
+.page-edit small {
+	display: block;
+	color: var(--muted);
+	font-size: 12px;
+	margin-bottom: 4px;
+}
+.history-list button[aria-pressed="true"] small {
+	color: var(--accent);
+}
+.history-diff {
+	padding: 20px;
+	overflow: auto;
+}
+.history-diff pre {
+	margin: 0;
+	font: 13px / 1.65 monospace;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	tab-size: 4;
+}
+.history-title pre {
+	font: 600 20px / 1.35 system-ui;
+	color: var(--ink);
+	margin-bottom: 18px;
+}
+.history-diff span {
+	display: block;
+	padding: 0 6px;
+	border-left: 2px solid transparent;
+	min-height: 1lh;
+}
+.history-diff .addition,
+.added-key {
+	color: #91dbb4;
+}
+.history-diff .removal,
+.removed-key {
+	color: #f5aaa4;
+}
+.history-diff .addition {
+	background: #183329;
+	border-color: #56af83;
+}
+.history-diff .removal {
+	background: #3a242a;
+	border-color: #d57878;
+}
+.page-history p {
+	margin: 18px;
+}
+@media (max-width: 800px) {
+	.history-content {
+		grid-template-columns: 100%;
+		grid-template-rows: 34% minmax(0, 1fr);
+	}
+	.history-list {
+		border-right: none;
+		border-bottom: 1px solid var(--line);
+	}
+	.history-list button {
+		padding: 7px 10px;
+	}
+	.history-diff {
+		padding: 12px;
+	}
+	.history-bottom {
+		gap: 8px;
+		padding: 8px;
+	}
+}

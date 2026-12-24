@@ -14,6 +14,7 @@ import { Conversations } from "./conversations";
 import { Icon } from "./icon";
 import { Incidents } from "./incidents";
 import { JournalRecovery } from "./journal-auto";
+import { PageHistory } from "./page-history";
 import { PageTree, revealPage } from "./page-tree";
 import { TabBar } from "./tab-bar";
 import { nameOf } from "./tree";
@@ -152,30 +153,33 @@ function Editor({ page, sessions }: { page: Page; sessions: EditorSessions }) {
 
 	return (
 		<>
-			<input
-				aria-label="Page title"
-				placeholder="Untitled"
-				ref={title}
-				onSelect={(e) => {
-					const { selectionStart, selectionEnd, selectionDirection } =
-						e.currentTarget;
-					titleSelection.current = [
-						selectionStart ?? 0,
-						selectionEnd ?? 0,
-						selectionDirection ?? "none",
-					];
-				}}
-				value={page.title}
-				onChange={(event) =>
-					workspace.edit(page.id, { title: event.target.value })
-				}
-				onKeyDown={(event) => {
-					if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-						event.preventDefault();
-						view.current?.focus();
+			<div className="page-heading">
+				<input
+					aria-label="Page title"
+					placeholder="Untitled"
+					ref={title}
+					onSelect={(e) => {
+						const { selectionStart, selectionEnd, selectionDirection } =
+							e.currentTarget;
+						titleSelection.current = [
+							selectionStart ?? 0,
+							selectionEnd ?? 0,
+							selectionDirection ?? "none",
+						];
+					}}
+					value={page.title}
+					onChange={(event) =>
+						workspace.edit(page.id, { title: event.target.value })
 					}
-				}}
-			/>
+					onKeyDown={(event) => {
+						if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+							event.preventDefault();
+							view.current?.focus();
+						}
+					}}
+				/>
+				<PageHistory workspace={workspace} page={page} />
+			</div>
 			<Conversations workspace={workspace} page={page.id} />
 			<div className="editor" ref={host} />
 		</>

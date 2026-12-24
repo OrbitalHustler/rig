@@ -88,16 +88,18 @@ fn command(run: fn(&[&str]) -> Result<Reply>) -> i32 {
 pub fn cli() -> i32 {
     command(|args| match *args {
         ["--help"] => Ok(Reply::Help(USAGE)),
-        ["page", "--help"] | ["page", _, "--help"] => Ok(Reply::Help(page_cli::USAGE)),
+        ["page" | "node", "--help"] | ["page" | "node", _, "--help"] => {
+            Ok(Reply::Help(page_cli::USAGE))
+        }
         ["conversation", "--help"] | ["conversation", _, "--help"] => {
             Ok(Reply::Help(rig_pages::CONVERSATION_USAGE))
         }
         ["whoami", "--help"] => Ok(Reply::Help(rig_pages::WHOAMI_USAGE)),
         ["wake", "--help"] | ["wake", _, "--help"] => Ok(Reply::Help(wake::USAGE)),
         ["core", "--help"] | ["core", "status", "--help"] => Ok(Reply::Help(CORE_USAGE)),
-        ["page", ref rest @ ..] => {
-            let (profile, request) = page_cli::parse(rest)?;
-            Ok(match rig_pages::page_command(&profile, request) {
+        ["page" | "node", ref rest @ ..] => {
+            let (profile, request, reason) = page_cli::parse(rest)?;
+            Ok(match rig_pages::publish_page(&profile, request, reason) {
                 Ok(value) => Reply::Success(value),
                 Err((outcome, error)) => Reply::error(outcome, error),
             })

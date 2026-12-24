@@ -478,7 +478,7 @@ fn native_selector(db: &Connection, key: &str) -> Result<bool> {
     )?)
 }
 
-// Match retries to the saved membership, even when every node has been deleted.
+// Match retries to the original membership, even when every node has been deleted.
 // Recheck under the reservation transaction before handing off to the provider.
 fn inspect(db: &Connection, key: Option<&str>, requested: &[i64]) -> Result<bool> {
     if let Some(key) = key
@@ -487,7 +487,10 @@ fn inspect(db: &Connection, key: Option<&str>, requested: &[i64]) -> Result<bool
             .exists([key])?
     {
         ensure!(
-            nodes(db, key)? == requested,
+            db.prepare_cached("SELECT node FROM links WHERE rig=? AND initial=1 ORDER BY node")?
+                .query_map([key], |r| r.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                == requested,
             Refusal("Request uses a different set of pages".into())
         );
         return Ok(true);
@@ -1056,7 +1059,8 @@ mod tests {
         db.execute_batch(
             "INSERT INTO conversations(rig,cwd,account,root,provider) VALUES
             ('one','nodes/1','Demo','root','claude'),('two','conversations/two','Local','root','codex');
-            INSERT INTO links VALUES ('one',1),('two',2);",
+            INSERT INTO links(rig,node) VALUES ('one',1),('two',2);",
+
         )?;
         db.execute("INSERT INTO conversations(rig,cwd,account,root,provider) VALUES('external',?,'Local','root','codex')",[&old])?;
         db.execute("INSERT INTO codex_imports VALUES('external')", [])?;

@@ -68,14 +68,14 @@ class Listing(unittest.TestCase):
                 VALUES(1,'hidden','','','','hidden',NULL,'codex'),
                       (2,'pending','','','',NULL,NULL,'codex'),
                       (3,'other','','','','other',NULL,'claude');
-            INSERT INTO links VALUES('hidden',2),('pending',1),('other',1);
+            INSERT INTO links(rig,node) VALUES('hidden',2),('pending',1),('other',1);
         """)
 
     def populate(self):
         with self.writer as db:
             db.execute("""INSERT INTO conversations(number,rig,cwd,account,root,session,provider)
                          VALUES(4,?,'','','',?,'codex')""", (KEY, THREAD))
-            db.execute("INSERT INTO links VALUES(?,1)", (KEY,))
+            db.execute("INSERT INTO links(rig,node) VALUES(?,1)", (KEY,))
         return dict(conversations=[dict(number=4, id=KEY, page=1, nodes=[1], title="Title")])
 
     def listing(self, code=0):
@@ -213,7 +213,7 @@ class Listing(unittest.TestCase):
         self.assertEqual(reopened["sequence"], second["sequence"] + 1)
         self.assertEqual(reopened["tree"]["pages"][0], dict(page, body="edited", revision=page["revision"]+1))
         schema = [BIN / "rig-core", "schema"]
-        self.assertEqual(subprocess.check_output(schema, env=self.env), b"8\n")
+        self.assertEqual(subprocess.check_output(schema, env=self.env), b"9\n")
         before = self.db.read_bytes(), backup.read_bytes()
         copy = self.root / "restore-copy"
         shutil.copy(backup, copy)
@@ -241,7 +241,7 @@ class Listing(unittest.TestCase):
         self.assertEqual(self.db.read_bytes(), before)
         self.assertGreater(self.page("list")["value"]["tree"]["pages"][0]["revision"], 1)
         with contextlib.closing(sqlite3.connect(self.db)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (8,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (9,))
 
     def test_copy_retry_keeps_later_edits(self):
         version = self.page("snapshot")["value"]["tree"]["treeVersion"]
@@ -259,6 +259,9 @@ class Listing(unittest.TestCase):
         retry = self.page("create", **request)["value"]
         self.assertEqual(retry["page"], dict(saved["page"], body="later", revision=2, parent=1))
         self.assertEqual(len(retry["tree"]["pages"]), 2)
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT operation,body FROM page_history WHERE page=? ORDER BY revision",
+                                        (saved["page"]["id"],)).fetchall(), [("copy", "λ\n"), ("edit", "later")])
 
     def test_initialized_owner_reads_during_reserved_write(self):
         with self.window() as peer:
@@ -316,11 +319,11 @@ class Listing(unittest.TestCase):
     def test_link_count_changes_placement_only(self):
         only = self.populate()
         with self.writer as db:
-            db.execute("INSERT INTO links VALUES(?,2)", (KEY,))
+            db.execute("INSERT INTO links(rig,node) VALUES(?,2)", (KEY,))
         self.assertEqual(self.listing(), only)
         with self.writer as db:
             db.execute("INSERT INTO pages(id,token,title) VALUES(3,'c','Third')")
-            db.execute("INSERT INTO links VALUES(?,3)", (KEY,))
+            db.execute("INSERT INTO links(rig,node) VALUES(?,3)", (KEY,))
         self.assertEqual(self.listing(), {"conversations": [dict(id=KEY, number=4, nodes=[1, 3])]})
         with self.writer as db:
             db.execute("DELETE FROM links WHERE rig=?", (KEY,))
@@ -541,7 +544,7 @@ class Listing(unittest.TestCase):
             db.execute("INSERT INTO pages(id,token,title) VALUES(3,'three','Other')")
             db.execute("""INSERT INTO conversations(rig,cwd,account,root,session,provider)
                        VALUES(?,'nodes/3','','',?,'codex')""", (other, second))
-            db.execute("INSERT INTO links VALUES(?,3)", (other,))
+            db.execute("INSERT INTO links(rig,node) VALUES(?,3)", (other,))
         binary = self.root / "fixture-server"
         shutil.copy(BIN / "rig-core", binary)
         binding = dict(Binding=dict(key=KEY))
@@ -586,7 +589,7 @@ class Listing(unittest.TestCase):
             db.execute("UPDATE conversations SET cwd='nodes/1' WHERE rig=?", (KEY,))
             db.execute("""INSERT INTO conversations(rig,cwd,account,root,session,provider)
                        VALUES(?,'nodes/1','','',?,'codex')""", (other, str(uuid.uuid4())))
-            db.execute("INSERT INTO links VALUES(?,1)", (other,))
+            db.execute("INSERT INTO links(rig,node) VALUES(?,1)", (other,))
         return other
 
     def test_deleted_conversation_page_online_and_offline(self):
@@ -788,7 +791,7 @@ class Listing(unittest.TestCase):
         wrong.write_bytes(self.db.read_bytes())
 
         with self.core(binary) as self.pid, self.db.open("rb") as db:
-            create = dict(op="command", command=dict(Create=dict(parent=None, title=None, body="")))
+            create = dict(op="command", publication={}, command=dict(Create=dict(parent=None, title=None, body="")))
             self.assertFalse(self.submit(create))
             self.assertFalse(self.submit(create, db.fileno(), write=False))
             with wrong.open("r+b") as file, self.grant.open("rb") as reader:
@@ -805,14 +808,14 @@ class Listing(unittest.TestCase):
         binary = self.root / "rig-core"
         shutil.copy(BIN / "rig-core", binary)
         (self.root / "rig").symlink_to(sys.executable)
-        append = dict(op="command", command=dict(Append=dict(id=1, body=" λ\n")))
+        append = dict(op="command", publication={}, command=dict(Append=dict(id=1, body=" λ\n")))
         self.assertTrue(self.page(**append)["error"])
         with self.core(binary) as self.pid, self.db.open("rb") as proof:
             with self.db.open("rb") as reader:
                 self.assertFalse(self.submit(append, reader.fileno(), write=False))
             page = json.loads(self.submit(append, proof.fileno()))["result"]["Ok"]
             self.assertEqual(page, dict(draft, revision=2, body="private λ\n"))
-            stale = dict(op="command", command=dict(Write=dict(
+            stale = dict(op="command", publication={}, command=dict(Write=dict(
                 id=1, revision=1, title=None, body=page["body"])))
             self.assertEqual(json.loads(self.submit(stale, proof.fileno()))["result"]["Ok"],
                              dict(status="stale"))

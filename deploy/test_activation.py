@@ -435,7 +435,7 @@ test "$value" != invalid
                 INSERT INTO pages(id, token, body) VALUES (42, 'test', 'Original');
                 INSERT INTO conversations(number,rig,cwd,account,root,session)
                     VALUES (7,'rig-id','/work','test','/root','saved-session');
-                INSERT INTO links VALUES('rig-id',42);
+                INSERT INTO links(rig,node) VALUES('rig-id',42);
                 CREATE TABLE extension(value TEXT);
                 INSERT INTO extension VALUES ('unchanged');
             """)
@@ -1031,8 +1031,8 @@ exec "$0" "$@"
         self.assertFalse(json.loads(self.record.read_bytes())["migration"])
         self.install("C")
         with closing(sqlite3.connect(database)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (8,))
-            self.assertEqual(db.execute("SELECT * FROM links").fetchall(), [("old", 42)])
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (9,))
+            self.assertEqual(db.execute("SELECT rig,node FROM links").fetchall(), [("old", 42)])
             self.assertEqual(db.execute("SELECT body FROM pages WHERE id=42").fetchone(), ("Before λ",))
 
     def test_schema_and_profile(self):

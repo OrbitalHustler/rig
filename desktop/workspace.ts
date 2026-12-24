@@ -82,6 +82,7 @@ type Request =
 declare global {
 	interface Window {
 		pages: {
+			pageHistory: import("./page-history").HistoryRequests;
 			journalLinks(
 				page: number | null,
 				rig?: string,
@@ -434,6 +435,25 @@ export class Workspace {
 	}
 	restore() {
 		if (this.undo !== null) this.change({ kind: "restore", id: this.undo });
+	}
+	async bringBack(id: number, revision: number, to: number) {
+		if (
+			!this.canManage ||
+			this.dirty ||
+			this.active?.id !== id ||
+			this.active.revision !== revision
+		)
+			return false;
+		let confirmed = false;
+		this.run(async () => {
+			const result = await window.pages
+				.pageHistory({ Revert: { id, revision, to } })
+				.catch(() => undefined);
+			const refreshed = await this.reload();
+			confirmed = refreshed && !!result && "id" in result && result.id === id;
+		});
+		await this.moving;
+		return confirmed;
 	}
 	private resetEditor(id: number) {
 		this.resets.set(id, (this.resets.get(id) ?? 0) + 1);

@@ -67,7 +67,10 @@ pub(crate) fn list(db: &mut Connection, rig: &str) -> Result<Value> {
         }
         positions(&tx, rig)?
     };
-    Ok(json!({"rig":rig,"threadId":id,"observed":observed,"published":published,"entries":entries}))
+    let edits = crate::pages::history::journal(&tx, rig)?;
+    Ok(
+        json!({"rig":rig,"threadId":id,"observed":observed,"published":published,"entries":entries,"edits":edits}),
+    )
 }
 
 pub(crate) fn append(db: &mut Connection, commit: Commit) -> Result<Value> {

@@ -5,6 +5,9 @@ use std::{io, path::PathBuf};
 pub(super) const USAGE: &str = "rig page VERB [ID] --profile DIR [OPTIONS]
   tree [--root ID [--depth N]]  (IDs, titles and parents, depth 0 is the root)
   read ID  (includes body and revision)
+  history ID [--before REV]
+  version ID --revision N
+  revert ID --to N --revision CURRENT
   create [--parent ID] [--title TEXT]
   append ID
   write ID --revision N [--title TEXT]
@@ -12,6 +15,7 @@ pub(super) const USAGE: &str = "rig page VERB [ID] --profile DIR [OPTIONS]
   delete ID --tree-version N
   restore ID --tree-version N
 Create, append and write read UTF-8 stdin through EOF, including empty input.
+Use rig node as an alias. Add --reason TEXT to create, append, write or revert (required for Rig agents).
 Use revision from read, treeVersion and undo ID from tree.";
 
 fn number(text: &str, name: &str, minimum: i64) -> Result<i64> {
@@ -21,14 +25,13 @@ fn number(text: &str, name: &str, minimum: i64) -> Result<i64> {
         .with_context(|| format!("Invalid {name}"))
 }
 
-pub(super) fn parse(args: &[&str]) -> Result<(PathBuf, PageCommand)> {
+pub(super) fn parse(args: &[&str]) -> Result<(PathBuf, PageCommand, Option<String>)> {
     let mut args = args.iter().copied();
     let verb = args.next().context(USAGE)?;
     let id = match verb {
         "tree" | "create" => None,
-        "read" | "append" | "write" | "move" | "delete" | "restore" => {
-            Some(number(args.next().context(USAGE)?, "page ID", 1)?)
-        }
+        "history" | "version" | "revert" | "read" | "append" | "write" | "move" | "delete"
+        | "restore" => Some(number(args.next().context(USAGE)?, "page ID", 1)?),
         _ => bail!(USAGE),
     };
     let mut profile = None;
@@ -37,6 +40,8 @@ pub(super) fn parse(args: &[&str]) -> Result<(PathBuf, PageCommand)> {
     let mut parent = None;
     let mut title = None;
     let mut before = None;
+    let mut reason = None;
+    let mut to = None;
     let mut revision = None;
     let mut tree_version = None;
     while let Some(flag) = args.next() {
@@ -56,7 +61,14 @@ pub(super) fn parse(args: &[&str]) -> Result<(PathBuf, PageCommand)> {
             ("move", "--before") if before.is_none() => {
                 before = Some(number(value, "sibling ID", 1)?)
             }
-            ("write", "--revision") if revision.is_none() => {
+            ("create" | "append" | "write" | "revert", "--reason") if reason.is_none() => {
+                reason = Some(value.to_owned())
+            }
+            ("history", "--before") if before.is_none() => {
+                before = Some(number(value, "revision", 1)?)
+            }
+            ("revert", "--to") if to.is_none() => to = Some(number(value, "revision", 1)?),
+            ("write" | "version" | "revert", "--revision") if revision.is_none() => {
                 revision = Some(number(value, "revision", 1)?)
             }
             ("move" | "delete" | "restore", "--tree-version") if tree_version.is_none() => {
@@ -76,6 +88,16 @@ pub(super) fn parse(args: &[&str]) -> Result<(PathBuf, PageCommand)> {
                 ensure!(depth.is_none(), "--depth requires --root ID");
                 PageCommand::Tree
             }
+        },
+        ("history", Some(id)) => PageCommand::History { id, before },
+        ("version", Some(id)) => PageCommand::Version {
+            id,
+            revision: revision.context("Missing --revision N")?,
+        },
+        ("revert", Some(id)) => PageCommand::Revert {
+            id,
+            to: to.context("Missing --to N")?,
+            revision: revision.context("Missing --revision N")?,
         },
         ("read", Some(id)) => PageCommand::Read { id },
         ("create", None) => PageCommand::Create {
@@ -106,5 +128,5 @@ pub(super) fn parse(args: &[&str]) -> Result<(PathBuf, PageCommand)> {
         },
         _ => bail!(USAGE),
     };
-    Ok((profile, command))
+    Ok((profile, command, reason))
 }

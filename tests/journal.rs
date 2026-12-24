@@ -132,7 +132,8 @@ fn setup(path: &Path) -> (Core, Connection) {
         [RIG, THREAD],
     )
     .unwrap();
-    db.execute("INSERT INTO links VALUES(?,1)", [RIG]).unwrap();
+    db.execute("INSERT INTO links(rig,node) VALUES(?,1)", [RIG])
+        .unwrap();
     (core, db)
 }
 
@@ -168,7 +169,7 @@ fn quiet_coverage_survives_restart_and_competing_writers() {
         .unwrap();
     assert_eq!(
         send(path, list(RIG))["value"],
-        json!({"rig":RIG,"threadId":THREAD,"observed":0,"published":0,"entries":[]})
+        json!({"rig":RIG,"threadId":THREAD,"observed":0,"published":0,"entries":[],"edits":[]})
     );
     assert_eq!(
         db.query_row("SELECT count(*) FROM journal", [], |r| r.get::<_, i64>(0))

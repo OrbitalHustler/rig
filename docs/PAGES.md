@@ -6,6 +6,10 @@ These are interaction ideas to try. The [roadmap](PLAN.md) sets implementation s
 
 ## Markdown editing history
 
+**History** beside the title saves pending edits and compares a selected version with Current. Red lines go away and green lines come back. **Bring back** restores the title and Markdown together. To undo it, bring back the version it replaced. If the page changes while you compare, reopen History before deciding.
+
+History keeps the last edit of each sitting. Edits less than 15 minutes apart stay together across restarts. Creation, copies, command publications and restorations each stand alone. Older pages start with **Before history**. Deleting a page keeps its history. Restore the page in the tree to open it again.
+
 Each page keeps its own undo and redo history, cursor, selection and scroll position while Rig is running. Closing a tab or navigating away keeps this state available. Reopening the same page starts a new undo group. Ctrl+Z in Markdown changes only that page. Navigation and sidebar deletion undo stay separate. Restarting clears the editor history.
 
 An external title or text revision clears that page's undo and redo history, including in closed tabs. Later local undo stops at the external revision. Other pages keep their histories.

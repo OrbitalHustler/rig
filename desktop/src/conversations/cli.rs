@@ -2,7 +2,7 @@ use super::{
     Budget, Launch, Preview, Profile, Refusal, State, Store, check_schema,
     codex::{self, Operation, Outcome, ThreadKind},
     load,
-    reads::{Bindings, Query, Snapshot, placement, single},
+    reads::{Access, Bindings, Query, Snapshot, placement, single},
     start, valid_uuid,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -34,11 +34,11 @@ fn whoami_daemon_error(error: anyhow::Error) -> anyhow::Error {
     error.context(message)
 }
 
-pub(super) fn unique_binding(db: &Connection, root: &str, thread: &str) -> Result<String> {
-    db.query_one(
+pub(super) fn unique_binding(db: &Connection, root: &str, thread: &str) -> Result<Option<String>> {
+    Ok(db.query_one(
         "SELECT rig FROM conversations WHERE provider='codex' AND root=? AND session=? COLLATE NOCASE",
         [root, thread], |r| r.get(0)
-    ).optional()?.with_context(|| Refusal("Expected one matching Rig conversation".into()))
+    ).optional()?)
 }
 
 #[derive(serde::Serialize)]
@@ -70,24 +70,46 @@ fn caller_profile(explicit: Option<&Path>) -> Result<std::path::PathBuf> {
         .to_owned())
 }
 
-fn caller(store: &Store, worker: Option<&str>) -> Result<(Caller, Bound, Option<Bound>)> {
+type Origin = (Caller, Bound, Option<Bound>);
+
+pub(crate) fn page_author(store: &Store) -> Result<Option<(String, Bound)>> {
+    if env::var_os("CODEX_THREAD_ID").is_none() {
+        return Ok(None);
+    }
+    let Some((caller, link, _)) = origin(store, None, Access::CoreRequired)? else {
+        return Ok(None);
+    };
+    verify_caller(&link)?;
+    Ok(Some((caller.id, link)))
+}
+
+fn caller(store: &Store, worker: Option<&str>) -> Result<Origin> {
+    origin(store, worker, Access::AllowOffline)?
+        .with_context(|| Refusal("Expected one matching Rig conversation".into()))
+}
+
+fn origin(store: &Store, worker: Option<&str>, access: Access) -> Result<Option<Origin>> {
     let thread = env::var("CODEX_THREAD_ID").context("Run inside a Rig Codex thread")?;
     ensure!(
         valid_uuid(&thread) && env::var("CODEX_SESSION_ID").as_ref() == Ok(&thread),
         "Missing or conflicting Codex identity"
     );
     let root = codex::home()?;
+    let result = (Query::Caller {
+        root: root.clone(),
+        thread: thread.clone(),
+        worker: worker.map(str::to_owned),
+    })
+    .read_with(store, access)?;
+    if matches!(result, Snapshot::Unbound) {
+        return Ok(None);
+    }
     let Snapshot::Caller {
         id,
         source: link,
         nodes,
         worker: target,
-    } = (Query::Caller {
-        root: root.clone(),
-        thread: thread.clone(),
-        worker: worker.map(str::to_owned),
-    })
-    .read(store)?
+    } = result
     else {
         bail!("Expected caller")
     };
@@ -103,7 +125,7 @@ fn caller(store: &Store, worker: Option<&str>) -> Result<(Caller, Bound, Option<
         (None, None) => (),
         _ => bail!("Unexpected worker"),
     }
-    Ok((
+    Ok(Some((
         Caller {
             id,
             page: single(&nodes).copied(),
@@ -113,7 +135,7 @@ fn caller(store: &Store, worker: Option<&str>) -> Result<(Caller, Bound, Option<
         },
         link,
         target,
-    ))
+    )))
 }
 
 fn verify_caller(link: &Bound) -> Result<()> {
@@ -362,7 +384,7 @@ impl Bindings<'_> {
     }
 }
 
-pub(super) fn saved_bound(tx: &Connection, id: &str) -> Result<Bound> {
+pub(crate) fn saved_bound(tx: &Connection, id: &str) -> Result<Bound> {
     let link = load(tx, id)?;
     let (Profile::Codex { root }, Some(thread)) = (link.profile, link.session) else {
         bail!(Refusal("Expected a bound Codex conversation".into()));

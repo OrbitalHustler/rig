@@ -27,6 +27,7 @@ pub enum Query {
 
 #[derive(Serialize, Deserialize)]
 pub enum Snapshot {
+    Unbound,
     Binding(Bound),
     Caller {
         id: String,
@@ -61,6 +62,11 @@ pub struct Attachment {
     root: String,
 }
 
+pub(super) enum Access {
+    CoreRequired,
+    AllowOffline,
+}
+
 impl Query {
     pub fn kind(&self) -> &'static str {
         match self {
@@ -80,6 +86,10 @@ impl Query {
     }
 
     pub(super) fn read(self, store: &Store) -> Result<Snapshot> {
+        self.read_with(store, Access::AllowOffline)
+    }
+
+    pub(super) fn read_with(self, store: &Store, access: Access) -> Result<Snapshot> {
         let runtime = crate::runtime()?;
         let reader = RollbackReader::open(&store.path)?;
         runtime
@@ -88,7 +98,10 @@ impl Query {
                 self.kind(),
                 reader.file(),
                 self,
-                |query| query.execute(&reader, query.role()),
+                |query| match access {
+                    Access::AllowOffline => query.execute(&reader, query.role()),
+                    Access::CoreRequired => Err(transport::unavailable()),
+                },
             ))
             .map_err(|(_, error)| error)
     }
@@ -105,7 +118,9 @@ impl Query {
                 thread,
                 worker,
             } => {
-                let id = cli::unique_binding(&tx, root, thread)?;
+                let Some(id) = cli::unique_binding(&tx, root, thread)? else {
+                    return Ok(Snapshot::Unbound);
+                };
                 let (source, worker) = match worker {
                     Some(key) => {
                         let [worker, source] = Bound::saved_pair(&tx, key, &id)?;

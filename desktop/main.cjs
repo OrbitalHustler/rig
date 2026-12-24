@@ -297,6 +297,7 @@ function openWindow(diagnostics) {
 			copy: copy && { title: copy.title, body: copy.body },
 		};
 	});
+	handle("pageHistory", (command) => ({ op: "pageHistory", command }));
 	handle("save", ({ id, parent, title, body, revision }) => ({
 		op: "save",
 		page: { id, parent, title, body, revision },

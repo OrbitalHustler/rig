@@ -38,6 +38,7 @@ contextBridge.exposeInMainWorld("pages", {
 	remember: (layout) => ipcRenderer.invoke("remember", layout),
 	change: (request) => ipcRenderer.invoke("change", request),
 	create: (request) => ipcRenderer.invoke("create", request),
+	pageHistory: (command) => ipcRenderer.invoke("pageHistory", command),
 	save: (page) => ipcRenderer.invoke("save", page),
 	onClose: (drain) => {
 		ipcRenderer.on("close", async () =>

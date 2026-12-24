@@ -47,6 +47,9 @@ const MIGRATIONS: &[(usize, Migration)] = &[
         db.execute_batch("ALTER TABLE conversations DROP COLUMN page")?;
         track(db, "links")
     }),
+    (9, |db, _| {
+        db.execute_batch(include_str!("migrations/9.sql"))
+    }),
 ];
 
 fn track(db: &Connection, table: &str) -> rusqlite::Result<()> {
@@ -298,7 +301,7 @@ mod tests {
             |_| Ok(()),
         )?;
         db.execute_batch(
-            "INSERT INTO links VALUES('key',2);
+            "INSERT INTO links(rig,node) VALUES('key',2);
             UPDATE links SET node=2 WHERE rig='pending';
             DELETE FROM conversations WHERE rig='pending'",
         )?;
@@ -339,6 +342,39 @@ mod tests {
     }
 
     #[test]
+    fn history_starts_with_every_v8_page_including_blank_and_hidden() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        baseline(&db)?;
+        v7(&db)?;
+        MIGRATIONS[2].1(&db, true)?;
+        db.pragma_update(None, "user_version", 8)?;
+        for i in 2..=73 {
+            db.execute(
+                "INSERT INTO pages(token,title,body,revision,deleted)
+                 VALUES(?1,?2,?3,?4,CASE WHEN ?4%3=0 THEN ?4 END)",
+                rusqlite::params![
+                    i.to_string(),
+                    format!("Page {i}"),
+                    if i % 2 == 0 { "" } else { "π\r\n " },
+                    i
+                ],
+            )?;
+        }
+        let before = sequence(&db)?;
+        db.execute_batch(
+            "CREATE TEMP TABLE original AS SELECT id,title,body,revision,deleted FROM pages",
+        )?;
+        startup(&mut db)?;
+        assert_eq!(sequence(&db)?, before);
+        assert_eq!(db.query_one(
+            "SELECT count(*) FROM original o JOIN pages p USING(id) JOIN page_history h ON h.page=o.id
+             WHERE p.deleted IS o.deleted AND h.title=o.title AND h.body=o.body AND h.revision=o.revision
+               AND h.author='Unknown' AND h.edited IS NULL AND h.operation='baseline'",
+            [],|r|r.get::<_,i64>(0))?,73);
+        Ok(())
+    }
+
+    #[test]
     fn disk_full_rolls_back_upgrade() -> Result<()> {
         let mut db = Connection::open_in_memory()?;
         baseline(&db)?;
@@ -359,14 +395,18 @@ mod tests {
             tx.cache_flush()?;
             std::process::exit(33);
         }
-        for n in [0, 6, 7] {
+        for n in [0, 6, 7, 8] {
             let temp = tempfile::tempdir()?;
             let file = temp.path().join("pages.sqlite");
             let db = Connection::open(&file)?;
             if n > 0 {
                 baseline(&db)?;
-                if n == 7 {
+                if n >= 7 {
                     v7(&db)?;
+                    if n == 8 {
+                        MIGRATIONS[2].1(&db, true)?;
+                        db.pragma_update(None, "user_version", 8)?;
+                    }
                 }
             }
             drop(db);

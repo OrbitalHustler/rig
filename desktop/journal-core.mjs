@@ -266,7 +266,7 @@ export function coreScenarios(setup) {
 				"INSERT INTO conversations(rig,cwd,provider,root,session,account) VALUES(?,'nodes/1','codex',?,?,'Local')",
 			)
 			.run(unavailable, f.root, crypto.randomUUID());
-		f.db.prepare("INSERT INTO links VALUES(?,1)").run(unavailable);
+		f.db.prepare("INSERT INTO links(rig,node) VALUES(?,1)").run(unavailable);
 		const version = f.set("enable", unavailable);
 		f.db.exec("UPDATE pages SET deleted=1");
 		const first = await start(t, f);

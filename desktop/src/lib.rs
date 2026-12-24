@@ -7,7 +7,7 @@ mod versions;
 
 pub use pages::PageCommand;
 pub use profile::validate_profile;
-pub use storage::{PageOperation, page_command};
+pub use storage::{PageOperation, page_command, publish_page};
 
 use anyhow::{Context, Result};
 use serde::Deserialize;

@@ -646,7 +646,7 @@ def confirm_restore(state, supported, current, target):
         [binary, "schema", "--prepare-restore", current, target], timeout=10))
     when = datetime.fromtimestamp(original.stat().st_mtime, timezone.utc).isoformat(timespec="seconds")
     print(f"Rollback requires restoring {original.name} from {when}.")
-    print("You will lose all database edits since that backup, including page text, tree changes,")
+    print("You will lose all database edits since that backup, including page text, page history, tree changes,")
     print("conversation links, journals and editor layout. Files and provider sessions stay in place.")
     print("Reverted pages include changes to text, placement and deletion history.")
     for key, label in (("added", "Pages removed"), ("changed", "Pages reverted"),

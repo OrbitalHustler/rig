@@ -353,3 +353,45 @@ test("page append reports a lost receipt without replay", async (t) => {
 		await closed;
 	}
 });
+
+test("History keeps publications apart, pages by revision and restores once", async (t) => {
+	const { invoke, start, create } = fixture(t);
+	await start();
+	const id = create();
+	for (let i = 0; i < 52; i++)
+		invoke(["append", id, "--reason", "Add a stop"], "π\n");
+	const first = invoke(["history", id]);
+	assert.equal(first.entries.length, 50);
+	assert.ok(first.more);
+	assert.equal(first.entries[0].author, "Terminal");
+	assert.equal(first.entries[0].reason, "Add a stop");
+	invoke(["append", id], "new");
+	const rest = invoke([
+		"history",
+		id,
+		"--before",
+		first.entries.at(-1).revision,
+	]);
+	assert.deepEqual(
+		rest.entries.map((e) => e.revision),
+		[3, 2, 1],
+	);
+	assert.equal(rest.more, false);
+	assert.equal(rest.entries.at(-1).reason, "create");
+	const bring = ["revert", id, "--to", 2, "--revision"];
+	invoke([...bring, 53], "", 1);
+	invoke([...bring, 54, "--reason", "   "], "", 1);
+	invoke([...bring, 54, "--reason", "a\nb"], "", 1);
+	assert.equal(invoke([...bring, 54]).body, "π\n");
+	invoke([...bring, 54], "", 1);
+	assert.equal(
+		invoke(["version", id, "--revision", 54]).body,
+		`${"π\n".repeat(52)}new`,
+	);
+	assert.equal(invoke(["history", id]).entries[0].source, 2);
+	assert.equal(invoke(["history", id]).entries[0].reason, "revert");
+	assert.equal(
+		invoke(["revert", id, "--to", 54, "--revision", 55]).revision,
+		56,
+	);
+});

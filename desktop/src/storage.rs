@@ -1,3 +1,4 @@
+use crate::pages::history::Publication;
 use crate::{
     CoreStore,
     conversations::{self, journal},
@@ -28,6 +29,10 @@ pub enum PageOperation {
     List,
     Snapshot,
     Command {
+        command: PageCommand,
+        publication: Publication,
+    },
+    PageHistory {
         command: PageCommand,
     },
     Remember {
@@ -66,6 +71,7 @@ impl PageOperation {
             Self::List => "list",
             Self::Snapshot => "snapshot",
             Self::Command { .. } => "command",
+            Self::PageHistory { .. } => "pageHistory",
             Self::Remember { .. } => "remember",
             Self::Change {
                 change: Change::Move { .. },
@@ -87,7 +93,13 @@ impl PageOperation {
     fn validate_input(&self) -> Result<()> {
         match self {
             Self::Save { page } => page.validate()?,
-            Self::Command { command } => command.validate()?,
+            Self::Command {
+                command,
+                publication,
+            } => {
+                command.validate()?;
+                publication.validate()?
+            }
             Self::Create { token, copy, .. } => {
                 ensure!(!token.is_empty(), "missing creation token");
                 if let Some(copy) = copy {
@@ -115,6 +127,14 @@ impl PageOperation {
             match &self {
                 Self::State { request } => role != StoragePeer::Window && request.allowed(role),
                 Self::Command { .. } => role == StoragePeer::Cli,
+                Self::PageHistory { command } =>
+                    role == StoragePeer::Window
+                        && matches!(
+                            command,
+                            PageCommand::History { .. }
+                                | PageCommand::Version { .. }
+                                | PageCommand::Revert { .. }
+                        ),
                 Self::List
                 | Self::Snapshot
                 | Self::Remember { .. }
@@ -167,7 +187,13 @@ impl PageOperation {
                 );
             }
             Self::Save { page } => return pages.commit(Edit::Save(page), publish),
-            Self::Command { command } => return pages.commit(Edit::Command(command), publish),
+            Self::Command {
+                command,
+                publication,
+            } => return pages.commit(Edit::Command(command, Some(publication)), publish),
+            Self::PageHistory { command } => {
+                return pages.commit(Edit::Command(command, None), publish);
+            }
         };
         // Other tables share the page sequence, including conversation rows.
         if pages.0.total_changes() > 0
@@ -220,12 +246,31 @@ fn storage_excludes_native_and_generation_commands() {
 }
 
 pub fn page_command(profile: &Path, command: PageCommand) -> Outcome<Value> {
+    publish_page(profile, command, None)
+}
+pub fn publish_page(
+    profile: &Path,
+    command: PageCommand,
+    reason: Option<String>,
+) -> Outcome<Value> {
     let profile = Profile::open(profile).map_err(|e| (Failure::NotDispatched, e))?;
     let root = match command {
         PageCommand::Subtree { root, .. } => Some(root),
         _ => None,
     };
-    let value = request(&profile, PageOperation::Command { command })?;
+    let agent = if command.publishes() {
+        conversations::cli::page_author(&profile).map_err(|e| (Failure::NotDispatched, e))?
+    } else {
+        None
+    };
+    let publication = Publication { agent, reason };
+    let value = request(
+        &profile,
+        PageOperation::Command {
+            command,
+            publication,
+        },
+    )?;
     if value["status"] == "stale" {
         let error = match root {
             Some(id) => anyhow::anyhow!("Root page {id} not found (missing or deleted)"),

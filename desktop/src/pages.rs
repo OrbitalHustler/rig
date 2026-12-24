@@ -1,5 +1,7 @@
+pub(crate) mod history;
 use crate::versions;
 use anyhow::{Context, Result, ensure};
+use history::{Credit, Publication};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -156,14 +158,22 @@ impl Pages {
     ) -> Result<Value> {
         let target = match &edit {
             Edit::Save(Page { id, .. })
-            | Edit::Command(PageCommand::Write { id, .. } | PageCommand::Append { id, .. }) => {
-                Some(*id)
-            }
+            | Edit::Command(
+                PageCommand::Write { id, .. }
+                | PageCommand::Append { id, .. }
+                | PageCommand::Revert { id, .. },
+                _,
+            ) => Some(*id),
             _ => None,
         };
         let behavior = match edit {
             Edit::Command(
-                PageCommand::Tree | PageCommand::Subtree { .. } | PageCommand::Read { .. },
+                PageCommand::Tree
+                | PageCommand::Subtree { .. }
+                | PageCommand::Read { .. }
+                | PageCommand::History { .. }
+                | PageCommand::Version { .. },
+                _,
             ) => rusqlite::TransactionBehavior::Deferred,
             _ => rusqlite::TransactionBehavior::Immediate,
         };
@@ -186,7 +196,13 @@ impl Pages {
 
     #[cfg(test)]
     pub fn create(&self, token: &str, parent: Option<i64>) -> Result<Page> {
-        create(&self.0, token, parent, None)
+        create(
+            &self.0,
+            token,
+            parent,
+            None,
+            Credit::new(&self.0, None, "create", "Created")?,
+        )
     }
 
     #[cfg(test)]
@@ -214,6 +230,19 @@ impl std::error::Error for Stale {}
 
 #[derive(Serialize, Deserialize)]
 pub enum PageCommand {
+    History {
+        id: i64,
+        before: Option<i64>,
+    },
+    Version {
+        id: i64,
+        revision: i64,
+    },
+    Revert {
+        id: i64,
+        to: i64,
+        revision: i64,
+    },
     Tree,
     Subtree {
         root: i64,
@@ -271,7 +300,7 @@ pub(crate) enum Edit {
         change: Change,
     },
     Save(Page),
-    Command(PageCommand),
+    Command(PageCommand, Option<Publication>),
 }
 
 fn check_tree(db: &Connection, version: i64) -> Result<()> {
@@ -289,7 +318,12 @@ impl Edit {
                 parent,
             } => {
                 check_tree(db, version)?;
-                let page = create(db, &token, parent, copy)?;
+                let credit = if copy.is_some() {
+                    Credit::new(db, None, "copy", "Kept as copy")?
+                } else {
+                    Credit::new(db, None, "create", "Created")?
+                };
+                let page = create(db, &token, parent, copy, credit)?;
                 Ok(json!({"status":"changed","tree":read_tree(db)?,"page":page}))
             }
             Self::Change { version, change } => {
@@ -317,15 +351,21 @@ impl Edit {
                 if page.revision != draft.revision {
                     return Ok(json!({"status":"conflict","page":page}));
                 }
-                let saved = write(db, draft)?;
+                let saved = write(db, draft, Credit::new(db, None, "edit", "Edited")?)?;
                 Ok(json!({"status":"saved","revision":saved.revision}))
             }
-            Self::Command(command) => command.apply(db),
+            Self::Command(command, publish) => command.apply(db, publish.as_ref()),
         }
     }
 }
 
 impl PageCommand {
+    pub(crate) fn publishes(&self) -> bool {
+        matches!(
+            self,
+            Self::Create { .. } | Self::Write { .. } | Self::Append { .. } | Self::Revert { .. }
+        )
+    }
     pub(crate) fn validate(&self) -> Result<()> {
         if let Self::Create {
             title: Some(title), ..
@@ -339,9 +379,24 @@ impl PageCommand {
         Ok(())
     }
 
-    fn apply(self, db: &Connection) -> Result<Value> {
+    fn apply(self, db: &Connection, publish: Option<&Publication>) -> Result<Value> {
+        let credit = |op, reason| Credit::new(db, publish, op, reason);
         let current = |id| read(db, id)?.ok_or_else(|| anyhow::Error::new(Stale));
         match self {
+            Self::History { id, before } => {
+                ensure!(visible(db, id)?, Stale);
+                return history::list(db, id, before);
+            }
+            Self::Version { id, revision } => {
+                return Ok(json!(history::version(db, id, revision)?));
+            }
+            Self::Revert { id, to, revision } => {
+                let live = current(id)?;
+                ensure!(live.revision == revision && to < revision, Stale);
+                let mut source = credit("revert", "Brought back")?;
+                source.source = Some(to);
+                return Ok(json!(write(db, history::version(db, id, to)?, source)?));
+            }
             Self::Tree => (),
             Self::Subtree { root, depth } => {
                 return Ok(json!(read_outline(db, Some(root), depth)?));
@@ -359,13 +414,14 @@ impl PageCommand {
                     Some(PageCopy {
                         title: title.unwrap_or_default(),
                         body
-                    })
+                    }),
+                    credit("create", "Created")?
                 )?));
             }
             Self::Append { id, body } => {
                 let mut page = current(id)?;
                 page.body.push_str(&body);
-                return Ok(json!(write(db, page)?));
+                return Ok(json!(write(db, page, credit("append", "append")?)?));
             }
             Self::Write {
                 id,
@@ -379,7 +435,7 @@ impl PageCommand {
                     page.title = title;
                 }
                 page.body = body;
-                return Ok(json!(write(db, page)?));
+                return Ok(json!(write(db, page, credit("write", "write")?)?));
             }
             Self::Move {
                 id,
@@ -413,11 +469,16 @@ fn read(db: &Connection, id: i64) -> Result<Option<Page>> {
         .optional()?)
 }
 
-fn write(db: &Connection, draft: Page) -> Result<Page> {
-    db.execute(
-        "UPDATE pages SET title=?,body=? WHERE id=? AND (title!=?1 OR body!=?2)",
-        params![draft.title, draft.body, draft.id],
+fn write(db: &Connection, draft: Page, credit: Credit) -> Result<Page> {
+    let changed = db.execute(
+        "UPDATE pages SET title=?1,body=?2,author=?4,author_rig=?5,operation=?6,reason=?7,source_revision=?8,
+          edited=cast(unixepoch('subsec')*1000 as integer) WHERE id=?3 AND (title!=?1 OR body!=?2)",
+        params![draft.title, draft.body, draft.id,
+            credit.author, credit.rig, credit.operation, credit.reason, credit.source,],
     )?;
+    if changed > 0 {
+        credit.link(db, draft.id)?;
+    }
     read(db, draft.id)?.context("Missing saved page")
 }
 
@@ -426,26 +487,35 @@ fn create(
     token: &str,
     parent: Option<i64>,
     copy: Option<PageCopy>,
+    credit: Credit,
 ) -> Result<Page> {
     // A copy receipt can be lost before someone moves or deletes the new page.
     // Return the original receipt even when the live tree no longer contains it.
     let follow_token = copy.is_some();
     let PageCopy { title, body } = copy.unwrap_or_default();
-    db.execute(
-        "INSERT INTO pages(token,parent_id,position,title,body)
-         SELECT ?1,?2,(SELECT coalesce(max(position),0)+1 FROM pages WHERE parent_id IS ?2),?3,?4
+    let inserted = db.execute(
+        "INSERT INTO pages(token,parent_id,position,title,body,author,author_rig,operation,reason,edited)
+         SELECT ?1,?2,(SELECT coalesce(max(position),0)+1 FROM pages WHERE parent_id IS ?2),
+            ?3,?4,?5,?6,?7,?8,cast(unixepoch('subsec')*1000 as integer)
          WHERE ?2 IS NULL OR EXISTS(SELECT 1 FROM pages WHERE id=?2 AND deleted IS NULL)
          ON CONFLICT(token) DO NOTHING",
-        params![token, parent, title, body],
+        params![token, parent, title, body,
+            credit.author, credit.rig, credit.operation, credit.reason,],
     )?;
-    db.query_row(
-        "SELECT id,title,body,parent_id,revision FROM pages
+    // A restore trigger can advance the inserted ID. Link the same page we return.
+    let created = db
+        .query_row(
+            "SELECT id,title,body,parent_id,revision FROM pages
          WHERE token=? AND (? OR (parent_id IS ? AND deleted IS NULL))",
-        params![token, follow_token, parent],
-        page,
-    )
-    .optional()?
-    .ok_or_else(|| Stale.into())
+            params![token, follow_token, parent],
+            page,
+        )
+        .optional()?
+        .ok_or(Stale)?;
+    if inserted > 0 {
+        credit.link(db, created.id)?;
+    }
+    Ok(created)
 }
 
 fn apply_change(db: &Connection, change: Change) -> Result<bool> {
@@ -854,7 +924,11 @@ fn page_lifecycle_and_non_reusable_versions() {
     use PageCommand::*;
     let page =
         std::cell::RefCell::new(Pages::initialize(Connection::open_in_memory().unwrap()).unwrap());
-    let run = |cmd| page.borrow_mut().edit(Edit::Command(cmd)).unwrap();
+    let run = |cmd| {
+        page.borrow_mut()
+            .edit(Edit::Command(cmd, Some(Publication::default())))
+            .unwrap()
+    };
     let stale = |cmd| assert_eq!(run(cmd)["status"], "stale");
     let version = || run(Tree)["treeVersion"].as_i64().unwrap();
     let create = |parent| {

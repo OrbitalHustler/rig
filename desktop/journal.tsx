@@ -10,6 +10,7 @@ import {
 import { Icon } from "./icon";
 import { Automatic } from "./journal-auto";
 import type { JournalSettings, Setting } from "./journal-settings";
+import { type Entry, PageEdit } from "./page-history";
 import { revealOnResize } from "./reveal";
 import { type Turn, Turns } from "./turns";
 import "./journal.css";
@@ -27,6 +28,7 @@ export type Snapshot = {
 	observed: number;
 	published: number;
 	entries: JournalEntry[];
+	edits?: Entry[];
 };
 
 export function range({ from, to }: JournalEntry) {
@@ -174,10 +176,8 @@ export function Journal({
 			const setting = await window.pages.journalAuto(id).catch(() => undefined);
 			if (!active) return;
 			setState(setting);
-			if (
-				run ||
-				(!revision && (!setting || setting.observed === snapshot?.observed))
-			) {
+			// Page publications can arrive without a turn or a change notice.
+			if (run) {
 				timer = window.setTimeout(sample, 2000);
 				return;
 			}
@@ -267,7 +267,10 @@ export function Journal({
 				/>
 				{/* Keep focused entries mounted across background publication. */}
 				<div ref={trackFocus} className="timeline">
-					{entries?.length === 0 && (
+					{snapshot?.edits?.map((edit) => (
+						<PageEdit key={`${edit.id}-${edit.revision}`} edit={edit} />
+					))}
+					{!snapshot?.edits?.length && entries?.length === 0 && (
 						<p>
 							No entries yet. Generate an entry to review completed turns.
 							Routine updates may stay quiet.

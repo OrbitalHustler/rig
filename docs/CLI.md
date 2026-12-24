@@ -26,7 +26,7 @@ profile="/absolute/path/to/your/open/profile"
 
 ## Page commands
 
-Use `"$rig" page` with an explicit `--profile` pointing to an existing absolute profile directory. All page commands require a running Core. Open Rig to start it. A missing owner returns exit 1 and `notDispatched`. The CLI never starts a service. Use numeric page IDs from `tree` or the `page` field of [whoami](#identify-a-running-agent).
+Use `"$rig" page` or `"$rig" node` with an explicit `--profile` pointing to an existing absolute profile directory. All page commands require a running Core. Open Rig to start it. A missing owner returns exit 1 and `notDispatched`. The CLI never starts a service. Use numeric page IDs from `tree` or the `page` field of [whoami](#identify-a-running-agent).
 
 ```sh
 "$rig" page tree --profile "$profile"
@@ -36,6 +36,12 @@ printf '# Plan\n' | "$rig" page create --profile "$profile" --title Plan
 printf '\n- Review\n' | "$rig" page append "$page" --profile "$profile"
 "$rig" page write "$page" --profile "$profile" --revision "$revision" < plan.md
 ```
+
+For create, append, write and revert, add `--reason "Correct the sailing times"`. A verified Rig Codex agent must supply a nonblank single line. Use the original working directory. The conversation is linked to the page in the same commit. A failed identity check stops the edit. Unidentified writers appear as Terminal.
+
+- `history ID` returns up to 50 entries, newest first. While `more` is true, use `--before REV` with the last returned revision.
+- `version ID --revision N` returns the exact retained page. Intermediate saves in one sitting can be unavailable.
+- `revert ID --to N --revision CURRENT` copies that page's retained title and body over the displayed revision. Use `restore` for a deleted subtree. On an uncertain result inspect history before acting again. Never repeat an append automatically.
 
 Set `page` to the returned `id` and `revision` to the version of the text you edited. Read, create, append and write return `id`, `parent` (null for roots), `title`, `body` and `revision`. Create, append and write take exact UTF-8 on stdin through EOF. Append adds no separator. Empty input clears the body on write. Create accepts `--parent ID`. Write preserves the title unless you supply `--title TEXT` and rejects stale revisions even for identical text.
 

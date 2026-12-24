@@ -75,7 +75,7 @@ async function create() {
 	db.prepare(
 		"INSERT INTO conversations(rig,cwd,provider,root,session,account) VALUES(?,?,'codex',?,?,'')",
 	).run(id, "nodes/1", home, threadId);
-	db.prepare("INSERT INTO links VALUES(?,1)").run(id);
+	db.prepare("INSERT INTO links(rig,node) VALUES(?,1)").run(id);
 	return { id, threadId };
 }
 const worker = await create();

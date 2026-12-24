@@ -19,6 +19,7 @@
 		"@assistant-ui/react": "0.15.40",
 		"@codemirror/commands": "6.11.2",
 		"@codemirror/view": "6.44.3",
+		"diff": "9.0.0",
 		"react": "19.3.1",
 		"react-dom": "19.3.1"
 	}

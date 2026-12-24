@@ -303,7 +303,7 @@ exec "$0" "$@"`);
 		"INSERT INTO conversations(rig,cwd,account,root,session,provider) VALUES(?,'nodes/1','Local',?,?,'codex')",
 	).run(crypto.randomUUID(), join(home, ".codex"), crypto.randomUUID());
 	db.exec(
-		"INSERT INTO links SELECT rig,1 FROM conversations WHERE number=last_insert_rowid()",
+		"INSERT INTO links(rig,node) SELECT rig,1 FROM conversations WHERE number=last_insert_rowid()",
 	);
 	win = await launch();
 	const body = () => win.getByRole("textbox", { name: "Markdown" });

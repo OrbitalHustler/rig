@@ -3614,7 +3614,7 @@ test("Rig sidebar selects an existing desktop profile without writes", async (t)
 	assert.deepEqual(readFileSync(db), snapshot);
 	for (const sql of [
 		"PRAGMA user_version=5",
-		"PRAGMA user_version=8; PRAGMA journal_mode=WAL",
+		"PRAGMA user_version=9; PRAGMA journal_mode=WAL",
 	]) {
 		const connection = fixtureDatabase(db);
 		connection.exec(sql);
@@ -5932,7 +5932,7 @@ test("All conversations keeps put-away rows folded and shows each live chat once
 	const add = db.prepare(
 		"INSERT INTO conversations(rig,cwd,provider,root,session,account) VALUES(?,'nodes/1','codex','fixture',?,'Local')",
 	);
-	const link = db.prepare("INSERT INTO links VALUES(?,?)");
+	const link = db.prepare("INSERT INTO links(rig,node) VALUES(?,?)");
 	for (let n = 0; n < 85; n++) {
 		const key = crypto.randomUUID();
 		add.run(key, crypto.randomUUID());
@@ -5979,7 +5979,7 @@ test("journal links survive restart and deletion of the source node", async (t) 
 	db.prepare(
 		"INSERT INTO conversations(rig,cwd,account,root,session,provider) VALUES(?,'nodes/1','Local',?,?,'codex')",
 	).run(rig, join(d.home, ".codex"), threadId);
-	db.prepare("INSERT INTO links VALUES(?,1)").run(rig);
+	db.prepare("INSERT INTO links(rig,node) VALUES(?,1)").run(rig);
 	const attempt = crypto.randomUUID();
 	const owner = socketServer().listen(`\0rig-review-${attempt}`);
 	t.after(() => owner.close());
@@ -6074,7 +6074,7 @@ async function automaticJournal(t) {
 	db.prepare(
 		"INSERT INTO conversations(rig,cwd,account,root,session,provider) VALUES(?,'nodes/1','Local',?,?,'codex')",
 	).run(rig, join(d.home, ".codex"), crypto.randomUUID());
-	db.prepare("INSERT INTO links VALUES(?,1)").run(rig);
+	db.prepare("INSERT INTO links(rig,node) VALUES(?,1)").run(rig);
 	async function journal() {
 		const win = await d.launch();
 		await win.locator(".session-open").click();
@@ -7426,4 +7426,296 @@ test("a restored draft stays paused after deletion, crash and restore", async (t
 	);
 	assert.equal(persisted.title, "Title");
 	await d.crash();
+});
+
+test("Page history compares saved text and refuses a displaced preview", async (t) => {
+	const {
+		launch,
+		profile,
+		home,
+		create,
+		title,
+		body,
+		resize,
+		shot,
+		close,
+		saved,
+	} = desktop(t);
+	const win = await launch();
+	const button = (name) => win.getByRole("button", { name, exact: true });
+	await create();
+	await title().fill("North pier");
+	await title().press("Enter");
+	await win.keyboard.insertText(
+		"## Ferry crossing\n\nMeet at the north pier at 09:15.\nBring the printed tickets.\n\n## Return\n\nTake the 17:30 boat home.",
+	);
+	await saved();
+	const page = (args, input = "") =>
+		JSON.parse(
+			execFileSync(
+				resolve("target/debug/rig"),
+				["node", ...args, "--profile", profile],
+				{ input, env: { HOME: home } },
+			),
+		);
+	page(
+		[
+			"write",
+			"1",
+			"--revision",
+			String(page(["read", "1"]).revision),
+			"--title",
+			"Saturday crossing",
+			"--reason",
+			"Use the summer timetable",
+		],
+		"## Ferry crossing\n\nMeet at the north pier at 09:45.\nBring the printed tickets.\n\n## Return\n\nTake the 18:00 boat home.",
+	);
+	await expect(title()).toHaveValue("Saturday crossing");
+	await shot("page-wide");
+	await button("History").click();
+	const dialog = win.getByRole("dialog");
+	await expect(dialog.locator(".addition")).toContainText([
+		"North pier",
+		"09:15",
+		"17:30",
+	]);
+	await shot("history-wide");
+	await resize(640, 610);
+	await shot("history-narrow");
+	page(["append", "1"], "\nKeep this change.");
+	await expect(dialog).toContainText("page changed");
+	await expect(button("Bring back")).toHaveCount(0);
+	await dialog.getByRole("button", { name: "Close" }).click();
+	await expect(body()).toContainText("Keep this change.");
+	await shot("page-narrow");
+	await button("History").click();
+	await dialog.getByRole("button", { name: /You · Edited/ }).click();
+	await button("Bring back").click();
+	await expect(title()).toHaveValue("North pier");
+	await body().press("Control+z");
+	await expect(body()).toContainText("09:15");
+	await button("History").click();
+	await button("Bring back").click();
+	await expect(body()).toContainText("Keep this change.");
+	await close();
+});
+
+test("Page history credits a verified agent, links the page and refuses a failed check", async (t) => {
+	const d = await dispatchFixture(t);
+	fixtureRequest(d.home, d.database, { op: "create", token: "second" });
+	const key = crypto.randomUUID();
+	const launch = (...nodes) =>
+		d.invoke([
+			"create",
+			"--profile",
+			d.profile,
+			...nodes.flatMap((node) => ["--node", String(node)]),
+			"--request-id",
+			key,
+		]);
+	const agent = await launch(1, 2);
+	const thread = d.daemon.threads.get(agent.threadId);
+	thread.status.type = "active";
+	const publish = (reason) =>
+		new Promise((resolve) => {
+			const child = execFile(
+				join(process.cwd(), "target/debug/rig"),
+				[
+					"node",
+					"create",
+					"--profile",
+					d.profile,
+					...(reason ? ["--reason", reason] : []),
+				],
+				{
+					cwd: thread.cwd,
+					env: {
+						HOME: d.home,
+						CODEX_THREAD_ID: thread.id,
+						CODEX_SESSION_ID: thread.id,
+					},
+					timeout: 10000,
+				},
+				(error, out) => resolve({ code: error?.code ?? 0, ...JSON.parse(out) }),
+			);
+			child.stdin.end("Tide tables");
+		});
+	assert.match((await publish()).error, /reason/);
+	const ok = await publish("Publish tide times");
+	assert.equal(ok.code, 0, JSON.stringify(ok));
+	assert.equal(ok.id, 3);
+	for (const targets of [[3], [1], [1, 2, 3]])
+		assert.notEqual((await launch(...targets)).code, 0);
+	const { tree } = fixtureRequest(d.home, d.database, { op: "list" });
+	execFileSync(
+		resolve("target/debug/rig"),
+		[
+			"node",
+			"delete",
+			"1",
+			"--tree-version",
+			String(tree.treeVersion),
+			"--profile",
+			d.profile,
+		],
+		{ env: { HOME: d.home } },
+	);
+	const replay = await launch(2, 1);
+	assert.equal(d.daemon.threads.size, 1);
+	assert.equal(replay.threadId, agent.threadId, JSON.stringify(replay));
+	thread.status.type = "idle";
+	assert.match((await publish("Should fail")).error, /active/);
+	d.inspect((db) => {
+		assert.deepEqual(
+			db
+				.prepare("SELECT node FROM links WHERE rig=? ORDER BY node")
+				.all(agent.id)
+				.map((row) => row.node),
+			[1, 2, 3],
+		);
+		assert.equal(db.prepare("SELECT count(*) AS n FROM pages").get().n, 3);
+		assert.equal(
+			db.prepare("SELECT author_rig FROM page_history WHERE page=3").get()
+				.author_rig,
+			agent.id,
+		);
+	});
+});
+
+test("Open Journal recovers an agent edit without a turn or change notice", async (t) => {
+	const checkout = desktopCheckout(t);
+	symlinkSync(resolve("target"), join(checkout, "target"));
+	const preload = join(checkout, "desktop/preload.cjs");
+	writeFileSync(
+		preload,
+		readFileSync(preload, "utf8").replace(
+			'ipcRenderer.on("change",',
+			'ipcRenderer.on("dropped-change",',
+		),
+	);
+	const d = desktop(t, join(checkout, "desktop/main.cjs"));
+	const daemon = await sharedDaemon(t, d.home);
+	await d.launch();
+	await d.create();
+	await d.title().fill("Sailing times");
+	await d.saved();
+	const { stdout } = await promisify(execFile)(
+		resolve("target/debug/rig"),
+		[
+			"conversation",
+			"create",
+			"--profile",
+			d.profile,
+			"--page",
+			"1",
+			"--request-id",
+			crypto.randomUUID(),
+		],
+		{ env: { HOME: d.home }, timeout: 8000 },
+	);
+	const agent = JSON.parse(stdout);
+	const thread = daemon.threads.get(agent.threadId);
+	thread.status.type = "active";
+	await d.close();
+	const view = await d.launch();
+	await view.locator(".session-open").click();
+	await view.getByRole("button", { name: "Journal", exact: true }).click();
+	await expect(view.locator(".timeline")).toContainText("No entries yet");
+	const response = await new Promise((done) => {
+		const child = execFile(
+			resolve("target/debug/rig"),
+			[
+				"page",
+				"append",
+				"1",
+				"--profile",
+				d.profile,
+				"--reason",
+				"Check the harbour",
+			],
+			{
+				cwd: thread.cwd,
+				env: {
+					HOME: d.home,
+					CODEX_SESSION_ID: thread.id,
+					CODEX_THREAD_ID: thread.id,
+				},
+				timeout: 8000,
+			},
+			(error, out) => done({ code: error?.code ?? 0, out }),
+		);
+		child.stdin.end("Meet at the pier.");
+	});
+	assert.equal(response.code, 0, response.out);
+	await stopTrial(d.profile, "SIGKILL");
+	await expect(view.locator("footer")).toContainText("Reconnecting");
+	trial(d.profile, d.home);
+	await expect(view.locator(".page-edit")).toHaveCount(1, { timeout: 8000 });
+	await view.getByText("Edited #1 · Check the harbour").click();
+	await expect(view.getByRole("dialog").locator(".addition")).toHaveText(
+		"Meet at the pier.",
+	);
+	await view.keyboard.press("Escape");
+	await d.close();
+});
+
+test("Page history keeps the draft on failed flush and rereads a lost Bring back receipt", async (t) => {
+	const checkout = desktopCheckout(t);
+	symlinkSync(resolve("target"), join(checkout, "target"));
+	const preload = join(checkout, "desktop/preload.cjs");
+	writeFileSync(
+		preload,
+		readFileSync(preload, "utf8")
+			.replace(
+				'ipcRenderer.invoke("save", page)',
+				'document.body.dataset.reject ? Promise.resolve("rejected") : ipcRenderer.invoke("save",page)',
+			)
+			.replace(
+				'ipcRenderer.invoke("pageHistory", command)',
+				`ipcRenderer.invoke("pageHistory", command).then(result=>{
+ if(command.Revert){document.body.dataset.calls=(Number(document.body.dataset.calls||0)+1).toString(); throw Error("Lost");}
+ return result;
+ })`,
+			),
+	);
+	const d = desktop(t, join(checkout, "desktop/main.cjs"));
+	const db = seedTree(t, d.profile, d.database, [
+		[1, "a", "Original", "Original body", null],
+	]);
+	const win = await d.launch();
+	await win.locator("#page-1").click();
+	await win.evaluate(() => {
+		document.body.dataset.reject = "yes";
+	});
+	await d.title().fill("My draft");
+	const history = win.getByRole("button", { name: "History", exact: true });
+	await history.click();
+	const dialog = win.getByRole("dialog");
+	await expect(dialog).toContainText("resolve any draft");
+	await win.keyboard.press("Escape");
+	await expect(d.title()).toHaveValue("My draft");
+	await win.evaluate(() => {
+		delete document.body.dataset.reject;
+	});
+	await d.retry();
+	await d.saved();
+	await history.click();
+	await dialog.getByRole("button", { name: "Bring back" }).click();
+	await expect(dialog).toContainText("Could not confirm");
+	await expect(win.locator("body")).toHaveAttribute("data-calls", "1");
+	await win.keyboard.press("Escape");
+	await expect(d.title()).toHaveValue("Original");
+	await d.title().fill("Typo fixed");
+	await d.saved();
+	assert.deepEqual(
+		db
+			.prepare(
+				"SELECT operation FROM page_history WHERE page=1 ORDER BY revision",
+			)
+			.all()
+			.map((r) => r.operation),
+		["baseline", "edit", "revert", "edit"],
+	);
+	await d.close();
 });
