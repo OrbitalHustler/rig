@@ -21,7 +21,7 @@ pub enum Request {
 }
 
 pub struct Window {
-    selection: watch::Sender<u64>,
+    selections: Mutex<Option<HashMap<String, watch::Sender<u64>>>>,
     earlier: Mutex<HashMap<(String, String), Earlier>>,
     news: mpsc::Sender<Value>,
 }
@@ -31,7 +31,7 @@ pub fn window() -> (Arc<Window>, mpsc::Receiver<Value>) {
     (
         Arc::new(Window {
             news,
-            selection: watch::Sender::new(0),
+            selections: Mutex::new(Some(HashMap::new())),
             earlier: Mutex::default(),
         }),
         rx,
@@ -40,7 +40,20 @@ pub fn window() -> (Arc<Window>, mpsc::Receiver<Value>) {
 
 impl Window {
     pub fn close(&self) {
-        self.selection.send_replace(u64::MAX);
+        self.selections.lock().unwrap().take();
+    }
+
+    // Retain the last sequence even on leave. An earlier follow can still
+    // be queued on the window connection when the leave gets here.
+    fn select(&self, rig: &str, seq: u64) -> Result<watch::Receiver<u64>> {
+        let mut state = self.selections.lock().unwrap();
+        let feeds = state.as_mut().context("Window closed")?;
+        let feed = feeds
+            .entry(rig.to_owned())
+            .or_insert_with(|| watch::Sender::new(0));
+        ensure!(seq > *feed.borrow(), "Selection changed");
+        feed.send_replace(seq);
+        Ok(feed.subscribe())
     }
 
     pub fn execute(
@@ -51,18 +64,10 @@ impl Window {
         request: Request,
     ) -> Result<Value> {
         if let Request::Follow { view, turn } = request {
-            self.selection.send_if_modified(|previous| {
-                if *previous >= seq {
-                    return false;
-                }
-                *previous = seq;
-                true
-            });
+            let mut selected = self.select(rig, seq)?;
             let Some(turn) = turn else {
                 return Ok(json!(true));
             };
-            let mut selected = self.selection.subscribe();
-            ensure!(*selected.borrow() == seq, "Selection changed");
             let db = store.writer()?;
             let b = lane::binding(&db.0, rig)?;
             let mut s = lane::session(&b)?;
@@ -207,4 +212,19 @@ impl Feed {
         };
         self.news.try_send(event).context("Reader behind")
     }
+}
+
+#[test]
+fn folding_one_chat_leaves_its_neighbor_live() {
+    let (window, _news) = window();
+    let first = window.select("first", 1).unwrap();
+    let second = window.select("second", 2).unwrap();
+    assert!(!first.has_changed().unwrap());
+    drop(window.select("first", 4).unwrap());
+    assert!(first.has_changed().unwrap());
+    assert!(window.select("first", 3).is_err());
+    assert!(!second.has_changed().unwrap());
+    window.close();
+    assert!(second.has_changed().is_err());
+    assert!(window.select("second", 5).is_err());
 }

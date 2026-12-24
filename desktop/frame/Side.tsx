@@ -3,6 +3,7 @@ import { Badge } from "../dashboard/Badge";
 import { attention, groups, reasonText } from "../dashboard/groups";
 import { age, full } from "../dashboard/TeamCard";
 import { Icon } from "../icon";
+import { Marks } from "../marks";
 import { NodeTree, type ShowMenu } from "../node-tree";
 import type { Workspace } from "../workspace";
 import { Editor } from "./Panels";
@@ -125,34 +126,45 @@ export function Side({
 							? rows.map((row) => {
 									const key = keys.get(row.id);
 									return (
-										<button
-											key={row.id}
-											type="button"
-											className="rail-row"
-											disabled={!canNavigate || !key}
-											aria-current={
-												key !== undefined && navigation.middle === key
-											}
-											title={[
-												`${row.name} #${row.id}`,
-												reasonText(row),
-												row.since !== null ? full.format(row.since * 1000) : "",
-											]
-												.filter(Boolean)
-												.join("\n")}
-											onClick={(e) =>
-												key && workspace.middle(key, e.ctrlKey || e.metaKey)
-											}
-											onAuxClick={(e) => {
-												if (key && e.button === 1) workspace.middle(key, true);
-											}}
-										>
-											<Badge row={row} />
-											<span>{row.name}</span>
-											{row.since !== null && (
-												<small>{age(now, row.since)}</small>
-											)}
-										</button>
+										<div className="rail-chat" key={row.id}>
+											<button
+												type="button"
+												className="rail-row"
+												disabled={!canNavigate || !key}
+												aria-current={
+													key !== undefined && navigation.middle === key
+												}
+												title={[
+													`${row.name} #${row.id}`,
+													reasonText(row),
+													row.since !== null
+														? full.format(row.since * 1000)
+														: "",
+												]
+													.filter(Boolean)
+													.join("\n")}
+												onClick={(e) =>
+													key && workspace.middle(key, e.ctrlKey || e.metaKey)
+												}
+												onAuxClick={(e) => {
+													if (key && e.button === 1)
+														workspace.middle(key, true);
+												}}
+											>
+												<Badge row={row} />
+												<span>{row.name}</span>
+												{row.since !== null && (
+													<small>{age(now, row.since)}</small>
+												)}
+											</button>
+											<Marks
+												target={{
+													kind: "conversation",
+													id: row.id,
+													name: row.name,
+												}}
+											/>
+										</div>
 									);
 								})
 							: null,

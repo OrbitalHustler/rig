@@ -126,7 +126,7 @@
 	background: #24272d;
 	color: #fff;
 }
-.rail .row:has([aria-pressed="true"]) {
+.rail .row:has(.page[aria-pressed="true"]) {
 	background: #25413e;
 }
 .rail .rail-row {

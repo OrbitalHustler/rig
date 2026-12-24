@@ -5,9 +5,11 @@ import { Badge } from "./dashboard/Badge";
 import { AwayUndo } from "./dashboard/Inbox";
 import { age, excerpt, full } from "./dashboard/TeamCard";
 import { Finder } from "./finder";
+import { chatTarget, Neighbors } from "./frame/Companions";
 import { Icon } from "./icon";
 import { LinkAction } from "./journal";
 import { useJournalLinks } from "./journal-links";
+import { Marks } from "./marks";
 import { nameOf } from "./tree";
 import type { Conversation, Provider, Reply, Workspace } from "./workspace";
 import "./conversations.css";
@@ -73,7 +75,15 @@ export function Conversations({
 	const middle = workspace.navigation.middle;
 	const panel = workspace.navigation.panels.get(page);
 	const { journals } = workspace.navigation;
-	const selected = middle ?? panel?.key;
+	// A newly published link can move the open card into the normal list.
+	const open =
+		page !== null && workspace.navigation.sides.get(`node/${page}`)?.open;
+	const selected =
+		middle ??
+		panel?.key ??
+		(open
+			? rows.find((r) => `conversation/${r.number}` === open)?.key
+			: undefined);
 	const select = (key?: string) =>
 		middle && key
 			? workspace.middle(key)
@@ -136,6 +146,11 @@ export function Conversations({
 		<LinkAction value={links.action}>
 			<Chat
 				inline={page !== null}
+				links={
+					!middle && page !== null ? (
+						<Neighbors workspace={workspace} from={chatTarget(chat)} />
+					) : undefined
+				}
 				places={workspace.navigation.reading}
 				settings={workspace.journals}
 				middle={!!middle}
@@ -487,6 +502,7 @@ export function Conversations({
 									)
 								)}
 							</button>
+
 							{row.name && (
 								<span
 									aria-hidden="true"
@@ -494,6 +510,7 @@ export function Conversations({
 									data-name={row.name}
 								/>
 							)}
+							{codex && <Marks target={chatTarget(row)} where="card" />}
 							{undo && (
 								<AwayUndo key={JSON.stringify(undo)} see={see} click={undo} />
 							)}

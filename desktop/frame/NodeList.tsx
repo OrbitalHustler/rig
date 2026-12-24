@@ -1,5 +1,5 @@
 import { marked } from "marked";
-import { memo, type RefObject, useMemo } from "react";
+import { memo, type RefObject, useContext, useMemo } from "react";
 import { Actions } from "../marks";
 import type { ShowMenu } from "../node-tree";
 import { Nodes } from "../nodes/Nodes";
@@ -22,6 +22,7 @@ export const NodeList = memo(
 		menu: RefObject<ShowMenu | null>;
 		visible: boolean;
 	}) {
+		const marks = useContext(Actions);
 		const { pages, directory: conversations, scope } = workspace;
 		const tasks = useMemo(
 			() => new Map(pages.map((p) => [String(p.id), unchecked(p.body)])),
@@ -45,18 +46,21 @@ export const NodeList = memo(
 		return (
 			<Actions.Provider
 				value={(target) => (
-					<button
-						type="button"
-						className="node-options"
-						aria-label={`Actions for ${target.name}`}
-						disabled={!workspace.canManage}
-						onClick={(e) => {
-							const rect = e.currentTarget.getBoundingClientRect();
-							menu.current?.(Number(target.id), rect.left, rect.bottom);
-						}}
-					>
-						···
-					</button>
+					<>
+						{marks(target, "node")}
+						<button
+							type="button"
+							className="node-options"
+							aria-label={`Actions for ${target.name}`}
+							disabled={!workspace.canManage}
+							onClick={(e) => {
+								const rect = e.currentTarget.getBoundingClientRect();
+								menu.current?.(Number(target.id), rect.left, rect.bottom);
+							}}
+						>
+							···
+						</button>
+					</>
 				)}
 			>
 				<Nodes

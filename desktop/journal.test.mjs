@@ -259,7 +259,7 @@ test("two interrupted Pauses and a hidden draft each veto close independently", 
 	for (const n of [1, 2]) {
 		await page
 			.getByRole("group", { name: `Codex #${n}` })
-			.getByRole("button", { name: /Two-tab/ })
+			.getByRole("button", { name: /^Two-tab/ })
 			.click();
 		await click("Journal");
 		await click("Pause");
@@ -372,7 +372,7 @@ test("journal in the desktop renderer", async (t) => {
 	const open = (n) =>
 		page
 			.getByRole("group", { name: `Codex #${n}` })
-			.getByRole("button", { name: /Two-tab/ })
+			.getByRole("button", { name: /^Two-tab/ })
 			.click();
 	const draft = page.getByRole("textbox", { name: "Message" });
 	const back = () => click("Back to journal");

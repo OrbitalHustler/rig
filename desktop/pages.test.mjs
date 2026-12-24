@@ -2562,6 +2562,14 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 	await expect(open).toBeInViewport({ ratio: 1 });
 	await expect(open).toHaveAccessibleName(new RegExp(name));
 	const focusedBounds = await open.boundingBox();
+	for (const action of ["Pin", "Hold"]) {
+		await win.keyboard.press("Tab");
+		await expect(
+			rows
+				.nth(2)
+				.getByRole("button", { name: `${action} ${name}`, exact: true }),
+		).toBeFocused();
+	}
 	await win.keyboard.press("Tab");
 	await expect(more(rows.nth(2))).toBeFocused();
 	await expect(more(rows.nth(2))).toHaveCSS("opacity", "1");
@@ -2579,7 +2587,7 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 		assert.ok(meta.x + meta.width <= status.x);
 	};
 	await assertFits();
-	await win.keyboard.press("Shift+Tab");
+	for (let i = 0; i < 3; i++) await win.keyboard.press("Shift+Tab");
 	await expect(open).toBeFocused();
 	const reads = () =>
 		daemon.calls
@@ -6670,7 +6678,7 @@ test("close waits for a hidden Codex refusal", async (t) => {
 	await expect.poll(() => typeof reject).toBe("function");
 	await button("Close conversation").click();
 	const closed = d.close();
-	await expect(win.locator(".document")).toHaveAttribute("inert", "");
+	await expect(win.locator(".stage")).toHaveAttribute("inert", "");
 	reject();
 	await closed;
 	daemon.onMetadata = undefined;
@@ -8985,5 +8993,131 @@ test("indent by menu and keyboard skips hidden siblings in a space", async (t) =
 		await expect(d.rows()).toHaveText(["Island", "Bay", "Village"]);
 		await click("Voyage");
 	}
+	await d.close();
+});
+
+for (const volume of ["few", "many"])
+	test(`pins, held chat, Also open and tab undo with ${volume} records`, async (t) => {
+		const { win: w, d, button } = await seeDesktop(t, volume);
+		const rail = w.locator(".rail");
+		const map = rail.locator('button[title^="Map the cliffs #1"]');
+		const pin = rail.getByRole("button", {
+			name: "Pin Map the cliffs",
+			exact: true,
+		});
+		await map.scrollIntoViewIfNeeded();
+		const before = await map.boundingBox();
+		await map.hover();
+		await expect(pin.locator("..")).toHaveCSS("opacity", "1");
+		assert.deepEqual(await map.boundingBox(), before);
+		await pin.click();
+		const pins = w.locator(".pins");
+		await pins.locator("div").first().hover();
+		await pins.getByRole("button", { name: "Hold Map the cliffs" }).click();
+		const held = w.locator(".held");
+		await expect(held.locator(".read-log")).toContainText("25 miles");
+		for (const width of [1440, 1120, 760]) {
+			await d.resize(width, width === 1440 ? 900 : 760);
+			await d.shot(`${volume}-held-${width}`);
+		}
+		await rail.locator('button[title^="Find a walking route #2"]').click();
+		const middle = w.locator(".document");
+		await expect(middle.locator(".read-log").last()).toContainText("25 miles");
+		await held.getByRole("textbox", { name: "Message" }).fill("Keep walking");
+		await middle
+			.getByRole("textbox", { name: "Message" })
+			.fill("Find a bridge");
+		await pins.locator("div").first().hover();
+		await pins.getByRole("button", { name: "Release Map the cliffs" }).click();
+		const right = w.locator(".companions");
+		const node = right.getByRole("button", {
+			name: "Coastal walks",
+			exact: true,
+		});
+		await node.click();
+		await right
+			.locator(".neighbors")
+			.getByText("Map the cliffs", { exact: true })
+			.click();
+		await expect(right).toContainText("Also open");
+		await expect(right).toContainText("from Coastal walks");
+		await expect(right.getByRole("textbox", { name: "Message" })).toHaveValue(
+			"Keep walking",
+		);
+		for (const width of [1440, 1120, 760]) {
+			await d.resize(width, width === 1440 ? 900 : 760);
+			for (const pane of [right, middle])
+				await expect(pane.locator(".composer .write-send")).toBeInViewport({
+					ratio: 1,
+				});
+			await d.shot(`${volume}-also-${width}`);
+		}
+		await w.locator("#page-3").click();
+		await button("Close Find a walking route").click();
+		await button("Undo").click();
+		await expect(d.title()).toHaveValue("Distances");
+		await w.getByRole("tab", { name: "Find a walking route" }).click();
+		await expect(right).toContainText("from Coastal walks");
+		await expect(middle.getByRole("textbox", { name: "Message" })).toHaveValue(
+			"Find a bridge",
+		);
+		for (const name of [
+			"Plan the return",
+			"Check train times",
+			"Review the draft",
+		]) {
+			await right
+				.getByRole("button", { name: "from Coastal walks", exact: true })
+				.first()
+				.click();
+			await right
+				.locator(".neighbors")
+				.getByText(name, { exact: true })
+				.click();
+		}
+		await expect(right.locator(".from")).toHaveCount(3);
+		await right.getByRole("button", { name: "1 more" }).click();
+		await expect(right.locator(".from")).toHaveCount(4);
+		await right.locator(".from").first().click();
+		await right.getByRole("button", { name: "Close all" }).click();
+		await expect(right.locator(".cm-content")).toBeVisible();
+		await expect(right).not.toContainText("Also open");
+		await d.close();
+		const next = await d.launch();
+		await expect(next.locator(".pins")).toContainText("Map the cliffs");
+		await d.close();
+	});
+
+test("a node moves from middle to beside and held with one editor and one undo history", async (t) => {
+	const { win: w, button, d } = await seeDesktop(t, "few");
+	await w.locator("#page-1").click();
+	await d.body().press("Control+End");
+	await w.keyboard.insertText(" dock");
+	await expect(w.locator("footer output")).toHaveText("Saved");
+	await w.locator(".session-open").first().click();
+	await button("Open in middle").click();
+	const right = w.locator(".companions");
+	await right
+		.getByRole("button", { name: "Coastal walks", exact: true })
+		.click();
+	await expect(w.locator(".cm-content")).toHaveCount(1);
+	await right.locator(".cm-content").press("Control+z");
+	await expect(right.locator(".cm-content")).not.toContainText(" dock");
+	await right.locator(".page-heading").hover();
+	await right
+		.locator(".page-heading")
+		.getByRole("button", { name: "Hold Coastal walks" })
+		.click();
+	await button("Conversations").click();
+	await expect(w.locator(".held .cm-content")).toBeVisible();
+	await w.locator(".held .cm-content").press("Control+End");
+	await w.keyboard.insertText(" pier");
+	await w.locator("#page-1").click();
+	await expect(w.locator(".cm-content")).toHaveCount(1);
+	await expect(d.body()).toContainText(" pier");
+	await expect(w.locator("footer output")).toHaveText("Saved");
+	await d.close();
+	const next = await d.launch();
+	await expect(next.locator(".held .cm-content")).toContainText(" pier");
 	await d.close();
 });

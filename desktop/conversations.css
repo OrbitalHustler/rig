@@ -153,10 +153,10 @@
 	color: #ffbe91;
 }
 @container (max-width: 460px) {
-	.session .session-open {
+	.directory .session-open {
 		grid-template-columns: minmax(0, 1fr) 24px auto;
 	}
-	.session .session-open[aria-expanded] {
+	.directory .session-open[aria-expanded] {
 		grid-template-columns: minmax(0, 1fr) 88px 0;
 	}
 	.session-details {
@@ -169,17 +169,17 @@
 		grid-area: 2 / 1;
 		min-width: 0;
 	}
-	.activity,
-	.uncertain {
+	.directory .activity,
+	.directory .uncertain {
 		grid-area: 2 / 2 / 3 / 4;
 		justify-self: end;
 	}
 }
 @container (max-width: 425px) {
-	.session .session-open[aria-expanded] .session-meta {
+	.directory .session-open[aria-expanded] .session-meta {
 		grid-column: 1 / -1;
 	}
-	.session .session-open[aria-expanded] :is(.activity, .uncertain) {
+	.directory .session-open[aria-expanded] :is(.activity, .uncertain) {
 		grid-area: 3 / 1 / 4 / 4;
 		justify-self: start;
 	}

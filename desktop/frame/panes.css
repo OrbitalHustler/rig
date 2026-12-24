@@ -1,0 +1,280 @@
+.companion-heading > button,
+.neighbors button {
+	display: block;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	text-align: left;
+	height: 28px;
+}
+.neighbors button {
+	flex: none;
+	max-width: 85%;
+}
+.companion-heading .from,
+.neighbors button,
+.companions h3 button {
+	color: #9ab9e8;
+	font-size: 12px;
+}
+.companion-heading > button:first-child {
+	flex: 1;
+	justify-content: start;
+	color: #eef2fa;
+}
+.desktop .frame-panes {
+	display: flex;
+	overflow: hidden;
+	container-type: inline-size;
+}
+.desktop .document {
+	min-width: 0;
+}
+.desktop .pins {
+	min-height: 36px;
+	flex: none;
+	scrollbar-width: thin;
+}
+.desktop .pins > :where(div) > button {
+	padding-inline: 10px;
+}
+.desktop .undo-tab {
+	padding: 4px 8px;
+}
+.desktop .frame-marks {
+	flex-wrap: nowrap;
+	margin: 0;
+	opacity: 0;
+	pointer-events: none;
+}
+.desktop
+	:is(
+		.db-row,
+		.node-title,
+		.chat-bar,
+		.page-heading,
+		.row,
+		.session,
+		.companion-heading,
+		.rail-chat,
+		.pins > div
+	):is(:hover, :focus-within)
+	.frame-marks {
+	opacity: 1;
+	pointer-events: auto;
+}
+.desktop .frame-marks button {
+	width: 20px;
+	padding: 2px;
+	justify-content: center;
+	flex: none;
+}
+.desktop .rail-chat {
+	display: flex;
+	align-items: center;
+	min-width: 0;
+}
+.desktop .rail-chat .rail-row {
+	flex: 1;
+	min-width: 0;
+}
+.desktop .rail .row .frame-marks button {
+	width: 17px;
+}
+.desktop .page-heading input {
+	min-width: 0;
+}
+.desktop .held,
+.desktop .companion[data-open="true"] {
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+	min-width: 0;
+}
+.desktop :is(.held, .companion) > .chat {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	width: 100%;
+	border: 0;
+	border-radius: 12px;
+	overflow: auto;
+}
+.desktop .node-work[data-flank] {
+	grid-template: 30px minmax(0, 1fr) auto / minmax(0, 1fr);
+	padding: 0 6px;
+}
+.desktop .node-work[data-flank] .page-heading input {
+	font-size: 21px;
+	margin: 12px 6px;
+}
+.desktop .node-work[data-flank] .cm-content {
+	padding-inline: 12px;
+}
+.desktop .companions {
+	width: 46%;
+	padding: 10px 12px;
+	overflow: auto;
+	scrollbar-width: thin;
+	background: #0d0f12;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.desktop .node-related {
+	display: flex;
+	flex-direction: column;
+}
+.desktop .node-related > .companions {
+	width: 100%;
+	flex: none;
+	max-height: 50%;
+}
+.desktop .node-related > .companions:has(.companion[data-open="true"]) {
+	max-height: 90%;
+	height: 90%;
+}
+.desktop .companions h3 {
+	margin: 4px 0;
+	font:
+		600 13px DashboardInter,
+		sans-serif;
+	display: flex;
+	justify-content: space-between;
+}
+.companion {
+	border-radius: 10px;
+	background: #191c21;
+	flex: none;
+}
+.desktop .companion[data-open="true"] {
+	flex: 1 0 265px;
+}
+.companion-heading,
+.neighbors {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 8px;
+	min-width: 0;
+}
+
+.companion-heading .from {
+	max-width: 36%;
+}
+.neighbors {
+	overflow: auto;
+	scrollbar-width: thin;
+	flex: none;
+}
+
+.desktop .held .chat-bar,
+.desktop .companion .chat-bar {
+	padding: 5px;
+	gap: 2px;
+}
+.desktop .held .chat-fold {
+	padding: 0;
+	gap: 4px;
+}
+.desktop .held .chat-fold strong {
+	font-size: 14px;
+}
+.desktop .held .chat-expand {
+	display: none;
+}
+@container (max-width: 680px) {
+	.desktop .node-work:not([data-flank]) {
+		grid-template: 32px minmax(0, 1fr) minmax(0, 1fr) / minmax(0, 1fr);
+		padding: 0 6px;
+	}
+}
+@container (max-width: 519px) {
+	.desktop .frame-panes > .companions {
+		width: 100%;
+		max-height: 44%;
+	}
+}
+@container (max-width: 920px) {
+	.desktop .held + .frame-panes {
+		flex-direction: column;
+	}
+	.desktop .held + .frame-panes > .companions {
+		width: 100%;
+		max-height: 46%;
+	}
+}
+@container (max-width: 519px) {
+	.desktop .frame-panes {
+		flex-direction: column;
+	}
+}
+.desktop .held {
+	width: clamp(238px, 32%, 490px);
+}
+.desktop .held .chat {
+	container: held-chat / inline-size;
+}
+@container held-chat (max-width: 330px) {
+	.desktop .held .chat-bar {
+		--size: 22px;
+		flex-wrap: wrap;
+	}
+	.desktop .held .chat-fold {
+		flex-basis: 100%;
+		min-width: 0;
+	}
+	.desktop .held .chat-fold span:where(:last-child) {
+		flex: 1;
+	}
+	.desktop .held .chat-fold span span {
+		display: block;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.desktop .held .chat-bar .frame-marks {
+		margin-left: auto;
+	}
+}
+@container reader (max-width: 340px) {
+	.desktop .read-message[data-voice="user"] {
+		max-width: 95%;
+		padding: 7px 10px;
+	}
+	.desktop .read-message[data-voice="user"] time {
+		position: static;
+		display: block;
+		text-align: right;
+		margin: 0;
+	}
+	.desktop .read-log {
+		scrollbar-width: thin;
+		padding-inline: 8px;
+	}
+}
+.companion {
+	container: card / inline-size;
+}
+@container card (max-width: 340px) {
+	.companion-heading {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto auto auto;
+		gap: 2px;
+	}
+	.companion-heading .from {
+		grid-row: 2;
+		grid-column: 1 / -1;
+		max-width: none;
+		height: 20px;
+		padding-top: 0;
+	}
+}
+
+.desktop .rail .row:not(:hover, :focus-within) .frame-marks {
+	visibility: hidden;
+}
+.desktop .here-detail bdi {
+	max-width: calc(100% - 32px);
+}

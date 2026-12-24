@@ -64,3 +64,11 @@ Choose New space under Spaces or in a node’s menu in All. Choose a branch to i
 Double click a tab to name it. Clear the name to follow the title again. Alt+Shift+1 through 9 or Alt+Shift+Up and Down switch spaces. Alt+backtick returns to the previous space. Alt+C and Alt+V open its dashboards. Alt+1 through 9 select tabs. Quick open can lead outside a space.
 
 Workspace stores the choices and each space’s navigation in the existing frame value. Starting from the directory saves the launch key with the current space before dispatch. A refused save leaves the launch unsent. A new conversation stays in the starting space while it has no links. Once linked, it follows its nodes. Individual picks apply either way. The shared page tree and conversation inventory supply membership even for chats with no dashboard row. Only See supplies status and attention.
+
+## Desktop 6b, pins and panes
+
+Hover or focus a node or conversation for Pin and Hold. Each space keeps its own choices. Pin puts a shortcut above the work area. Hold keeps one item at the left, including beside a dashboard. Its links open in the middle. The same item has only one visible editor. Select another tab to see the held item again.
+
+Open a conversation’s node on the right, then choose another conversation on that node. It appears under Also open, with a link back to the node. Fold the card to keep that link, or use the cross to remove it. After three cards, expand the count to see the rest. Direct links appear once in their normal list. Each middle remembers its own cards.
+
+Closing a tab offers Undo for eight seconds. It restores the slot and name without switching away from what you are reading. Each visible Codex conversation has its own live subscription and draft. Journal and folding stop just that reader.

@@ -9,6 +9,7 @@ import {
 import { createPortal } from "react-dom";
 import { choice } from "./frame/spaces";
 import { Icon } from "./icon";
+import { Marks } from "./marks";
 import { revealOnResize } from "./reveal";
 
 import {
@@ -314,6 +315,7 @@ export function NodeTree({
 									<span>{name}</span>
 									{alerts.has(page.id) && <i title="Needs you" />}
 								</button>
+
 								<button
 									type="button"
 									className="add"
@@ -334,6 +336,7 @@ export function NodeTree({
 								>
 									<Icon name="child" />
 								</button>
+								<Marks target={{ kind: "node", id: String(id), name }} />
 							</div>
 							{expanded && branch(page.id, depth + 1)}
 						</li>

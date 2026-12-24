@@ -1,3 +1,4 @@
+import type { Target } from "./dashboard/contract";
 import { indexTree } from "./tree";
 import type { Page } from "./workspace";
 
@@ -85,7 +86,10 @@ async function fingerprint(body: string) {
 	);
 	return btoa(String.fromCharCode(...new Uint8Array(bytes)));
 }
+type Side = { open?: string; extra: { target: Target; source: Target }[] };
 export type Layout = {
+	choice?: import("./frame/spaces").Choice;
+	sides?: [string, Side][];
 	spaces?: { choice: import("./frame/spaces").Choice; view: Layout }[];
 	currentSpace?: string;
 	names?: [Tab, string][];
@@ -165,6 +169,7 @@ export class Navigation {
 	>();
 	readonly journals = new Set<string>();
 	readonly positions = new Map<number, Position & { body: string }>();
+	readonly sides = new Map<string, Side>();
 	readonly panels = new Map<number | null, Panel>();
 	initial?: { tree?: number; focus?: string };
 	private focusOnReturn?: { destination: Destination; focus: string };
@@ -191,12 +196,14 @@ export class Navigation {
 			journals: [...this.journals],
 			rail: this.rail,
 			names: [...this.names],
+			sides: [...this.sides],
 		};
 	}
 	async load(layout: Layout | null, restore = false) {
 		this.state.selected = "dashboard";
 		if (!layout) return;
 		Object.assign(this.rail, layout.rail);
+		for (const [k, v] of layout.sides ?? []) this.sides.set(k, v);
 		for (const [id, name] of layout.names ?? []) this.names.set(id, name);
 		if (
 			restore &&
@@ -232,6 +239,10 @@ export class Navigation {
 	}
 	private send(action: Action) {
 		this.state = reduce(this.state, action);
+		if (this.closed && this.state.tabs.includes(this.closed.tab)) {
+			if (this.closed.name) this.names.set(this.closed.tab, this.closed.name);
+			this.closed = undefined;
+		}
 		const id = this.selected;
 		if (
 			action.kind === "prune" ||
@@ -250,12 +261,25 @@ export class Navigation {
 	visit(to?: Destination) {
 		this.send({ kind: "visit", to });
 	}
+	closed?: { tab: Tab; index: number; name?: string };
+	undoClose() {
+		const slot = this.closed;
+		if (!slot) return;
+		this.closed = undefined;
+		this.state.tabs.splice(slot.index, 0, slot.tab);
+		if (slot.name) this.names.set(slot.tab, slot.name);
+	}
 	close(tab: Tab) {
 		const tabs = this.visible;
 		const i = tabs.indexOf(tab);
+		if (i < 0) return;
+		this.closed = {
+			tab,
+			index: this.state.tabs.indexOf(tab),
+			name: this.names.get(tab),
+		};
 		this.names.delete(tab);
-		if (i >= 0)
-			this.send({ kind: "close", tab, fallback: tabs[i + 1] ?? tabs[i - 1] });
+		this.send({ kind: "close", tab, fallback: tabs[i + 1] ?? tabs[i - 1] });
 	}
 	get back() {
 		return this.state.back.length > 0;

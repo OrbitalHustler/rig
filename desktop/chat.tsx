@@ -6,6 +6,7 @@ import type { Conversation as Row } from "./dashboard/contract";
 import { SeeHistory } from "./dashboard/Inbox";
 import type { See } from "./dashboard/see";
 import { Icon } from "./icon";
+import { Marks } from "./marks";
 import type { Conversation } from "./workspace";
 import "./chat.css";
 
@@ -16,6 +17,7 @@ import { Outgoing, useWriting, WriteBox } from "./writing/Panel";
 
 export function Chat({
 	inline,
+	links: neighbors,
 	places,
 	middle,
 	expand,
@@ -30,6 +32,7 @@ export function Chat({
 	close,
 }: {
 	inline: boolean;
+	links?: React.ReactNode;
 	places: Map<string, import("./conversation/Conversation").ReadingPlace>;
 	middle: boolean;
 	expand: () => void;
@@ -109,6 +112,9 @@ export function Chat({
 							</span>
 						</span>
 					</button>
+					<Marks
+						target={{ kind: "conversation", id: number, name: badge.name }}
+					/>
 					<button
 						type="button"
 						className="chat-dismiss"
@@ -129,6 +135,7 @@ export function Chat({
 					)}
 				</div>
 			)}
+			{neighbors}
 			<div className="chat-views">
 				<button
 					type="button"

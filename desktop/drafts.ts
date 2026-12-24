@@ -34,6 +34,7 @@ export class Drafts {
 	constructor(
 		private render: () => void,
 		private saved: (id: number, revision: number, adopted?: boolean) => void,
+		private canAutosave = () => true,
 	) {}
 
 	get(id: number) {
@@ -99,7 +100,10 @@ export class Drafts {
 			!draft.pause &&
 			!this.offline
 		)
-			this.timer = window.setTimeout(() => this.flush(), 300);
+			this.timer = window.setTimeout(() => {
+				this.timer = undefined;
+				if (this.canAutosave()) void this.flush();
+			}, 300);
 		// A fast save cancels this. Continuous typing cannot postpone it.
 		if (!this.deadlines.has(page.id))
 			this.deadlines.set(

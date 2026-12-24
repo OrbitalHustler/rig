@@ -811,3 +811,250 @@ test("a first link replaces launch placement but keeps manual picks after reload
 	for (const saved of [choices, JSON.parse(JSON.stringify(choices))])
 		assert.deepEqual(counts([[node]], saved), [yes, no, yes, yes]);
 });
+
+function paneFixture(t, indirect = false) {
+	return openRenderer(
+		t,
+		{ width: 1280, height: 800 },
+		({ first, second, dashboard, indirect }) => {
+			const rows = ["North", "South"].map((name, i) => ({
+				key: name,
+				name,
+				provider: "codex",
+				number: i + 1,
+				nodes: indirect ? (i === 0 ? [1, 2] : [2]) : [1],
+				bound: true,
+				cwd: "/",
+				profile: "Local",
+			}));
+			const feeds = new Map(),
+				listeners = new Set();
+			window.delta = (id, delta) => {
+				for (const listener of listeners)
+					listener({ view: feeds.get(id), item: id, delta });
+			};
+			window.feeds = () => [...feeds];
+			window.pages = {
+				onConnection() {},
+				onChange(listener) {
+					window.publishLink = () => {
+						rows[1].nodes.push(1);
+						listener(1);
+					};
+				},
+				snapshot: async () => ({ ...(await window.pages.list()), sequence: 1 }),
+				remember: async () => window.gate?.promise,
+				checkpoint: async () => true,
+				save: async (page) => {
+					await window.gate?.promise;
+					window.saved = page;
+					return { status: "saved", revision: 2 };
+				},
+				onClose() {},
+				onDashboard: () => () => {},
+				dashboard: async () => dashboard,
+				list: async () => ({
+					sequence: 0,
+					tree: { pages: [first, second], treeVersion: 1, undo: null },
+					rows,
+					drafts: [],
+					layout: null,
+				}),
+				journalLinks: async () => ({ incoming: [], outgoing: [] }),
+				act: async (id) => ({
+					snapshot: {
+						current: true,
+						change: "1",
+						draft: id,
+						requests: [],
+						attempts: [],
+					},
+				}),
+				onTalk: (cb) => {
+					listeners.add(cb);
+					return () => listeners.delete(cb);
+				},
+				talk: async (id, q) => {
+					if (q.kind === "page")
+						return {
+							turns: [{ id, items: [] }],
+							users: [],
+							before: null,
+							revision: "1",
+							running: id,
+						};
+					if (q.turn) feeds.set(id, q.view);
+					else feeds.delete(id);
+					return true;
+				},
+			};
+		},
+		{ first, second, indirect },
+	);
+}
+test("folding a second live reader leaves the middle feed and draft intact", async (t) => {
+	const { page, errors } = await paneFixture(t);
+	await page.locator("#page-1").click();
+	await page.locator(".session-open").first().click();
+	await page
+		.getByRole("button", { name: "Open in middle", exact: true })
+		.click();
+	const right = page.locator(".companions");
+	await right.getByRole("button", { name: "First", exact: true }).click();
+	await right.locator(".neighbors button").getByText("South").click();
+	const middle = page.locator(".document");
+	await expect.poll(() => page.evaluate(() => window.feeds().length)).toBe(2);
+	await page.evaluate(() => {
+		window.delta("North", "Walk north");
+		window.delta("South", "Head south");
+	});
+	await expect(right).toContainText("Head south");
+	await expect(middle).toContainText("Walk north");
+	await expect(middle).not.toContainText("Head south");
+	const original = await page.evaluate(() =>
+		window.feeds().find(([name]) => name === "North"),
+	);
+	await right.getByRole("button", { name: "South", exact: true }).click();
+	await expect
+		.poll(() => page.evaluate(() => window.feeds()))
+		.toEqual([original]);
+	await page.evaluate(() => window.delta("North", " to the hill"));
+	await expect(middle).toContainText("Walk north to the hill");
+	await expect(middle.getByRole("textbox", { name: "Message" })).toHaveValue(
+		"North",
+	);
+	assert.deepEqual(errors, []);
+});
+
+test("undo during slow creation survives the autosave deadline", async (t) => {
+	const { page, errors } = await paneFixture(t);
+	await page.locator("#page-1").click();
+	await page.evaluate(async () => {
+		const { tree } = await window.pages.list();
+		window.createGate = Promise.withResolvers();
+		window.saveGate = Promise.withResolvers();
+		window.pages.create = async () => {
+			window.creating = true;
+			await window.createGate.promise;
+			const child = { ...tree.pages[0], id: 3, parent: 1, title: "Child" };
+			tree.pages.push(child);
+			return { status: "changed", tree: structuredClone(tree), page: child };
+		};
+		window.pages.checkpoint = async (_, draft) => {
+			window.copy = draft?.latest.body;
+			return true;
+		};
+		window.pages.save = async (snapshot) => {
+			await window.saveGate.promise;
+			tree.pages[0].body = snapshot.body;
+			return { status: "saved", revision: ++tree.pages[0].revision };
+		};
+	});
+	await page.locator("#page-1").hover();
+	await page.getByRole("button", { name: "Add child to First" }).click();
+	await expect.poll(() => page.evaluate(() => window.creating)).toBe(true);
+	await page.locator(".cm-content").focus();
+	await page.keyboard.type("X");
+	await expect.poll(() => page.evaluate(() => window.copy)).toBe("X");
+	await page.keyboard.press("Backspace");
+	await page.evaluate(() => window.createGate.resolve());
+	await expect(page.locator("#page-3")).toBeVisible();
+	await page.evaluate(() => window.saveGate.resolve());
+	await expect(page.locator("footer output")).toHaveText("Saved");
+	await page.locator("#page-1").click();
+	assert.equal(
+		await page.evaluate(
+			async () => (await window.pages.list()).tree.pages[0].body,
+		),
+		"",
+	);
+	assert.deepEqual(errors, []);
+});
+
+test("a slow pin save keeps every keystroke in the right editor without selecting a branch", async (t) => {
+	const { page, errors } = await paneFixture(t);
+	const row = page.locator("#page-1");
+	await row.click();
+	await page.locator(".session-open").first().click();
+	await page
+		.getByRole("button", { name: "Open in middle", exact: true })
+		.click();
+	const right = page.locator(".companions");
+	await right.getByRole("button", { name: "First", exact: true }).click();
+	const body = right.locator(".cm-content");
+	await body.focus();
+	await page.evaluate(() => {
+		window.gate = Promise.withResolvers();
+		window.pages.remember = () => {
+			window.pinning = true;
+			setTimeout(() => {
+				window.pinning = false;
+				window.gate.resolve();
+			}, 2000);
+			return window.gate.promise;
+		};
+	});
+	await right.locator(".page-heading").hover();
+	await right
+		.locator(".page-heading")
+		.getByRole("button", { name: "Pin First" })
+		.click();
+	const text = "0123456789".repeat(2);
+	await page.keyboard.type(text);
+	assert.equal(await page.evaluate(() => window.pinning), true);
+	await expect(body).toHaveText(text, { timeout: 1000 });
+	await expect.poll(() => page.evaluate(() => window.saved?.body)).toBe(text);
+	await page.locator("#page-2").click();
+	const stripe = () =>
+		row.evaluate(
+			(el) => getComputedStyle(el.parentElement, "::before").content,
+		);
+	assert.equal(await stripe(), "none");
+	await row.click({ modifiers: ["Control"] });
+	assert.notEqual(await stripe(), "none");
+	assert.deepEqual(errors, []);
+});
+
+test("a new link keeps the open chat visible once and folding it reveals Hold", async (t) => {
+	const { page, errors } = await paneFixture(t, true);
+	await page.locator("#page-1").click();
+	await page.locator(".session-open").click();
+	await page.locator(".neighbors button").getByText("Second").click();
+	const right = page.locator(".companions");
+	await right.locator(".neighbors button").getByText("South").click();
+	await right.locator(".companion-heading").first().hover();
+	await right.getByRole("button", { name: "Hold South" }).click();
+	await expect(page.locator(".stage")).not.toHaveAttribute("inert", "");
+	await page.evaluate(() => window.publishLink());
+	await expect(
+		right.locator(".companion-heading").filter({ hasText: "South" }),
+	).toHaveCount(0);
+	await expect(page.locator(".chat")).toHaveCount(1);
+	await expect(page.locator(".here .composer textarea")).toHaveValue("South");
+	await page.locator(".session-open[aria-expanded=true]").click();
+	await expect(page.locator(".held .composer textarea")).toHaveValue("South");
+	assert.deepEqual(errors, []);
+});
+
+test("Undo restores a named tab in place, stays in the current editor and expires after eight seconds", async (t) => {
+	const { page, errors } = await paneFixture(t);
+	await page.locator("#page-1").click();
+	await page.getByRole("tab", { name: "First" }).dblclick();
+	const name = page.getByLabel("Tab name", { exact: true });
+	await name.fill("Map");
+	await name.press("Enter");
+	await page.locator("#page-2").click();
+	await page.clock.install();
+	const close = page.getByRole("button", { name: "Close Map", exact: true });
+	const undo = page.getByRole("button", { name: "Undo", exact: true });
+	await close.click();
+	await page.clock.fastForward(7000);
+	await undo.click();
+	await expect(page.getByRole("tab")).toHaveText(["Map", "Second"]);
+	await expect(page.getByRole("tab", { selected: true })).toHaveText("Second");
+	await close.click();
+	await page.clock.fastForward(8000);
+	await expect(undo).toHaveCount(0);
+	await expect(page.getByRole("tab")).toHaveText(["Second"]);
+	assert.deepEqual(errors, []);
+});

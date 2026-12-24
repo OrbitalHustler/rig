@@ -1,4 +1,5 @@
-import type { SeeBridge } from "./dashboard/contract";
+import { key as targetKey } from "./beside/related";
+import type { SeeBridge, Target } from "./dashboard/contract";
 import { See } from "./dashboard/see";
 import { type Draft, Drafts, type Receipt } from "./drafts";
 import { type Choice, choice, membership } from "./frame/spaces";
@@ -247,6 +248,89 @@ export class Workspace {
 		});
 		return true;
 	}
+	get owner(): Target | undefined {
+		const node = this.active;
+		if (node) return { kind: "node", id: String(node.id), name: nameOf(node) };
+		const row = this.conversations.find(
+			(r) => r.key === this.navigation.middle,
+		);
+		if (row)
+			return {
+				kind: "conversation",
+				id: String(row.number),
+				name: row.name ?? `Codex #${row.number}`,
+			};
+		return undefined;
+	}
+	beside(t?: Target, from?: Target) {
+		const owner = this.owner;
+		if (!owner || !this.canNavigate) return;
+		const id = targetKey(owner);
+		const sides = this.navigation.sides;
+		const extra = sides.get(id)?.extra ?? [];
+		if (t && targetKey(t) === id) t = undefined;
+		if (this.active) {
+			const row = t?.kind === "conversation" ? this.rowFor(t) : undefined;
+			if (row?.nodes.includes(this.active.id))
+				return this.panel(this.active.id, row.key);
+			this.navigation.panels.delete(this.active.id);
+		}
+		if (
+			t &&
+			from &&
+			targetKey(from) !== id &&
+			!extra.some((x) => targetKey(x.target) === targetKey(t))
+		)
+			extra.unshift({ target: t, source: from });
+		sides.set(id, { open: t && targetKey(t), extra });
+		this.render();
+	}
+	forget(targets: Target[]) {
+		const owner = this.owner;
+		if (!owner || !this.canNavigate) return;
+		const side = this.navigation.sides.get(targetKey(owner));
+		if (!side) return;
+		const removed = new Set(targets.map(targetKey));
+		side.extra = side.extra.filter((x) => !removed.has(targetKey(x.target)));
+		if (side.open && removed.has(side.open)) side.open = undefined;
+		this.render();
+	}
+	rowFor(target: Target) {
+		return this.conversations.find(
+			(r) =>
+				r.bound && r.provider === "codex" && String(r.number) === target.id,
+		);
+	}
+	resolveTarget(t: Target) {
+		if (t.kind === "node") {
+			const page = this.pages.find((p) => String(p.id) === t.id);
+			return page ? { ...t, name: nameOf(page) } : undefined;
+		}
+		const row = this.rowFor(t);
+		return row
+			? {
+					...t,
+					name:
+						row.name ??
+						this.see.snapshot?.rows.find((r) => r.id === t.id)?.name ??
+						t.name,
+				}
+			: undefined;
+	}
+	openTarget(t: Target, background = false) {
+		if (t.kind === "node") this.select(Number(t.id), background);
+		else {
+			const row = this.rowFor(t);
+			if (row) this.middle(row.key, background);
+		}
+	}
+	mark(values: Partial<Choice>) {
+		if (!this.canNavigate) return;
+		Object.assign(this.current.choice, values);
+		this.run(async () => {
+			await this.remember();
+		});
+	}
 	nameTab(tab: Tab, name: string) {
 		if (!this.canNavigate) return;
 		if (name.trim()) this.navigation.names.set(tab, name.trim());
@@ -273,6 +357,7 @@ export class Workspace {
 			);
 			this.revisions.set(id, revision);
 		},
+		() => !this.moving,
 	);
 	loaded = false;
 	private error?: "open" | "layout" | "refresh";
@@ -293,7 +378,7 @@ export class Workspace {
 	focusRow?: number | null;
 
 	private moving?: Promise<void>;
-	private closing = false;
+	closing = false;
 	private generation = 0;
 
 	constructor(private render: (mode?: "commit") => void) {
@@ -421,6 +506,7 @@ export class Workspace {
 			);
 			await window.pages.remember({
 				...base.view,
+				choice: base.choice,
 				spaces,
 				currentSpace: this.current.choice.id,
 			});
@@ -457,12 +543,15 @@ export class Workspace {
 				? "reply"
 				: (this.error ?? (this.drafts.conflicts.size ? "conflict" : undefined));
 	}
-	get frozen() {
-		return this.busy;
+	// Serialize navigation while Core works. Text stays writable unless that
+	// operation can remove or replace this particular draft.
+	private replacing: readonly number[] = [];
+	frozen(id: number) {
+		return this.closing || this.replacing.includes(id);
 	}
 	edit(id: number, change: Partial<Pick<Page, "title" | "body">>) {
-		const active = this.active;
-		if (active?.id !== id || this.frozen) return;
+		const active = this.pages.find((p) => p.id === id);
+		if (!active || this.frozen(id)) return;
 		const page = { ...active, ...change };
 		this.pages = this.pages.map((p) => (p.id === id ? page : p));
 		this.drafts.edit(page);
@@ -544,6 +633,10 @@ export class Workspace {
 	panel(page: number | null, key?: string, journal = false) {
 		if (!this.canNavigate) return;
 		if (page === null) this.navigation.visit("all");
+		else {
+			const side = this.navigation.sides.get(`node/${page}`);
+			if (side) side.open = undefined;
+		}
 		if (key) this.navigation.panels.set(page, { key, journal });
 		else this.navigation.panels.delete(page);
 		this.render();
@@ -563,7 +656,21 @@ export class Workspace {
 	}
 	closeTab(id: Tab) {
 		if (!this.canNavigate) return;
-		this.navigation.close(id);
+		const nav = this.navigation;
+		nav.close(id);
+		const closed = nav.closed;
+		if (closed)
+			window.setTimeout(() => {
+				if (nav.closed === closed) {
+					nav.closed = undefined;
+					this.render();
+				}
+			}, 8000);
+		this.render("commit");
+	}
+	undoClose() {
+		if (!this.canNavigate) return;
+		this.navigation.undoClose();
 		this.render("commit");
 	}
 	travel(direction: Direction) {
@@ -606,7 +713,7 @@ export class Workspace {
 				.catch(() => undefined);
 			const refreshed = await this.reload();
 			confirmed = refreshed && !!result && "id" in result && result.id === id;
-		});
+		}, [id]);
 		await this.moving;
 		return confirmed;
 	}
@@ -714,11 +821,16 @@ export class Workspace {
 		await this.moving;
 		return reply;
 	}
-	private run(task: () => Promise<void>) {
+	private run(task: () => Promise<void>, replacing: readonly number[] = []) {
+		this.replacing = replacing;
 		this.generation++;
 		this.moving = task().finally(() => {
+			this.replacing = [];
 			this.operation = undefined;
 			this.moving = undefined;
+			// Reconcile the command's tree before dispatching edits made during it.
+			// Local recovery checkpoints keep running throughout.
+			if (this.drafts.waiting) void this.drafts.flush();
 			this.render("commit");
 			this.schedule();
 		});
@@ -741,6 +853,7 @@ export class Workspace {
 			this.drafts.offline = true;
 			this.accept(result);
 			const layout = result.layout;
+			if (layout?.choice) this.spaces[0].choice = layout.choice;
 			await this.navigation.load(layout, !!layout?.spaces?.length);
 			for (const saved of layout?.spaces ?? []) {
 				const view = new Navigation(() => this.pages);
@@ -767,17 +880,20 @@ export class Workspace {
 		if (retry && this.canManage) this.command(retry, true);
 	}
 	private command(command: Command, retry = false) {
-		this.run(async () => {
-			if (!(await this.drafts.flush())) return;
-			if (retry && !(await this.reload())) return;
-			this.notice = undefined;
-			if (command.treeVersion !== this.treeVersion) {
-				this.notice = { kind: command.kind, stale: true };
-				if (command.kind === "delete") this.focusRow = command.roots[0];
-				return;
-			}
-			await this.execute(command);
-		});
+		this.run(
+			async () => {
+				if (!(await this.drafts.flush())) return;
+				if (retry && !(await this.reload())) return;
+				this.notice = undefined;
+				if (command.treeVersion !== this.treeVersion) {
+					this.notice = { kind: command.kind, stale: true };
+					if (command.kind === "delete") this.focusRow = command.roots[0];
+					return;
+				}
+				await this.execute(command);
+			},
+			command.kind === "delete" ? command.expected : [],
+		);
 	}
 	private async execute(command: Command, copy?: Page) {
 		const { kind } = command;
@@ -858,6 +974,6 @@ export class Workspace {
 				},
 				copy,
 			);
-		});
+		}, [id]);
 	}
 }

@@ -1,5 +1,6 @@
 import { useEffect, useReducer, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { PinButtons } from "./Pins";
 import "../style.css";
 import { Beside } from "../beside/Beside";
 import { key } from "../beside/related";
@@ -118,8 +119,6 @@ function App({ lot, reset }: { lot: boolean; reset: (lot: boolean) => void }) {
 				</button>
 			);
 		}
-		const pinned = active.pins.some((p) => key(p) === key(t)),
-			holding = held && key(held) === key(t);
 		const loose =
 			where === "header" &&
 			t.kind === "conversation" &&
@@ -130,40 +129,18 @@ function App({ lot, reset }: { lot: boolean; reset: (lot: boolean) => void }) {
 					.filter((s) => s.chats.includes(t.id))
 					.map((s) => s.name)
 			: [];
-		const pin = (pinned ? "Unpin " : "Pin ") + t.name,
-			hold = (holding ? "Release " : "Hold ") + t.name;
 		return (
-			<span className="frame-marks" data-loose={loose || undefined}>
-				<button
-					type="button"
-					title={pin}
-					aria-label={pin}
-					aria-pressed={pinned}
-					onClick={() =>
-						patch(active.id, {
-							pins: pinned
-								? active.pins.filter((p) => key(p) !== key(t))
-								: [...active.pins, t],
-						})
-					}
-				>
-					<Icon name="pin" />
-				</button>
-				<button
-					type="button"
-					title={hold}
-					aria-label={hold}
-					aria-pressed={!!holding}
-					onClick={() => patch(active.id, { held: holding ? undefined : t })}
-				>
-					<Icon name="hold" />
-				</button>
+			<PinButtons
+				space={active}
+				target={t}
+				change={(values) => patch(active.id, values)}
+			>
 				{loose && (
 					<button type="button" onClick={() => show({ attach: t })}>
 						No node · In {names.join(", ") || list[0].name}
 					</button>
 				)}
-			</span>
+			</PinButtons>
 		);
 	}
 	const { roots, visit } = branches(world.rows);

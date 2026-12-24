@@ -1,4 +1,5 @@
 /// <reference lib="es2024.collection" />
+
 import {
 	defaultKeymap,
 	history,
@@ -13,13 +14,18 @@ import { tags } from "@lezer/highlight";
 import { useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
+import { key as targetKey } from "./beside/related";
 import { Conversations } from "./conversations";
+import type { Target } from "./dashboard/contract";
 import { Inbox } from "./dashboard/Inbox";
+import { CompanionChat, Companions, Neighbors } from "./frame/Companions";
 import { NodeList } from "./frame/NodeList";
+import { PinButtons, Pins } from "./frame/Pins";
 import { Side } from "./frame/Side";
 import { Icon } from "./icon";
 import { Incidents } from "./incidents";
 import { JournalRecovery } from "./journal-auto";
+import { Actions, Marks } from "./marks";
 import type { ShowMenu } from "./node-tree";
 import { revealPage } from "./node-tree";
 import { NodePage } from "./nodes/NodePage";
@@ -31,6 +37,7 @@ import "./style.css";
 import "./frame/frame.css";
 import "./frame/tools.css";
 import "./frame/desktop.css";
+import "./frame/panes.css";
 import { writing as replies } from "./writing/session";
 
 type EditorSessions = Map<
@@ -89,7 +96,56 @@ function initialDocument({ id, body }: Page) {
 	};
 }
 
-function Editor({ page, sessions }: { page: Page; sessions: EditorSessions }) {
+function Editor({
+	page,
+	sessions,
+	flank,
+	extra,
+}: {
+	page: Page;
+	sessions: EditorSessions;
+	flank?: "held" | "right";
+	extra?: React.ReactNode;
+}) {
+	const target: Target = {
+		kind: "node",
+		id: String(page.id),
+		name: nameOf(page),
+	};
+	return (
+		<div className="node-work" data-flank={flank}>
+			{(flank || workspace.active) && (
+				<NodeBody page={page} sessions={sessions} flank={flank} />
+			)}
+			{flank ? (
+				<Neighbors
+					workspace={workspace}
+					from={target}
+					held={flank === "held"}
+				/>
+			) : (
+				<div className="node-related">
+					{extra}
+					<Conversations workspace={workspace} page={page.id} />
+				</div>
+			)}
+		</div>
+	);
+}
+function NodeBody({
+	page,
+	sessions,
+	flank,
+}: {
+	page: Page;
+	sessions: EditorSessions;
+	flank?: "held" | "right";
+}) {
+	const target: Target = {
+		kind: "node",
+		id: String(page.id),
+		name: nameOf(page),
+	};
 	const [copy, report] = useState("");
 	const initial = useRef(page);
 	const reset = workspace.resets.get(page.id);
@@ -146,13 +202,13 @@ function Editor({ page, sessions }: { page: Page; sessions: EditorSessions }) {
 				offset: top - line.top,
 			});
 		}
-		captureEditor = capture;
+		captures.add(capture);
 		view.current = editor;
-		if (!page.title && !workspace.navigation.initial?.focus)
+		if (!flank && !page.title && !workspace.navigation.initial?.focus)
 			title.current?.focus();
 		return () => {
 			capture();
-			captureEditor = undefined;
+			captures.delete(capture);
 			sessions.set(page.id, {
 				reset: applied.current,
 				state: editor.state.update({ annotations: isolateHistory.of("full") })
@@ -161,7 +217,7 @@ function Editor({ page, sessions }: { page: Page; sessions: EditorSessions }) {
 			});
 			editor.destroy();
 		};
-	}, [sessions]);
+	}, [sessions, flank]);
 
 	// A remote revision starts fresh history without unmounting the
 	// conversation panel or sending the replacement through the edit listener.
@@ -190,7 +246,7 @@ function Editor({ page, sessions }: { page: Page; sessions: EditorSessions }) {
 
 	const tree = indexTree(workspace.pages, workspace.collapsed);
 	return (
-		<div className="node-work">
+		<>
 			<div className="node-path">
 				<button
 					type="button"
@@ -232,7 +288,7 @@ function Editor({ page, sessions }: { page: Page; sessions: EditorSessions }) {
 					{copy || `#${page.id}`}
 				</button>
 			</div>
-			<div className="side-middle">
+			<div className="side-middle" inert={workspace.frozen(page.id)}>
 				<NodePage
 					node={{ kind: "node", id: String(page.id), name: nameOf(page) }}
 					open={(target) => workspace.select(Number(target.id))}
@@ -262,17 +318,15 @@ function Editor({ page, sessions }: { page: Page; sessions: EditorSessions }) {
 									}
 								}}
 							/>
-							<PageHistory workspace={workspace} page={page} />
+							<Marks target={target} />
+							{!flank && <PageHistory workspace={workspace} page={page} />}
 						</div>
 					}
 				>
 					<div className="editor" ref={host} />
 				</NodePage>
 			</div>
-			<div className="node-related">
-				<Conversations workspace={workspace} page={page.id} />
-			</div>
-		</div>
+		</>
 	);
 }
 
@@ -462,35 +516,34 @@ function Conflicts() {
 	);
 }
 
-let captureEditor: (() => void) | undefined;
+const captures = new Set<() => void>();
 function App() {
 	useLayoutEffect(() => {
 		if (!workspace.loaded || !workspace.navigation.initial) return;
-		const { tree, focus } = workspace.navigation.initial;
+		const { tree, focus: saved } = workspace.navigation.initial;
 		workspace.navigation.initial = undefined;
 		const nav = document.querySelector("nav");
 		if (nav && tree !== undefined) nav.scrollTop = tree;
-		if (!focus) return;
+		if (!saved) return;
+		const [pane, focus] = saved.includes("/")
+			? saved.split("/")
+			: [".document", saved];
+		const area = document.querySelector(pane) ?? document;
 		const target =
 			focus === "journal"
-				? document.querySelector<HTMLElement>(
-						'.chat-views [aria-pressed="true"]',
-					)
+				? area.querySelector<HTMLElement>('.chat-views [aria-pressed="true"]')
 				: focus.startsWith("page-")
 					? document.getElementById(focus)
 					: focus === "reply"
-						? document.querySelector<HTMLElement>(".chat .composer textarea")
+						? area.querySelector<HTMLElement>(".chat .composer textarea")
 						: focus === "title"
-							? document.querySelector<HTMLElement>('[aria-label="Node title"]')
+							? area.querySelector<HTMLElement>('[aria-label="Node title"]')
 							: null;
 		// A full-width chat can cover the editor.
-		const preferred =
-			target ?? document.querySelector<HTMLElement>(".cm-content");
+		const preferred = target ?? area.querySelector<HTMLElement>(".cm-content");
 		const visible = preferred?.checkVisibility({ visibilityProperty: true })
 			? preferred
-			: document.querySelector<HTMLElement>(
-					'.chat-views [aria-pressed="true"]',
-				);
+			: area.querySelector<HTMLElement>('.chat-views [aria-pressed="true"]');
 		(visible ?? document.getElementById("new-page"))?.focus({
 			preventScroll: true,
 		});
@@ -513,6 +566,51 @@ function App() {
 
 	const { active, loaded, failure, busy } = workspace;
 	const documentPage = active ?? workspace.navigation.behindChat;
+	const { navigation, owner } = workspace;
+	const space = workspace.current.choice;
+	const held = space.held && workspace.resolveTarget(space.held);
+	const panel = navigation.panels.get(active?.id ?? null);
+	const side = owner && navigation.sides.get(targetKey(owner));
+	const heldVisible =
+		held &&
+		(!owner || targetKey(owner) !== targetKey(held)) &&
+		side?.open !== targetKey(held) &&
+		!(
+			held.kind === "conversation" &&
+			(active || navigation.selected === "all") &&
+			panel?.key === workspace.rowFor(held)?.key
+		) &&
+		!(held.kind === "node" && String(active?.id) === held.id);
+	function flank(t: Target, place: "held" | "right") {
+		const key = space.id + targetKey(t);
+		if (t.kind === "node") {
+			const page = workspace.pages.find((p) => String(p.id) === t.id);
+			return (
+				page && (
+					<Editor key={key} sessions={sessions} page={page} flank={place} />
+				)
+			);
+		}
+		const row = workspace.rowFor(t);
+		return (
+			row && (
+				<CompanionChat
+					key={key}
+					held={place === "held"}
+					workspace={workspace}
+					row={row}
+				/>
+			)
+		);
+	}
+	const companions = owner && (
+		<Companions
+			key={space.id + targetKey(owner)}
+			owner={owner}
+			workspace={workspace}
+			render={(t) => flank(t, "right")}
+		/>
+	);
 	const offline = loaded && workspace.drafts.offline;
 	const journalFailure = workspace.journals.failure;
 	const { failed, conflicts } = workspace.drafts;
@@ -524,224 +622,247 @@ function App() {
 			? "1 save needs attention"
 			: `${failed.size} saves need attention`;
 	return (
-		<div
-			className="frame desktop"
-			style={
-				workspace.navigation.rail.width
-					? {
-							gridTemplateColumns: `min(${workspace.navigation.rail.width}px, 40vw) minmax(0,1fr)`,
-						}
-					: undefined
+		<Actions.Provider
+			value={(target) =>
+				workspace.resolveTarget(target) ? (
+					<PinButtons
+						target={target}
+						space={space}
+						change={(v) => workspace.mark(v)}
+					/>
+				) : null
 			}
-			data-pages-loaded={loaded}
 		>
-			<div className="frame-brand">
-				<b>R</b>
-				<span title={workspace.current.choice.name}>
-					{workspace.current.choice.name}
-				</span>
-			</div>
-			<TabBar
-				key={workspace.current.choice.id}
-				workspace={workspace}
-				search={search}
-				setSearch={setSearch}
-			/>
-			<Side menu={menu} workspace={workspace} find={() => setSearch(true)}>
-				{workspace.undo !== null && (
-					<button
-						type="button"
-						className="undo"
-						disabled={!workspace.canManage}
-						onClick={() => workspace.restore()}
-					>
-						Undo deletion <kbd>Ctrl Z</kbd>
-					</button>
-				)}
-				<Incidents loaded={loaded} openFailed={failure === "open"} />
-			</Side>
-			<main>
-				<section className="document" inert={workspace.frozen}>
-					{loaded && (
-						<Inbox
-							key={workspace.current.choice.id}
-							workspace={workspace}
-							see={workspace.see}
-						/>
-					)}
-					{(workspace.navigation.dashboard ||
-						workspace.navigation.selected === "all") && (
+			<div
+				className="frame desktop"
+				style={
+					workspace.navigation.rail.width
+						? {
+								gridTemplateColumns: `min(${workspace.navigation.rail.width}px, 40vw) minmax(0,1fr)`,
+							}
+						: undefined
+				}
+				data-pages-loaded={loaded}
+			>
+				<div className="frame-brand">
+					<b>R</b>
+					<span title={workspace.current.choice.name}>
+						{workspace.current.choice.name}
+					</span>
+				</div>
+				<TabBar
+					key={workspace.current.choice.id}
+					workspace={workspace}
+					search={search}
+					setSearch={setSearch}
+				/>
+				<Side menu={menu} workspace={workspace} find={() => setSearch(true)}>
+					{workspace.undo !== null && (
 						<button
 							type="button"
-							className="directory-link"
-							aria-current={
-								workspace.navigation.selected === "all" || undefined
-							}
-							onClick={() => workspace.showConversations()}
+							className="undo"
+							disabled={!workspace.canManage}
+							onClick={() => workspace.restore()}
 						>
-							All conversations
+							Undo deletion <kbd>Ctrl Z</kbd>
 						</button>
 					)}
-					<div className="nodes-host" hidden={!workspace.navigation.nodes}>
-						{loaded && (
-							<NodeList
-								key={workspace.current.choice.id}
-								visible={workspace.navigation.nodes}
-								workspace={workspace}
-								menu={menu}
-							/>
-						)}
-					</div>
-					{workspace.navigation.dashboard ||
-					workspace.navigation.nodes ? null : documentPage ? (
-						<Editor
-							key={`${workspace.current.choice.id}/${documentPage.id}`}
-							page={documentPage}
-							sessions={sessions}
-						/>
-					) : workspace.navigation.all ? (
-						<Conversations
-							key={workspace.current.choice.id}
-							workspace={workspace}
-							page={null}
-						/>
-					) : (
-						<div className="empty">
-							{loaded ? (
-								<>
-									<Icon name="page" />
-									<h1>
-										{workspace.pages.length
-											? "No open tabs"
-											: workspace.undo !== null
-												? "No nodes"
-												: "Create your first node"}
-									</h1>
+					<Incidents loaded={loaded} openFailed={failure === "open"} />
+				</Side>
+				<main>
+					<Pins workspace={workspace} />
+					<div className="stage" inert={workspace.closing}>
+						{heldVisible && <div className="held">{flank(held, "held")}</div>}
+						<div className="frame-panes">
+							<section className="document">
+								{loaded && (
+									<Inbox
+										key={workspace.current.choice.id}
+										workspace={workspace}
+										see={workspace.see}
+									/>
+								)}
+								{(workspace.navigation.dashboard ||
+									workspace.navigation.selected === "all") && (
 									<button
 										type="button"
-										disabled={!workspace.canManage}
-										onClick={() => workspace.create(null)}
+										className="directory-link"
+										aria-current={
+											workspace.navigation.selected === "all" || undefined
+										}
+										onClick={() => workspace.showConversations()}
 									>
-										<Icon name="plus" />
-										New node
+										All conversations
 									</button>
-								</>
-							) : (
-								!failure && "Opening nodes…"
-							)}
-						</div>
-					)}
-				</section>
-				{conflicts.size > 0 && <Conflicts />}
-				{journalFailure && !busy && (
-					<JournalRecovery
-						key={journalFailure.id}
-						{...journalFailure}
-						number={workspace.conversationNumbers.get(journalFailure.id)}
-						settings={workspace.journals}
-					/>
-				)}
-				<footer>
-					{offline && (
-						<output>
-							{workspace.dirty
-								? "Not saved yet · reconnecting"
-								: "Reconnecting…"}
-						</output>
-					)}
-					{failure && failure !== "conflict" ? (
-						<div
-							role="alert"
-							className={
-								failure === "refresh" || replies.failed
-									? "tree-notice"
-									: undefined
-							}
-						>
-							{failure === "save"
-								? saveMessage
-								: failure === "refresh" && notice
-									? `Couldn’t ${errors[notice.kind]} or refresh pages`
-									: `Couldn’t ${errors[failure]}`}
-							{replies.failed && <FailedReplies />}
-							{failure === "save" && (
-								<div className="failed-pages">
-									{workspace.pages.map((page) => {
-										const outcome = failed.get(page.id);
-										if (!outcome) return null;
-										const label = `${nameOf(page)} · #${page.id} · ${saveErrors[outcome]}`;
-										return (
-											<button
-												type="button"
-												key={page.id}
-												className="failed-page"
-												aria-label={`Show ${label}`}
-												title={label}
-												onClick={() => workspace.select(page.id)}
-											>
-												{nameOf(page)}
-											</button>
-										);
-									})}
+								)}
+								<div
+									className="nodes-host"
+									hidden={!workspace.navigation.nodes}
+								>
+									{loaded && (
+										<NodeList
+											key={workspace.current.choice.id}
+											visible={workspace.navigation.nodes}
+											workspace={workspace}
+											menu={menu}
+										/>
+									)}
 								</div>
-							)}
-							<button
-								type="button"
-								disabled={busy}
-								onClick={() => workspace.retry()}
-							>
-								Retry
-							</button>
-						</div>
-					) : offline ? null : notice ? (
-						<div role="alert" className="tree-notice">
-							{notice.stale
-								? notice.kind === "delete"
-									? "Branch changed. Nothing deleted."
-									: "Pages changed. Action canceled."
-								: `Couldn’t ${errors[notice.kind]}`}
-							{notice.retry &&
-								notice.retry.treeVersion === workspace.treeVersion &&
-								workspace.canManage && (
-									<button
-										type="button"
-										onClick={() => workspace.retryCommand()}
-									>
-										Retry
-									</button>
-								)}
-							<button type="button" onClick={() => workspace.dismissNotice()}>
-								Dismiss
-							</button>
-						</div>
-					) : journalFailure ? (
-						<output>Check journal setting</output>
-					) : workspace.working ? (
-						<output>Checking conversation…</output>
-					) : workspace.operation ? (
-						<output>{progress[workspace.operation]}</output>
-					) : (
-						active && (
-							<output>
-								{conflicts.has(active.id) ? (
-									"Autosave paused"
-								) : workspace.drafts.waiting ||
-									replies.dirty ||
-									workspace.journals.saving ? (
-									"Saving…"
+								{workspace.navigation.dashboard ||
+								workspace.navigation.nodes ? null : documentPage ? (
+									<Editor
+										key={`${workspace.current.choice.id}/${documentPage.id}`}
+										page={documentPage}
+										sessions={sessions}
+										extra={active && companions}
+									/>
+								) : workspace.navigation.all ? (
+									<Conversations
+										key={workspace.current.choice.id}
+										workspace={workspace}
+										page={null}
+									/>
 								) : (
-									<>
-										<Icon name="saved" />
-										Saved
-									</>
+									<div className="empty">
+										{loaded ? (
+											<>
+												<Icon name="page" />
+												<h1>
+													{workspace.pages.length
+														? "No open tabs"
+														: workspace.undo !== null
+															? "No nodes"
+															: "Create your first node"}
+												</h1>
+												<button
+													type="button"
+													disabled={!workspace.canManage}
+													onClick={() => workspace.create(null)}
+												>
+													<Icon name="plus" />
+													New node
+												</button>
+											</>
+										) : (
+											!failure && "Opening nodes…"
+										)}
+									</div>
 								)}
-							</output>
-						)
+							</section>
+							{navigation.middle && companions}
+						</div>
+					</div>
+					{conflicts.size > 0 && <Conflicts />}
+					{journalFailure && !busy && (
+						<JournalRecovery
+							key={journalFailure.id}
+							{...journalFailure}
+							number={workspace.conversationNumbers.get(journalFailure.id)}
+							settings={workspace.journals}
+						/>
 					)}
-					{active && <span>Markdown</span>}
-				</footer>
-			</main>
-		</div>
+					<footer>
+						{offline && (
+							<output>
+								{workspace.dirty
+									? "Not saved yet · reconnecting"
+									: "Reconnecting…"}
+							</output>
+						)}
+						{failure && failure !== "conflict" ? (
+							<div
+								role="alert"
+								className={
+									failure === "refresh" || replies.failed
+										? "tree-notice"
+										: undefined
+								}
+							>
+								{failure === "save"
+									? saveMessage
+									: failure === "refresh" && notice
+										? `Couldn’t ${errors[notice.kind]} or refresh pages`
+										: `Couldn’t ${errors[failure]}`}
+								{replies.failed && <FailedReplies />}
+								{failure === "save" && (
+									<div className="failed-pages">
+										{workspace.pages.map((page) => {
+											const outcome = failed.get(page.id);
+											if (!outcome) return null;
+											const label = `${nameOf(page)} · #${page.id} · ${saveErrors[outcome]}`;
+											return (
+												<button
+													type="button"
+													key={page.id}
+													className="failed-page"
+													aria-label={`Show ${label}`}
+													title={label}
+													onClick={() => workspace.select(page.id)}
+												>
+													{nameOf(page)}
+												</button>
+											);
+										})}
+									</div>
+								)}
+								<button
+									type="button"
+									disabled={busy}
+									onClick={() => workspace.retry()}
+								>
+									Retry
+								</button>
+							</div>
+						) : offline ? null : notice ? (
+							<div role="alert" className="tree-notice">
+								{notice.stale
+									? notice.kind === "delete"
+										? "Branch changed. Nothing deleted."
+										: "Pages changed. Action canceled."
+									: `Couldn’t ${errors[notice.kind]}`}
+								{notice.retry &&
+									notice.retry.treeVersion === workspace.treeVersion &&
+									workspace.canManage && (
+										<button
+											type="button"
+											onClick={() => workspace.retryCommand()}
+										>
+											Retry
+										</button>
+									)}
+								<button type="button" onClick={() => workspace.dismissNotice()}>
+									Dismiss
+								</button>
+							</div>
+						) : journalFailure ? (
+							<output>Check journal setting</output>
+						) : workspace.working ? (
+							<output>Checking conversation…</output>
+						) : workspace.operation ? (
+							<output>{progress[workspace.operation]}</output>
+						) : (
+							active && (
+								<output>
+									{conflicts.has(active.id) ? (
+										"Autosave paused"
+									) : workspace.drafts.waiting ||
+										replies.dirty ||
+										workspace.journals.saving ? (
+										"Saving…"
+									) : (
+										<>
+											<Icon name="saved" />
+											Saved
+										</>
+									)}
+								</output>
+							)
+						)}
+						{active && <span>Markdown</span>}
+					</footer>
+				</main>
+			</div>
+		</Actions.Provider>
 	);
 }
 
@@ -754,7 +875,7 @@ const workspace = new Workspace((mode) =>
 );
 
 workspace.capture = () => {
-	captureEditor?.();
+	for (const capture of captures) capture();
 	const active = document.activeElement;
 	const tree = document.querySelector("nav")?.scrollTop ?? 0;
 	const focus = active?.closest(".chat-views")
@@ -766,5 +887,10 @@ workspace.capture = () => {
 				: active?.matches('[aria-label="Node title"]')
 					? "title"
 					: "markdown";
-	return { tree, focus };
+	const pane = active?.closest(".held")
+		? ".held"
+		: active?.closest(".companions")
+			? ".companions"
+			: undefined;
+	return { tree, focus: pane ? `${pane}/${focus}` : focus };
 };

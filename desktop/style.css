@@ -130,11 +130,11 @@ nav ul {
 	color: var(--accent);
 	background: #769cff26;
 }
-.row:has([aria-pressed="true"]) {
+.row:has(.page[aria-pressed="true"]) {
 	background: #55d7bc28;
 	position: relative;
 }
-.row:has([aria-pressed="true"])::before {
+.row:has(.page[aria-pressed="true"])::before {
 	content: "";
 	position: absolute;
 	inset: 3px auto 3px 0;

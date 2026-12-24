@@ -302,6 +302,16 @@ export function TabBar({
 				>
 					<Icon name="plus" />
 				</button>
+				{navigation.closed && (
+					<button
+						type="button"
+						className="undo-tab"
+						title="Reopen closed tab"
+						onClick={() => workspace.undoClose()}
+					>
+						Undo
+					</button>
+				)}
 				<div className="window-controls">
 					<button
 						type="button"
