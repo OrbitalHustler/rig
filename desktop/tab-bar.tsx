@@ -1,4 +1,4 @@
-import { useLayoutEffect } from "react";
+import { useLayoutEffect, useState } from "react";
 import { revealTab } from "./reveal";
 import "./tab-bar.css";
 import { Finder } from "./finder";
@@ -73,6 +73,7 @@ export function TabBar({
 }) {
 	const { navigation, active, pages, collapsed, canNavigate } = workspace;
 	const tabs = navigation.visible;
+	const [rename, edit] = useState<(typeof tabs)[number]>();
 	const chats = new Map(workspace.conversations.map((row) => [row.key, row]));
 
 	const tree = indexTree(pages, collapsed);
@@ -92,7 +93,7 @@ export function TabBar({
 				!workspace.canNavigate ||
 				e.defaultPrevented ||
 				e.isComposing ||
-				e.shiftKey ||
+				(e.shiftKey && !e.altKey) ||
 				e.metaKey ||
 				(e.ctrlKey && e.altKey) ||
 				(!e.ctrlKey && !e.altKey) ||
@@ -100,7 +101,32 @@ export function TabBar({
 			)
 				return;
 			const key = e.key.toLowerCase();
-			if (e.ctrlKey && (key === "k" || key === "p")) {
+			if (e.altKey && e.shiftKey) {
+				const { spaces, current } = workspace;
+				const delta = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+				const i = delta
+					? (spaces.indexOf(current) + spaces.length + delta) % spaces.length
+					: Number(e.code.match(/^Digit([1-9])$/)?.[1]) - 1;
+				const target = spaces[i];
+				if (target) {
+					e.preventDefault();
+					workspace.switchSpace(target.choice.id);
+				}
+				return;
+			}
+			if (e.altKey && e.code === "Backquote") {
+				e.preventDefault();
+				if (workspace.previous) workspace.switchSpace(workspace.previous);
+			} else if (e.altKey && /^[1-9]$/.test(key)) {
+				const tab = workspace.navigation.visible[Number(key) - 1];
+				if (tab) {
+					e.preventDefault();
+					workspace.selectTab(tab);
+				}
+			} else if (e.altKey && (key === "c" || key === "v")) {
+				e.preventDefault();
+				workspace.showDashboard(key === "v");
+			} else if (e.ctrlKey && (key === "k" || key === "p")) {
 				e.preventDefault();
 				setSearch(true);
 			} else if (
@@ -197,9 +223,12 @@ export function TabBar({
 						const page = typeof id === "number" ? tree.byId.get(id) : undefined;
 						const row =
 							typeof id === "string" ? chats.get(id.slice(5)) : undefined;
-						const name = page
-							? nameOf(page)
-							: (row?.name ?? (row ? `Codex #${row.number}` : "Unavailable"));
+						const name =
+							navigation.names.get(id) ??
+							(page
+								? nameOf(page)
+								: (row?.name ??
+									(row ? `Codex #${row.number}` : "Unavailable")));
 						const current = navigation.selected === id;
 						const failed = page && workspace.drafts.failed.has(page.id);
 						return (
@@ -208,27 +237,49 @@ export function TabBar({
 								key={id}
 								className={current ? "frame-tab tab current" : "frame-tab tab"}
 							>
-								<button
-									type="button"
-									role="tab"
-									aria-selected={current}
-									title={
-										page
-											? `${path(page)}${page.parent === null ? "" : "  ›  "}${name} · #${page.id}`
-											: `${name} · #${row?.number ?? "?"}`
-									}
-									onClick={() => workspace.selectTab(id)}
-									onAuxClick={(e) => {
-										if (e.button === 1) workspace.closeTab(id);
-									}}
-								>
-									{failed ? (
-										<strong aria-hidden="true">!</strong>
-									) : (
-										<Icon name={page ? "page" : "chat"} />
-									)}
-									<span>{name}</span>
-								</button>
+								{rename === id ? (
+									<input
+										aria-label="Tab name"
+										defaultValue={name}
+										ref={selectName}
+										onKeyDown={(e) => {
+											if (e.nativeEvent.isComposing) return;
+											if (e.key === "Escape") {
+												e.currentTarget.value = name;
+												edit(undefined);
+											}
+											if (e.key === "Enter") e.currentTarget.blur();
+										}}
+										onBlur={(e) => {
+											edit(undefined);
+											if (e.target.value !== name)
+												workspace.nameTab(id, e.target.value);
+										}}
+									/>
+								) : (
+									<button
+										type="button"
+										role="tab"
+										onDoubleClick={() => workspace.canManage && edit(id)}
+										aria-selected={current}
+										title={
+											page
+												? `${path(page)}${page.parent === null ? "" : "  ›  "}${name} · #${page.id}`
+												: `${name} · #${row?.number ?? "?"}`
+										}
+										onClick={() => workspace.selectTab(id)}
+										onAuxClick={(e) => {
+											if (e.button === 1) workspace.closeTab(id);
+										}}
+									>
+										{failed ? (
+											<strong aria-hidden="true">!</strong>
+										) : (
+											<Icon name={page ? "page" : "chat"} />
+										)}
+										<span>{name}</span>
+									</button>
+								)}
 								<button
 									type="button"
 									title="Close tab"
@@ -284,4 +335,8 @@ export function TabBar({
 			)}
 		</>
 	);
+}
+
+function selectName(el: HTMLInputElement | null) {
+	el?.select();
 }

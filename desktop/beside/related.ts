@@ -2,7 +2,7 @@ import type { Conversation, Target } from "../dashboard/contract";
 import { urgency } from "../dashboard/generated";
 import { attention, branches, type Line } from "../dashboard/groups";
 
-export const chat = (row: Conversation): Target => ({
+export const chat = (row: Pick<Conversation, "id" | "name">): Target => ({
 	kind: "conversation",
 	id: row.id,
 	name: row.name,

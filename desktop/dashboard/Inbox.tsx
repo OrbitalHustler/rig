@@ -14,6 +14,7 @@ export function Inbox({ workspace, see }: { workspace: Workspace; see: See }) {
 		null,
 	);
 	const visible = workspace.navigation.dashboard;
+	const snapshot = workspace.dashboard;
 	useLayoutEffect(() => {
 		if (!visible) return;
 		if (origin.current) {
@@ -70,9 +71,9 @@ export function Inbox({ workspace, see }: { workspace: Workspace; see: See }) {
 	return (
 		<div className="see-dashboard" hidden={!visible}>
 			{notice && <div role="alert">{notice}</div>}
-			{see.snapshot?.issues?.length ? (
+			{snapshot?.issues?.length ? (
 				<section className="delivery-issues" aria-label="Unresolved delivery">
-					{see.snapshot.issues.map((issue) => (
+					{snapshot.issues.map((issue) => (
 						<button
 							key={issue.attempt}
 							type="button"
@@ -84,10 +85,10 @@ export function Inbox({ workspace, see }: { workspace: Workspace; see: See }) {
 				</section>
 			) : null}
 			<Dashboard
-				snapshot={see.snapshot}
-				hasIssues={!!see.snapshot?.issues?.length}
+				snapshot={snapshot}
+				hasIssues={!!snapshot?.issues?.length}
 				checkLaunch={
-					workspace.conversations.some((row) => !row.bound)
+					workspace.directory.some((row) => !row.bound)
 						? () => workspace.panel(null)
 						: undefined
 				}

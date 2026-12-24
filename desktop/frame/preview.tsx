@@ -20,9 +20,25 @@ import type { Target } from "../dashboard/contract";
 import { Actions, Marks } from "../marks";
 import { Editor, Jump, Placement, toggle } from "./Panels";
 import { useShortcuts } from "./shortcuts";
-import { type Choice, choice, defaults } from "./spaces";
+import { type Choice, choice } from "./spaces";
 import "./frame.css";
 import "./tools.css";
+
+const picks: Record<string, string[]> = {
+	All: [],
+	Editor: ["9", "11"],
+	"Live pages": ["8"],
+	Kitchen: ["2"],
+	Money: ["13"],
+	Move: ["21"],
+};
+export function defaults(lot: boolean) {
+	return Object.entries(picks)
+		.filter(([id]) => lot || id !== "Move")
+		.map(([id, roots]) =>
+			choice(id, id === "All" ? "All of this computer" : id, roots),
+		);
+}
 
 function Preview() {
 	const [scene, set] = useState({ lot: false, n: 0 });

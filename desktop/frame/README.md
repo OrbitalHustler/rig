@@ -56,3 +56,11 @@ Use the desktop suite on a disposable profile. Check each path with the sidebar 
 - Enter Conversations, jump from For you, find the full directory there, reveal put-away conversations, check uncertain launches, Done and Undo.
 - Start Claude and Codex, choose a folder, link and import a chat, use its actions menu, open in Herdr, read Chat and Journal, follow journal links, write and recover a draft. Switch between beside and middle.
 - Exercise minimize, maximize, restore and close, including a refused close. Keep recovery and incident menus reachable.
+
+## Desktop 6b, spaces and named tabs
+
+Choose New space under Spaces or in a node’s menu in All. Choose a branch to include all its descendants. The right column shows the result before Done saves. Search to include an individual conversation. The dots beside a space reopen its choices. Removing a space leaves its nodes and conversations intact.
+
+Double click a tab to name it. Clear the name to follow the title again. Alt+Shift+1 through 9 or Alt+Shift+Up and Down switch spaces. Alt+backtick returns to the previous space. Alt+C and Alt+V open its dashboards. Alt+1 through 9 select tabs. Quick open can lead outside a space.
+
+Workspace stores the choices and each space’s navigation in the existing frame value. Starting from the directory saves the launch key with the current space before dispatch. A refused save leaves the launch unsent. A new conversation stays in the starting space while it has no links. Once linked, it follows its nodes. Individual picks apply either way. The shared page tree and conversation inventory supply membership even for chats with no dashboard row. Only See supplies status and attention.

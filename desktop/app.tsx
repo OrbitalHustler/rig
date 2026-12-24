@@ -29,6 +29,7 @@ import { indexTree, nameOf } from "./tree";
 import { type Page, Workspace } from "./workspace";
 import "./style.css";
 import "./frame/frame.css";
+import "./frame/tools.css";
 import "./frame/desktop.css";
 import { writing as replies } from "./writing/session";
 
@@ -104,28 +105,27 @@ function Editor({ page, sessions }: { page: Page; sessions: EditorSessions }) {
 		const page = initial.current;
 		// An external save may have replaced the note since this view closed.
 		const cached = sessions.get(page.id);
-		if (cached && cached.reset !== applied.current) sessions.delete(page.id);
-		const reading = workspace.navigation.positions.get(page.id);
-		const restore = !sessions.has(page.id) && reading ? reading : undefined;
-		// A changed note may have shrunk while its editor was closed.
-		const doc = restore
-			? EditorState.create({ doc: page.body }).doc
-			: page.body;
-		const limit = doc.length;
+		const session = cached?.reset === applied.current ? cached : undefined;
+		const { positions } = workspace.navigation;
+		const restore = positions.get(page.id);
+		// Text and undo history belong to the node. A space can have its
+		// own cursor and scroll position on the same text.
+		const state = session?.state ?? EditorState.create(initialDocument(page));
+		const limit = state.doc.length;
 		const line = Math.min(restore?.line ?? 0, limit);
 		const editor = new EditorView({
-			...(restore && {
-				selection: {
-					anchor: Math.min(restore.anchor, limit),
-					head: Math.min(restore.head, limit),
-				},
-				scrollTo: EditorView.scrollIntoView(line, {
-					y: "start",
-					yMargin: 0,
-				}),
-			}),
 			parent: host.current,
-			...(sessions.get(page.id) ?? { ...initialDocument(page), doc }),
+			state: restore
+				? state.update({
+						selection: {
+							anchor: Math.min(restore.anchor, limit),
+							head: Math.min(restore.head, limit),
+						},
+					}).state
+				: state,
+			scrollTo: restore
+				? EditorView.scrollIntoView(line, { y: "start", yMargin: 0 })
+				: session?.scrollTo,
 		});
 		// Measure a restored view before another switch can snapshot it at zero.
 		if (sessions.delete(page.id)) editor.lineBlockAtHeight(0);
@@ -138,7 +138,7 @@ function Editor({ page, sessions }: { page: Page; sessions: EditorSessions }) {
 			const { anchor, head } = editor.state.selection.main;
 			const top = editor.scrollDOM.scrollTop;
 			const line = editor.lineBlockAtHeight(top);
-			workspace.navigation.positions.set(page.id, {
+			positions.set(page.id, {
 				body: workspace.pages.find((p) => p.id === page.id)?.body ?? page.body,
 				anchor,
 				head,
@@ -536,9 +536,17 @@ function App() {
 			data-pages-loaded={loaded}
 		>
 			<div className="frame-brand">
-				<b>R</b> All of this computer
+				<b>R</b>
+				<span title={workspace.current.choice.name}>
+					{workspace.current.choice.name}
+				</span>
 			</div>
-			<TabBar workspace={workspace} search={search} setSearch={setSearch} />
+			<TabBar
+				key={workspace.current.choice.id}
+				workspace={workspace}
+				search={search}
+				setSearch={setSearch}
+			/>
 			<Side menu={menu} workspace={workspace} find={() => setSearch(true)}>
 				{workspace.undo !== null && (
 					<button
@@ -554,7 +562,13 @@ function App() {
 			</Side>
 			<main>
 				<section className="document" inert={workspace.frozen}>
-					{loaded && <Inbox workspace={workspace} see={workspace.see} />}
+					{loaded && (
+						<Inbox
+							key={workspace.current.choice.id}
+							workspace={workspace}
+							see={workspace.see}
+						/>
+					)}
 					{(workspace.navigation.dashboard ||
 						workspace.navigation.selected === "all") && (
 						<button
@@ -571,6 +585,7 @@ function App() {
 					<div className="nodes-host" hidden={!workspace.navigation.nodes}>
 						{loaded && (
 							<NodeList
+								key={workspace.current.choice.id}
 								visible={workspace.navigation.nodes}
 								workspace={workspace}
 								menu={menu}
@@ -580,12 +595,16 @@ function App() {
 					{workspace.navigation.dashboard ||
 					workspace.navigation.nodes ? null : documentPage ? (
 						<Editor
-							key={documentPage.id}
+							key={`${workspace.current.choice.id}/${documentPage.id}`}
 							page={documentPage}
 							sessions={sessions}
 						/>
 					) : workspace.navigation.all ? (
-						<Conversations workspace={workspace} page={null} />
+						<Conversations
+							key={workspace.current.choice.id}
+							workspace={workspace}
+							page={null}
+						/>
 					) : (
 						<div className="empty">
 							{loaded ? (

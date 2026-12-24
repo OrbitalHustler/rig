@@ -86,6 +86,9 @@ async function fingerprint(body: string) {
 	return btoa(String.fromCharCode(...new Uint8Array(bytes)));
 }
 export type Layout = {
+	spaces?: { choice: import("./frame/spaces").Choice; view: Layout }[];
+	currentSpace?: string;
+	names?: [Tab, string][];
 	resume?: Resume;
 	journals?: string[];
 	rail?: import("./frame/Rail").Sizing;
@@ -103,6 +106,8 @@ export class Navigation {
 		back: [],
 		forward: [],
 	};
+	readonly names = new Map<Tab, string>();
+	place = { tree: 0 } as { tree: number; focus?: string };
 	readonly rail: import("./frame/Rail").Sizing = {};
 	readonly collapsed = new Set<number>();
 	get selected() {
@@ -185,22 +190,33 @@ export class Navigation {
 			resume,
 			journals: [...this.journals],
 			rail: this.rail,
+			names: [...this.names],
 		};
 	}
-	async load(layout: Layout | null) {
+	async load(layout: Layout | null, restore = false) {
 		this.state.selected = "dashboard";
 		if (!layout) return;
 		Object.assign(this.rail, layout.rail);
+		for (const [id, name] of layout.names ?? []) this.names.set(id, name);
+		if (
+			restore &&
+			layout.selected &&
+			(typeof layout.selected !== "number" ||
+				this.pages().some((p) => p.id === layout.selected))
+		)
+			this.state.selected = layout.selected;
 		for (const id of layout.journals ?? []) this.journals.add(id);
 		this.state.tabs = [...new Set(layout.tabs)];
 		for (const id of layout.collapsed) this.collapsed.add(id);
 		const resume = layout.resume;
 		if (!resume) return;
 		if (resume.global) this.panels.set(null, resume.global);
+		this.place = { tree: resume.tree, focus: resume.focus };
 		this.initial = { tree: resume.tree };
 		const destination =
 			resume.all && !layout.selected ? "all" : layout.selected;
-		if (destination && resume.focus)
+		if (restore && destination === this.selected) this.initial = this.place;
+		else if (destination && resume.focus)
 			this.focusOnReturn = { destination, focus: resume.focus };
 		for (const { id, body } of this.tabs) {
 			const panel = resume.panels[id];
@@ -237,6 +253,7 @@ export class Navigation {
 	close(tab: Tab) {
 		const tabs = this.visible;
 		const i = tabs.indexOf(tab);
+		this.names.delete(tab);
 		if (i >= 0)
 			this.send({ kind: "close", tab, fallback: tabs[i + 1] ?? tabs[i - 1] });
 	}

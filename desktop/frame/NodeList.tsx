@@ -3,7 +3,7 @@ import { memo, type RefObject, useMemo } from "react";
 import { Actions } from "../marks";
 import type { ShowMenu } from "../node-tree";
 import { Nodes } from "../nodes/Nodes";
-import { nameOf } from "../tree";
+
 import type { Workspace } from "../workspace";
 
 function unchecked(body: string) {
@@ -22,24 +22,24 @@ export const NodeList = memo(
 		menu: RefObject<ShowMenu | null>;
 		visible: boolean;
 	}) {
-		const { pages, conversations, see } = workspace;
-		const tree = useMemo(
-			() =>
-				pages.map((p) => ({
-					id: String(p.id),
-					parent: p.parent === null ? null : String(p.parent),
-					name: nameOf(p),
-					tasks: unchecked(p.body),
-				})),
+		const { pages, directory: conversations, scope } = workspace;
+		const tasks = useMemo(
+			() => new Map(pages.map((p) => [String(p.id), unchecked(p.body)])),
 			[pages],
 		);
+		const tree = scope.tree.map((n) => ({ ...n, tasks: tasks.get(n.id) ?? 0 }));
 		const rows = new Map(
 			conversations.filter((r) => r.bound).map((r) => [String(r.number), r]),
 		);
-		const people = (see.snapshot?.rows ?? []).flatMap((row) => {
+		const people = (workspace.dashboard?.rows ?? []).flatMap((row) => {
 			const chat = rows.get(row.id);
 			return chat && row.activity !== "Done"
-				? [{ ...row, nodes: chat.nodes.map(String) }]
+				? [
+						{
+							...row,
+							nodes: chat.nodes.map(String).filter((id) => scope.ids.has(id)),
+						},
+					]
 				: [];
 		});
 		return (

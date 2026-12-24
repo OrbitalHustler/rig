@@ -296,7 +296,10 @@ test("attach during list, coalesced changes during a read and failed snapshots r
 	assert.ok(timers[0].ms > 0 && timers[0].ms <= 2000);
 	read = Promise.withResolvers();
 	await tick();
-	read.resolve({ ...snapshot(5, [second], 3, 1), rows: [{ key: "updated" }] });
+	read.resolve({
+		...snapshot(5, [second], 3, 1),
+		rows: [{ key: "updated", nodes: [] }],
+	});
 	await settle();
 	assert.equal(w.active.id, 2);
 	assert.equal(w.conversations[0].key, "updated");
@@ -783,4 +786,28 @@ test("See retries a silent outage and ignores an earlier connection's reply", as
 	assert.equal(see.snapshot, fresh);
 	assert.equal(listeners.size, 1);
 	assert.equal(reads.length, 0);
+});
+
+test("a first link replaces launch placement but keeps manual picks after reload", async () => {
+	const {
+		module: { choice, membership },
+	} = await runnerImport("./desktop/frame/spaces.ts");
+	const choices = [
+		choice("All", "All"),
+		{ ...choice("a", "Launch"), started: ["chat"] },
+		choice("b", "Branch", ["1"]),
+		{ ...choice("c", "Explicit"), chats: ["chat"] },
+	];
+	const node = { id: "1", name: "Published", parent: null, tasks: 0 };
+	const counts = (nodes, saved = choices) =>
+		membership(
+			[{ id: "chat", name: "Pilot", nodes, section: "Your turn" }],
+			[node],
+			saved,
+		).map((s) => [s.members.size, s.needs]);
+	const yes = [1, 1],
+		no = [0, 0];
+	assert.deepEqual(counts([]), [yes, yes, no, yes]);
+	for (const saved of [choices, JSON.parse(JSON.stringify(choices))])
+		assert.deepEqual(counts([[node]], saved), [yes, no, yes, yes]);
 });

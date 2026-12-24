@@ -58,11 +58,13 @@ export function Conversations({
 		workspace.pages.map((node) => [node.id, nameOf(node)]),
 	);
 	const [showAll, expand] = useState(false);
-	const regular = workspace.conversations.filter(
+	const directory =
+		page === null ? workspace.directory : workspace.conversations;
+	const regular = directory.filter(
 		(row) => !row.nodes.length || row.nodes.some((id) => titles.has(id)),
 	);
-	const away = workspace.conversations.length - regular.length;
-	const visible = page === null && showAll ? workspace.conversations : regular;
+	const away = directory.length - regular.length;
+	const visible = page === null && showAll ? directory : regular;
 	const rows =
 		page === null ? visible : visible.filter((row) => row.nodes.includes(page));
 	const see = workspace.see;

@@ -1,3 +1,8 @@
+.frame-brand span {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
 .desktop main {
 	min-width: 0;
 	position: relative;
@@ -37,6 +42,15 @@
 	width: 29px;
 	justify-content: center;
 	font-size: 18px;
+}
+.desktop .space-edit header button {
+	font-size: 13px;
+	padding: 5px 9px;
+	white-space: nowrap;
+}
+.desktop .space-edit :where(header) button:last-child {
+	background: #193b32;
+	color: #96d5ba;
 }
 .window-controls button:last-child:hover {
 	background: #9b3333;
@@ -379,4 +393,26 @@
 	.document:has(.node-work .chat[data-middle="false"]) > .node-work {
 		visibility: hidden;
 	}
+}
+
+.desktop .space-edit input[type="checkbox"] {
+	margin: 0 4px 0 0;
+	padding: 0;
+	width: 14px;
+	min-width: 14px;
+}
+.desktop .space-edit .pick span {
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	overflow: hidden;
+}
+.desktop .space-edit .pick small {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.desktop .frame-tab input {
+	width: 125px;
+	padding: 2px 6px;
+	font-size: 13px;
 }

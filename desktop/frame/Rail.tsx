@@ -101,8 +101,8 @@ export function Rail({
 					aria-label={name}
 					data-folded={shut(i)}
 					style={
-						provided && !sizes && i === 0 && full === undefined && !shut(i)
-							? { flexGrow: 0, flexBasis: "auto", maxHeight: "50%" }
+						provided && !sizes && i < 2 && full === undefined && !shut(i)
+							? { flexGrow: 0, flexBasis: "auto", maxHeight: "35%" }
 							: {
 									flexGrow: shut(i)
 										? 0

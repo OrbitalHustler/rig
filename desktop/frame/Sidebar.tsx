@@ -9,6 +9,7 @@ import { Icon } from "../icon";
 import { page } from "../nodes/inside";
 import type { Action, Layout } from "./navigation";
 import { Rail, type Sizing } from "./Rail";
+import { spaceRows } from "./SpaceRows";
 import { lists, type Space } from "./spaces";
 
 function showCurrent(item: HTMLButtonElement | null) {
@@ -96,34 +97,13 @@ export function Sidebar({
 	const sections = [
 		[
 			"Spaces",
-			spaces.map((s) => (
-				<div key={s.id} className="rail-space">
-					<button
-						key={s.id}
-						type="button"
-						className="rail-row"
-						aria-current={s === scope}
-						ref={s === scope && !shut(0) ? showCurrent : undefined}
-						aria-label={s.name}
-						title={`${s.name} · ${s.needs} need you · ${s.busy} working`}
-						onClick={() => send({ type: "space", space: s.id })}
-					>
-						<span>{s.name}</span>
-						<strong>{Array.from(s.name).slice(0, 2).join("")}</strong>
-						{s.needs > 0 && <em>● {s.needs}</em>}
-						{s.busy > 0 && <small>{s.busy}</small>}
-					</button>
-					{s.id !== "All" && (
-						<button
-							type="button"
-							aria-label={`Edit ${s.name}`}
-							onClick={() => edit(s.id)}
-						>
-							···
-						</button>
-					)}
-				</div>
-			)),
+			spaceRows(
+				spaces,
+				scope.id,
+				(id) => send({ type: "space", space: id }),
+				edit,
+				shut(0),
+			),
 		],
 		[
 			"Conversations",

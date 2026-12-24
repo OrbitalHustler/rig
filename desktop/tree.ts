@@ -44,8 +44,9 @@ export function indexTree(pages: Page[], collapsed: Set<number>) {
 		pages,
 		collapsed,
 	);
-	function adjacent(page: Page, offset: number) {
-		const siblings = children.get(page.parent);
+	function adjacent(page: Page, offset: number, shown?: Set<number>) {
+		const all = children.get(page.parent);
+		const siblings = shown ? all?.filter((p) => shown.has(p.id)) : all;
 		if (!siblings) return;
 		return siblings[
 			siblings.findIndex((sibling) => sibling.id === page.id) + offset
@@ -81,12 +82,14 @@ export function indexTree(pages: Page[], collapsed: Set<number>) {
 			return;
 		return { kind: "move", roots: [id], parent, before };
 	}
-	function step(page: Page, direction: Direction) {
+	function step(page: Page, direction: Direction, shown: Set<number>) {
 		if (direction === "outdent") {
 			const parent = page.parent === null ? undefined : byId.get(page.parent);
-			return parent && drop(page.id, parent, "after");
+			return parent && shown.has(parent.id)
+				? drop(page.id, parent, "after")
+				: undefined;
 		}
-		const target = adjacent(page, direction === "down" ? 1 : -1);
+		const target = adjacent(page, direction === "down" ? 1 : -1, shown);
 		if (!target) return;
 		return drop(
 			page.id,
@@ -101,7 +104,7 @@ export function indexTree(pages: Page[], collapsed: Set<number>) {
 	function branches(ids: Set<number>): Branches {
 		const roots: number[] = [];
 		const expected = new Set<number>();
-		for (const id of walk()) {
+		for (const id of walk(null, true)) {
 			if (!ids.has(id) || expected.has(id)) continue;
 			roots.push(id);
 			expected.add(id);
@@ -113,6 +116,7 @@ export function indexTree(pages: Page[], collapsed: Set<number>) {
 		byId,
 		children,
 		visible: () => walk(),
+		walk,
 		branches,
 		ancestors,
 		drop,

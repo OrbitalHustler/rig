@@ -1,6 +1,7 @@
 import type { SeeBridge } from "./dashboard/contract";
 import { See } from "./dashboard/see";
 import { type Draft, Drafts, type Receipt } from "./drafts";
+import { type Choice, choice, membership } from "./frame/spaces";
 import {
 	type Change as JournalChange,
 	JournalSettings,
@@ -12,7 +13,7 @@ import {
 	Navigation,
 	type Tab,
 } from "./navigation";
-import { type Change, indexTree, type Tree } from "./tree";
+import { type Change, indexTree, nameOf, type Tree } from "./tree";
 import { writing as replies } from "./writing/session";
 
 type Creation = {
@@ -134,7 +135,127 @@ declare global {
 export class Workspace {
 	readonly see: See;
 	pages: Page[] = [];
-	readonly navigation = new Navigation(() => this.pages);
+	spaces = [
+		{
+			choice: choice("All", "All of this computer"),
+			view: new Navigation(() => this.pages),
+		},
+	];
+	current = this.spaces[0];
+	previous?: string;
+	get navigation() {
+		return this.current.view;
+	}
+	get all() {
+		return this.current === this.spaces[0];
+	}
+	get scopes() {
+		const rows = new Map(this.see.snapshot?.rows.map((r) => [r.id, r]));
+		const tree = this.pages.map((p) => ({
+			id: String(p.id),
+			name: nameOf(p),
+			parent: p.parent === null ? null : String(p.parent),
+			tasks: 0,
+		}));
+		const titles = new Map(tree.map((n) => [n.id, n.name]));
+		return membership(
+			this.conversations.map((r) => {
+				const status = rows.get(String(r.number));
+				return {
+					id: r.key,
+					number: r.number,
+					agent: r.provider,
+					name:
+						r.name ??
+						status?.name ??
+						(r.number === null
+							? "Claude"
+							: (r.provider === "codex" ? "Codex" : "Claude") +
+								" #" +
+								r.number),
+					section: status?.section,
+					activity: status?.activity,
+					reason: status?.reason,
+					nodes: r.nodes.map((id) => [
+						{ id: String(id), name: titles.get(String(id)) ?? "" },
+					]),
+				};
+			}),
+			tree,
+			this.spaces.map((s) => s.choice),
+		);
+	}
+	get scope() {
+		return this.scopes[this.spaces.indexOf(this.current)];
+	}
+	get directory() {
+		if (this.all) return this.conversations;
+		const { members } = this.scope;
+		return this.conversations.filter((r) => members.has(r.key));
+	}
+	get dashboard() {
+		const snapshot = this.see.snapshot;
+		if (!snapshot || this.all) return snapshot;
+		const members = this.directory;
+		const ids = new Set(members.map((r) => String(r.number)));
+		const checkedIds = snapshot.checkedIds.filter((id) => ids.has(id));
+		const nodes = this.scope.ids;
+		const inside = (r: { id: string }) => ids.has(r.id);
+		return {
+			...snapshot,
+			checkedIds,
+			checked: checkedIds.length,
+			total: members.filter((r) => r.bound && r.provider === "codex").length,
+			rows: snapshot.rows.filter(inside).map((r) => ({
+				...r,
+				nodes: r.nodes.filter((path) => nodes.has(path.at(-1)?.id ?? "")),
+			})),
+			terminal: snapshot.terminal.filter(inside),
+			failed: snapshot.failed.filter(inside),
+			issues: snapshot.issues?.filter(inside),
+		};
+	}
+	switchSpace(id: string) {
+		if (!this.canNavigate) return;
+		const next = this.spaces.find((s) => s.choice.id === id);
+		if (!next || next === this.current) return;
+		this.navigation.place = this.capture();
+		this.previous = this.current.choice.id;
+		this.current = next;
+		this.navigation.initial = this.navigation.place;
+		this.render("commit");
+	}
+	editSpace(c: Choice, remove = false, node?: number) {
+		if (!this.canManage) return false;
+		const existing = this.spaces.find((s) => s.choice.id === c.id);
+		if (remove) {
+			if (this.current === existing) this.switchSpace("All");
+			this.spaces = this.spaces.filter((s) => s !== existing);
+			if (this.previous === c.id) this.previous = undefined;
+		} else {
+			if (existing) existing.choice = c;
+			else {
+				const view = new Navigation(() => this.pages);
+				view.visit("dashboard");
+				this.spaces.push({ choice: c, view });
+			}
+			this.switchSpace(c.id);
+			if (node !== undefined) this.navigation.visit(node);
+		}
+		this.run(async () => {
+			await this.remember();
+		});
+		return true;
+	}
+	nameTab(tab: Tab, name: string) {
+		if (!this.canNavigate) return;
+		if (name.trim()) this.navigation.names.set(tab, name.trim());
+		else this.navigation.names.delete(tab);
+		this.run(async () => {
+			await this.remember();
+		});
+	}
+
 	readonly journals = new JournalSettings(
 		() => this.render(),
 		() => this.closing,
@@ -291,7 +412,18 @@ export class Workspace {
 	capture: () => { tree: number; focus?: string } = () => ({ tree: 0 });
 	private async remember(view = this.capture()) {
 		try {
-			await window.pages.remember(await this.navigation.snapshot(view));
+			this.navigation.place = view;
+			const [base, ...spaces] = await Promise.all(
+				this.spaces.map(async ({ choice, view }) => ({
+					choice,
+					view: await view.snapshot(view.place),
+				})),
+			);
+			await window.pages.remember({
+				...base.view,
+				spaces,
+				currentSpace: this.current.choice.id,
+			});
 			this.error = undefined;
 			return true;
 		} catch {
@@ -505,12 +637,12 @@ export class Workspace {
 			const start = order.indexOf(
 				action?.kind === "delete" ? action.roots[0] : selected,
 			);
-			const live = new Set(this.pages.map((p) => p.id));
+			const live = new Set(this.scope.tree.map((p) => Number(p.id)));
 			this.navigation.visit(
 				order.slice(start + 1).find((id) => live.has(id)) ??
 					order.slice(0, start).findLast((id) => live.has(id)) ??
 					this.navigation.tabs[0]?.id ??
-					this.pages[0]?.id,
+					(this.all ? this.pages[0]?.id : "dashboard"),
 			);
 		}
 		if (
@@ -522,7 +654,15 @@ export class Workspace {
 			this.navigation.tabs.length
 		)
 			this.navigation.visit(this.navigation.tabs[0].id);
-		this.navigation.prune();
+		for (const { view } of this.spaces) {
+			view.prune();
+			if (
+				view !== this.navigation &&
+				typeof view.selected === "number" &&
+				!view.active
+			)
+				view.visit("dashboard");
+		}
 		if (action?.kind === "restore") this.navigation.visit(action.id);
 		if (this.active) this.navigation.reveal(this.active.id);
 		if (action) {
@@ -553,6 +693,14 @@ export class Workspace {
 		this.run(async () => {
 			try {
 				if (this.dirty && !(await this.drafts.flush())) return;
+				if (page === null && !this.all && request.action === "start") {
+					// The preview key becomes the Rig key. Save membership first so
+					// losing the launch receipt cannot strand the chat outside its space.
+					this.current.choice.started ??= [];
+					const chats = this.current.choice.started;
+					if (!chats.includes(request.key)) chats.push(request.key);
+					if (!(await this.remember())) return;
+				}
 				reply = await window.pages.conversation({ ...request, page });
 				if (reply.rows) this.setRows(reply.rows);
 			} catch {
@@ -592,7 +740,22 @@ export class Workspace {
 			this.drafts.restore(result.drafts);
 			this.drafts.offline = true;
 			this.accept(result);
-			await this.navigation.load(result.layout);
+			const layout = result.layout;
+			await this.navigation.load(layout, !!layout?.spaces?.length);
+			for (const saved of layout?.spaces ?? []) {
+				const view = new Navigation(() => this.pages);
+				await view.load(saved.view, true);
+				this.spaces.push({ choice: saved.choice, view });
+			}
+			this.current =
+				this.spaces.find((s) => s.choice.id === layout?.currentSpace) ??
+				this.spaces[0];
+			if (!layout?.spaces && layout?.rail) {
+				const rail = this.navigation.rail;
+				if (rail.folded) rail.folded = rail.folded.map((i) => i + 1);
+				if (rail.full !== undefined) rail.full++;
+				if (rail.sizes) rail.sizes.unshift(75);
+			}
 			this.loaded = true;
 			this.error = undefined;
 		} catch {
@@ -641,7 +804,10 @@ export class Workspace {
 						this.release(copy.id);
 					}
 					this.apply(result.tree);
+					if (!this.all && !this.scope.ids.has(String(result.page.id)))
+						this.current.choice.roots.push(String(result.page.id));
 					this.navigation.visit(result.page.id);
+					if (!this.all) await this.remember();
 					return;
 				}
 			} else {

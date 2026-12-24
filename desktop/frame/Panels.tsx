@@ -6,8 +6,7 @@ import { Finder } from "../finder";
 import { Icon } from "../icon";
 import { page } from "../nodes/inside";
 import { type Launch, Starter } from "../nodes/NodePage";
-import { type Choice, full, type Space, spaces } from "./spaces";
-import { path } from "./world";
+import { type Choice, type Membership, membership, type Space } from "./spaces";
 
 function Panel({
 	cancel,
@@ -116,7 +115,8 @@ export function Jump({
 			target: page(n),
 			name: n.name,
 			about:
-				path(n.id)
+				all
+					.path(n.id)
 					.slice(0, -1)
 					.map((n) => n.name)
 					.join(" / ") || "Node",
@@ -152,13 +152,15 @@ export function Jump({
 
 export function Editor({
 	draft,
+	disabled,
 	all,
 	save,
 	remove,
 	close,
 }: {
 	draft: Choice;
-	all: Space;
+	disabled?: boolean;
+	all: Membership;
 	save: (c: Choice) => void;
 	remove?: () => void;
 	close: () => void;
@@ -167,7 +169,7 @@ export function Editor({
 	const [search, filter] = useState("");
 	const [confirm, ask] = useState(false);
 	const [folded, fold] = useState<string[]>([]);
-	const result = spaces(all.rows, all.snapshot.tree, [pick])[0];
+	const result = membership(all.rows, all.tree, [pick])[0];
 	const people = result.rows.filter((r) => r.activity !== "Done");
 	const name = useRef<HTMLInputElement>(null);
 	const q = search.trim().toLowerCase();
@@ -175,9 +177,9 @@ export function Editor({
 		const node = t.kind === "node",
 			field = node ? "roots" : "chats",
 			picks = pick[field],
-			own = picks.includes(t.id),
+			own = node ? picks.includes(t.id) : result.picked.has(t.id),
 			via = result.why.get(key(t));
-		const parents = node ? Array.from(full.ancestors(t.id)) : [];
+		const parents = node ? Array.from(all.full.ancestors(t.id)) : [];
 		if (
 			!show &&
 			(q
@@ -186,14 +188,30 @@ export function Editor({
 		)
 			return null;
 		const nested =
-			!show && !q && node && all.snapshot.tree.some((n) => n.parent === t.id);
+			!show && !q && node && all.tree.some((n) => n.parent === t.id);
 		const shut = folded.includes(t.id);
-		const row = !node && all.rows.find((r) => r.id === t.id);
-		const change = () => set({ ...pick, [field]: toggle(picks, t.id) });
+		const row = node ? undefined : all.rows.find((r) => r.id === t.id);
+		const change = () =>
+			set(
+				!node && own && !picks.includes(t.id)
+					? { ...pick, started: pick.started?.filter((id) => id !== t.id) }
+					: { ...pick, [field]: toggle(picks, t.id) },
+			);
 		const info = (
 			<>
-				{row ? <Badge row={row} /> : <Icon name="page" />}
-				<span>{t.name}</span>
+				{row ? (
+					<Badge
+						row={{ ...row, id: row.number ? String(row.number) : row.id }}
+					/>
+				) : (
+					<Icon name="page" />
+				)}
+				<span title={t.name}>
+					{t.name}
+					{row?.number && !t.name.endsWith(`#${row.number}`) && (
+						<small> #{row.number}</small>
+					)}
+				</span>
 				{via && !own && <small>with {via}</small>}
 				{removable && (
 					<button
@@ -244,14 +262,12 @@ export function Editor({
 			</div>
 		);
 	}
-	const nodes = Array.from(full.walk()).flatMap((id) =>
-		all.snapshot.tree.filter((n) => n.id === id).map(page),
-	);
+	const nodes = all.tree.map(page);
 	const chats = all.rows
 		.filter((r) => q || (!r.nodes.length && !r.pilot && r.activity !== "Done"))
 		.map(chat);
 	const selected = [...nodes, ...all.rows.map(chat)].filter((t) =>
-		(t.kind === "node" ? pick.roots : pick.chats).includes(t.id),
+		t.kind === "node" ? pick.roots.includes(t.id) : result.picked.has(t.id),
 	);
 	return (
 		<Panel
@@ -275,6 +291,7 @@ export function Editor({
 						{remove && (
 							<button
 								type="button"
+								disabled={disabled}
 								onClick={() => (confirm ? remove() : ask(true))}
 							>
 								{confirm ? "Confirm removal" : "Remove space"}
@@ -282,7 +299,7 @@ export function Editor({
 						)}
 						<button
 							type="button"
-							disabled={!pick.name.trim()}
+							disabled={disabled || !pick.name.trim()}
 							onClick={() => save({ ...pick, name: pick.name.trim() })}
 						>
 							Done
@@ -304,17 +321,15 @@ export function Editor({
 				<section>
 					<h2>In {pick.name || "this space"} now</h2>
 					<p>
-						{result.snapshot.tree.length}{" "}
-						{result.snapshot.tree.length === 1 ? "node" : "nodes"} ·{" "}
+						{result.tree.length} {result.tree.length === 1 ? "node" : "nodes"} ·{" "}
 						{people.length}{" "}
-						{people.length === 1 ? "conversation" : "conversations"} · 0
-						workspaces
+						{people.length === 1 ? "conversation" : "conversations"}
 					</p>
 					<div>
 						<h3>You put in</h3>
 						{selected.map((t) => line(t, true, true))}
 						<h3>Nodes</h3>
-						{result.snapshot.tree.map((n) => line(page(n), true))}
+						{result.tree.map((n) => line(page(n), true))}
 						<h3>Conversations</h3>
 						{people.map((r) => line(chat(r), true))}
 					</div>
@@ -379,7 +394,8 @@ export function Placement({
 					</option>
 					{list[0].snapshot.tree.map((n) => (
 						<option key={n.id} value={n.id}>
-							{path(n.id)
+							{list[0]
+								.path(n.id)
 								.map((n) => n.name)
 								.join(" / ")}
 						</option>

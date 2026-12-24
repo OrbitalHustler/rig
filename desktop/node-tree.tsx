@@ -7,6 +7,7 @@ import {
 	useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { choice } from "./frame/spaces";
 import { Icon } from "./icon";
 import { revealOnResize } from "./reveal";
 
@@ -86,6 +87,24 @@ export function NodeTree({
 }) {
 	const { pages, active, collapsed, failure, busy } = workspace;
 	const tree = indexTree(pages, collapsed);
+	const { ids: members } = workspace.scope;
+	if (active && !members.has(String(active.id))) {
+		const root = [...tree.ancestors(active.id)].at(-1) ?? active.id;
+		members.add(String(root));
+		for (const id of tree.walk(root, true)) members.add(String(id));
+	}
+	const display = workspace.all
+		? tree
+		: indexTree(
+				pages
+					.filter((p) => members.has(String(p.id)))
+					.map((p) =>
+						p.parent && !members.has(String(p.parent))
+							? { ...p, parent: null }
+							: p,
+					),
+				collapsed,
+			);
 	const [dialog, setDialog] = useState<
 		Menu | { action: Deletion; names: string[]; treeVersion: number }
 	>();
@@ -93,7 +112,7 @@ export function NodeTree({
 	const confirmation = dialog && "action" in dialog ? dialog : undefined;
 	const dragVersion = useRef(0);
 	const source = useRef<number | Branches | null>(null);
-	const visible = [...tree.visible()];
+	const visible = [...display.visible()];
 	const [selection, setSelection] = useState<{
 		ids?: Set<number>;
 		anchor?: number;
@@ -174,7 +193,7 @@ export function NodeTree({
 		const arrow = moves.find(([, , key]) => key === event.key);
 		if (event.altKey && arrow) {
 			event.preventDefault();
-			const move = tree.step(page, arrow[0]);
+			const move = tree.step(page, arrow[0], shown);
 			if (move) {
 				dismiss();
 				workspace.change(move);
@@ -229,7 +248,9 @@ export function NodeTree({
 					{ "--guide": `min(${depth * 12 - 2}px,30%)` } as React.CSSProperties
 				}
 			>
-				{tree.children.get(parent)?.map((page) => {
+				{display.children.get(parent)?.map(({ id }) => {
+					const page = tree.byId.get(id);
+					if (!page) return null;
 					const current = active?.id === page.id;
 					const name = nameOf(page);
 					const expandable = tree.children.has(page.id);
@@ -322,6 +343,12 @@ export function NodeTree({
 		);
 	}
 	function commands(page: Page) {
+		const existing = workspace.spaces.find(
+			({ choice: c }) =>
+				c.roots.length === 1 &&
+				c.roots[0] === String(page.id) &&
+				!c.chats.length,
+		);
 		function run(action: () => void) {
 			dismiss();
 			action();
@@ -341,8 +368,28 @@ export function NodeTree({
 					Add child
 				</button>
 				<hr />
+				{workspace.all && (
+					<button
+						type="button"
+						onClick={() =>
+							run(() =>
+								existing
+									? workspace.switchSpace(existing.choice.id)
+									: workspace.editSpace(
+											choice(crypto.randomUUID(), nameOf(page), [
+												String(page.id),
+											]),
+											false,
+											page.id,
+										),
+							)
+						}
+					>
+						{existing ? "Go to its space" : "New space"}
+					</button>
+				)}
 				{moves.map(([direction, label, , symbol]) => {
-					const move = tree.step(page, direction);
+					const move = tree.step(page, direction, shown);
 					return (
 						<button
 							key={direction}
