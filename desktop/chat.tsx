@@ -7,7 +7,8 @@ import type { Navigate, Conversation as Row } from "./dashboard/contract";
 import type { See } from "./dashboard/see";
 import { Icon } from "./icon";
 import { Marks } from "./marks";
-import type { Conversation } from "./workspace";
+import { WorkNodes } from "./work-links";
+import type { Conversation, Workspace } from "./workspace";
 import "./chat.css";
 
 import { peopleLinks } from "./conversation/contract";
@@ -16,6 +17,7 @@ import type { JournalSettings } from "./journal-settings";
 import { Outgoing, useWriting, WriteBox } from "./writing/Panel";
 
 export function Chat({
+	workspace,
 	inline,
 	links: neighbors,
 	places,
@@ -31,6 +33,7 @@ export function Chat({
 	activity,
 	close,
 }: {
+	workspace: Workspace;
 	inline: boolean;
 	links?: React.ReactNode;
 	places: Map<string, import("./conversation/Conversation").ReadingPlace>;
@@ -65,6 +68,19 @@ export function Chat({
 	// older copy while the user read the journal.
 	const [jump, seek] = useState<{ turn: string; read: number }>();
 	const [missing, report] = useState(false);
+	const reader = writer.editor.reader;
+	const findTurn = useCallback(
+		(turn: string) => {
+			report(false);
+			seek({ turn, read: reader.refresh() });
+		},
+		[reader],
+	);
+	useEffect(() => {
+		if (!middle || workspace.requestedTurn?.key !== id) return;
+		findTurn(workspace.requestedTurn.turn);
+		workspace.requestedTurn = undefined;
+	}, [middle, workspace, id, findTurn]);
 	const fresh = jump && log.read >= jump.read;
 	const target =
 		fresh &&
@@ -194,16 +210,17 @@ export function Chat({
 				>
 					Chat
 				</button>
+				<WorkNodes workspace={workspace} row={row} />
 			</div>
 			{journal && (
 				<Journal
+					workspace={workspace}
 					id={id}
 					settings={settings}
 					number={row.number}
 					connected={see.available}
 					jump={(turn) => {
-						report(false);
-						seek({ turn, read: writer.editor.reader.refresh() });
+						findTurn(turn);
 						showJournal(false);
 					}}
 				/>

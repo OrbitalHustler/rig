@@ -8258,9 +8258,7 @@ test("Open Journal recovers an agent edit without a turn or change notice", asyn
 	const view = await reopenTab(await d.launch());
 	await view.locator(".session-open").click();
 	await view.getByRole("button", { name: "Journal", exact: true }).click();
-	await expect(view.locator(".timeline")).toContainText(
-		"No bookkeeping entries yet",
-	);
+	await expect(view.locator(".timeline")).toContainText("On Sailing times #1");
 	const response = await new Promise((done) => {
 		const child = execFile(
 			resolve("target/debug/rig"),
@@ -8291,7 +8289,7 @@ test("Open Journal recovers an agent edit without a turn or change notice", asyn
 	await expect(view.locator("footer")).toContainText("Reconnecting");
 	trial(d.profile, d.home);
 	await expect(view.locator(".page-edit")).toHaveCount(1, { timeout: 8000 });
-	await view.getByText("Edited #1 · Check the harbour").click();
+	await view.getByText("Edited Sailing times #1 · Check the harbour").click();
 	await expect(view.getByRole("dialog").locator(".addition")).toHaveText(
 		"Meet at the pier.",
 	);
@@ -10535,6 +10533,8 @@ test("Journal interleaves saved facts and notes, jumps across pages and reports 
 	const w = await d.launch();
 	const button = (name) => w.getByRole("button", { name, exact: true });
 	await d.create();
+	await d.title().fill("First island");
+	await d.create();
 	await d.title().fill("Island guide");
 	await button("New Codex").click();
 	await button("Start Codex").click();
@@ -10560,7 +10560,12 @@ test("Journal interleaves saved facts and notes, jumps across pages and reports 
 	const db = fixtureDatabase(d.database);
 	t.after(() => db.close());
 	const { rig } = db.prepare("SELECT rig FROM conversations").get();
-	const at = new Date(2026, 9, 1, 12).getTime() / 1000;
+	const prior = new Date();
+	prior.setDate(prior.getDate() - 2);
+	const at = prior.setHours(12, 0, 0, 0) / 1000;
+	db.prepare(
+		"INSERT INTO links(rig,node,initial,opened,first_turn,ended,last_turn) VALUES(?,1,0,?,?,?,?)",
+	).run(rig, at * 1000, turns[0].id, at * 1000 + 1, turns[0].id);
 	db.prepare("INSERT INTO journal VALUES(?,?,0,1,?,?,?, ?,?)").run(
 		rig,
 		thread.id,
@@ -10604,7 +10609,7 @@ test("Journal interleaves saved facts and notes, jumps across pages and reports 
 		"Cut off",
 		"Finished",
 	]);
-	await expect(feed.locator("h3")).toHaveCount(1);
+	await expect(feed.locator("h3")).toHaveCount(2);
 	await d.shot("journal-facts");
 	// Two windows share a reader. A jump needs a fresh head, while
 	// the other window has already asked for the page before it.
@@ -10632,6 +10637,12 @@ test("Journal interleaves saved facts and notes, jumps across pages and reports 
 	await button("Journal").click();
 	await feed.getByText("Cut off").first().click();
 	await expect(w.getByText(/This turn is unavailable/)).toBeVisible();
+	await w.getByRole("tab", { name: "First island" }).click();
+	await w.locator(".earlier-work summary").click();
+	await w.locator(".earlier-work button").click();
+	await expect(w.locator(".read-entry:focus")).toContainText(
+		"The tide turns at noon.",
+	);
 	assert.equal(
 		daemon.calls.some((c) =>
 			["turn/start", "thread/resume"].includes(c.method),
@@ -10639,4 +10650,129 @@ test("Journal interleaves saved facts and notes, jumps across pages and reports 
 		false,
 	);
 	await d.close();
+});
+
+test("Working nodes keep overlapping stretches, return visits and a worker journal", async (t) => {
+	const d = desktop(t);
+	const db = seedTree(t, d.profile, d.database, [
+		[1, "a", "Sea routes", "", null],
+		[2, "b", "Lamps", "", null],
+	]);
+	const rig = crypto.randomUUID(),
+		worker = crypto.randomUUID(),
+		letter = crypto.randomUUID();
+	const turn = "019abc00-0000-7000-8000-000000000001";
+	const at = Date.now() - 10000;
+	for (const [key, name] of [
+		[rig, "Coast guide"],
+		[worker, "Survey"],
+	]) {
+		db.prepare(
+			"INSERT INTO conversations(rig,cwd,provider,root,session,account) VALUES(?,'nodes/1','codex','fixture',?,'Local')",
+		).run(key, key);
+		db.prepare("INSERT INTO conversation_names VALUES(?,?)").run(key, name);
+		db.prepare("INSERT INTO journal VALUES(?,?,0,1,?,?,?, ?,?)").run(
+			key,
+			key,
+			turn,
+			turn,
+			"fixture",
+			at + 2,
+			key === worker
+				? "The crossing takes an hour."
+				: "Allow an hour for the crossing.",
+		);
+	}
+	db.prepare(
+		"INSERT INTO links(rig,node,opened,first_turn,ended,last_turn) VALUES(?,1,?,?,?,?)",
+	).run(rig, at - 10, turn, at - 5, turn);
+	db.prepare(
+		"INSERT INTO links(rig,node,initial,opened,first_turn) VALUES(?,1,0,?,?)",
+	).run(rig, at, turn);
+	db.prepare("INSERT INTO see(rig,turn,phase,baseline) VALUES(?,?,?,?)").run(
+		rig,
+		turn,
+		JSON.stringify({ Completed: Math.floor(at / 1000) }),
+		turn,
+	);
+	const request = db.prepare("INSERT INTO team_request VALUES(?,1,?,?,?,?)");
+	request.run(
+		worker,
+		turn,
+		at + 1,
+		JSON.stringify({ New: { why: "Time the ferry", name: "Survey" } }),
+		"{}",
+	);
+	request.run(letter, turn, at + 3, "{}", "{}");
+	db.prepare(
+		"INSERT INTO team_mail(request,sender,recipient,created,why,words,seen) VALUES(?,1,2,?,'Confirm the start','Please check the east pier.',1)",
+	).run(letter, at + 3);
+	const w = await d.launch();
+	const click = (name) => w.getByRole("button", { name, exact: true }).click();
+	await click("All conversations");
+	await w.locator(".session-open").filter({ hasText: "Coast guide" }).click();
+	await click("Working nodes");
+	await click("Work on Lamps");
+	await expect(
+		w.getByRole("button", { name: "End link to Lamps" }),
+	).toBeVisible();
+	const picker = w.getByRole("dialog", { name: "Working nodes" });
+	await expect(picker).toBeInViewport({ ratio: 1 });
+	assert.ok(
+		await picker.evaluate(
+			(el) =>
+				Math.abs(
+					el.getBoundingClientRect().x * 2 + el.offsetWidth - innerWidth,
+				) < 2,
+		),
+	);
+	await d.shot("work-nodes");
+	await click("End link to Sea routes");
+	await expect(
+		w.getByRole("button", { name: "Work on Sea routes" }),
+	).toBeVisible();
+	await click("Done");
+	await click("Journal");
+	await w.getByText(/Started Survey/).click();
+	await expect(w.getByText("The crossing takes an hour.")).toBeVisible();
+	await w.getByText(/Told Survey/).click();
+	await expect(w.getByText("Please check the east pier.")).toBeVisible();
+	await expect(w.getByText("Left Sea routes #1").first()).toBeVisible();
+	await expect(w.locator(".work-event small")).toHaveText([
+		"Turn unknown",
+		"Turn unknown",
+	]);
+	await d.shot("work-journal");
+	await d.resize(560, 520);
+	await expect(w.getByText("Left Sea routes #1").first()).toBeInViewport();
+	await d.shot("work-narrow");
+	await d.resize(1120, 760);
+	await w.getByRole("button", { name: "Left Sea routes #1" }).first().click();
+	await expect(w.locator(".here .session-open")).toHaveCount(0);
+	await w.locator(".earlier-work summary").click();
+	await d.shot("work-older");
+	await click("History");
+	await w.locator(".history-notes summary").click();
+	await expect(w.locator(".history-notes")).toContainText(
+		"Allow an hour for the crossing.",
+	);
+	await d.shot("work-history");
+	await w.keyboard.press("Escape");
+	await w.locator(".earlier-work button").click();
+	await click("Working nodes");
+	await click("Work on Sea routes");
+	await expect(
+		w.getByRole("button", { name: "End link to Sea routes" }),
+	).toBeVisible();
+	await click("Done");
+	await d.close();
+	assert.equal(
+		db.prepare("SELECT count(*) AS n FROM links WHERE rig=?").get(rig).n,
+		4,
+	);
+	assert.equal(
+		db.prepare("SELECT count(*) AS n FROM current_links WHERE rig=?").get(rig)
+			.n,
+		2,
+	);
 });

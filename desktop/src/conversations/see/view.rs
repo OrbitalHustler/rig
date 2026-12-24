@@ -81,7 +81,7 @@ pub(super) fn dashboard(
         nodes
     };
     let mut links = HashMap::<String, Vec<usize>>::new();
-    let mut query = tx.prepare("SELECT rig,node FROM links")?;
+    let mut query = tx.prepare("SELECT rig,node FROM current_links")?;
     let mut rows = query.query([])?;
     while let Some(r) = rows.next()? {
         let indices = links.entry(r.get(0)?).or_default();
@@ -105,7 +105,7 @@ pub(super) fn dashboard(
     // Keep ancestors for the paths in All without restoring deleted pages to the outline.
     let mut former = tx.prepare(
         "WITH RECURSIVE gone(id) AS (
-            SELECT node FROM links JOIN pages ON id=node WHERE deleted IS NOT NULL
+            SELECT node FROM links JOIN pages ON pages.id=node WHERE deleted IS NOT NULL
             UNION SELECT p.parent_id FROM pages p JOIN gone g ON p.id=g.id)
          SELECT id,title,parent_id FROM pages WHERE deleted IS NOT NULL AND id IN gone ORDER BY id",
     )?;

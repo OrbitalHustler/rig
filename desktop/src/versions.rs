@@ -68,12 +68,21 @@ const MIGRATIONS: &[(usize, Migration)] = &[
     (15, |db, _| {
         db.execute_batch(include_str!("migrations/15.sql"))
     }),
+    (16, |db, _| {
+        db.execute_batch(include_str!("migrations/16.sql"))?;
+        track_on(db, "links", "UPDATE OF node,rig,ended")
+    }),
 ];
 
 fn track(db: &Connection, table: &str) -> rusqlite::Result<()> {
-    for action in ["INSERT", "UPDATE", "DELETE"] {
+    track_on(db, table, "UPDATE")
+}
+
+fn track_on(db: &Connection, table: &str, update: &str) -> rusqlite::Result<()> {
+    for action in ["INSERT", update, "DELETE"] {
+        let event = action.split_whitespace().next().unwrap();
         db.execute_batch(&format!(
-            "CREATE TRIGGER track_{table}_{action}
+            "CREATE TRIGGER track_{table}_{event}
              AFTER {action} ON {table} BEGIN
                 UPDATE versions SET sequence=sequence+1;
              END;"

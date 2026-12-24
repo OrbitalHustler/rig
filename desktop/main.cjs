@@ -388,6 +388,16 @@ function openWindow(diagnostics) {
 			copy: copy && { title: copy.title, body: copy.body },
 		};
 	});
+	handle("workLink", ({ rig, node, previous, open }) => {
+		if (
+			!valid(rig) ||
+			!validPage(node) ||
+			(previous !== null && !validPage(previous)) ||
+			typeof open !== "boolean"
+		)
+			throw new Error("Invalid working link");
+		return { op: "workLink", rig, node, previous, open };
+	});
 	handle("pageHistory", (command) => ({ op: "pageHistory", command }));
 	handle("save", ({ id, parent, title, body, revision }) => ({
 		op: "save",

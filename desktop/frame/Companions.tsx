@@ -86,6 +86,7 @@ export function CompanionChat({
 	return (
 		<LinkAction value={links.action}>
 			<Chat
+				workspace={w}
 				inline={!held}
 				middle={false}
 				row={row}

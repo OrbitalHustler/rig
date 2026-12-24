@@ -6,6 +6,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import type { JournalEntry } from "./journal";
 import type { Page, Workspace } from "./workspace";
 import "./page-history.css";
 
@@ -16,9 +17,19 @@ export type Entry = {
 	author: string;
 	reason: string;
 	source: number | null;
+	title?: string;
 	prior?: number | null;
 };
-type List = { entries: Entry[]; more: boolean };
+type List = {
+	notes?: {
+		rig: string;
+		number: number;
+		name: string | null;
+		entry: JournalEntry;
+	}[];
+	entries: Entry[];
+	more: boolean;
+};
 export interface HistoryRequests {
 	(command: { History: { id: number; before?: number } }): Promise<List>;
 	(command: { Version: { id: number; revision: number } }): Promise<Page>;
@@ -147,8 +158,10 @@ export function PageEdit({ edit }: { edit: Entry }) {
 					setOpen(true);
 				}}
 			>
-				Edited #{id} · {edit.reason}
-				<small>{stamp(edit)}</small>
+				Edited {edit.title && `${edit.title} `}#{id} · {edit.reason}
+				<small>
+					v{revision} · {stamp(edit)}
+				</small>
 			</button>
 			{open && (
 				<Modal
@@ -261,7 +274,11 @@ function History({
 			const next = await window.pages.pageHistory({
 				History: { id, before: list.entries.at(-1)?.revision },
 			});
-			setList({ entries: list.entries.concat(next.entries), more: next.more });
+			setList({
+				...list,
+				entries: list.entries.concat(next.entries),
+				more: next.more,
+			});
 		} catch {
 			fail("Could not read earlier versions. Reopen History.");
 		} finally {
@@ -290,6 +307,29 @@ function History({
 			) : (
 				<div className="history-content">
 					<div className="history-list">
+						{list.notes?.length && (
+							<details className="history-notes">
+								<summary>Journal · {list.notes.length}</summary>
+								{list.notes.map(({ rig, name, number, entry }) => (
+									<button
+										type="button"
+										disabled={busy}
+										key={`${rig}/${entry.to}`}
+										onClick={() => {
+											close();
+											workspace.middle(rig);
+											workspace.journal(rig, true);
+										}}
+									>
+										<small>
+											{new Date(entry.timestampMs).toLocaleString()} ·{" "}
+											{name || "Codex"} #{number}
+										</small>
+										{entry.body}
+									</button>
+								))}
+							</details>
+						)}
 						{list.entries.map((e) => (
 							<button
 								type="button"

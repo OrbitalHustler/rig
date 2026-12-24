@@ -3,7 +3,7 @@ use crate::conversations::cli::Bound;
 
 #[derive(Serialize, Deserialize, Default)]
 pub struct Publication {
-    pub agent: Option<(String, Bound)>,
+    pub agent: Option<(String, Bound, Option<String>)>,
     pub reason: Option<String>,
 }
 
@@ -26,6 +26,7 @@ impl Publication {
 pub(super) struct Credit<'a> {
     pub author: &'static str,
     pub rig: Option<&'a str>,
+    turn: Option<&'a str>,
     pub operation: &'static str,
     pub reason: &'a str,
     pub source: Option<i64>,
@@ -41,6 +42,7 @@ impl<'a> Credit<'a> {
         let mut credit = Self {
             author: "You",
             rig: None,
+            turn: None,
             operation,
             reason,
             source: None,
@@ -48,13 +50,14 @@ impl<'a> Credit<'a> {
         if let Some(p) = publish {
             credit.reason = p.reason.as_deref().unwrap_or(operation);
             credit.author = "Terminal";
-            if let Some((rig, bound)) = &p.agent {
+            if let Some((rig, bound, turn)) = &p.agent {
                 ensure!(
                     crate::conversations::cli::saved_bound(db, rig)? == *bound,
                     "Conversation changed"
                 );
                 credit.author = "Agent";
                 credit.rig = Some(rig);
+                credit.turn = turn.as_deref();
             }
         }
         Ok(credit)
@@ -62,10 +65,7 @@ impl<'a> Credit<'a> {
 
     pub fn link(&self, db: &Connection, id: i64) -> Result<()> {
         if let Some(rig) = self.rig {
-            db.execute(
-                "INSERT INTO links(rig,node,initial) VALUES(?,?,0) ON CONFLICT DO NOTHING",
-                params![rig, id],
-            )?;
+            crate::conversations::work::start(db, rig, id, self.turn)?;
         }
         Ok(())
     }
@@ -96,7 +96,14 @@ pub(super) fn list(db: &Connection, id: i64, before: Option<i64>) -> Result<Valu
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let more = entries.len() > 50;
     entries.truncate(50);
-    Ok(json!({"entries":entries,"more":more}))
+    let mut list = json!({"entries":entries,"more":more});
+    if before.is_none() {
+        let notes = crate::conversations::work::notes(db, id)?;
+        if !notes.is_empty() {
+            list["notes"] = json!(notes);
+        }
+    }
+    Ok(list)
 }
 
 pub(super) fn version(db: &Connection, id: i64, revision: i64) -> Result<Page> {
@@ -114,12 +121,13 @@ pub(super) fn version(db: &Connection, id: i64, revision: i64) -> Result<Page> {
 pub(crate) fn journal(db: &Connection, rig: &str) -> Result<Vec<Value>> {
     let mut stmt = db.prepare(
         "SELECT page,revision,author,author_rig,edited,operation,reason,source_revision,
-        (SELECT max(v.revision) FROM page_versions v WHERE v.page=h.page AND v.revision<h.revision)
+        (SELECT max(v.revision) FROM page_versions v WHERE v.page=h.page AND v.revision<h.revision),h.title
         FROM page_history h WHERE author_rig=? ORDER BY edited DESC,page,revision DESC",
     )?;
     Ok(stmt
         .query_map([rig], |r| {
             let mut entry = metadata(r)?;
+            entry["title"] = json!(r.get::<_, String>(9)?);
             entry["prior"] = json!(r.get::<_, Option<i64>>(8)?);
             Ok(entry)
         })?
@@ -139,6 +147,7 @@ mod tests {
         let agent = Credit {
             author: "Agent",
             rig: Some("a"),
+            turn: Some("turn"),
             operation: "create",
             reason: "Published",
             source: None,

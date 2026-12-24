@@ -67,6 +67,24 @@ fn selection(row: &Value) -> Selection {
 }
 
 #[test]
+fn replay_does_not_backdate_an_offline_link() -> Result<()> {
+    let mut db = fixture()?;
+    bind("new").apply(&mut db)?;
+    super::super::work::start(&db, "new", 1, None)?;
+    observe(&mut db, &target("new"), next_goal(3)?, 4)?;
+    let links = super::super::work::stretches(&db, "new")?;
+    assert!(links[0]["first"].is_null());
+    assert_eq!(links[1]["first"], FIRST);
+    db.execute(
+        "INSERT INTO journal VALUES('new','thread-new',0,2,?,?,'fixture',42,'Old work')",
+        [FIRST, SECOND],
+    )?;
+    assert!(super::super::work::notes(&db, 1)?.is_empty());
+    assert_eq!(super::super::work::notes(&db, 3)?.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn enrollment_and_first_read_are_distinct_even_after_replay() -> Result<()> {
     let mut db = fixture()?;
     let see = See::default();

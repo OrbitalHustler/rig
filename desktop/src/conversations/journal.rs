@@ -43,7 +43,7 @@ fn positions(db: &Connection, rig: &str) -> Result<(i64, i64)> {
         .unwrap_or_default())
 }
 
-fn entry(row: &rusqlite::Row) -> Result<Value> {
+pub(super) fn entry(row: &rusqlite::Row) -> rusqlite::Result<Value> {
     Ok(json!({
         "from":row.get::<_,i64>("start")?, "to":row.get::<_,i64>("stop")?,
         "fingerprint":row.get::<_,String>("fingerprint")?, "timestampMs":row.get::<_,i64>("timestamp_ms")?,
@@ -67,9 +67,11 @@ pub(crate) fn list(db: &mut Connection, rig: &str) -> Result<Value> {
         }
         positions(&tx, rig)?
     };
+    let stretches = super::work::stretches(&tx, rig)?;
+    let actions = super::work::actions(&tx, rig)?;
     let edits = crate::pages::history::journal(&tx, rig)?;
     Ok(
-        json!({"rig":rig,"threadId":id,"observed":observed,"published":published,"entries":entries,"edits":edits}),
+        json!({"rig":rig,"threadId":id,"observed":observed,"published":published,"entries":entries,"edits":edits,"actions":actions,"stretches":stretches}),
     )
 }
 

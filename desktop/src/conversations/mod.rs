@@ -9,6 +9,7 @@ pub(crate) mod journal;
 pub(crate) mod see;
 pub(crate) mod state;
 pub(crate) mod together;
+pub(crate) mod work;
 use crate::{
     profile,
     transport::{Profile as Store, Refusal},
@@ -103,6 +104,8 @@ pub fn uuid() -> Result<String> {
 pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pilot: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    stretches: Vec<Value>,
     number: Option<i64>,
     key: String,
     nodes: Vec<i64>,
@@ -208,7 +211,7 @@ fn check_path(root: &Path, key: &str, cwd: &str, imported: bool) -> Result<()> {
 }
 
 fn nodes(db: &Connection, key: &str) -> rusqlite::Result<Vec<i64>> {
-    db.prepare_cached("SELECT node FROM links WHERE rig=? ORDER BY node")?
+    db.prepare_cached("SELECT node FROM current_links WHERE rig=? ORDER BY node")?
         .query_map([key], |r| r.get(0))?
         .collect()
 }
@@ -246,6 +249,7 @@ pub(crate) fn summaries(db: &rusqlite::Transaction<'_>) -> Result<Vec<Summary>> 
             delegations: outgoing.remove(&key).unwrap_or_default(),
             number: (bound || provider != "claude").then_some(r.get(0)?),
             nodes: nodes(db, &key)?,
+            stretches: work::stretches(db, &key)?,
             key,
             cwd: r.get(2)?,
             profile: r.get(3)?,
@@ -558,7 +562,7 @@ fn link_nodes(db: &rusqlite::Transaction<'_>, key: &str, nodes: &[i64]) -> Resul
 fn approved(db: &Connection, selected: &[i64], acknowledged: &[String]) -> Result<bool> {
     let mut q = db.prepare(
         "SELECT rig FROM conversations WHERE session IS NULL AND
-         (?1 OR rig IN (SELECT rig FROM links WHERE node IN (SELECT value FROM json_each(?2))))
+         (?1 OR rig IN (SELECT rig FROM current_links WHERE node IN (SELECT value FROM json_each(?2))))
          ORDER BY number",
     )?;
     let pending = q

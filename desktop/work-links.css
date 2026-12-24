@@ -1,0 +1,140 @@
+.frame dialog.work-picker {
+	inset: 0;
+	margin: auto;
+	overflow-x: hidden;
+	width: min(440px, 94vw);
+	max-height: 85vh;
+	background: #191c22;
+	color: var(--ink);
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	padding: 18px;
+	font-size: 14px;
+}
+.work-picker[open] {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+.work-picker::backdrop {
+	background: #0006;
+}
+.work-picker div,
+.earlier-work button {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+}
+.work-picker div {
+	overflow-wrap: anywhere;
+	white-space: normal;
+}
+.work-picker button {
+	flex: none;
+	color: var(--accent);
+	font-size: 13px;
+}
+.work-picker input[type="search"] {
+	font: inherit;
+	letter-spacing: normal;
+	box-sizing: border-box;
+	margin: 0;
+	width: 100%;
+	padding: 8px;
+	background: #101217;
+	color: var(--ink);
+	border: 1px solid var(--line);
+	border-radius: 5px;
+}
+.work-picker section {
+	overflow: auto;
+}
+.work-picker :where(section) div {
+	border-top: 1px solid var(--line);
+	padding: 5px 0;
+}
+.work-picker p {
+	color: var(--muted);
+	font-size: 13px;
+	margin: 0;
+	white-space: normal;
+}
+.work-picker p[role="alert"] {
+	color: #f6b081;
+}
+.earlier-work {
+	margin: 12px 0;
+	font-size: 13px;
+}
+.earlier-work summary {
+	cursor: pointer;
+	padding: 6px;
+}
+.earlier-work button {
+	width: 100%;
+	text-align: left;
+}
+.earlier-work span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.earlier-work small {
+	color: var(--muted);
+	flex: none;
+}
+.chat-views .work-button {
+	margin-left: auto;
+	white-space: nowrap;
+}
+.work-event {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	font-size: 13px;
+}
+.work-event time,
+.work-action time {
+	font-size: 12px;
+	color: var(--muted);
+	min-width: 40px;
+}
+.work-action time {
+	margin-right: 12px;
+}
+.work-event button:first-of-type {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	min-width: 0;
+	flex: 0 1 auto;
+}
+.work-event button:last-child {
+	font-size: 12px;
+}
+.work-action,
+.routine,
+.history-notes {
+	font-size: 13px;
+	margin-block: 5px;
+}
+.work-action summary,
+.routine summary,
+.history-notes summary {
+	cursor: pointer;
+	padding: 3px 0;
+	overflow-wrap: anywhere;
+}
+.work-action summary {
+	color: var(--ink);
+	line-height: 1.55;
+}
+.work-action > div {
+	margin-left: 12px;
+	border-left: 1px solid var(--line);
+	padding-left: 10px;
+}
+.work-action p {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}

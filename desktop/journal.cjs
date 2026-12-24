@@ -260,8 +260,16 @@ module.exports = function createJournal({ profile, run, closing, execute }) {
 			return result;
 		}
 		if (action === "journalSource") return source(rig, to);
-		const { observed, published, entries, edits } = await snapshot(rig);
-		return { observed, published, entries, edits };
+		const { observed, published, entries, edits, actions, stretches } =
+			await snapshot(rig);
+		return {
+			observed,
+			published,
+			entries,
+			edits,
+			...(stretches?.length ? { stretches } : {}),
+			...(actions?.length ? { actions } : {}),
+		};
 	}
 	async function links(page, change) {
 		const target = Number.isSafeInteger(page) && page > 0;

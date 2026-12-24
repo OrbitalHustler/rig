@@ -431,8 +431,11 @@ fn adoption_checks_the_current_graph_and_never_reassigns_on_replay() -> Result<(
     for target in ["1", "2", "4"] {
         assert!(apply(&mut db, &adopt("bad", "b", target)).is_err());
     }
+    let actions = crate::conversations::work::actions;
+    assert_eq!(actions(&db, "a")?[0]["kind"], "Added");
     let later = adopt("next", "c", "2");
     assert_eq!(apply(&mut db, &later)?["approvalRequired"], true);
+    assert!(actions(&db, "c")?.is_empty());
     let changes = json!(team::changes(&db)?);
     assert_eq!(changes[0]["current"]["id"], "1");
     assert_eq!(changes[0]["proposed"]["id"], "3");
@@ -458,6 +461,12 @@ fn adoption_checks_the_current_graph_and_never_reassigns_on_replay() -> Result<(
         r.get(0)
     })?;
     assert_eq!(pilot, 3);
+    let confirmed = actions(&db, "c")?;
+    assert_eq!(confirmed.len(), 1);
+    assert_eq!(confirmed[0]["id"], "ok");
+    assert_eq!(confirmed[0]["why"], "Check the trace");
+    assert_eq!(confirmed[0]["number"], 2);
+    assert_eq!(actions(&db, "a")?.len(), 2);
     assert!(apply(&mut db, &adopt("first", "a", "3")).is_err());
     assert!(apply(&mut db, &adopt("first", "c", "2")).is_err());
     Ok(())

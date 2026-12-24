@@ -197,8 +197,10 @@ export function directory(
 					: when >= week
 						? "This week"
 						: month.format(when);
+			const earlier = new Set(row.stretches?.map((s) => s.node));
+			for (const id of row.nodes) earlier.delete(id);
 			const nodes =
-				row.nodes
+				[...row.nodes, ...earlier]
 					.map((id) => {
 						if (!tree.byId.has(id)) return "Put away";
 						const path = [id, ...tree.ancestors(id)]
@@ -207,6 +209,7 @@ export function directory(
 							.filter((p) => p !== undefined)
 							.map(nameOf)
 							.join(" › ");
+						if (earlier.has(id)) return `Earlier · ${path}`;
 						return live.has(id) ? path : `${path} · Put away`;
 					})
 					.join(" · ") || "No node";

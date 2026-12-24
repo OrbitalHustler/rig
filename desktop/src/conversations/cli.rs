@@ -119,15 +119,19 @@ pub(super) fn caller_profile(explicit: Option<&Path>) -> Result<std::path::PathB
         .to_owned())
 }
 
-pub(crate) fn page_author(store: &Store) -> Result<Option<(String, Bound)>> {
+pub(crate) fn page_author(store: &Store) -> Result<Option<(String, Bound, Option<String>)>> {
     if env::var_os("CODEX_THREAD_ID").is_none() {
         return Ok(None);
     }
     let Some((caller, link)) = origin(store, Access::CoreRequired)? else {
         return Ok(None);
     };
-    verify_caller(&link)?;
-    Ok(Some((caller.id, link)))
+    let (mut client, b) = verify_caller(&link)?;
+    let turn = client
+        .latest_turn(&b, &link.thread)?
+        .filter(|t| matches!(t.phase, rig_rules::Phase::Running(_)))
+        .map(|t| t.id.to_string());
+    Ok(Some((caller.id, link, turn)))
 }
 
 pub(super) fn native_caller() -> Result<(String, String)> {
@@ -174,7 +178,7 @@ fn origin(store: &Store, access: Access) -> Result<Option<(Caller, Bound)>> {
     )))
 }
 
-fn verify_caller(link: &Bound) -> Result<()> {
+fn verify_caller(link: &Bound) -> Result<(codex::Client, Budget)> {
     let root = &link.root;
     let b = Budget::new()?;
     let mut daemon = codex::Client::connect(&b, root).map_err(whoami_daemon_error)?;
@@ -183,7 +187,7 @@ fn verify_caller(link: &Bound) -> Result<()> {
         metadata["status"]["type"] == "active",
         "Expected an active Codex thread"
     );
-    Ok(())
+    Ok((daemon, b))
 }
 
 pub fn conversation_cli(

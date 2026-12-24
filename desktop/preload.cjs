@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld("pages", {
 	copyNodeNumber: (id) => ipcRenderer.invoke("copyNodeNumber", id),
 	frame: (action) => ipcRenderer.send("frame", action),
 	conversation: (request) => ipcRenderer.invoke("conversation", request),
+	workLink: (change) => ipcRenderer.invoke("workLink", change),
 	journalLinks: (page, rig) => ipcRenderer.invoke("journalLinks", page, rig),
 	setJournalLink: (page, change) =>
 		ipcRenderer.invoke("journalLinks", page, change),

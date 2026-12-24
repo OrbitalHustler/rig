@@ -11,6 +11,7 @@ import { Icon } from "./icon";
 import { LinkAction } from "./journal";
 import { useJournalLinks } from "./journal-links";
 import { Marks } from "./marks";
+import { EarlierWork } from "./work-links";
 
 import type { Conversation, Provider, Reply, Workspace } from "./workspace";
 import "./conversations.css";
@@ -141,6 +142,7 @@ export function Conversations({
 	const reader = chat && (
 		<LinkAction value={links.action}>
 			<Chat
+				workspace={workspace}
 				inline={page !== null}
 				links={
 					!middle && page !== null ? (
@@ -504,6 +506,9 @@ export function Conversations({
 					</div>
 				);
 			})}
+			{page !== null && !form && (
+				<EarlierWork workspace={workspace} node={page} />
+			)}
 			{notice && (
 				<div ref={message} className="conversation-notice" aria-live="polite">
 					{notice}

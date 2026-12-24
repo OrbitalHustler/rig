@@ -117,6 +117,8 @@ Launch reservations and bindings require Core. The CLI proves read access to `pa
 
 ## Find a conversation
 
+In a Codex conversation, choose **Nodes** beside Chat to start or end work on a node. Several nodes can be active at once. Publishing to a former node opens another stretch. Done and mentions leave membership alone. Earlier visits remain searchable in All and appear on the node under **Moved elsewhere** or **Older**. Journal shows the available turn links. Node History includes entries whose whole turn range belongs to a visit. Existing links from before this release have unknown start dates.
+
 **All**, beside Nodes, finds conversations by name, #number, node or the latest stored reply excerpt. Last activity filters by local date, including both endpoints. Search everywhere includes other spaces without changing membership. The row menu offers Check and Open in Herdr. Journal includes recorded stops, interruptions, resumptions, Done and Undo even with automatic journaling off. Click a timed line to read that turn in Chat. A row opens the same chat and journal you see on the page. Following a link to a peer on a different page opens that view. Returning to the note restores its own panel. Drafts belong to the conversation in both places.
 
 Use a bound Codex conversation’s Rig UUID, number or address such as `rig:conversation/84` for a targeted `rig conversation` command. Rig resolves the number to a UUID before acting. Creation request IDs and saved waits still use UUIDs.

@@ -108,6 +108,7 @@ fn assign(
     live: &Live,
     pilot: Id,
     worker: Id,
+    request: &str,
     approved: bool,
     at: Time,
 ) -> Result<bool> {
@@ -140,10 +141,16 @@ fn assign(
     if !live.permit.contains_key(&rig) {
         remember(tx, worker, &rows, at)?;
     }
-    tx.execute(
+    if tx.execute(
         "UPDATE conversations SET pilot=? WHERE number=? AND pilot IS NOT ?",
         [pilot, worker, pilot],
-    )?;
+    )? == 1
+    {
+        tx.execute(
+            "INSERT INTO adoption VALUES(?,CAST(unixepoch('subsec')*1000 AS INTEGER))",
+            [request],
+        )?;
+    }
     Ok(true)
 }
 
@@ -155,7 +162,7 @@ pub(super) fn add(
     request: &str,
     at: Time,
 ) -> Result<Value> {
-    if assign(tx, live, pilot, worker, false, at)? {
+    if assign(tx, live, pilot, worker, request, false, at)? {
         return Ok(json!({"number":worker,"pilot":pilot}));
     }
     ensure!(
@@ -206,7 +213,7 @@ pub(super) fn resolve(
     let Some((worker, pilot)) = pending else {
         return Ok(json!("stale"));
     };
-    if accept && let Err(error) = assign(&tx, live, pilot, worker, true, now()) {
+    if accept && let Err(error) = assign(&tx, live, pilot, worker, request, true, now()) {
         if error.is::<Refusal>() || error.is::<Checking>() {
             return Ok(json!({"error":error.to_string()}));
         }

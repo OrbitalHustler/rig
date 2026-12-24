@@ -13,9 +13,11 @@ import { watch } from "./dashboard/see";
 import { Icon } from "./icon";
 import { Automatic } from "./journal-auto";
 import type { JournalSettings, Setting } from "./journal-settings";
-import { type Entry, PageEdit } from "./page-history";
+import { type Action, Timeline } from "./journal-timeline";
+import type { Entry } from "./page-history";
 import { revealOnResize } from "./reveal";
 import { type Turn, Turns } from "./turns";
+import type { Conversation, Workspace } from "./workspace";
 import "./journal.css";
 
 export type JournalEntry = {
@@ -28,6 +30,8 @@ export type JournalEntry = {
 	body: string | null;
 };
 export type Snapshot = {
+	stretches?: Conversation["stretches"];
+	actions?: Action[];
 	observed: number;
 	published: number;
 	entries: JournalEntry[];
@@ -121,39 +125,21 @@ async function generate(id: string): Promise<Outcome> {
 	}
 }
 
-const day = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
-const clock = new Intl.DateTimeFormat(undefined, {
-	hour: "2-digit",
-	minute: "2-digit",
-	hourCycle: "h23",
-});
-
 const trackFocus = revealOnResize(":focus");
 
 export const LinkAction = createContext<
 	((key: { rig: string; to: number }) => React.ReactNode) | null
 >(null);
-function factLabel(e: SeeEvent) {
-	switch (e.event) {
-		case "Interrupted":
-			return "Interrupted by you";
-		case "Cut":
-			return "Cut off";
-		case "Done":
-			return "Done by you";
-		case "Goal":
-			return e.message ?? "Goal changed";
-		default:
-			return e.event;
-	}
-}
 export function Journal({
+	workspace,
 	number,
 	connected,
 	jump,
 	id,
 	settings,
 }: {
+	workspace: Workspace;
+
 	id: string;
 	settings: JournalSettings;
 	number: number | null;
@@ -256,82 +242,6 @@ export function Journal({
 		runs.set(id, generate(id));
 		refresh();
 	}
-	const timeline: {
-		key: string;
-		at: number | null;
-		content: React.ReactNode;
-	}[] = [];
-	for (const event of events) {
-		const { turn } = event;
-		const body = (
-			<>
-				<strong>{factLabel(event)}</strong>
-				{event.event !== "Goal" && event.message && (
-					<span className="closing">{event.message}</span>
-				)}
-			</>
-		);
-		const at = event.at * 1000;
-		timeline.push({
-			key: `event/${event.history}/${event.position ?? event.event}`,
-			at,
-			content: (
-				<div className="see-event">
-					<time title={new Date(at).toLocaleString()}>{clock.format(at)}</time>
-					{turn ? (
-						<button
-							type="button"
-							onClick={() => jump(turn)}
-							title="Show this turn in Chat"
-						>
-							{body}
-						</button>
-					) : (
-						body
-					)}
-				</div>
-			),
-		});
-	}
-	for (const edit of snapshot?.edits ?? [])
-		timeline.push({
-			key: `edit/${edit.id}/${edit.revision}`,
-			at: edit.time,
-			content: <PageEdit edit={edit} />,
-		});
-	for (const entry of snapshot?.entries ?? []) {
-		if (entry.body === null) continue;
-		timeline.push({
-			key: `note/${entry.to}`,
-			at: entry.timestampMs,
-			content: (
-				<div className="journal-entry">
-					<time title={new Date(entry.timestampMs).toLocaleString()}>
-						{clock.format(entry.timestampMs)}
-					</time>
-					<span>
-						<Icon name="page" />
-					</span>
-					<div>
-						<p dir="auto">{entry.body}</p>
-						<button
-							type="button"
-							disabled={loading}
-							onClick={(event) => {
-								origin.current = event.currentTarget;
-								open(entry);
-							}}
-						>
-							<Icon name="link" />
-							{range(entry)}
-						</button>
-						{link?.({ rig: id, to: entry.to })}
-					</div>
-				</div>
-			),
-		});
-	}
-	timeline.sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
 	return (
 		<>
 			{source && <Source id={id} entry={source} back={() => open(undefined)} />}
@@ -397,25 +307,28 @@ export function Journal({
 							{events.length > 0 && "Showing earlier events."}
 						</p>
 					)}
-					{snapshot && !timeline.length && (
-						<p>
-							No bookkeeping entries yet. Generate an entry to review completed
-							turns. Routine updates may stay quiet.
-						</p>
-					)}
-					{timeline.map(({ key, at, content }, i) => {
-						const previous = timeline[i - 1]?.at;
-						return (
-							<div key={key}>
-								{at !== null &&
-									(previous == null ||
-										day.format(previous) !== day.format(at)) && (
-										<h3>{day.format(at)}</h3>
-									)}
-								{content}
-							</div>
-						);
-					})}
+					<Timeline
+						workspace={workspace}
+						snapshot={snapshot}
+						events={events}
+						jump={jump}
+						controls={(entry) => (
+							<>
+								<button
+									type="button"
+									disabled={loading}
+									onClick={(event) => {
+										origin.current = event.currentTarget;
+										open(entry);
+									}}
+								>
+									<Icon name="link" />
+									{range(entry)}
+								</button>
+								{link?.({ rig: id, to: entry.to })}
+							</>
+						)}
+					/>
 				</div>
 			</div>
 		</>

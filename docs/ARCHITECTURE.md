@@ -72,6 +72,10 @@ Linux [desktop control](LAUNCHER.md#linux-desktop-control) binds before connecti
 
 A new managed conversation owns `conversations/<rig-uuid>` in the profile. Older conversations keep their saved `nodes/<page-id>` folders. Page links determine placement independently of that path. A linked external conversation keeps its absolute working directory. The provider owns native sessions and history.
 
+[Working links](../desktop/src/conversations/work.rs) are stretches in schema 16. Only `current_links` determines membership. A unique partial index prevents two open stretches for one pair. A return inserts a fresh ID. Edits from the window compare the last ID and direction under a write lock. The original launch rows remain identifiable by `initial` through moves and returns. A manual change always saves the time. It records a turn only while See is current. Replayed history before a manual link cannot supply its first turn. Earlier work opens the last linked turn or the journal if unknown. Pilot assignments save a receipt keyed by the request in the transaction that changes the pilot. Agent publication gets the running turn from a passive `thread/turns/list` read on the verified caller connection. See can fill the first turn of a new empty stretch without changing the page sequence. Migrated boundaries stay unknown.
+
+[Journal](../desktop/journal-timeline.tsx) reads starts from bound worker reservations and messages from confirmed mail. Page history includes journal ranges contained in a known working stretch. Explicit links to journal entries remain independent. The page version itself supplies the edit reason and title.
+
 [All](../desktop/directory.tsx) searches the window’s conversation list, including put-away rows. [See](../desktop/src/conversations/see/view.rs) projects linked deleted titles and each bound chat’s last turn from existing SQLite facts, independent of dashboard visibility. Date means completion time when available, otherwise start. Only a saved reply counts as last words. The normal bounded passive refresh fills missing rows. Search makes no provider calls.
 
 ## Local Claude conversations

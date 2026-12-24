@@ -210,6 +210,23 @@ impl Client {
         Ok(result["thread"].take())
     }
 
+    pub(super) fn latest_turn(
+        &mut self,
+        b: &Budget,
+        thread: &str,
+    ) -> Result<Option<rig_rules::Turn>> {
+        let page = b.wait(self.call(
+            "thread/turns/list",
+            json!({"threadId":thread,"sortDirection":"desc","itemsView":"notLoaded","limit":1}),
+        ))?;
+        page["data"]
+            .as_array()
+            .context("Missing turns")?
+            .first()
+            .map(|t| listener::facts::turn(t, None))
+            .transpose()
+    }
+
     // Observation must never bootstrap history or load turns.
     pub(super) fn metadata(
         &mut self,

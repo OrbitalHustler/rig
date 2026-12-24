@@ -21,6 +21,7 @@ pub enum PageOperation {
         rig: Option<String>,
     },
     SetJournalLink(journal::links::Change),
+    WorkLink(conversations::work::Change),
     JournalAuto(journal::auto::Request),
     Journal {
         rig: String,
@@ -84,6 +85,7 @@ impl PageOperation {
         match self {
             Self::State { request } => request.kind(),
             Self::JournalLinks { .. } => "journalLinks",
+            Self::WorkLink(_) => "workLink",
             Self::SetJournalLink(_) => "setJournalLink",
             Self::JournalAuto(Next { .. }) => "next",
             Self::JournalAuto(Status { .. }) => "status",
@@ -174,6 +176,7 @@ impl PageOperation {
                 | Self::PilotChange { .. }
                 | Self::PauseWakes { .. }
                 | Self::DashboardAction { .. }
+                | Self::WorkLink(_)
                 | Self::SeeHistory { .. }
                 | Self::Remember { .. }
                 | Self::Change { .. }
@@ -219,6 +222,13 @@ impl PageOperation {
                 result
             }
             Self::JournalLinks { page, rig } => journal::links::list(&mut pages.0, page, rig)?,
+            Self::WorkLink(change) => {
+                let result = store.see.watched(&change.rig, |watch| {
+                    conversations::work::change(&mut pages.0, &change, watch)
+                })?;
+                store.see.changed();
+                result
+            }
             Self::SetJournalLink(change) => journal::links::set(&mut pages.0, change)?,
             Self::JournalAuto(request) => journal::auto::handle(&mut pages.0, request, failed)?,
             Self::Journal { rig } => journal::list(&mut pages.0, &rig)?,

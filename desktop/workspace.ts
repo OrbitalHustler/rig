@@ -39,6 +39,7 @@ type Result<T = object> =
 
 export type Provider = "claude" | "codex";
 export type Conversation = {
+	stretches?: import("./work-links").Stretch[];
 	delegations?: Record<string, string>;
 	pilot?: string;
 	name?: string;
@@ -89,6 +90,7 @@ declare global {
 			): void;
 			act: import("./writing/session").ActBridge["act"];
 			pageHistory: import("./page-history").HistoryRequests;
+			workLink(change: import("./work-links").WorkChange): Promise<boolean>;
 			journalLinks(
 				page: number | null,
 				rig?: string,
@@ -713,7 +715,8 @@ export class Workspace {
 		this.navigation.rail.width = width;
 		this.render();
 	}
-	middle(key: string, background = false) {
+	requestedTurn?: { key: string; turn: string };
+	middle(key: string, background = false, endpoint?: string | null) {
 		if (
 			!this.canNavigate ||
 			!this.conversations.some(
@@ -721,6 +724,11 @@ export class Workspace {
 			)
 		)
 			return;
+		if (endpoint !== undefined) {
+			this.requestedTurn = endpoint ? { key, turn: endpoint } : undefined;
+			if (endpoint) this.navigation.journals.delete(key);
+			else this.navigation.journals.add(key);
+		}
 		if (background) this.navigation.open(`chat:${key}`);
 		else this.navigation.visit(`chat:${key}`);
 		this.render("commit");

@@ -41,16 +41,9 @@ impl Session {
     }
 
     pub(super) fn latest(&mut self, agent: bool) -> Result<(Option<String>, bool)> {
-        let page = self.call(
-            "thread/turns/list",
-            json!({"sortDirection":"desc","itemsView":"notLoaded","limit":1}),
-        )?;
-        let last = page["data"]
-            .as_array()
-            .context("Missing turns")?
-            .first()
-            .map(|t| crate::conversations::codex::listener::facts::turn(t, None))
-            .transpose()?;
+        let last = self
+            .client
+            .latest_turn(&self.budget, &self.binding.thread)?;
         if agent {
             match last.map(|t| t.phase) {
                 Some(rig_rules::Phase::UsageLimited) => {

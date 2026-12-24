@@ -128,7 +128,7 @@ pub(super) struct Placement {
 
 pub(super) fn placement(db: &Connection, key: &str) -> Result<Placement> {
     let mut q = db.prepare_cached(
-        "SELECT l.node,p.title FROM links l
+        "SELECT l.node,p.title FROM current_links l
          LEFT JOIN pages p ON p.id=l.node AND p.deleted IS NULL
          WHERE l.rig=? ORDER BY l.node",
     )?;

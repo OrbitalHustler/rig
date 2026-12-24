@@ -167,6 +167,20 @@ pub(super) fn observe(
         (row.get::<_, Id>("number")?, Record::read(row)?)
     };
     let previous = record.rows.latest();
+    // A launch owns its whole history. For an unchecked manual link,
+    // only a turn begun after opening can supply a missing first boundary.
+    if previous.turn.map(|t| t.id) != reading.snapshot.turn.map(|t| t.id) {
+        for turn in reading
+            .earlier
+            .iter()
+            .map(|(t, _)| *t)
+            .chain(reading.snapshot.turn)
+        {
+            tx.execute("UPDATE links SET first_turn=? WHERE rig=? AND opened IS NOT NULL AND ended IS NULL AND first_turn IS NULL
+                AND ((initial AND ?) OR opened < ?)",
+                params![turn.id.to_string(),target.key,!target.imported,turn_millis(turn.id)])?;
+        }
+    }
     if reading.gap
         && let Some(turn) = previous.turn
     {
