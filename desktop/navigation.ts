@@ -8,7 +8,68 @@ type Position = {
 	offset: number;
 };
 type Panel = { key: string; journal: boolean };
-type Destination = number | "all" | "dashboard" | `chat:${string}`;
+export type Tab = number | `chat:${string}`;
+type Destination = Tab | "all" | "dashboard" | "nodes";
+type State = {
+	tabs: Tab[];
+	selected: Destination | null;
+	back: Destination[];
+	forward: Destination[];
+};
+type Action =
+	| { kind: "visit"; to?: Destination; background?: boolean }
+	| { kind: "close"; tab: Tab; fallback?: Tab }
+	| { kind: "travel"; direction: Direction }
+	| { kind: "prune"; live: Set<number> };
+
+function reduce(state: State, action: Action): State {
+	let { tabs, selected, back, forward } = state;
+	if (action.kind === "prune") {
+		const keep = (id: Destination) =>
+			typeof id !== "number" || action.live.has(id);
+		back = back.filter(keep);
+		forward = forward.filter(keep);
+	} else {
+		let to: Destination | undefined;
+		if (action.kind === "travel") {
+			const stack = action.direction === "back" ? back : forward;
+			to = stack.at(-1);
+			if (to === undefined) return state;
+			if (action.direction === "back") {
+				back = back.slice(0, -1);
+				if (selected !== null) forward = [...forward, selected];
+			} else {
+				forward = forward.slice(0, -1);
+				if (selected !== null) back = [...back, selected];
+			}
+		} else {
+			if (action.kind === "close") {
+				tabs = tabs.filter((t) => t !== action.tab);
+				if (selected !== action.tab) return { ...state, tabs };
+				to = action.fallback;
+			} else to = action.to;
+			if (action.kind === "visit" && action.background) {
+				if (to !== undefined && isTab(to) && !tabs.includes(to))
+					return { ...state, tabs: [...tabs, to] };
+				return state;
+			}
+			if (to !== selected) {
+				if (selected !== null) back = [...back, selected];
+				forward = [];
+			}
+		}
+		selected = to ?? null;
+		if (to !== undefined && isTab(to) && !tabs.includes(to))
+			tabs = [...tabs, to];
+	}
+	while (back.length && back.at(-1) === selected) back = back.slice(0, -1);
+	while (forward.length && forward.at(-1) === selected)
+		forward = forward.slice(0, -1);
+	return { tabs, selected, back, forward };
+}
+function isTab(id: Destination): id is Tab {
+	return typeof id === "number" || id.startsWith("chat:");
+}
 type Resume = {
 	all?: boolean;
 	global?: Panel;
@@ -26,21 +87,31 @@ async function fingerprint(body: string) {
 }
 export type Layout = {
 	resume?: Resume;
-	tabs: number[];
-	selected: number | null;
+	tabs: Tab[];
+	selected: Destination | null;
 	collapsed: number[];
 };
 export type Direction = "back" | "forward";
 
 export class Navigation {
 	// Hidden slots retain their position across deletion, restart and undo.
-	private slots: number[] = [];
-	private selected: Destination | null = null;
-	readonly collapsed = new Set<number>();
-	private history: { back: Destination[]; forward: Destination[] } = {
+	private state: State = {
+		tabs: [],
+		selected: "dashboard",
 		back: [],
 		forward: [],
 	};
+	readonly collapsed = new Set<number>();
+	get selected() {
+		return this.state.selected;
+	}
+	get nodes() {
+		return this.selected === "nodes";
+	}
+	get visible() {
+		const live = new Set(this.pages().map((p) => p.id));
+		return this.state.tabs.filter((t) => typeof t !== "number" || live.has(t));
+	}
 	constructor(private pages: () => Page[]) {}
 	get dashboard() {
 		return this.selected === "dashboard";
@@ -54,7 +125,7 @@ export class Navigation {
 	// Expanding a panel changes only its width. Keep the page and
 	// its reader mounted until a different destination is selected.
 	get behindChat() {
-		const id = this.history.back.at(-1);
+		const id = this.state.back.at(-1);
 		return this.middle &&
 			typeof id === "number" &&
 			this.panels.get(id)?.key === this.middle
@@ -69,14 +140,14 @@ export class Navigation {
 	}
 	get tabs() {
 		const byId = new Map(this.pages().map((page) => [page.id, page]));
-		return this.slots
-			.map((id) => byId.get(id))
+		return this.state.tabs
+			.map((id) => (typeof id === "number" ? byId.get(id) : undefined))
 			.filter((page) => page !== undefined);
 	}
 	get layout(): Layout {
 		return {
-			tabs: this.slots,
-			selected: typeof this.selected === "number" ? this.selected : null,
+			tabs: this.state.tabs,
+			selected: this.selected,
 			collapsed: [...this.collapsed],
 		};
 	}
@@ -104,15 +175,15 @@ export class Navigation {
 		return { ...this.layout, resume };
 	}
 	async load(layout: Layout | null) {
-		this.show("dashboard");
 		if (!layout) return;
-		this.slots = [...new Set(layout.tabs)];
+		this.state.tabs = [...new Set(layout.tabs)];
 		for (const id of layout.collapsed) this.collapsed.add(id);
 		const resume = layout.resume;
 		if (!resume) return;
 		if (resume.global) this.panels.set(null, resume.global);
 		this.initial = { tree: resume.tree };
-		const destination = resume.all ? "all" : layout.selected;
+		const destination =
+			resume.all && !layout.selected ? "all" : layout.selected;
 		if (destination && resume.focus)
 			this.focusOnReturn = { destination, focus: resume.focus };
 		for (const { id, body } of this.tabs) {
@@ -127,66 +198,42 @@ export class Navigation {
 		for (const parent of indexTree(this.pages(), this.collapsed).ancestors(id))
 			this.collapsed.delete(parent);
 	}
-	open(id: number) {
-		if (!this.slots.includes(id)) this.slots.push(id);
-	}
-	private show(id?: Destination) {
-		this.selected = id ?? null;
+	private send(action: Action) {
+		this.state = reduce(this.state, action);
+		const id = this.selected;
+		if (
+			action.kind === "prune" ||
+			(action.kind === "visit" && action.background)
+		)
+			return;
 		if (this.focusOnReturn && this.focusOnReturn.destination === id) {
 			this.initial = { focus: this.focusOnReturn.focus };
 			this.focusOnReturn = undefined;
 		}
-		this.skipCurrent();
-		if (typeof id === "number") {
-			this.open(id);
-			this.reveal(id);
-		}
+		if (typeof id === "number") this.reveal(id);
 	}
-	visit(id?: Destination) {
-		if (id !== this.selected) {
-			if (this.selected !== null) this.history.back.push(this.selected);
-			this.history.forward = [];
-		}
-		this.show(id);
+	open(id: Tab) {
+		this.send({ kind: "visit", to: id, background: true });
 	}
-	close(id: number) {
-		const tabs = this.tabs;
-		const index = tabs.findIndex((p) => p.id === id);
-		if (index === -1) return;
-		this.slots = this.slots.filter((slot) => slot !== id);
-		if (id === this.selected)
-			this.visit((tabs[index + 1] ?? tabs[index - 1])?.id);
+	visit(to?: Destination) {
+		this.send({ kind: "visit", to });
+	}
+	close(tab: Tab) {
+		const tabs = this.visible;
+		const i = tabs.indexOf(tab);
+		if (i >= 0)
+			this.send({ kind: "close", tab, fallback: tabs[i + 1] ?? tabs[i - 1] });
 	}
 	get back() {
-		return this.history.back.length > 0;
+		return this.state.back.length > 0;
 	}
 	get forward() {
-		return this.history.forward.length > 0;
+		return this.state.forward.length > 0;
 	}
 	travel(direction: Direction) {
-		const id = this.history[direction].pop();
-		if (id === undefined) return;
-		if (this.selected !== null)
-			this.history[direction === "back" ? "forward" : "back"].push(
-				this.selected,
-			);
-		this.show(id);
-	}
-	// Closing the final tab or removing history targets can bring equal
-	// visits together. The next destination must differ from the selection.
-	private skipCurrent() {
-		for (const stack of Object.values(this.history)) {
-			while (stack.at(-1) === this.selected) stack.pop();
-		}
+		this.send({ kind: "travel", direction });
 	}
 	prune() {
-		const live = new Set(this.pages().map((p) => p.id));
-		this.history.back = this.history.back.filter(
-			(id) => typeof id !== "number" || live.has(id),
-		);
-		this.history.forward = this.history.forward.filter(
-			(id) => typeof id !== "number" || live.has(id),
-		);
-		this.skipCurrent();
+		this.send({ kind: "prune", live: new Set(this.pages().map((p) => p.id)) });
 	}
 }

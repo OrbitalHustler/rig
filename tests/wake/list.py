@@ -181,7 +181,7 @@ class Listing(unittest.TestCase):
         draft.write_text(json.dumps(dict(state="editing", text="Keep 潮\n")))
         unknown.write_bytes(b"{")
         with self.writer as db:
-            db.executescript("DROP TABLE draft; DROP TABLE attempt; DROP TABLE approval; PRAGMA user_version=10;")
+            db.executescript("DROP TABLE frame; DROP TABLE draft; DROP TABLE attempt; DROP TABLE approval; PRAGMA user_version=10;")
         backup = self.root / "backup"
         shutil.copy(self.db, backup)
         result = subprocess.run([BIN/"rig-core", "serve", *self.args, "--trial"],
@@ -250,7 +250,7 @@ class Listing(unittest.TestCase):
         self.assertEqual(reopened["sequence"], second["sequence"] + 1)
         self.assertEqual(reopened["tree"]["pages"][0], dict(page, body="edited", revision=page["revision"]+1))
         schema = [BIN / "rig-core", "schema"]
-        self.assertEqual(subprocess.check_output(schema, env=self.env), b"11\n")
+        self.assertEqual(subprocess.check_output(schema, env=self.env), b"13\n")
         before = self.db.read_bytes(), backup.read_bytes()
         copy = self.root / "restore-copy"
         shutil.copy(backup, copy)
@@ -278,7 +278,7 @@ class Listing(unittest.TestCase):
         self.assertEqual(self.db.read_bytes(), before)
         self.assertGreater(self.page("list")["value"]["tree"]["pages"][0]["revision"], 1)
         with contextlib.closing(sqlite3.connect(self.db)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (11,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (13,))
 
     def test_copy_retry_keeps_later_edits(self):
         version = self.page("snapshot")["value"]["tree"]["treeVersion"]

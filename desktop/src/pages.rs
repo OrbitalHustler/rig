@@ -73,15 +73,6 @@ pub enum Change {
     },
 }
 
-#[derive(Deserialize, Serialize)]
-pub struct Layout {
-    tabs: Vec<i64>,
-    selected: Option<i64>,
-    collapsed: Vec<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    resume: Option<serde_json::Value>,
-}
-
 pub struct Pages(pub(crate) Connection);
 
 impl Pages {
@@ -110,19 +101,18 @@ impl Pages {
         Ok(Self(db))
     }
 
-    pub fn layout(&self) -> Result<Option<Layout>> {
-        let saved: Option<String> = self
-            .0
-            .query_row("SELECT layout FROM workspace WHERE id=1", [], |row| {
-                row.get(0)
-            })
-            .optional()?;
+    pub fn layout(&self) -> Result<Option<Value>> {
+        let saved: Option<String> = self.0.query_row(
+            "SELECT COALESCE((SELECT layout FROM frame), (SELECT layout FROM workspace))",
+            [],
+            |row| row.get(0),
+        )?;
         Ok(saved.map(|json| serde_json::from_str(&json)).transpose()?)
     }
 
-    pub fn remember(&self, layout: Layout) -> Result<()> {
+    pub fn remember(&self, layout: Value) -> Result<()> {
         self.0.execute(
-            "INSERT OR REPLACE INTO workspace VALUES(1,?)",
+            "INSERT OR REPLACE INTO frame VALUES(1,?)",
             [serde_json::to_string(&layout)?],
         )?;
         Ok(())

@@ -2,7 +2,7 @@ use crate::pages::history::Publication;
 use crate::{
     CoreStore,
     conversations::{self, journal},
-    pages::{Change, Edit, Layout, Page, PageCommand},
+    pages::{Change, Edit, Page, PageCommand},
     transport::{self, Failure, Header, Outcome, Profile},
 };
 use anyhow::{Result, ensure};
@@ -48,7 +48,7 @@ pub enum PageOperation {
         command: PageCommand,
     },
     Remember {
-        layout: Layout,
+        layout: Value,
     },
     Change {
         change: Change,

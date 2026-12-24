@@ -278,10 +278,7 @@ function openWindow(diagnostics) {
 			}),
 		}),
 	);
-	handle("remember", ({ tabs, selected, collapsed, resume }) => ({
-		op: "remember",
-		layout: { tabs, selected, collapsed, resume },
-	}));
+	handle("remember", (layout) => ({ op: "remember", layout }));
 	handle(
 		"change",
 		({ treeVersion, kind, id, roots, parent, before, expected }) => ({

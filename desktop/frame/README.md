@@ -45,3 +45,14 @@ Use the plus in Spaces to create one or the dots on a space to edit it. Done app
 Chromium sends mouse Back and Forward as mouseup buttons 3 and 4. The preview cancels the browser action there. In text fields Alt+Left and Alt+Right move by word using native Mac editing or Chromium Selection.modify. Outside them the same keys retrace visits. Undo in the tab strip restores the closed tab without switching away from what you are reading.
 
 Run `RIG_CHROMIUM=/usr/sbin/chromium node desktop/frame/check.mjs` for the two widths. Regenerate the fixture with `RIG_UPDATE_DASHBOARD=1 cargo test -p rig-rules --test nodes`.
+
+## Desktop 6a reachability checklist
+
+Use the desktop suite on a disposable profile. Check each path with the sidebar expanded and check that a narrow window still offers the same actions.
+
+- Create a root, sibling and child. Rename, copy the node number, select a range, drag a branch and move with the keyboard. Use the row menu, delete, undo and restart.
+- Write Markdown, undo an edit, open History and restore. Deny a save and recover the local draft. Keep the editor, selection and scroll when returning.
+- Find by title and number with Ctrl+K. Open in front and behind. Traverse Back and Forward and close a tab. Keep the saved slots through startup and branch restoration.
+- Enter Conversations, jump from For you, find the full directory there, reveal put-away conversations, check uncertain launches, Done and Undo.
+- Start Claude and Codex, choose a folder, link and import a chat, use its actions menu, open in Herdr, read Chat and Journal, follow journal links, write and recover a draft. Switch between beside and middle.
+- Exercise minimize, maximize, restore and close, including a refused close. Keep recovery and incident menus reachable.

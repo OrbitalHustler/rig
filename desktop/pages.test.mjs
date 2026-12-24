@@ -37,7 +37,7 @@ import {
 
 function savedTabs(db) {
 	const { tabs, selected, collapsed } = JSON.parse(
-		db.prepare("SELECT layout FROM workspace").get().layout,
+		db.prepare("SELECT layout FROM frame").get().layout,
 	);
 	return { tabs, selected, collapsed };
 }
@@ -1469,6 +1469,34 @@ test("failed drafts survive switching, closing tabs and partial retry", async (t
 	]);
 });
 
+test("first frame load repeats before save and leaves the rollback layout alone", async (t) => {
+	const d = desktop(t);
+	const db = seedTree(t, d.profile, d.database, [
+		[1, "aa", "First", "A", null],
+		[2, "bb", "Second", "B", null],
+	]);
+	const prior = JSON.stringify({ tabs: [2, 1], selected: 1, collapsed: [2] });
+	db.prepare("INSERT INTO workspace VALUES(1,?)").run(prior);
+	for (let i = 0; i < 3; i++) {
+		const win = await d.launch();
+		await expect(win.getByRole("tab")).toHaveText(
+			i === 2 ? ["First"] : ["Second", "First"],
+		);
+		if (i === 0) {
+			await d.crash();
+			assert.equal(db.prepare("SELECT count(*) AS n FROM frame").get().n, 0);
+		} else {
+			if (i === 1)
+				await win.getByRole("button", { name: "Close Second" }).click();
+			await d.close();
+		}
+		assert.equal(
+			db.prepare("SELECT layout FROM workspace").get().layout,
+			prior,
+		);
+	}
+});
+
 test("create and layout commits survive lost confirmations and retry", async (t) => {
 	const normal = desktop(t);
 	const main = join(normal.home, "drop-replies.cjs");
@@ -2201,14 +2229,14 @@ test("interrupt veto keeps a rejected draft editable until retry and normal clos
 	db.exec("ROLLBACK");
 	await expect(win.getByRole("alert")).toContainText("save");
 	await expect(title()).toHaveValue("Before interrupt");
-	assert.equal(db.prepare("SELECT count(*) AS n FROM workspace").get().n, 0);
+	assert.equal(db.prepare("SELECT count(*) AS n FROM frame").get().n, 0);
 	db.exec("DROP TRIGGER reject_save");
 	await title().fill("Recovered");
 	await retry();
 	await saved();
 	await close();
 	assert.equal(db.prepare("SELECT title FROM pages").get().title, "Recovered");
-	assert.ok(db.prepare("SELECT layout FROM workspace").get());
+	assert.ok(db.prepare("SELECT layout FROM frame").get());
 });
 
 function assignmentTurn(clientId, text) {
@@ -2335,10 +2363,7 @@ for (const { scenario, recovery, send, stalled } of [
 			await expect(win.getByRole("alert")).toContainText("save");
 			await expect(title).toHaveValue("Rejected");
 			await expect(title).toBeEditable();
-			assert.equal(
-				db.prepare("SELECT count(*) AS n FROM workspace").get().n,
-				0,
-			);
+			assert.equal(db.prepare("SELECT count(*) AS n FROM frame").get().n, 0);
 			db.exec("DROP TRIGGER reject_save");
 			await win.getByRole("button", { name: "Retry", exact: true }).click();
 			await expect(win.getByRole("status")).toHaveText("Saved");

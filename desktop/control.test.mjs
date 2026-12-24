@@ -182,8 +182,7 @@ test("only a live matching renderer can authorize a drain", async (t) => {
 	assert.equal(page.title, "Recovered");
 	assert.equal(page.body, note);
 	assert.equal(
-		JSON.parse(db.prepare("SELECT layout FROM workspace").get().layout)
-			.selected,
+		JSON.parse(db.prepare("SELECT layout FROM frame").get().layout).selected,
 		page.id,
 	);
 });
@@ -230,7 +229,7 @@ test("losing the caller during a blocked drain cannot release the close slot", a
 	assert.equal((await send(close)).status, "unavailable");
 	db.exec("ROLLBACK");
 	assert.deepEqual(await exited, [0, null]);
-	assert.ok(db.prepare("SELECT layout FROM workspace").get());
+	assert.ok(db.prepare("SELECT layout FROM frame").get());
 });
 
 test("health follows the editor's storage through suspension, exit and recovery", async (t) => {
