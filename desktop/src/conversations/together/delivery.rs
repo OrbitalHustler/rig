@@ -186,43 +186,6 @@ pub(crate) fn paused(db: &Connection) -> Result<bool> {
     Ok(db.query_one("SELECT paused FROM team_control", [], |r| r.get(0))?)
 }
 
-// Both the first receipt and every claim use this same observation.
-// Pausing wakes holds team mail, while the person's own words may proceed.
-pub(super) fn blocked(
-    db: &Connection,
-    current: bool,
-    rows: &Rows,
-    personal: bool,
-) -> Result<Option<&'static str>> {
-    let snapshot = rows.latest();
-    Ok(if !personal && paused(db)? {
-        Some("wakes are paused")
-    } else if !current {
-        Some("checking the conversation")
-    } else if rows.held() {
-        Some(match snapshot.turn.map(|t| t.phase) {
-            Some(Phase::Interrupted(_)) => "stopped by the user",
-            Some(Phase::UsageLimited) => "usage limited",
-            _ => "conversation cut off",
-        })
-    } else if snapshot
-        .goal
-        .is_some_and(|g| g.status == rig_rules::Goal::Active)
-    {
-        Some("its goal is active")
-    } else if matches!(
-        snapshot.turn,
-        Some(Turn {
-            phase: Phase::Running(_),
-            ..
-        })
-    ) {
-        Some("busy")
-    } else {
-        None
-    })
-}
-
 pub(crate) fn eligible(db: &Connection, live: &Live, rig: &str) -> Result<Option<Wake>> {
     if live.watch(rig) != Watch::Current {
         return Ok(None);
@@ -234,9 +197,11 @@ pub(crate) fn eligible(db: &Connection, live: &Live, rig: &str) -> Result<Option
 // goal. Our own resume can trigger a new See check. Recheck saved work only.
 pub(crate) fn ready(db: &Connection, rig: &str) -> Result<Option<Wake>> {
     let caller = number(db, rig)?;
-    let (_, rows) = subject(db, caller)?;
-    let personal = paused(db)? && mail::human_waiting(db, caller)?;
-    if blocked(db, true, &rows, personal)?.is_some() {
+    let (_, mut rows) = subject(db, caller)?;
+    rows.watch = Watch::Current;
+    let paused = paused(db)?;
+    let personal = paused && mail::human_waiting(db, caller)?;
+    if rows.delivery_block(paused && !personal).is_some() {
         return Ok(None);
     }
     let turn = rows.latest().turn.map(|t| t.id.to_string());

@@ -146,8 +146,10 @@ impl Terminal {
             "SELECT 1 FROM team_mail WHERE request=?1 UNION ALL SELECT 1 FROM attempt WHERE client=?1
              UNION ALL SELECT 1 FROM team_request WHERE id=?1"
         )?.exists([&self.client])?, Refusal("That client ID has already been used. Check the original message.".into()));
-        let (_, rows) = subject(tx, recipient)?;
-        let reason = delivery::blocked(tx, live.watch(&self.rig) == Watch::Current, &rows, false)?
+        let (_, mut rows) = subject(tx, recipient)?;
+        rows.watch = live.watch(&self.rig);
+        let reason = rows
+            .delivery_block(delivery::paused(tx)?)
             .unwrap_or("ready to send");
         Letter {
             request: &self.client,
@@ -313,9 +315,9 @@ pub(super) fn receipts(tx: &Transaction<'_>, caller: Id) -> Result<Vec<Value>> {
 pub(super) fn unread(tx: &Transaction<'_>, caller: Id, automatic: bool) -> Result<Vec<Message>> {
     let mut rows = messages(
         tx,
-        "recipient=?1 AND NOT seen AND NOT closed AND
-        CASE WHEN ?2 THEN client IS NULL AND (personal OR NOT ?3)
-             ELSE NOT personal AND delivery!='removed' END
+        "recipient=?1 AND
+        CASE WHEN ?2 THEN id IN (SELECT id FROM mail_waiting WHERE recipient=?1 AND (personal OR NOT ?3))
+             ELSE NOT seen AND NOT closed AND NOT personal AND delivery!='removed' END
          ORDER BY NOT personal,id LIMIT 64",
         params![caller, automatic, delivery::paused(tx)?],
     )?;
@@ -383,8 +385,8 @@ pub(crate) fn revise(
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let changed = tx.execute(
         "UPDATE team_mail SET original=coalesce(original,words), words=?
-         WHERE request=? AND recipient=? AND personal AND words=?
-           AND NOT closed AND NOT seen AND client IS NULL",
+         WHERE id=(SELECT id FROM mail_waiting WHERE request=? AND recipient=? AND personal)
+           AND words=?",
         params![text, request, number(&tx, rig)?, before],
     )?;
     ensure!(
@@ -398,8 +400,7 @@ pub(crate) fn revise(
 
 pub(crate) fn remove(db: &Connection, rig: &str, request: &str) -> Result<()> {
     let changed = db.execute(
-        "UPDATE team_mail SET closed=1 WHERE request=? AND recipient=?
-         AND personal AND NOT closed AND client IS NULL",
+        "UPDATE team_mail SET closed=1 WHERE id=(SELECT id FROM mail_waiting WHERE request=? AND recipient=? AND personal)",
         params![request, number(db, rig)?],
     )?;
     ensure!(

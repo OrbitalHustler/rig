@@ -327,6 +327,7 @@ fn one_claim_gathers_human_first_then_oldest_then_reports_and_wakes_exactly_once
     delivery::claimed(&batch, &tx, "a", Some("wait"), "client")?;
     tx.commit()?;
     assert!(mail::remove(&db, "a", "draft").is_err());
+    assert!(mail::revise(&mut db, "a", "draft", "Human input", "other").is_err());
     assert!(mail::own(&db, "a", "draft")?.is_some());
     for status in ["pending", "queued", "unknown", "refused"] {
         db.execute("UPDATE attempt SET evidence=?", [status])?;
@@ -436,6 +437,7 @@ fn revise_only_personal_unclaimed_words_in_place() -> Result<()> {
     )?;
     for (rig, id) in [("a", "terminal"), ("a", "agent"), ("b", "first")] {
         assert!(mail::revise(&mut db, rig, id, "old", "no").is_err());
+        assert!(mail::remove(&db, rig, id).is_err());
     }
     let full = "z".repeat(crate::conversations::cli::MAX_INPUT);
     mail::revise(&mut db, "a", "first", "old", &full)?;

@@ -111,6 +111,29 @@ impl Rows {
         self.latest.unwrap_or_default()
     }
 
+    /// First reason to hold this delivery. The caller supplies the pause
+    /// applicable to this batch and the freshness of the observation.
+    pub fn delivery_block(&self, paused: bool) -> Option<&'static str> {
+        let snapshot = self.latest();
+        if paused {
+            Some("wakes are paused")
+        } else if self.watch != Watch::Current {
+            Some("checking the conversation")
+        } else if self.held() {
+            Some(match snapshot.turn.map(|t| t.phase) {
+                Some(Phase::Interrupted(_)) => "stopped by the user",
+                Some(Phase::UsageLimited) => "usage limited",
+                _ => "conversation cut off",
+            })
+        } else if snapshot.goal.is_some_and(|g| g.status == Goal::Active) {
+            Some("its goal is active")
+        } else if matches!(snapshot.turn.map(|t| t.phase), Some(Phase::Running(_))) {
+            Some("busy")
+        } else {
+            None
+        }
+    }
+
     pub fn decide(&mut self, input: Input, now: Time) -> Reply {
         match input {
             Input::Read(next) => {
