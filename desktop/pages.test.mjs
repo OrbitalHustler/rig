@@ -4148,7 +4148,7 @@ test("batch selection, drag, exact deletion and restart", async (t) => {
 	const selected = (...ids) =>
 		expect(win.locator(".page[aria-pressed=true]")).toHaveText(ids);
 	const key = (k) => win.keyboard.press(k);
-	const heading = () => win.getByRole("heading");
+	const heading = () => win.getByRole("dialog").getByRole("heading");
 	const children = () =>
 		db
 			.prepare("SELECT id FROM pages WHERE parent_id=7 ORDER BY position")
@@ -5763,7 +5763,8 @@ test("All conversations keeps put-away rows folded and shows each live chat once
 	for (const id of [1, 2]) {
 		await win.locator(`#page-${id}`).click();
 		await expect(rows).toHaveCount(1);
-		await expect(rows.first()).toContainText("Codex #1");
+		await expect(rows.first().locator("bdi")).toHaveText("#1");
+		await expect(rows.first()).toHaveAccessibleName(/^Codex #1\b/);
 	}
 	await win.getByRole("button", { name: "Conversations", exact: true }).click();
 	await win.getByRole("button", { name: "All conversations" }).click();
