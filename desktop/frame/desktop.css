@@ -196,3 +196,155 @@
 .nodes .node-options:hover {
 	background: #282c33;
 }
+.node-work {
+	flex: 1;
+	min-height: 0;
+	display: grid;
+	grid-template: 40px minmax(0, 1fr) / repeat(2, minmax(0, 1fr));
+	padding: 0 16px 12px;
+	column-gap: 16px;
+}
+.node-path {
+	display: flex;
+	align-items: center;
+	grid-column: 1 / -1;
+	color: #a5abb6;
+	gap: 0;
+	white-space: nowrap;
+	overflow: auto;
+	scrollbar-width: none;
+	font-size: 13px;
+}
+.node-work .node-path :where(button) {
+	flex: none;
+	padding-inline: 0;
+}
+.node-path > :is(button:not(:first-child, .copy-number), span)::before {
+	content: "/";
+	color: #777f89;
+	margin-inline: 8px;
+}
+.node-work .node-path :where(span) {
+	color: #eee;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.node-path .copy-number {
+	margin-left: auto;
+}
+.node-work .node-page {
+	position: relative;
+}
+.node-work .node-copy {
+	display: flex;
+	flex-direction: column;
+	padding: 0;
+	min-height: 0;
+	overflow: hidden;
+}
+.node-work .page-heading {
+	align-items: baseline;
+	padding-right: 30px;
+}
+.node-work .page-heading > :where(button) {
+	font-size: 13px;
+	flex: none;
+}
+.node-work .page-heading input {
+	margin: 20px 8px 10px 24px;
+	font:
+		600 30px / 1.2 "Source Serif",
+		Georgia,
+		serif;
+	letter-spacing: normal;
+	color: inherit;
+}
+.node-work .editor {
+	border-top: 0;
+}
+.node-work .cm-content {
+	padding-top: 8px;
+}
+.node-related {
+	overflow: auto;
+	overscroll-behavior: contain;
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+}
+.node-related .conversations {
+	max-height: 100%;
+	margin: 0;
+	font-size: 13px;
+}
+.node-related:has(.chat) .conversations {
+	margin-bottom: 6px;
+	max-height: 28%;
+}
+.node-related .chat[data-middle="false"] {
+	position: static;
+	width: 100%;
+	flex: 1;
+	min-height: 288px;
+	border: 1px solid var(--line);
+	border-radius: 10px;
+}
+.document:has(.node-work) {
+	padding-right: 0;
+}
+.node-related .chat[data-middle="true"] {
+	visibility: visible;
+	z-index: 2;
+}
+.document:has(.node-work .chat[data-middle="false"]) > .node-work {
+	visibility: visible;
+}
+@media (max-width: 950px) {
+	.node-work {
+		grid-template: 32px minmax(0, 1fr) minmax(0, 1fr) / minmax(0, 1fr);
+		padding: 0 8px 6px;
+		row-gap: 5px;
+	}
+	.node-work .page-heading input {
+		margin: 9px 6px 4px 14px;
+		font-size: 24px;
+	}
+	.node-work .cm-content {
+		padding: 5px 14px 14px;
+	}
+	.node-related:has(.chat) .conversations {
+		max-height: 20%;
+	}
+}
+
+.node-related .journal {
+	overflow: auto;
+}
+.node-related .timeline {
+	min-height: 80px;
+}
+.node-related .chat {
+	overflow: auto;
+}
+.node-related .chat .reader {
+	min-height: 210px;
+}
+.node-related .chat-fold {
+	cursor: default;
+}
+
+.session-open:focus-visible + .session-hint {
+	z-index: 3;
+}
+@media (max-width: 950px) and (max-height: 620px) {
+	.node-related .chat[data-middle="false"] {
+		position: absolute;
+		inset: 0;
+		z-index: 2;
+		visibility: visible;
+		min-height: 0;
+	}
+	.document:has(.node-work .chat[data-middle="false"]) > .node-work {
+		visibility: hidden;
+	}
+}

@@ -2,6 +2,7 @@ const { spawn } = require("node:child_process");
 const {
 	app,
 	BrowserWindow,
+	clipboard,
 	Menu,
 	ipcMain,
 	screen,
@@ -152,6 +153,11 @@ function openWindow(diagnostics) {
 		);
 	}
 
+	ipcMain.handle("copyNodeNumber", (event, id) => {
+		if (!trusted(event) || !validPage(id) || stopping)
+			throw new Error("Unavailable");
+		clipboard.writeText(String(id));
+	});
 	ipcMain.on("frame", (event, action) => {
 		if (!trusted(event) || stopping) return;
 		if (action === "close") win.close();

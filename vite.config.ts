@@ -5,6 +5,7 @@ export default defineConfig({
 			output: {
 				codeSplitting: {
 					groups: [
+						{ name: "editor", test: /node_modules\/(@codemirror|@lezer)\// },
 						{
 							name: "react",
 							test: /node_modules\/(react|react-dom|scheduler)\//,

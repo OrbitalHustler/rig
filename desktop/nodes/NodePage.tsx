@@ -108,6 +108,7 @@ export function Starter({
 	);
 }
 export function NodePage({
+	heading,
 	draft,
 	node,
 	open,
@@ -116,6 +117,7 @@ export function NodePage({
 }: {
 	node: Target;
 	open: Navigate;
+	heading?: ReactNode;
 	launch?: Launch;
 	draft?: Draft;
 	children: ReactNode;
@@ -123,10 +125,12 @@ export function NodePage({
 	return (
 		<div className="node-page">
 			<div className="node-copy">
-				<h2>
-					{node.name}
-					<Marks target={node} />
-				</h2>
+				{heading ?? (
+					<h2>
+						{node.name}
+						<Marks target={node} />
+					</h2>
+				)}
 				{children}
 			</div>
 			{launch && (

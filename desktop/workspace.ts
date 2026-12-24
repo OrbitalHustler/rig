@@ -82,6 +82,7 @@ type Request =
 declare global {
 	interface Window {
 		pages: SeeBridge & {
+			copyNodeNumber(id: number): Promise<void>;
 			frame(action: "minimize" | "maximize" | "close"): void;
 			act: import("./writing/session").ActBridge["act"];
 			pageHistory: import("./page-history").HistoryRequests;

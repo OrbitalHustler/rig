@@ -5,8 +5,11 @@ import {
 	historyKeymap,
 	isolateHistory,
 } from "@codemirror/commands";
+import { markdownLanguage } from "@codemirror/lang-markdown";
+import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { EditorView, keymap, placeholder } from "@codemirror/view";
+import { tags } from "@lezer/highlight";
 import { useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
@@ -19,9 +22,10 @@ import { Incidents } from "./incidents";
 import { JournalRecovery } from "./journal-auto";
 import type { ShowMenu } from "./node-tree";
 import { revealPage } from "./node-tree";
+import { NodePage } from "./nodes/NodePage";
 import { PageHistory } from "./page-history";
 import { TabBar } from "./tab-bar";
-import { nameOf } from "./tree";
+import { indexTree, nameOf } from "./tree";
 import { type Page, Workspace } from "./workspace";
 import "./style.css";
 import "./frame/frame.css";
@@ -37,11 +41,37 @@ type EditorSessions = Map<
 	}
 >;
 
+const markdownStyle = syntaxHighlighting(
+	HighlightStyle.define([
+		...[
+			tags.heading1,
+			tags.heading2,
+			tags.heading3,
+			tags.heading4,
+			tags.heading5,
+			tags.heading6,
+		].map((tag, level) => ({
+			tag,
+			fontFamily: '"Source Serif", Georgia, serif',
+			fontSize: level === 0 ? "25px" : level === 1 ? "22px" : "19px",
+			fontWeight: "600",
+		})),
+		{ tag: tags.processingInstruction, color: "#858c98" },
+		{
+			tag: tags.monospace,
+			fontFamily: '"Adwaita Mono", "DejaVu Sans Mono", monospace',
+			fontSize: "14px",
+		},
+	]),
+);
+
 function initialDocument({ id, body }: Page) {
 	return {
 		doc: body,
 		extensions: [
 			history(),
+			markdownLanguage,
+			markdownStyle,
 			keymap.of([...defaultKeymap, ...historyKeymap]),
 			EditorView.lineWrapping,
 			// Sync the browser selection before the first keystroke on focus.
@@ -59,6 +89,7 @@ function initialDocument({ id, body }: Page) {
 }
 
 function Editor({ page, sessions }: { page: Page; sessions: EditorSessions }) {
+	const [copy, report] = useState("");
 	const initial = useRef(page);
 	const reset = workspace.resets.get(page.id);
 	const applied = useRef(reset);
@@ -157,38 +188,91 @@ function Editor({ page, sessions }: { page: Page; sessions: EditorSessions }) {
 		editor.scrollDOM.scrollTop = top;
 	}, [reset, page]);
 
+	const tree = indexTree(workspace.pages, workspace.collapsed);
 	return (
-		<>
-			<div className="page-heading">
-				<input
-					aria-label="Page title"
-					placeholder="Untitled"
-					ref={title}
-					onSelect={(e) => {
-						const { selectionStart, selectionEnd, selectionDirection } =
-							e.currentTarget;
-						titleSelection.current = [
-							selectionStart ?? 0,
-							selectionEnd ?? 0,
-							selectionDirection ?? "none",
-						];
-					}}
-					value={page.title}
-					onChange={(event) =>
-						workspace.edit(page.id, { title: event.target.value })
-					}
-					onKeyDown={(event) => {
-						if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-							event.preventDefault();
-							view.current?.focus();
+		<div className="node-work">
+			<div className="node-path">
+				<button
+					type="button"
+					aria-label="Show all nodes"
+					onClick={() => workspace.showDashboard(true)}
+				>
+					Nodes
+				</button>
+				{[...tree.ancestors(page.id)].reverse().map((id) => {
+					const parent = tree.byId.get(id);
+					return (
+						parent && (
+							<button
+								type="button"
+								key={id}
+								onClick={() => workspace.select(id)}
+							>
+								{nameOf(parent)}
+							</button>
+						)
+					);
+				})}
+				<span>{nameOf(page)}</span>
+				<button
+					type="button"
+					className="copy-number"
+					aria-label={`Copy node number ${page.id}`}
+					title="Copy node number"
+					onClick={async () => {
+						try {
+							await window.pages.copyNodeNumber(page.id);
+							report("Copied");
+						} catch {
+							report("Copy failed");
 						}
 					}}
-				/>
-				<PageHistory workspace={workspace} page={page} />
+					onBlur={() => report("")}
+				>
+					{copy || `#${page.id}`}
+				</button>
 			</div>
-			<Conversations workspace={workspace} page={page.id} />
-			<div className="editor" ref={host} />
-		</>
+			<div className="side-middle">
+				<NodePage
+					node={{ kind: "node", id: String(page.id), name: nameOf(page) }}
+					open={(target) => workspace.select(Number(target.id))}
+					heading={
+						<div className="page-heading">
+							<input
+								aria-label="Page title"
+								placeholder="Untitled"
+								ref={title}
+								onSelect={(e) => {
+									const { selectionStart, selectionEnd, selectionDirection } =
+										e.currentTarget;
+									titleSelection.current = [
+										selectionStart ?? 0,
+										selectionEnd ?? 0,
+										selectionDirection ?? "none",
+									];
+								}}
+								value={page.title}
+								onChange={(event) =>
+									workspace.edit(page.id, { title: event.target.value })
+								}
+								onKeyDown={(event) => {
+									if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+										event.preventDefault();
+										view.current?.focus();
+									}
+								}}
+							/>
+							<PageHistory workspace={workspace} page={page} />
+						</div>
+					}
+				>
+					<div className="editor" ref={host} />
+				</NodePage>
+			</div>
+			<div className="node-related">
+				<Conversations workspace={workspace} page={page.id} />
+			</div>
+		</div>
 	);
 }
 
@@ -387,14 +471,19 @@ function App() {
 		const nav = document.querySelector("nav");
 		if (nav && tree !== undefined) nav.scrollTop = tree;
 		if (!focus) return;
-		const target = focus.startsWith("page-")
-			? document.getElementById(focus)
-			: focus === "reply"
-				? document.querySelector<HTMLElement>(".chat .composer textarea")
-				: focus === "title"
-					? document.querySelector<HTMLElement>('[aria-label="Page title"]')
-					: null;
-		// On narrow windows an open conversation hides the editor.
+		const target =
+			focus === "journal"
+				? document.querySelector<HTMLElement>(
+						'.chat-views [aria-pressed="true"]',
+					)
+				: focus.startsWith("page-")
+					? document.getElementById(focus)
+					: focus === "reply"
+						? document.querySelector<HTMLElement>(".chat .composer textarea")
+						: focus === "title"
+							? document.querySelector<HTMLElement>('[aria-label="Page title"]')
+							: null;
+		// A full-width chat can cover the editor.
 		const preferred =
 			target ?? document.querySelector<HTMLElement>(".cm-content");
 		const visible = preferred?.checkVisibility({ visibilityProperty: true })
@@ -649,12 +738,14 @@ workspace.capture = () => {
 	captureEditor?.();
 	const active = document.activeElement;
 	const tree = document.querySelector("nav")?.scrollTop ?? 0;
-	const focus = active?.matches(".page")
-		? active.id
-		: active?.matches(".composer textarea")
-			? "reply"
-			: active?.matches('[aria-label="Page title"]')
-				? "title"
-				: "markdown";
+	const focus = active?.closest(".chat-views")
+		? "journal"
+		: active?.matches(".page")
+			? active.id
+			: active?.matches(".composer textarea")
+				? "reply"
+				: active?.matches('[aria-label="Page title"]')
+					? "title"
+					: "markdown";
 	return { tree, focus };
 };

@@ -6831,7 +6831,9 @@ test("narrow restore focuses the visible Journal control", async (t) => {
 	await d.body().focus();
 	await d.close();
 	win = await reopenTab(await d.launch(d.profile, undefined, [740, 640]));
-	await expect(button("Journal")).toBeFocused();
+	// The stacked editor remains visible, so its saved focus survives too.
+	await expect(d.body()).toBeFocused();
+	await expect(button("Journal")).toHaveAttribute("aria-pressed", "true");
 	await d.close();
 });
 
@@ -8391,7 +8393,13 @@ test("Act panel sends once, keeps drafts and exposes the exact approval and unce
 test("Nodes counts Markdown tasks, shares the menu and returns to the folded branch", async (t) => {
 	const d = desktop(t);
 	seedTree(t, d.profile, d.database, [
-		[1, "a", "Coast", "- [ ] a\n- [x] b\n\n~~~\n- [ ] sample\n~~~", null],
+		[
+			1,
+			"a",
+			"Coast",
+			"## Coast\n\nCheck `wind`\n\n- [ ] a\n- [x] b\n\n~~~\n- [ ] sample\n~~~",
+			null,
+		],
 		[2, "b", "Cliff", "- [ ] c\n- [ ] d", 1],
 	]);
 	const win = await d.launch();
@@ -8407,6 +8415,26 @@ test("Nodes counts Markdown tasks, shares the menu and returns to the folded bra
 	await win.keyboard.press("Escape");
 	await list.getByRole("link", { name: "Coast" }).click();
 	await expect(d.title()).toHaveValue("Coast");
+	const lines = win.locator(".editor .cm-line");
+	await expect(lines.first()).toHaveText("## Coast");
+	await expect(lines.first().locator("span").first()).toHaveCSS(
+		"font-family",
+		/Source Serif/,
+	);
+	await expect(lines.nth(2)).toHaveCSS("font-family", /DashboardInter/);
+	await expect(lines.nth(2)).toHaveCSS("font-size", "16px");
+	await expect(lines.nth(2).getByText("wind", { exact: true })).toHaveCSS(
+		"font-family",
+		/monospace/,
+	);
+	const number = button("Copy node number 1");
+	await number.click();
+	await expect(number).toHaveText("Copied");
+	await d.body().press("Control+End");
+	await d.body().press("Control+v");
+	await expect(d.body()).toContainText("~~~1");
+	await d.body().press("Control+z");
+	await d.saved();
 	await button("Back").click();
 	await expect(button("Unfold Coast")).toBeVisible();
 	await button("New conversation on Coast").click();

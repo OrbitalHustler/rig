@@ -209,9 +209,9 @@ input:focus {
 }
 .editor .cm-scroller {
 	font:
-		14px / 1.7 "Adwaita Mono",
-		"DejaVu Sans Mono",
-		monospace;
+		16px / 1.65 DashboardInter,
+		system-ui,
+		sans-serif;
 	overflow: auto;
 }
 .editor .cm-content {

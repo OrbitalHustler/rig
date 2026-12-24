@@ -63,7 +63,7 @@
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) 94px auto;
 	height: auto;
-	scroll-margin-block: 3px;
+	scroll-margin-block: 6px;
 	text-align: left;
 	row-gap: 0;
 	flex: 1;
@@ -175,7 +175,7 @@
 		justify-self: end;
 	}
 }
-@container (max-width: 365px) {
+@container (max-width: 425px) {
 	.session .session-open[aria-expanded] .session-meta {
 		grid-column: 1 / -1;
 	}
@@ -271,4 +271,42 @@
 	display: block;
 	font: 11px monospace;
 	margin-top: 5px;
+}
+.session-details strong:has(.db-badge) {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	--size: 19px;
+}
+.session .session-details strong > span {
+	display: flex;
+}
+.session-details strong bdi {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.session-details strong small {
+	flex: none;
+	font-size: 12px;
+	font-weight: 400;
+	color: var(--muted);
+}
+.node-related .session {
+	margin-block: 5px;
+	border: 1px solid #24262a;
+	background: #131417;
+	border-radius: 10px;
+	padding: 4px 6px;
+}
+.node-related .session:has([aria-expanded="true"]) {
+	border-color: #526787;
+}
+.node-related .session button:not(.session-open) {
+	font-size: 12px;
+	padding-inline: 5px;
+	color: #a5a9b3;
+}
+.node-related .new-conversation {
+	gap: 6px;
 }
