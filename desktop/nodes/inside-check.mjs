@@ -30,6 +30,14 @@ export async function inside(visit, proof, width) {
 	);
 	await expect(region("Finished lately")).toContainText("First edition");
 	await expect(region("Moved elsewhere")).toContainText("Print layout");
+	await expect(middle.locator(".node-copy h2")).toHaveCSS("font-size", "32px");
+	assert(
+		await middle.evaluate(() =>
+			Array.from(document.fonts).some(
+				(f) => f.family === "Source Serif" && f.status === "loaded",
+			),
+		),
+	);
 	await shot("node");
 	await button(side, "Older · 3 conversations").click();
 	const search = side.getByRole("searchbox");

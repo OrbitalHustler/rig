@@ -3,6 +3,8 @@
 	--raised: #21242a;
 	--edge: #292c33;
 	--size: 23px;
+	--name-gap: 7px;
+	--name-inset: calc(var(--size) + var(--name-gap));
 	display: grid;
 	height: calc(100dvh - 40px);
 	grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -98,7 +100,7 @@
 .side-list :is(.side-name, .side-tree, .side-source) a {
 	display: inline-flex;
 	align-items: center;
-	gap: 7px;
+	gap: var(--name-gap);
 	min-width: 0;
 	color: var(--ink);
 	text-decoration: none;
@@ -121,8 +123,12 @@
 	border-radius: 6px;
 	padding-inline: 6px;
 }
+.side-summary p,
+.side-summary .wait-links {
+	margin-inline-start: var(--name-inset);
+}
 .side-summary p {
-	margin: 4px 0 0 30px;
+	margin-block: 4px 0;
 	color: #abb0ba;
 	font-size: 13px;
 }
@@ -140,6 +146,7 @@
 	padding-left: 18px;
 	margin-bottom: 9px;
 	--size: 20px;
+	--name-inset: calc(var(--size) + var(--name-gap));
 }
 .side-worker::before {
 	content: "";
@@ -188,6 +195,7 @@
 	stroke-width: 1.1;
 }
 .side-head .side-name {
+	gap: var(--name-gap);
 	height: auto;
 	flex: 1;
 	text-align: left;
@@ -219,7 +227,7 @@
 	background: transparent;
 }
 .side-reader .read-header {
-	padding: 0 0 6px 4px;
+	padding: 0 0 6px var(--name-inset);
 	border: 0;
 }
 .side-reader .read-header :is(h1, .read-status),

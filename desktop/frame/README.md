@@ -1,0 +1,35 @@
+# One frame for Rig
+
+**Find who needs me and come back where I was.** One session, facts per connection. R offers another window (Ctrl+Shift+N). The 44 px top bar drags the window. Keep all three window controls reachable when tabs overflow.
+
+## What belongs here
+
+All of this computer is fixed. Custom spaces store chosen node IDs, loose conversations and workspaces. Show chosen nodes without a chosen ancestor as roots in tree order. Include all descendants. Move a branch out and it leaves unless independently chosen. The editor shows picks beside the result and explains inherited membership. No exclusions. In All, offer New space on a node or Go to its space for an existing single-root choice.
+
+One linked member brings the team. Two projects can share a team, counted once in each and once in All. Use rules attention and activity by ID. Watching never changes membership. Unlinked conversations appear in All and their starting space. “No node” and “In Kitchen” change the node or spaces. On linking, drop that loose choice and follow the node. Include workspaces through recorded links and teams only.
+
+## Four lists
+
+Below Go to anything show Spaces with attention and working counts, Conversations in dashboard order with workers indented, Nodes and active Workspaces (folded, empty today). Temporarily reveal an outside branch or team reached by link without changing counts. Use 12 px steps, guides, brighter ancestors and hover overflow. Start at 236 to 330 px, narrow below 1100 px. Ctrl+B switches to letters and badges. Arrows fold, headings fill and restore. Drag dividers and right edge, double click resets. Respect reduced motion.
+
+Keep For you behind the dashboard count. Its unique job is jumping to an urgent row, even deep down. Show all in page order with reason and pilot. Sidebar clicks open tabs.
+
+Ctrl+K or + opens Finder. Empty shows spaces needing attention first, then others in sidebar order. Match all words anywhere in names, ignoring case, across this computer. Group by spaces, conversations including history, nodes, workspaces. Keep space order, otherwise prefixes first then source order. Seven per group with paths. Keep exact #ID lookup, arrows, Enter and Escape.
+
+## Opening and returning
+
+One function takes kind, ID, origin and modifier. Dashboard, sidebar and search select a matching middle in this space or create a tab. Ctrl or middle click stays behind. Conversations and Nodes are fixed dashboards. Select exactly one dashboard or tab. Within tabs, links open beside. Arrow, double click and Alt+click change the middle. A held pin stays left, links there change the middle. Alt+N starts beside or, from dashboards, in a tab.
+
+Alt+C/V selects dashboards, Alt+1–9 tabs, Alt+W closes. Alt+Shift with digits or up/down changes space, Alt+backtick returns. Back and Forward restore visits including the right side. A fresh visit clears Forward. News and background opens leave history alone.
+
+## One layout value
+
+Electron main owns ordered spaces, picks, pins, held item and tabs with stable IDs, last view and optional names overriding the middle title. Each window remembers bounds, sidebar sizes and folds, selected space, selection per space, history and visits. Save middle, right, Also open with sources, folds, scroll anchors and focus per visit. Reuse body-checked editor positions. Drafts stay with their owners.
+
+Seed a first visit from the shared last view. Moving updates that default and only this window. Close everywhere, selecting next, previous or Conversations as needed. Undo for eight seconds restores the slot without stealing focus. Skip deleted targets only after complete inventory. Preserve undoable node slots. Missing right folds, missing space returns to All.
+
+## Takeover
+
+1. Preview all four screens. Replace preview tabs and page-only navigation.ts with pure transitions. Reuse Finder and tab-bar.tsx reveal. Test Back to a scrolled worker with draft intact at both widths.
+2. Replace app.tsx’s tree and tab strip around existing editing, management and saving. Pass layout through main.cjs and Core unread, replacing field picking and pages.rs’s typed layout.
+3. Before enabling more windows, register IPC once and check each sender. Main serializes actions by ID, broadcasts changes and saves one snapshot at a time. Report failure and retry latest. Test concurrent rename and scroll, close during navigation, deletion and restoring both windows after restart from the last confirmed save.

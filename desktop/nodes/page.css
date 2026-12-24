@@ -1,3 +1,8 @@
+@font-face {
+	font-family: "Source Serif";
+	src: url("./source-serif-4-latin-wght-normal.woff2") format("woff2");
+	font-weight: 200 900;
+}
 .node-page {
 	height: 100%;
 	display: flex;
@@ -25,8 +30,10 @@
 }
 .node-copy h2 {
 	margin: 0 0 22px;
+	letter-spacing: -0.005em;
 	font:
-		600 32px / 1.2 Georgia,
+		600 32px / 1.2 "Source Serif",
+		Georgia,
 		serif;
 }
 .side-reader .node-copy h2 {

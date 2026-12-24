@@ -57,6 +57,19 @@ export async function beside(visit, proof, width) {
 			),
 		).toHaveAttribute("data-activity", activity);
 	};
+	const edges = await side
+		.locator(".side-summary .wait-links")
+		.evaluateAll((list) =>
+			list.map((wait) => {
+				const name = wait
+					.closest(".side-worker,article")
+					.querySelector(".side-name b");
+				return [name, wait, wait.nextElementSibling].map(
+					(el) => el.getBoundingClientRect().left,
+				);
+			}),
+		);
+	assert(edges.length > 1 && edges.every((line) => new Set(line).size === 1));
 	await verifyBadges("Waiting");
 	await shot("start");
 	assert(
