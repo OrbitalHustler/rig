@@ -81,7 +81,7 @@ fn voices_use_only_the_recorded_identity() {
     };
     let mut copy = row.clone();
     copy["id"] = json!("copy");
-    let page=reader.read(None,|m,_|if m=="thread/turns/list"{Ok(headers())}else{Ok(json!({"data":[{"turnId":TURN,"item":row},{"turnId":TURN,"item":copy}],"nextCursor":null}))}).unwrap();
+    let page=reader.read(None,|m,_|if m=="thread/turns/list"{Ok(headers())}else{Ok(json!({"data":[{"turnId":TURN,"item":copy},{"turnId":TURN,"item":row}],"nextCursor":null}))}).unwrap();
     let items = &json!(page.turns)[0]["items"];
     assert_eq!(items[0]["from"]["id"], "7");
     assert_eq!(items[1]["from"], "user");
@@ -119,11 +119,40 @@ fn private_history() {
         thread: &thread,
         ..reader()
     };
+    if let Ok(anchor) = env::var("RIG_TEST_ANCHOR") {
+        let now = std::time::Instant::now();
+        let head = source.page(None).unwrap();
+        let elapsed = now.elapsed();
+        let last = head.turns.last().unwrap();
+        let key = last.id.clone();
+        let seek = |item: String, forward: bool| {
+            source
+                .page(Some(&Edge {
+                    turn: key.clone(),
+                    item: Some(item),
+                    around: !forward,
+                    forward,
+                    ..Edge::default()
+                }))
+                .unwrap()
+        };
+        let now = std::time::Instant::now();
+        let middle = seek(anchor, false);
+        println!("first {:?} around {:?}", elapsed, now.elapsed());
+        assert_eq!(last.items.len(), 48);
+        assert_eq!(middle.turns[0].items.len(), 49);
+        assert!(
+            seek(last.items.last().unwrap().id.clone(), true).turns[0]
+                .items
+                .is_empty()
+        );
+        return;
+    }
     let mut earlier = None;
     loop {
         let page = source.page(earlier.as_ref()).unwrap();
         println!("PAGE {}", json!(page.turns));
-        earlier = page.earlier;
+        earlier = page.slice.earlier;
         if earlier.is_none() {
             break;
         }
@@ -190,4 +219,146 @@ fn summary_marks_missing_turns_and_numbers_only_supplied_sources() -> Result<()>
     assert!(input.to_string().len() < 128 * 1024);
     assert!(messages(vec![line()]).is_empty());
     Ok(())
+}
+
+#[test]
+fn seek_by_item_and_update_only_open_steps() {
+    let mut edge = Edge {
+        turn: TURN.into(),
+        item: Some("4000".into()),
+        around: true,
+        ..Edge::default()
+    };
+    let mut calls = vec![];
+    let mut query = |edge: &Edge, rev: &str| {
+        let page = reader()
+            .read(Some(edge), |method, p| {
+                if method == "thread/turns/list" {
+                    let mut h = headers();
+                    h["itemsRevision"] = json!(rev);
+                    return Ok(h);
+                }
+                let ids = if method == "thread/items/read" {
+                    p["itemIds"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|i| i.as_str().unwrap().parse().unwrap())
+                        .collect::<Vec<i32>>()
+                } else {
+                    let a: i32 = p["cursor"]["itemId"].as_str().unwrap().parse().unwrap();
+                    let sign = if p["sortDirection"] == "asc" { 1 } else { -1 };
+                    (1..=p["limit"].as_i64().unwrap() as i32)
+                        .map(|i| a + sign * i)
+                        .collect()
+                };
+                calls.push(ids.len());
+                let items = ids
+                    .into_iter()
+                    .map(|i| {
+                        let mut v = line();
+                        v["item"]["id"] = json!(i.to_string());
+                        v["item"]["command"] = json!("界".repeat(500));
+                        v
+                    })
+                    .collect::<Vec<_>>();
+                Ok(json!({"data":items,"nextCursor":"more"}))
+            })
+            .unwrap();
+        assert!(page.slice.more);
+        json!(page.turns)[0]["items"].clone()
+    };
+    let part = query(&edge, "a");
+    assert_eq!(part[0]["id"], "3976");
+    assert_eq!(part[48]["id"], "4024");
+    assert_eq!(part[24]["label"].as_str().unwrap().chars().count(), 201);
+    edge.item = Some("4024".into());
+    edge.around = false;
+    edge.forward = true;
+    edge.open.push("3980".into());
+    let delta = query(&edge, "b");
+    assert_eq!(delta[0]["id"], "3980");
+    assert_eq!(delta[1]["id"], "4025");
+    assert_eq!(calls, [24, 24, 1, 48, 1]);
+}
+
+#[test]
+fn short_turns_cross_header_pages_in_both_directions() -> Result<()> {
+    let read = |edge: Option<&Edge>| {
+        let mut ids = vec![];
+        let slice = slice(
+            "chat",
+            edge,
+            |method, p| {
+                if method == "thread/turns/list" {
+                    let from = p["cursor"].as_str().unwrap_or("0").parse::<usize>()?;
+                    let end = 110.min(from + p["limit"].as_u64().unwrap() as usize);
+                    let rows = (from..end)
+                        .map(|n| json!({"id":n.to_string()}))
+                        .collect::<Vec<_>>();
+                    return Ok(json!({"data":rows,"nextCursor":(end<110).then(||end.to_string())}));
+                }
+                let mut rows = vec![];
+                if p["cursor"].is_null() {
+                    rows.push(json!({"turnId":p["turnId"],"item":{"id":"one"}}))
+                }
+                Ok(json!({"data":rows,"nextCursor":null}))
+            },
+            |header, items, _, _, _| {
+                assert_eq!(items.len(), 1);
+                ids.push(id(header)?.parse::<usize>()?);
+                Ok(())
+            },
+        )?;
+        Ok::<_, anyhow::Error>((ids, slice))
+    };
+    let mut edge = None;
+    let mut all = vec![];
+    loop {
+        let (part, slice) = read(edge.as_ref())?;
+        all.extend(part.into_iter().rev());
+        edge = slice.earlier;
+        if edge.is_none() {
+            break;
+        }
+    }
+    assert_eq!(all, (0..110).collect::<Vec<_>>());
+    let (middle, page) = read(Some(&Edge {
+        turn: "96".into(),
+        item: Some("one".into()),
+        around: true,
+        ..Edge::default()
+    }))?;
+    assert_eq!(middle, (85..=107).rev().collect::<Vec<_>>());
+    assert!(page.more);
+    assert_eq!(read(page.earlier.as_ref())?.0, [109, 108]);
+    Ok(())
+}
+
+#[test]
+fn missing_anchor_resets_but_transport_failure_does_not() {
+    let edge = Edge {
+        turn: TURN.into(),
+        item: Some("gone".into()),
+        forward: true,
+        open: vec!["open".into()],
+        ..Edge::default()
+    };
+    for missing in [false, true] {
+        let result = reader().read(Some(&edge), |method, _| {
+            if method == "thread/turns/list" {
+                return Ok(headers());
+            }
+            assert_eq!(method, "thread/items/list");
+            if missing {
+                return Err(super::super::super::MissingAnchor.into());
+            }
+            anyhow::bail!("Disconnected")
+        });
+        if missing {
+            assert!(result.unwrap().slice.reset)
+        } else {
+            assert!(result.is_err())
+        }
+    }
 }

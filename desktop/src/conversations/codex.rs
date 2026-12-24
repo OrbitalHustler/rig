@@ -72,7 +72,22 @@ enum Purpose {
     Messaging,
 }
 
+#[derive(Debug)]
+struct MissingAnchor;
+impl std::fmt::Display for MissingAnchor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Missing history anchor")
+    }
+}
+impl std::error::Error for MissingAnchor {}
 fn result(mut reply: Value) -> Result<Value> {
+    if reply["error"]["code"] == -32602
+        && reply["error"]["message"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("cursor.itemId does not identify"))
+    {
+        return Err(MissingAnchor.into());
+    }
     ensure!(
         reply.get("method").is_none()
             && reply.get("error").is_none()

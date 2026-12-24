@@ -393,7 +393,8 @@ fn private_act() -> Result<()> {
     let see = See::default();
     match op.as_str() {
         "partial" => ensure!(
-            s.observe(&see, &mut db, &[&id]).is_err(),
+            s.observe(&see, &mut db, &[&id, &env::var("ACT_OLDER")?])
+                .is_err(),
             "Expected loss on page two"
         ),
         "observe" => {

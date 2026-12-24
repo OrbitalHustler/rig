@@ -156,6 +156,7 @@ struct Current {
 
 #[derive(Debug)]
 struct Saved {
+    created: u64,
     id: i64,
     binding: Binding,
     request: Send,
@@ -171,7 +172,7 @@ struct Saved {
 fn lookup(db: &Connection, client: &str) -> Result<Option<Saved>> {
     let mut stmt = db.prepare(
         "SELECT id,binding,request,evidence,queue,read_turn,item,removal,
-            diagnostic,confirmed,conflict
+            diagnostic,confirmed,conflict,created
         FROM attempt WHERE client=?",
     )?;
     let mut rows = stmt.query([client])?;
@@ -187,6 +188,7 @@ fn lookup(db: &Connection, client: &str) -> Result<Option<Saved>> {
         _ => bail!("Bad evidence"),
     };
     Ok(Some(Saved {
+        created: r.get(11)?,
         id: r.get(0)?,
         binding: serde_json::from_str(&r.get::<_, String>(1)?)?,
         request: serde_json::from_str(&r.get::<_, String>(2)?)?,

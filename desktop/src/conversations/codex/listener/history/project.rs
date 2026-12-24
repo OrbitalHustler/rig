@@ -116,7 +116,11 @@ pub(super) fn body(v: &Value, known: Option<Attribution>, running: bool) -> Resu
     };
     Ok(Body::Step {
         action,
-        label,
+        label: if kind == "commandExecution" && label.chars().count() > 200 {
+            format!("{}…", label.chars().take(200).collect::<String>())
+        } else {
+            label
+        },
         state,
         duration_ms: v["durationMs"].as_u64(),
         exit_code: v["exitCode"].as_i64().map(i32::try_from).transpose()?,
@@ -131,13 +135,20 @@ pub(super) fn detail(v: &Value) -> Result<Vec<Part>> {
     let mut out = vec![];
     let fields: &[&str] = match field(v, "type")? {
         "commandExecution" => {
-            // The command is already the step title. It is never output.
+            if let Some(command) = v["command"].as_str().filter(|s| s.chars().count() > 200) {
+                out.push(text(command));
+            }
+            if v["status"] == "inProgress" {
+                out.push(text("Running…"));
+                return Ok(out);
+            }
             let output = match v.get("aggregatedOutput") {
                 Some(Value::String(s)) if !s.is_empty() => s,
                 Some(Value::String(_) | Value::Null) => "No output",
                 _ => bail!("Missing or invalid command output"),
             };
-            return Ok(vec![text(output)]);
+            out.push(text(output));
+            return Ok(out);
         }
         "fileChange" => {
             for c in array(v, "changes")? {

@@ -79,16 +79,15 @@ impl Client {
         b: &Budget,
         method: &str,
         mut params: Value,
-        mut visit: impl FnMut(Value) -> Result<()>,
+        mut visit: impl FnMut(Value) -> Result<bool>,
     ) -> Result<()> {
         let mut cursors = HashSet::new();
-        if method != "thread/queue/list" {
+        if method != "thread/queue/list" && params["sortDirection"].is_null() {
             params["sortDirection"] = json!("asc");
         }
         params["limit"] = json!(100);
         params["cursor"] = Value::Null;
         loop {
-            ensure!(cursors.len() < 100, "Too many history pages");
             let page = b.wait(self.call(method, params.clone()))?;
             let cursor = page
                 .get("nextCursor")
@@ -101,8 +100,7 @@ impl Client {
                     "Invalid history cursor"
                 );
             }
-            visit(page)?;
-            if cursor.is_null() {
+            if !visit(page)? || cursor.is_null() {
                 return Ok(());
             }
             params["cursor"] = cursor;
@@ -141,7 +139,7 @@ impl Client {
                     }
                     turns.push(header);
                 }
-                Ok(())
+                Ok(true)
             },
         )?;
         Ok(Index {
@@ -186,7 +184,7 @@ impl Client {
                         );
                         items.push(item);
                     }
-                    Ok(())
+                    Ok(true)
                 },
             )?;
             ensure!(!items.is_empty(), "Missing turn items");

@@ -88,6 +88,7 @@ async function fingerprint(body: string) {
 }
 type Side = { open?: string; extra: { target: Target; source: Target }[] };
 export type Layout = {
+	reading?: [string, import("./conversation/Conversation").ReadingPlace][];
 	second?: { currentSpace: string; views: Layout[] };
 	history?: Pick<State, "back" | "forward">;
 	choice?: import("./frame/spaces").Choice;
@@ -218,6 +219,7 @@ export class Navigation {
 				? { back: this.state.back, forward: this.state.forward }
 				: undefined,
 			resume,
+			reading: [...this.reading],
 			journals: [...this.journals],
 			rail: this.rail,
 			names: [...this.names],
@@ -227,6 +229,7 @@ export class Navigation {
 	async load(layout: Layout | null, restore = false) {
 		this.state.selected = "dashboard";
 		if (!layout) return;
+		for (const [id, place] of layout.reading ?? []) this.reading.set(id, place);
 		Object.assign(this.rail, layout.rail);
 		if (!layout.rail?.folders) {
 			this.rail.folded = [...new Set([...(this.rail.folded ?? []), 3])];

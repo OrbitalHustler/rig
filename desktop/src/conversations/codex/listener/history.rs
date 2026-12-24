@@ -34,11 +34,27 @@ pub(crate) struct Earlier {
     revision: Value,
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct Edge {
+    pub turn: String,
+    pub item: Option<String>,
+    pub forward: bool,
+    pub around: bool,
+    pub open: Vec<String>,
+}
+
+#[derive(Default)]
+pub(in crate::conversations::codex) struct Slice {
+    pub revision: Value,
+    pub earlier: Option<Edge>,
+    pub more: bool,
+    pub reset: bool,
+}
+
 pub(crate) struct Page {
     pub turns: Vec<Turn>,
     pub folders: Vec<Use>,
-    pub earlier: Option<Earlier>,
-    pub revision: Value,
+    pub(in crate::conversations::codex) slice: Slice,
     pub users: Vec<Value>,
     pub running: Option<String>,
 }
@@ -60,8 +76,7 @@ fn id(v: &Value) -> Result<&str> {
         .context("Missing history ID")
 }
 
-/// Both the command and the window read the same bounded page. Each
-/// projects only what its consumer needs. No tool output or image blobs.
+/// Excerpts and folder indexing need whole turns.
 pub(in crate::conversations::codex) fn visit(
     thread: &str,
     earlier: Option<&Earlier>,
@@ -149,9 +164,176 @@ fn filtered(
     ))
 }
 
+// Seek by visible IDs, not saved Codex cursors. itemsRevision changes even
+// on append. It must agree across calls WITHIN a page.
+const LIMIT: usize = 48;
+pub(in crate::conversations::codex) fn slice(
+    thread: &str,
+    edge: Option<&Edge>,
+    mut call: impl FnMut(&str, Value) -> Result<Value>,
+    mut project: impl FnMut(&Value, Vec<Value>, bool, bool, bool) -> Result<()>,
+) -> Result<Slice> {
+    let params = json!({"threadId":thread,"itemsView":"notLoaded","sortDirection":"desc","limit":if edge.is_some(){100}else{12}});
+    let head = call("thread/turns/list", params.clone())?;
+    let revision = &head["itemsRevision"];
+    ensure!(
+        revision.is_string() || revision.is_null(),
+        "Invalid history revision"
+    );
+    let mut slice = Slice {
+        revision: revision.clone(),
+        ..Slice::default()
+    };
+    let mut headers = data(&head)?.to_vec();
+    let mut next = cursor(&head)?.map(str::to_owned);
+    let mut seen = HashSet::new();
+    let mut index = 0;
+    if let Some(edge) = edge {
+        index = loop {
+            if let Some(n) = headers.iter().position(|t| t["id"] == edge.turn)
+                && (edge.forward || n + 12 < headers.len() || next.is_none())
+            {
+                break n;
+            }
+            let Some(c) = next.take() else {
+                return Ok(Slice {
+                    reset: true,
+                    ..Slice::default()
+                });
+            };
+            ensure!(seen.insert(c.clone()), "Repeated cursor");
+            let mut query = params.clone();
+            query["cursor"] = json!(c);
+            let page = call("thread/turns/list", query)?;
+            ensure!(page["itemsRevision"] == *revision, "History changed");
+            headers.extend_from_slice(data(&page)?);
+            next = cursor(&page)?.map(str::to_owned);
+        };
+    }
+    // The two halves of a seek use the same exclusive walks as scrolling.
+    let around = edge.is_some_and(|e| e.around);
+    let forward = edge.is_some_and(|e| e.forward);
+    let mut pages = vec![];
+    let mut center = vec![];
+    for asc in [false, true] {
+        if !around && asc != forward {
+            continue;
+        }
+        let start = index + usize::from(!asc && edge.is_some_and(|e| e.item.is_none()));
+        let count = if asc {
+            index + 1
+        } else {
+            headers.len() - start
+        };
+        let mut remaining = if around { LIMIT / 2 } else { LIMIT };
+        let mut turns = HashSet::new();
+        for n in 0..count.min(12) {
+            let header = &headers[if asc { index - n } else { start + n }];
+            let turn = id(header)?;
+            ensure!(turns.insert(turn), "Duplicate turn");
+            let boundary = edge.filter(|e| e.turn == turn);
+            let anchor = boundary
+                .and_then(|e| e.item.as_ref())
+                .map(|item| json!({"type":"item","itemId":item}));
+            let mut request = json!({"threadId":thread,"turnId":turn,"deferImages":true,"deferOutput":{"commandExecution":true,"mcpToolCall":true}});
+            let mut entries = vec![];
+            let mut query = request.clone();
+            request["sortDirection"] = json!(if asc { "asc" } else { "desc" });
+            request["limit"] = json!(remaining);
+            request["cursor"] = json!(anchor);
+            let result = match call("thread/items/list", request) {
+                Err(err) if anchor.is_some() && err.is::<super::super::MissingAnchor>() => {
+                    return Ok(Slice {
+                        reset: true,
+                        ..Slice::default()
+                    });
+                }
+                other => other?,
+            };
+            let rows = data(&result)?;
+            let partial = cursor(&result)?.is_some();
+            ensure!(
+                rows.len() <= remaining && (!partial || !rows.is_empty()),
+                "Invalid item page"
+            );
+            remaining -= rows.len();
+            if asc && let Some(e) = boundary {
+                if around {
+                    entries = std::mem::take(&mut center);
+                    let key = e.item.as_ref().context("Missing saved item")?;
+                    query["itemIds"] = json!([key]);
+                    let reply = call("thread/items/read", query)?;
+                    let [entry] = data(&reply)? else {
+                        anyhow::bail!("Missing saved item")
+                    };
+                    ensure!(id(&entry["item"])? == key, "Wrong saved item");
+                    entries.push(entry.clone());
+                } else {
+                    for chunk in e.open.chunks(100) {
+                        query["itemIds"] = json!(chunk);
+                        let reply = call("thread/items/read", query.clone())?;
+                        ensure!(data(&reply)?.len() == chunk.len(), "Missing open item");
+                        entries.extend_from_slice(data(&reply)?);
+                    }
+                }
+            }
+            entries.extend_from_slice(rows);
+            let mut ids = HashSet::new();
+            for entry in &entries {
+                ensure!(
+                    entry["turnId"] == turn && ids.insert(id(&entry["item"])?),
+                    "Invalid history item"
+                );
+            }
+            if !asc {
+                entries.reverse();
+            }
+            let end = if asc { !partial } else { boundary.is_none() };
+            let latest = data(&head)?.first() == Some(header);
+            let stop = partial || remaining == 0 || n == 11 || n + 1 == count;
+            if stop && (partial || n + 1 < count || (!asc && next.is_some())) {
+                if asc {
+                    slice.more = true;
+                } else {
+                    slice.earlier = Some(Edge {
+                        turn: turn.into(),
+                        item: if partial {
+                            Some(id(&entries[0]["item"])?.into())
+                        } else {
+                            None
+                        },
+                        ..Edge::default()
+                    });
+                }
+            }
+            if around && !asc && boundary.is_some() {
+                center = entries;
+            } else if end || !entries.is_empty() {
+                pages.push((header, entries, latest, end, !partial && boundary.is_none()));
+            }
+            if stop {
+                break;
+            }
+        }
+        if !asc {
+            pages.reverse();
+        }
+    }
+    let check = call("thread/turns/list", params)?;
+    ensure!(
+        check["itemsRevision"] == *revision && data(&check)? == data(&head)?,
+        "History changed while reading"
+    );
+
+    for (header, entries, latest, end, complete) in pages {
+        project(header, entries, latest, end, complete)?;
+    }
+    Ok(slice)
+}
+
 impl Reader<'_> {
     #[allow(dead_code)] // Also usable without an existing provider session.
-    pub(crate) fn page(&self, earlier: Option<&Earlier>) -> Result<Page> {
+    pub(crate) fn page(&self, earlier: Option<&Edge>) -> Result<Page> {
         let b = Budget::new()?;
         let mut client = Client::open(&b, self.root, super::Purpose::Messaging)?;
         self.read(earlier, |method, params| {
@@ -161,78 +343,82 @@ impl Reader<'_> {
 
     pub(in crate::conversations::codex) fn read(
         &self,
-        earlier: Option<&Earlier>,
+        earlier: Option<&Edge>,
         call: impl FnMut(&str, Value) -> Result<Value>,
     ) -> Result<Page> {
         let mut folders = vec![];
         let mut users = Vec::new();
         let mut running = None;
         let mut turns = vec![];
-        let (revision, earlier) = visit(self.thread, earlier, call, |header, entries, latest| {
-            let turn = id(header)?;
-            let phase = facts::turn(header, None)?.phase;
-            if let Some(u) = directories(header, &entries)? {
-                folders.push(u)
-            }
-            if latest && matches!(phase, Phase::Running(_)) {
-                running = Some(turn.to_owned());
-            }
-            let mut items = vec![];
-            for entry in entries {
-                let item = &entry["item"];
-                let key = id(item)?;
-                if item["type"] == "userMessage" {
-                    users.push(json!({"turn":turn,"item":key,"client":item["clientId"],
+        let slice = slice(
+            self.thread,
+            earlier,
+            call,
+            |header, entries, latest, at_end, complete| {
+                let turn = id(header)?;
+                let phase = facts::turn(header, None)?.phase;
+                if complete && let Some(u) = directories(header, &entries)? {
+                    folders.push(u)
+                }
+                if latest && matches!(phase, Phase::Running(_)) {
+                    running = Some(turn.to_owned());
+                }
+                let mut items = vec![];
+                for entry in entries {
+                    let item = &entry["item"];
+                    let key = id(item)?;
+                    if item["type"] == "userMessage" {
+                        users.push(json!({"turn":turn,"item":key,"client":item["clientId"],
                          "texts":item["content"].as_array().context("Invalid input")?.iter()
                            .filter(|p|p["type"]=="text").map(|p| &p["text"]).collect::<Vec<_>>()}));
+                    }
+                    items.push(SavedItem {
+                        id: key.to_owned(),
+                        at_ms: entry["startedAtMs"]
+                            .as_u64()
+                            .or_else(|| entry["completedAtMs"].as_u64()),
+                        body: project::body(
+                            item,
+                            (self.known)(self.thread, turn, key),
+                            matches!(phase, Phase::Running(_)),
+                        )?,
+                    });
                 }
-                items.push(SavedItem {
-                    id: key.to_owned(),
-                    at_ms: entry["startedAtMs"]
-                        .as_u64()
-                        .or_else(|| entry["completedAtMs"].as_u64()),
-                    body: project::body(
-                        item,
-                        (self.known)(self.thread, turn, key),
-                        matches!(phase, Phase::Running(_)),
-                    )?,
+                let end = match phase {
+                    Phase::Abandoned => Some(("Cut off", true)),
+                    Phase::Interrupted(_) => Some(("Stopped by you", false)),
+                    Phase::Failed(_) | Phase::UsageLimited => Some((
+                        header["error"]["message"].as_str().unwrap_or("Failed"),
+                        true,
+                    )),
+                    _ => None,
+                };
+                if at_end && let Some((text, error)) = end {
+                    // Codex item IDs are nonempty. This local notice is never fetchable.
+                    items.push(SavedItem {
+                        id: String::new(),
+                        at_ms: header["completedAt"]
+                            .as_u64()
+                            .and_then(|s| s.checked_mul(1000)),
+                        body: Body::Notice {
+                            text: text.into(),
+                            error,
+                        },
+                    });
+                }
+                turns.push(Turn {
+                    id: turn.to_owned(),
+                    items,
                 });
-            }
-            let end = match phase {
-                Phase::Abandoned => Some(("Cut off", true)),
-                Phase::Interrupted(_) => Some(("Stopped by you", false)),
-                Phase::Failed(_) | Phase::UsageLimited => Some((
-                    header["error"]["message"].as_str().unwrap_or("Failed"),
-                    true,
-                )),
-                _ => None,
-            };
-            if let Some((text, error)) = end {
-                // Codex item IDs are nonempty. This local notice is never fetchable.
-                items.push(SavedItem {
-                    id: String::new(),
-                    at_ms: header["completedAt"]
-                        .as_u64()
-                        .and_then(|s| s.checked_mul(1000)),
-                    body: Body::Notice {
-                        text: text.into(),
-                        error,
-                    },
-                });
-            }
-            turns.push(Turn {
-                id: turn.to_owned(),
-                items,
-            });
-            Ok(())
-        })?;
+                Ok(())
+            },
+        )?;
         Ok(Page {
             folders,
             turns,
             users,
             running,
-            revision,
-            earlier,
+            slice,
         })
     }
 

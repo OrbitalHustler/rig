@@ -1,5 +1,7 @@
+import { LRUCache } from "lru-cache";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { watch } from "../dashboard/see";
+import type { ReadingPlace } from "./Conversation";
 import type { Part, Turn } from "./contract";
 import type * as Saved from "./generated";
 
@@ -9,6 +11,7 @@ export type User = {
 	client: string | null;
 	texts: string[];
 	cards?: import("../writing/generated").Cards;
+	pending?: boolean;
 	provisional?: boolean;
 	source?: "Window" | "Command" | "Wake";
 };
@@ -16,6 +19,9 @@ type Page = {
 	turns: Saved.Turn[];
 	users: User[];
 	before: string | null;
+	item?: string | null;
+	more?: boolean;
+	reset?: boolean;
 	revision: string | null;
 	running: string | null;
 };
@@ -27,7 +33,18 @@ type News = { view: string } & (
 export interface Bridge {
 	talk(
 		id: string,
-		request: { kind: "page"; before: string | null },
+		request: { kind: "receipts"; clients: string[] },
+	): Promise<User[] | undefined>;
+	talk(
+		id: string,
+		request: {
+			kind: "page";
+			before: string | null;
+			after?: string;
+			around?: string;
+			item?: string | null;
+			open?: string[];
+		},
 	): Promise<Page | undefined>;
 	talk(
 		id: string,
@@ -41,190 +58,273 @@ export interface Bridge {
 }
 type PartialMessage = { turn: string; item: string; text: string };
 
+// The boundary turn can span many pages. Replacing an existing map value
+// updates unfinished work in place without changing its position.
 function merge(older: Page, newer: Page): Page {
-	const first = newer.turns[0]?.id;
-	const index = older.turns.findIndex((t) => t.id === first);
-	const keep = index < 0 ? older.turns : older.turns.slice(0, index);
-	const ids = new Set(keep.map((t) => t.id));
-	if (
-		older.revision !== newer.revision ||
-		newer.turns.some((t) => ids.has(t.id))
-	)
-		throw Error("History changed");
+	const turns = new Map(older.turns.map((t) => [t.id, t]));
+	for (const t of newer.turns) {
+		const old = turns.get(t.id);
+		if (!old) {
+			turns.set(t.id, t);
+			continue;
+		}
+		if (!t.items.length) continue;
+		const items = new Map(old.items.map((i) => [i.id, i]));
+		for (const item of t.items) items.set(item.id, item);
+		turns.set(t.id, { id: t.id, items: [...items.values()] });
+	}
+	const users = new Map<string, User>();
+	for (const u of [...older.users, ...newer.users])
+		users.set(JSON.stringify([u.turn, u.item]), u);
 	return {
 		...newer,
 		before: older.before,
-		turns: [...keep, ...newer.turns],
-		users: [...older.users.filter((u) => ids.has(u.turn)), ...newer.users],
+		item: older.item,
+		turns: [...turns.values()],
+		users: [...users.values()],
 	};
 }
 
-// Both documents read through the primary's bridge. Keep one cursor chain
-// and one live join until the last visible reader leaves.
+// Only rendered history is retained. Live subscriptions and raw provider
+// output never enter the inactive readers' budget.
+const recent = new LRUCache<() => void, Page>({
+	maxSize: 64 * 1024 * 1024,
+	sizeCalculation: (page) =>
+		new TextEncoder().encode(JSON.stringify(page)).length,
+	dispose: (_page, drop, reason) => {
+		if (reason === "evict") drop();
+	},
+});
+
+type Places = Map<string, ReadingPlace>;
 type Log = {
+	head?: number;
 	read: number;
 	page?: Page;
 	error: boolean;
 	partial?: PartialMessage;
 };
+type Viewer = { news: (event?: News, turn?: string) => void };
+
+// One live connection per chat, independent reading ranges per window and space.
 export function historyReader(id: string) {
-	// Only the outcome of a fresh head read can answer a Journal jump.
+	const views = new WeakMap<Places, ReturnType<typeof range>>();
+	const active = new Set<Viewer>();
+	let joined: string | null = null;
+	let view = "",
+		attempted: string | null = null,
+		timer: number | undefined,
+		off: (() => void) | undefined;
+	function broadcast(event?: News) {
+		for (const viewer of active) viewer.news(event, attempted ?? undefined);
+	}
+	function sample() {
+		clearInterval(timer);
+		timer = window.setInterval(() => broadcast(), 1000);
+	}
+	function leave() {
+		clearInterval(timer);
+		if (view) void window.pages.talk(id, { kind: "follow", view, turn: null });
+		view = "";
+		attempted = null;
+	}
+	function follow(turn: string | null) {
+		if (turn === attempted) return;
+		leave();
+		if (!turn) return;
+		attempted = turn;
+		if (joined === turn) return sample();
+		joined = turn;
+		const key = crypto.randomUUID();
+		view = key;
+		void window.pages.talk(id, { kind: "follow", turn, view }).then((ok) => {
+			if (view !== key) return;
+			if (!ok) sample();
+			else broadcast();
+		});
+	}
+	function subscribe(viewer: Viewer) {
+		active.add(viewer);
+		off ??= window.pages.onTalk((event) => {
+			if (!attempted || event.view !== view) return;
+			if ("end" in event) {
+				view = "";
+				sample();
+			}
+			broadcast(event);
+		});
+		return () => {
+			active.delete(viewer);
+			if (!active.size) {
+				off?.();
+				off = undefined;
+				leave();
+			}
+		};
+	}
+	return (places: Places, number: string) => {
+		let reader = views.get(places);
+		if (!reader) {
+			reader = range(id, () => places.get(number), subscribe, follow);
+			views.set(places, reader);
+		}
+		return reader;
+	};
+}
+
+function range(
+	id: string,
+	place: () => ReadingPlace | undefined,
+	subscribe: (v: Viewer) => () => void,
+	follow: (turn: string | null) => void,
+) {
 	let requested = 0;
 	let value: Log = { read: 0, error: false };
-	let joined: string | null = null;
-	let refresh: (() => void) | undefined, earlier: (() => void) | undefined;
+	const drop = () => {
+		value = { read: 0, error: false };
+	};
 	const listeners = new Set<() => void>();
 	function publish(update: Partial<Log>) {
 		value = { ...value, ...update };
 		for (const changed of listeners) changed();
 	}
-	let stop: (() => void) | undefined;
+	let stop: (() => void) | undefined, refresh: (() => void) | undefined;
 	let viewers = 0;
+	type Direction = "earlier" | "later" | "latest";
+	let direction: Direction | undefined;
 	function start() {
-		// Never reuse a continuation from a previous connection. Recover
-		// to the oldest retained message before publishing on reopen.
-		let saved: Page | undefined;
-		let reading = 0;
 		let closed = false,
-			prepend = false;
-		let view = "",
-			attempted: string | null = null;
-		let timer: number | undefined;
-		function sample() {
-			clearInterval(timer);
-			timer = window.setInterval(() => reader.refresh(), 1000);
-		}
-		function leave() {
-			clearInterval(timer);
-			if (view)
-				void window.pages.talk(id, { kind: "follow", view, turn: null });
-			view = "";
-		}
-		function follow(turn: string | null) {
-			if (turn === attempted) return;
-			leave();
-			attempted = turn;
-			publish({ partial: undefined });
-			if (!turn) return;
-			if (joined === turn) return sample();
-			joined = turn;
-			const key = crypto.randomUUID();
-			view = key;
-			void window.pages.talk(id, { kind: "follow", turn, view }).then((ok) => {
-				if (view !== key) return;
-				if (!ok) sample();
-				else void reader.refresh();
-			});
-		}
-		const off = window.pages.onTalk((event) => {
-			if (view !== event.view || !attempted) return;
-			const turn = attempted;
-			if ("delta" in event) {
-				const previous = value.partial;
-				publish({
-					partial: {
-						turn,
-						item: event.item,
-						text:
-							(previous?.item === event.item ? previous.text : "") +
-							event.delta,
-					},
-				});
-			} else {
-				if ("end" in event) {
-					view = "";
-					sample();
-				}
-				void reader.refresh();
-			}
-		});
-		async function read(before: string | null) {
-			const next = await window.pages.talk(id, { kind: "page", before });
-			if (!next || closed) throw Error("Unavailable");
-			return next;
-		}
+			catchingUp = false,
+			reading = value.read;
 		async function load(): Promise<Page> {
-			if (prepend && saved?.before && reading === requested) {
-				prepend = false;
-				return merge(await read(saved.before), saved);
-			}
-			reading = requested;
-			let latest = await read(null);
+			const page = await readPage();
+			// Attribution can arrive after the turn is off screen. Only Core's local
+			// receipt changed. Never ask Codex for the same finished text again.
+			const clients = page.users.flatMap((u) =>
+				u.pending && u.client ? [u.client] : [],
+			);
+			if (!clients.length) return page;
+			const updates = await window.pages.talk(id, {
+				kind: "receipts",
+				clients,
+			});
+			if (!updates) throw Error("Receipts unavailable");
+			return {
+				...page,
+				users: page.users.map(
+					(u) =>
+						updates.find(
+							(v) =>
+								v.client === u.client &&
+								v.turn === u.turn &&
+								v.item === u.item &&
+								u.texts.length === 1 &&
+								v.texts[0] === u.texts[0],
+						) ?? u,
+				),
+			};
+		}
+		async function readPage(): Promise<Page> {
+			const action = direction;
+			direction = undefined;
 			const old = value.page;
-			if (!old) return latest;
-			// A delayed Act receipt can change the attribution of an older
-			// item without changing the Codex transcript revision.
-			const overlap =
-				saved &&
-				saved.revision === latest.revision &&
-				!saved.users.some((u) => u.provisional);
-			const ids = new Set(old.turns.map((t) => t.id));
-			const seen = new Set<string>();
-			while (latest.before) {
-				if (overlap && ids.has(latest.before)) return merge(old, latest);
-				if (
-					!overlap &&
-					latest.turns.length >= old.turns.length &&
-					(!old.turns.length ||
-						latest.turns.some((t) => t.id === old.turns[0].id))
-				)
-					break;
-				if (seen.has(latest.before)) throw Error("Repeated page");
-				seen.add(latest.before);
-				latest = merge(await read(latest.before), latest);
-			}
-			return latest;
+			const last = old?.turns.at(-1);
+			const back = action === "earlier" && old?.before;
+			if (!back) reading = requested;
+			const fresh =
+				action === "latest" || (!action && old?.more && requested > value.read);
+			const saved = !old && !fresh && place();
+			const [around, item] = saved ? JSON.parse(saved.entry) : [];
+			catchingUp =
+				!!last && !back && (!old?.more || catchingUp) && !fresh && !place();
+			const open = last?.items
+				.filter((i) => i.kind === "step" && i.state === "running")
+				.map((i) => i.id);
+			if (old?.more && !action && !fresh && !catchingUp) return old;
+			const next = await window.pages.talk(
+				id,
+				back
+					? { kind: "page", before: back, item: old.item }
+					: fresh
+						? { kind: "page", before: null }
+						: around
+							? { kind: "page", before: null, around, item }
+							: {
+									kind: "page",
+									before: null,
+									after: last?.id,
+									item: last?.items.findLast((i) => !!i.id)?.id,
+									open,
+								},
+			);
+			if (!next || closed) throw Error("Unavailable");
+			if (fresh || next.reset) return { ...next, reset: true };
+			if (!old || !last) return next;
+			return back ? merge(next, old) : merge(old, next);
 		}
 		const reader = watch<Page>(
 			() => () => {},
 			load,
 			(next) => {
 				if (!next) return publish({ read: reading, error: true });
-				saved = next;
-				// A Journal jump and Load earlier can share a single refresh.
-				// After the fresh head, honour the other window's queued page.
-				if (!next.before) prepend = false;
-				if (prepend) void reader.refresh();
 				const p = value.partial;
 				const complete =
 					p &&
-					next.turns.some(
-						(t) => t.id === p.turn && t.items.some((i) => i.id === p.item),
-					);
+					(!next.running ||
+						p.turn !== next.running ||
+						next.turns.some(
+							(t) => t.id === p.turn && t.items.some((i) => i.id === p.item),
+						));
 				publish({
 					read: reading,
+					head: next.reset ? (value.head ?? 0) + 1 : value.head,
 					error: false,
-					page: next,
+					page: next.reset ? { ...next, reset: false } : next,
 					partial: complete ? undefined : p,
 				});
-				follow(next.running);
+				if (!next.more) follow(next.running);
+				else if (catchingUp && !direction) void reader.refresh();
 			},
 		);
 		refresh = reader.refresh;
-		earlier = () => {
-			prepend = true;
-			void reader.refresh();
-		};
+		const off = subscribe({
+			news(event, turn) {
+				if (value.page?.more) return;
+				if (event && "delta" in event && turn) {
+					const previous = value.partial;
+					publish({
+						partial: {
+							turn,
+							item: event.item,
+							text:
+								(previous?.item === event.item ? previous.text : "") +
+								event.delta,
+						},
+					});
+				} else void reader.refresh();
+			},
+		});
 		return () => {
 			closed = true;
 			reader.stop();
 			off();
-			leave();
-			refresh = earlier = undefined;
+			refresh = undefined;
 		};
+	}
+	function move(action: Direction) {
+		direction = action;
+		refresh?.();
 	}
 	return {
 		snapshot: () => value,
 		subscribe(fn: () => void) {
+			recent.delete(drop);
 			listeners.add(fn);
-
 			return () => {
 				listeners.delete(fn);
 				if (!listeners.size) {
-					// The same chat can move between panes in one React commit.
-					// Drop its transcript, keeping the reader identity with the draft.
-					value = { read: 0, error: false };
-					joined = null;
+					value = { ...value, partial: undefined };
+					if (value.page && !recent.set(drop, value.page).has(drop)) drop();
 				}
 			};
 		},
@@ -242,12 +342,17 @@ export function historyReader(id: string) {
 			refresh?.();
 			return request;
 		},
-		earlier: () => earlier?.(),
+		news() {
+			refresh?.();
+		},
+		earlier: () => move("earlier"),
+		later: () => move("later"),
+		latest: () => move("latest"),
 	};
 }
 
 export function useLog(
-	reader: ReturnType<typeof historyReader>,
+	reader: ReturnType<typeof range>,
 	visible: boolean,
 	version: string,
 ) {
@@ -255,10 +360,15 @@ export function useLog(
 	useEffect(() => (visible ? reader.view() : undefined), [reader, visible]);
 	const last = useRef(version);
 	useEffect(() => {
-		if (visible && last.current !== version) reader.refresh();
+		if (visible && last.current !== version) reader.news();
 		last.current = version;
 	}, [version, reader, visible]);
-	return { ...log, earlier: log.page?.before ? reader.earlier : undefined };
+	return {
+		...log,
+		later: log.page?.more ? reader.later : undefined,
+		latest: reader.latest,
+		earlier: log.page?.before ? reader.earlier : undefined,
+	};
 }
 
 export function project(

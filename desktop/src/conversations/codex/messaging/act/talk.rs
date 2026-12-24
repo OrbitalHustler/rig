@@ -1,8 +1,8 @@
-//! Only the admitted window has a reader. Its cursors and live socket die with it.
+//! Only the admitted window has a reader. Its live socket dies with it.
 use super::*;
 use crate::conversations::{
     CoreStore,
-    codex::listener::history::{Earlier, Reader},
+    codex::listener::history::{Edge, Reader},
 };
 use futures_util::StreamExt;
 use std::{
@@ -15,14 +15,29 @@ use tokio_tungstenite::tungstenite::Message;
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Request {
-    Page { before: Option<String> },
-    Detail { turn: String, item: String },
-    Follow { view: String, turn: Option<String> },
+    Receipts {
+        clients: Vec<String>,
+    },
+    Page {
+        before: Option<String>,
+        after: Option<String>,
+        around: Option<String>,
+        item: Option<String>,
+        #[serde(default)]
+        open: Vec<String>,
+    },
+    Detail {
+        turn: String,
+        item: String,
+    },
+    Follow {
+        view: String,
+        turn: Option<String>,
+    },
 }
 
 pub struct Window {
     selections: Mutex<Option<HashMap<String, watch::Sender<u64>>>>,
-    earlier: Mutex<HashMap<(String, String), Earlier>>,
     news: mpsc::Sender<Value>,
 }
 
@@ -32,7 +47,6 @@ pub fn window() -> (Arc<Window>, mpsc::Receiver<Value>) {
         Arc::new(Window {
             news,
             selections: Mutex::new(Some(HashMap::new())),
-            earlier: Mutex::default(),
         }),
         rx,
     )
@@ -117,13 +131,30 @@ impl Window {
         let db = store.writer()?;
         let db = &db.0;
         let b = lane::binding(db, rig)?;
+        if let Request::Receipts { clients } = request {
+            let mut updates = vec![];
+            for client in clients {
+                if let Some(a) = lookup(db, &client)?
+                    && a.request.rig == rig
+                    && a.binding == b
+                    && let Evidence::Read(turn) = a.evidence
+                {
+                    let mut user = json!({"client":client,"texts":[a.request.text],"turn":turn.to_string(),"item":a.item});
+                    attach(db, &a, &mut user)?;
+                    if user.get("source").is_some() {
+                        updates.push(user)
+                    }
+                }
+            }
+            return Ok(json!(updates));
+        }
         let mut session = lane::session(&b)?;
         let reader = Reader {
             root: &b.root,
             thread: &b.thread,
             known: &|_, _, _| None,
         };
-        let before = match request {
+        let edge = match request {
             Request::Detail { turn, item } => {
                 return Ok(json!(reader.output(
                     &session.budget,
@@ -132,38 +163,43 @@ impl Window {
                     &item
                 )?));
             }
-            Request::Page { before } => before,
-            Request::Follow { .. } => unreachable!(),
+            Request::Page {
+                before,
+                after,
+                around,
+                item,
+                open,
+            } => {
+                let forward = after.is_some();
+                let center = around.is_some();
+                after.or(around).or(before).map(|turn| Edge {
+                    turn,
+                    item,
+                    open,
+                    forward,
+                    around: center,
+                })
+            }
+            Request::Receipts { .. } | Request::Follow { .. } => unreachable!(),
         };
-        let cursor = before
-            .map(|id| {
-                self.earlier
-                    .lock()
-                    .unwrap()
-                    .get(&(rig.to_owned(), id))
-                    .cloned()
-                    .context("Stale page")
+        let mut read = |edge| {
+            reader.read(edge, |method, params| {
+                session.budget.wait(session.client.call(method, params))
             })
-            .transpose()?;
-        let mut page = reader.read(cursor.as_ref(), |method, params| {
-            session.budget.wait(session.client.call(method, params))
-        })?;
+        };
+        let mut page = read(edge.as_ref())?;
+        if page.slice.reset {
+            page = read(None)?;
+            page.slice.reset = true;
+        }
         store.folders.read(rig, &b.thread, page.folders);
         for user in &mut page.users {
             attribute(db, rig, &b, user)?;
         }
-        let before = if let Some(next) = page.earlier {
-            let id = page.turns.first().context("Empty page")?.id.clone();
-            self.earlier
-                .lock()
-                .unwrap()
-                .insert((rig.into(), id.clone()), next);
-            Some(id)
-        } else {
-            None
-        };
+        let slice = page.slice;
         Ok(
-            json!({"turns":page.turns,"users":page.users,"running":page.running,"revision":page.revision,"before":before}),
+            json!({"turns":page.turns,"users":page.users,"running":page.running,"revision":slice.revision,
+        "before":slice.earlier.as_ref().map(|e|&e.turn),"item":slice.earlier.and_then(|e|e.item),"more":slice.more,"reset":slice.reset}),
         )
     }
 }
@@ -187,25 +223,35 @@ pub(super) fn attribute(db: &Connection, rig: &str, b: &Binding, user: &mut Valu
         && let Some(a) = authored(db, rig, client, text)?
         && &a.binding == b
     {
-        let cards = a.cards(db)?;
-        if a.conflict.is_some()
-            || !matches!(a.evidence, Evidence::Read(id) if user["turn"]==id.to_string())
-            || a.item.as_deref() != user["item"].as_str()
-        {
-            if cards.is_some() {
-                user["provisional"] = json!(true);
-            }
-            return Ok(());
-        }
-        if let Some(group) = cards {
-            user["cards"] = serde_json::to_value(group)?;
-        }
-        user["source"] = json!(match a.request.source {
-            Source::Agent { .. } => "Command",
-            Source::Wake { .. } => "Wake",
-            Source::Window | Source::Again { .. } | Source::Resume { .. } => "Window",
-        });
+        attach(db, &a, user)?;
     }
+    Ok(())
+}
+
+fn attach(db: &Connection, a: &Saved, user: &mut Value) -> Result<()> {
+    let cards = a.cards(db)?;
+    if a.conflict.is_some()
+        || !matches!(a.evidence, Evidence::Read(id) if user["turn"]==id.to_string())
+        || a.item.as_deref() != user["item"].as_str()
+    {
+        user["pending"] = json!(true);
+        if cards.is_some() {
+            user["provisional"] = json!(true);
+        }
+        return Ok(());
+    }
+    if let Some(group) = cards {
+        user["cards"] = serde_json::to_value(group)?;
+    }
+    if let Some(u) = user.as_object_mut() {
+        u.remove("pending");
+        u.remove("provisional");
+    }
+    user["source"] = json!(match a.request.source {
+        Source::Agent { .. } => "Command",
+        Source::Wake { .. } => "Wake",
+        Source::Window | Source::Again { .. } | Source::Resume { .. } => "Window",
+    });
     Ok(())
 }
 

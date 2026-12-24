@@ -2083,13 +2083,26 @@ async function sharedDaemon(t, home) {
 						data,
 						nextCursor: next < turns.length ? String(next) : null,
 					};
-					if (params.limit === 12 && fixture.hold === thread.id) {
-						fixture.release = () => send(result);
+					if (
+						params.limit !== 1 &&
+						params.itemsView === "notLoaded" &&
+						fixture.hold === thread.id
+					) {
+						const previous = fixture.release;
+						fixture.release = () => {
+							previous?.();
+							send(result);
+						};
 						return;
 					}
 					return send(result);
 				}
+				case "thread/items/read":
 				case "thread/items/list": {
+					if (params.itemIds && !params.deferOutput) {
+						fixture.details.push(() => send({ data: [] }));
+						return;
+					}
 					fixture.beforeItems?.(params);
 					const items = threads
 						.get(params.threadId)
@@ -2100,7 +2113,17 @@ async function sharedDaemon(t, home) {
 								item: { id: String(i), ...item },
 							})),
 						);
-					const start = Number(params.cursor ?? 0),
+					if (params.itemIds)
+						return send({
+							data: items.filter((entry) =>
+								params.itemIds.includes(entry.item.id),
+							),
+						});
+					if (params.sortDirection === "desc") items.reverse();
+					const start =
+							params.cursor?.type === "item"
+								? items.findIndex((v) => v.item.id === params.cursor.itemId) + 1
+								: Number(params.cursor ?? 0),
 						end = start + params.limit;
 					const reply = () =>
 						send({
@@ -2118,9 +2141,7 @@ async function sharedDaemon(t, home) {
 						return;
 					}
 					return send({ thread: threads.get(params.threadId) });
-				case "thread/items/read":
-					fixture.details.push(() => send({ data: [] }));
-					return;
+
 				case "thread/queue/list":
 					return send({ data: fixture.queue ?? [], nextCursor: null });
 				case "thread/queue/delete": {
@@ -10510,15 +10531,16 @@ test("Journal interleaves saved facts and notes, jumps across pages and reports 
 	]);
 	await expect(feed.locator("h3")).toHaveCount(2);
 	await d.shot("journal-facts");
-	// Two windows share a reader. A jump needs a fresh head, while
+	// Two windows have independent ranges. A jump needs a fresh head, while
 	// the other window has already asked for the page before it.
 	await w.keyboard.press("Control+Shift+n");
 	const b = await secondWindow(d);
 	await b.getByRole("tab", { name: "Island guide" }).click();
-	daemon.hold = thread.id;
 	await b.locator(".session-open").click();
-	await expect.poll(() => typeof daemon.release).toBe("function");
+	await b.locator(".read-earlier").waitFor();
+	daemon.hold = thread.id;
 	await b.locator(".read-earlier").click();
+	await expect.poll(() => typeof daemon.release).toBe("function");
 	await feed.getByText("Done by you").click();
 	await expect(w.getByText(/Finding this turn/)).toBeVisible();
 	daemon.hold = null;
@@ -10975,3 +10997,72 @@ for (const catchup of [false, true])
 			await d.close();
 		},
 	);
+
+test("Chat opens a 96,000 item history and restores a line on restart", async (t) => {
+	const d = desktop(t);
+	const daemon = await sharedDaemon(t, d.home);
+	fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
+	let win = await d.launch();
+	await d.create();
+	await win.getByRole("button", { name: "New Codex", exact: true }).click();
+	await win.getByRole("button", { name: "Start Codex", exact: true }).click();
+	await win.locator(".session-open").waitFor();
+	const [thread] = daemon.threads.values();
+	// Metadata reads omit items. Only thread/items/list or read can return them.
+	thread.turns = Array.from({ length: 12 }, (_, turn) => {
+		const header = assignmentTurn(crypto.randomUUID(), "");
+		const items = Array.from({ length: 8000 }, (_, i) => ({
+			type: "agentMessage",
+			text: `Marker ${turn} / ${i} along the path.`,
+		}));
+		return Object.defineProperty(header, "items", {
+			value: items,
+			enumerable: false,
+		});
+	});
+	const read = [];
+	daemon.beforeItems = (p) => {
+		if (p.turnId && p.deferOutput) read.push(p);
+	};
+	const paint = async (selector, id) =>
+		win.evaluate(
+			async ({ selector, id }) => {
+				const start = performance.now();
+				document.querySelector(selector).click();
+				while (!document.querySelector(`[data-moment="${id}"]`)) {
+					if (performance.now() - start > 3000)
+						throw Error("Transcript unavailable");
+					await new Promise(requestAnimationFrame);
+				}
+				document.querySelector(".read-log").getBoundingClientRect();
+				return Math.round(performance.now() - start);
+			},
+			{ selector, id },
+		);
+	const first = await paint(".session-open", 7999);
+	const line = () => win.locator('[data-moment="7976"]');
+	const y = (el) =>
+		el.getBoundingClientRect().top -
+		el.closest(".read-log").getBoundingClientRect().top;
+	await line().evaluate((el) => {
+		el.scrollIntoView();
+		el.closest(".read-log").scrollTop += 7;
+	});
+	await expect.poll(() => line().evaluate(y)).toBeCloseTo(-7, 0);
+	await win
+		.getByRole("button", { name: "Close conversation", exact: true })
+		.click();
+	const back = await paint(".session-open", 7976);
+	assert.ok(Math.abs((await line().evaluate(y)) + 7) < 1);
+	assert.equal(read.filter((p) => !p.cursor).length, 1);
+	assert.equal(read[0].limit, 48);
+	await d.close();
+	read.length = 0;
+	win = await d.launch();
+	await win.getByRole("tab").first().waitFor();
+	const restart = await paint('[role="tab"]', 7976);
+	assert.ok(Math.abs((await line().evaluate(y)) + 7) < 1);
+	assert.equal(read[0].cursor.itemId, "7976");
+	console.log("96k items, ms", { first, back, restart });
+	await d.close();
+});

@@ -48,27 +48,31 @@ pub(crate) fn execute(
         }
         Operation::Read => {
             let mut turns = vec![];
-            let (_, earlier) = super::listener::history::visit(
+            let slice = super::listener::history::slice(
                 thread,
                 None,
                 |method, args| b.wait(daemon.call(method, args)),
-                |header, entries, _| {
+                |header, entries, _, _, complete| {
                     let items = entries
                         .into_iter()
                         .map(|mut entry| entry["item"].take())
                         .collect::<Vec<_>>();
-                    turns.push(project(
+                    let mut turn = project(
                         header["id"].as_str().context("Missing turn ID")?,
                         header["status"].as_str().context("Missing status")?,
                         &items,
-                    )?);
+                    )?;
+                    if !complete {
+                        turn["answered"] = json!(false);
+                    }
+                    turns.push(turn);
                     Ok(())
                 },
             )
             .context("Cannot read Codex history")?;
             verify_file(rollout_path(root, thread, &metadata)?)?;
             output["turns"] = Value::Array(turns);
-            output["earlier"] = json!(earlier.is_some());
+            output["earlier"] = json!(slice.earlier.is_some());
         }
         Operation::Usage | Operation::Turns | Operation::Range { .. } => {
             let source = history::Source::open(rollout_path(root, thread, &metadata)?)?;

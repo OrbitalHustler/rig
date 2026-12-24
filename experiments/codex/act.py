@@ -174,18 +174,24 @@ def now():
 
 def history():
     with setup(proxy=True) as (lab, c, t), counted(lab, "partial") as calls:
+        old = lab.params["ACT_ID"]
+        invoke(lab, "now")
+        c.wait("turn/completed", t)
         for _ in range(51):
             c.call("turn/start", threadId=t, **message("filler"))
             c.wait("turn/completed", t)
         latest = c.call("thread/turns/list", threadId=t, itemsView="notLoaded", sortDirection="desc", limit=1)
-        lab.params.update(ACT_TURN=latest["data"][0]["id"])
+        lab.params.update(ACT_TURN=latest["data"][0]["id"], ACT_ID=str(uuid.uuid4()), ACT_CHANGE="2", ACT_OLDER=old)
         invoke(lab, "now")
         c.wait("turn/completed", t)
         invoke(lab, "partial")
-        state, diagnostic = row(lab, "select evidence,diagnostic from attempt")
+        assert row(lab, "select evidence from attempt where id=2") == ("read",)
+        state, diagnostic = row(lab, "select evidence,diagnostic from attempt where id=1")
         assert state == "pending" and "disconnected" in diagnostic.lower(), (state, diagnostic)
+        assert calls == [(old, "turn/start"), (lab.params["ACT_ID"], "turn/start")]
+        lab.params["ACT_ID"] = old
         result = invoke(lab, "observe")
-        assert calls == [(lab.params["ACT_ID"], "turn/start")]
+        assert len(calls) == 2
         assert "Read(" in result, result
         print("read proof beyond 100 items", flush=True)
 
@@ -223,10 +229,11 @@ def approval(allow):
         print("allow" if allow else "deny", "executions", int(allow), flush=True)
 
 
-for phase in ("before-claim", "after-claim", "write", "receipt", "saved"):
-    crash(phase)
-now()
-history()
-controls()
-approval(False)
-approval(True)
+if __name__ == "__main__":
+    for phase in ("before-claim", "after-claim", "write", "receipt", "saved"):
+        crash(phase)
+    now()
+    history()
+    controls()
+    approval(False)
+    approval(True)

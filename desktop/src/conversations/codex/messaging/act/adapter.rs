@@ -183,68 +183,94 @@ impl Session {
     // One scan per binding. Only a complete scan can prove absence.
     pub(super) fn observe(&mut self, see: &See, db: &mut Connection, ids: &[&str]) -> Result<()> {
         let mut wanted = BTreeMap::new();
+        let mut oldest = u64::MAX;
         for &id in ids {
             let a = lookup(db, id)?.context("Unknown client")?;
             ensure!(a.binding == self.binding, "Binding changed");
+            oldest = oldest.min(a.created);
             wanted.insert(id, (a.request.text, Proof::Miss));
         }
-        let result = self.scan(&mut wanted);
-        for (id, (_, proof)) in wanted {
-            let proof = match &result {
-                Ok(()) => proof,
-                Err(e) => Proof::Checking(e.to_string()),
-            };
+        let binding = &self.binding;
+        let mut save = |id: &str, proof| {
             see.deciding(|live| {
-                if let Some(rig) = record(db, id, &self.binding, proof)? {
-                    live.refresh(rig, &self.binding.thread);
+                if let Some(rig) = record(db, id, binding, proof)? {
+                    live.refresh(rig, &binding.thread);
                 }
                 Ok(())
-            })?;
-        }
-        result
-    }
-
-    fn scan(&mut self, wanted: &mut BTreeMap<&str, (String, Proof)>) -> Result<()> {
-        for (method, queue) in [("thread/queue/list", true), ("thread/items/list", false)] {
-            self.client.pages(
-                &self.budget,
-                method,
-                json!({"threadId":self.binding.thread}),
-                |page| {
-                    for entry in page["data"].as_array().context("Missing messages")? {
-                        let id = if queue {
-                            &entry["clientUserMessageId"]
-                        } else {
-                            if entry["item"]["type"] != "userMessage" {
+            })
+        };
+        let result = (|| -> Result<()> {
+            for (method, queue) in [("thread/queue/list", true), ("thread/items/list", false)] {
+                self.client.pages(
+                    &self.budget,
+                    method,
+                    if queue {
+                        json!({"threadId":binding.thread})
+                    } else {
+                        json!({"threadId":binding.thread,"sortDirection":"desc","deferImages":true})
+                    },
+                    |page| {
+                        let mut past = false;
+                        for entry in page["data"].as_array().context("Missing messages")? {
+                            let id = if queue {
+                                &entry["clientUserMessageId"]
+                            } else {
+                                if entry["item"]["type"] != "userMessage" {
+                                    continue;
+                                }
+                                // Only user messages date their own insertion. An older tool
+                                // may have completed after the steer.
+                                past |= entry["startedAtMs"]
+                                    .as_u64()
+                                    .is_some_and(|t| t / 1000 < oldest);
+                                &entry["item"]["clientId"]
+                            };
+                            let Some((text, found)) = id.as_str().and_then(|id| wanted.get_mut(id))
+                            else {
                                 continue;
+                            };
+                            let next = if queue {
+                                receipt(
+                                    json!({"queuedSubmission":entry}),
+                                    id.as_str().unwrap(),
+                                    text,
+                                )
+                                .map(Proof::Queue)
+                            } else {
+                                item(entry, text)
+                            };
+                            *found = match (&*found, next) {
+                                (Proof::Miss, Ok(p)) => p,
+                                (Proof::Queue(_), Ok(read @ Proof::Read(..))) => read,
+                                _ => Proof::Conflict,
+                            };
+                        }
+                        if !queue {
+                            // A read is exact evidence. A timeout on an older page
+                            // must not delay or invalidate this client's receipt.
+                            for (id, (_, proof)) in
+                                wanted.extract_if(.., |_, (_, p)| matches!(p, Proof::Read(..)))
+                            {
+                                save(id, proof)?;
+                                see.changed();
                             }
-                            &entry["item"]["clientId"]
-                        };
-                        let Some((text, found)) = id.as_str().and_then(|id| wanted.get_mut(id))
-                        else {
-                            continue;
-                        };
-                        let next = if queue {
-                            receipt(
-                                json!({"queuedSubmission":entry}),
-                                id.as_str().unwrap(),
-                                text,
-                            )
-                            .map(Proof::Queue)
-                        } else {
-                            item(entry, text)
-                        };
-                        *found = match (&*found, next) {
-                            (Proof::Miss, Ok(p)) => p,
-                            (Proof::Queue(_), Ok(read @ Proof::Read(..))) => read,
-                            _ => Proof::Conflict,
-                        };
-                    }
-                    Ok(())
+                        }
+                        Ok(!past && !wanted.is_empty())
+                    },
+                )?;
+            }
+            Ok(())
+        })();
+        for (id, (_, proof)) in wanted {
+            save(
+                id,
+                match &result {
+                    Ok(()) => proof,
+                    Err(e) => Proof::Checking(e.to_string()),
                 },
             )?;
         }
-        Ok(())
+        result
     }
 }
 

@@ -61,16 +61,20 @@ export function Chat({
 			...(incoming ? [{ peer, direction: "from", client: incoming }] : []),
 		];
 	});
-	const log = useLog(
-		writer.editor.reader,
-		!journal && see.available,
-		writer.history,
-	);
+	const reader = writer.editor.reader(places, String(row.number));
+	const log = useLog(reader, !journal && see.available, writer.history);
+	const [waiting, wait] = useState("");
+	useEffect(() => {
+		wait("");
+		if (log.page || log.error || journal) return;
+		const timer = setTimeout(() => wait(id), 300);
+		return () => clearTimeout(timer);
+	}, [id, journal, log.page, log.error]);
 	// A Journal jump waits for Talk's fresh page, even if this window kept an
 	// older copy while the user read the journal.
 	const [jump, seek] = useState<{ turn: string; read: number }>();
 	const [missing, report] = useState(false);
-	const reader = writer.editor.reader;
+
 	const findTurn = useCallback(
 		(turn: string) => {
 			report(false);
@@ -286,6 +290,9 @@ export function Chat({
 				detail={detail}
 				earlier={log.earlier}
 				panel={{
+					head: log.head,
+					later: log.later,
+					latest: log.latest,
 					places,
 					header,
 					hidden: journal,
@@ -304,7 +311,11 @@ export function Chat({
 					reached: () => {
 						writer.editor.target = undefined;
 					},
-					empty: log.page ? "No messages yet" : log.error ? "" : "Reading…",
+					empty: log.page
+						? "No messages yet"
+						: !log.error && waiting === id
+							? "Reading…"
+							: "",
 				}}
 			/>
 			{!journal && <WriteBox panel={writer} />}

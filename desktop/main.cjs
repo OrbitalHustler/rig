@@ -545,7 +545,20 @@ function openWindow(diagnostics) {
 			return;
 		const id = (s) => typeof s === "string" && s.length > 0 && s.length <= 1024;
 		if (
-			(talk?.kind === "page" && (talk.before === null || valid(talk.before))) ||
+			(talk?.kind === "page" &&
+				(talk.before === null || valid(talk.before)) &&
+				(talk.after === undefined || (!talk.before && valid(talk.after))) &&
+				(talk.around === undefined ||
+					(!talk.before &&
+						!talk.after &&
+						valid(talk.around) &&
+						id(talk.item))) &&
+				(talk.item == null || id(talk.item)) &&
+				(talk.open === undefined ||
+					(Array.isArray(talk.open) && talk.open.every(id)))) ||
+			(talk?.kind === "receipts" &&
+				Array.isArray(talk.clients) &&
+				talk.clients.every(valid)) ||
 			(talk?.kind === "detail" && valid(talk.turn) && id(talk.item)) ||
 			(talk?.kind === "follow" &&
 				valid(talk.view) &&

@@ -57,14 +57,23 @@ def prove(lab, c, t, select):
         json.loads(x[5:]) for x in proc.stdout.splitlines() if x.startswith("PAGE ")
     ]
     assert all(len(p) <= 12 for p in pages)
-    turns = [turn for page in reversed(pages) for turn in page]
+    turns = []
+    for page in reversed(pages):
+        assert sum(bool(i["id"]) for turn in page for i in turn["items"]) <= 48
+        for turn in page:
+            if turns and turns[-1]["id"] == turn["id"]:
+                turns[-1]["items"].extend(turn["items"])
+            else:
+                turns.append(turn)
     assert [r["id"] for r in raw] == [r["id"] for r in turns]
     actual = [(r["id"], i) for r in turns for i in r["items"] if i["id"]]
     assert len(ids) == len(actual), (len(ids), len(actual))
     for (turn, i), (seen, item) in zip(ids, actual):
         assert (turn, i["id"]) == (seen, item["id"]), (i["type"], i["id"], item["id"])
         if i["type"] == "commandExecution":
-            assert (item["label"], item["state"]) == (i["command"], i["status"])
+            command = i["command"]
+            label = command if len(command) <= 200 else command[:200] + "…"
+            assert (item["label"], item["state"]) == (label, i["status"])
         if i["type"] == "agentMessage":
             assert item["parts"][0]["text"] == i["text"]
         if i["type"] == "userMessage":
@@ -76,6 +85,9 @@ def prove(lab, c, t, select):
     for key, output in zip(chosen, parts):
         recorded = next(i for turn, i in ids if key == (turn, i["id"]))
         if recorded["type"] == "commandExecution":
+            if len(recorded["command"]) > 200:
+                assert output[0] == {"kind": "text", "text": recorded["command"]}
+                output = output[1:]
             assert output == [
                 {"kind": "text", "text": recorded["aggregatedOutput"] or "No output"}
             ]

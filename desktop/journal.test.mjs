@@ -5,7 +5,7 @@ import test from "node:test";
 import { expect } from "@playwright/test";
 import { openRenderer } from "./renderer-fixture.mjs";
 
-function fixture({ dashboard, extra = 0, reader }) {
+function fixture({ dashboard, extra = 0, reader, large }) {
 	if (reader)
 		dashboard.reader = {
 			enabled: true,
@@ -131,7 +131,7 @@ function fixture({ dashboard, extra = 0, reader }) {
 				treeVersion: 0,
 				undo: null,
 			},
-			layout: null,
+			layout: large ? JSON.parse(localStorage.layout ?? "null") : null,
 		}),
 		dashboard: async () => dashboard,
 		onDashboard: (listener) => {
@@ -272,6 +272,111 @@ function fixture({ dashboard, extra = 0, reader }) {
 			return { outcome: window.result };
 		},
 	};
+	if (large) {
+		const w = window;
+		w.calls = [];
+		w.total = 8000;
+		w.pages.remember = async (layout) => {
+			localStorage.layout = JSON.stringify(layout);
+		};
+		w.pages.onTalk = (listen) => {
+			w.emit = listen;
+			return () => {};
+		};
+		w.pages.talk = async (_, r) => {
+			if (r.kind === "follow") {
+				w.view = r.view;
+				return true;
+			}
+			const pending = {
+				turn: "12",
+				item: "4000",
+				client: "receipt",
+				texts: ["Arrived"],
+				pending: true,
+				provisional: true,
+			};
+			if (r.kind === "receipts")
+				return w.confirmed
+					? [
+							{
+								...pending,
+								pending: false,
+								provisional: false,
+								cards: {
+									messages: [],
+									reports: [],
+									paused: false,
+									reason: "Letter received",
+								},
+							},
+						]
+					: [];
+			const n = Number(r.item ?? r.before);
+			const half = large === "short" ? 11 : 24;
+			const from = r.around
+				? n - half
+				: r.before
+					? n - (large === "short" ? 12 : 48)
+					: r.after
+						? n + 1
+						: w.total - 48;
+			const end = r.around
+				? n + half + 1
+				: r.before
+					? n
+					: Math.min(w.total, from + 48);
+			w.calls.push({ ...r, count: end - from });
+			if (w.hold)
+				await new Promise((resolve) => {
+					w.resume = resolve;
+				});
+			const items = Array.from({ length: end - from }, (_, i) =>
+				large === "steps" ||
+				(large === "mixed" &&
+					from + i !== 4000 &&
+					Math.abs(from + i - 4000) <= 30)
+					? {
+							kind: "step",
+							action: "command",
+							label: `command ${from + i}`,
+							state: "completed",
+							id: String(from + i),
+						}
+					: {
+							kind: "message",
+							id: String(from + i),
+							from: "agent",
+							atMs: null,
+							parts: [
+								{
+									kind: "text",
+									text: `Section ${from + i}. A walk along the river.`,
+								},
+							],
+						},
+			);
+			if (large === "receipt") {
+				const center = items.find((i) => i.id === "4000");
+				if (center) {
+					center.from = "user";
+					center.parts[0].text = "Arrived";
+				}
+			}
+			return {
+				turns:
+					large === "short"
+						? items.map((item) => ({ id: item.id, items: [item] }))
+						: [{ id: "12", items }],
+				users: large === "receipt" ? [pending] : [],
+				before: "12",
+				item: String(from),
+				more: end < w.total,
+				running: "12",
+				revision: String(end),
+			};
+		};
+	}
 }
 
 test("a lost journal link reply still lets me leave All and work offline", async (t) => {
@@ -689,6 +794,7 @@ test("journal in the desktop renderer", async (t) => {
 		window.pages.talk = () =>
 			new Promise((resolve) => {
 				const page = {
+					reset: true,
 					turns: Array.from({ length: 30 }, (_, i) => ({
 						id: String(i),
 						items: [
@@ -850,7 +956,7 @@ test("Chat follows one turn, preserves its anchor and ignores an old stream", as
 		w.subscriptions = [];
 		w.messages = 24;
 		w.pages.snapshot = async () => undefined;
-		w.cursors = new Set();
+
 		w.failed = true;
 		w.pages.onTalk = (listen) => {
 			w.listener = listen;
@@ -869,13 +975,13 @@ test("Chat follows one turn, preserves its anchor and ignores an old stream", as
 				w.failed = false;
 				return;
 			}
-			if (r.before && !w.cursors.has(r.before)) return;
+
 			if (w.delay && r.before)
 				await new Promise((resolve) => {
 					w.release = resolve;
 				});
-			const from = Math.max(-12, end - 12);
-			w.cursors.add(String(from));
+			const from = r.after ? Number(r.after) : Math.max(-12, end - 12);
+
 			const turns = Array.from({ length: end - from }, (_, i) => ({
 				id: String(i + from),
 				items: [
@@ -980,7 +1086,6 @@ test("Chat follows one turn, preserves its anchor and ignores an old stream", as
 	await page.evaluate(() => window.connection(false));
 	await expect(page.locator(".chat-error")).toBeVisible();
 	await page.evaluate(() => {
-		window.cursors.clear();
 		window.connection(true);
 	});
 	await expect(page.locator(".chat-error")).toHaveCount(0);
@@ -1391,3 +1496,234 @@ test("wide chat shares one column from its header to the message box", async (t)
 	}
 	assert.deepEqual(errors, []);
 });
+
+test("Large chat resumes by item after restart and reads only new items", async (t) => {
+	const { page, errors } = await openRenderer(
+		t,
+		{ width: 1440, height: 800 },
+		fixture,
+		{ large: true },
+	);
+	const log = page.locator(".read-log");
+	const row = (n) => log.locator(`[data-moment="${n}"]`);
+	const open = async (n) => {
+		if (n === 7999) {
+			await page.locator("#page-1").click();
+			await page.locator(".session-open").first().waitFor();
+		}
+		return page.evaluate(async (n) => {
+			const start = performance.now();
+			document.querySelector(n === 7999 ? ".session-open" : "#page-1").click();
+			while (!document.querySelector(`[data-moment="${n}"]`)) {
+				if (performance.now() - start > 2000)
+					throw Error(`Missing section ${n}`);
+				await new Promise(requestAnimationFrame);
+			}
+			document.querySelector(".read-log").getBoundingClientRect();
+			return performance.now() - start;
+		}, n);
+	};
+	const cold = await open(7999);
+	await expect(row(7999)).toBeInViewport();
+	await page.waitForFunction(() => window.view);
+	const count = process.env.RIG_TIMED_CHAT ? 60 : 3;
+	for (let i = 0; i < count; i++) {
+		if (count === 60) await new Promise((r) => setTimeout(r, 1000));
+		await page.evaluate(() => {
+			window.total++;
+			window.emit({ view: window.view, refresh: true });
+		});
+		await expect(row(8000 + i)).toHaveCount(1);
+	}
+	assert.equal(
+		await page.evaluate(() => window.calls.reduce((n, r) => n + r.count, 0)),
+		48 + count,
+	);
+	await log.evaluate((el) => {
+		el.scrollTop = 0;
+	});
+	await expect(row(7904)).toHaveCount(1);
+	await row(7933).evaluate((el) => {
+		el.scrollIntoView();
+		el.closest(".read-log").scrollTop += 7;
+	});
+	const height = (el) =>
+		el.getBoundingClientRect().top -
+		el.closest(".read-log").getBoundingClientRect().top;
+	const offset = await row(7933).evaluate(height);
+	await page.locator("#page-2").click();
+	await expect(log).toHaveCount(0);
+	const warm = await open(7933);
+	assert.ok(Math.abs((await row(7933).evaluate(height)) - offset) < 1);
+	await page.locator("#page-2").click();
+	await page.evaluate(() => window.pages.close());
+	const place = await page.evaluate(
+		() => JSON.parse(localStorage.layout).reading[0][1],
+	);
+	assert.equal(place.entry, JSON.stringify(["12", "7933"]));
+	await page.reload();
+	await page.locator("#page-1").waitFor();
+	const restart = await open(7933);
+	await expect(row(7933)).toBeInViewport();
+	assert.ok(Math.abs((await row(7933).evaluate(height)) - offset) < 1);
+	await page.evaluate(() => {
+		const layout = JSON.parse(localStorage.layout);
+		layout.reading[0][1].entry = JSON.stringify(["12", "4000"]);
+		localStorage.layout = JSON.stringify(layout);
+	});
+	await page.reload();
+	await page.locator("#page-1").waitFor();
+	await open(4000);
+	await expect(row(4000)).toBeInViewport();
+	assert.equal(await page.evaluate(() => window.calls[0].item), "4000");
+	assert.ok(Math.abs((await row(4000).evaluate(height)) - offset) < 1);
+	await log.evaluate((el) => {
+		el.scrollTop = el.scrollHeight;
+	});
+	await expect(row(4072)).toHaveCount(1);
+	await row(4030).evaluate((el) => el.scrollIntoView());
+	await page.evaluate(() => {
+		window.hold = true;
+	});
+	await page.locator(".read-latest").click();
+	await page.waitForFunction(() => !!window.resume);
+	await expect(row(4030)).toBeInViewport();
+	await page.evaluate(() => {
+		window.hold = false;
+		window.resume();
+	});
+	await expect(row(7999)).toBeInViewport();
+	await page.waitForFunction(() => window.view);
+	await page.evaluate(() => {
+		window.total++;
+		window.emit({ view: window.view, refresh: true });
+	});
+	await expect(row(8000)).toBeInViewport();
+	console.log({ cold, warm, restart, count, offset });
+	assert.deepEqual(errors, []);
+});
+
+test("A long command group stays at the same step across a prepend and restart", async (t) => {
+	const { page, errors } = await openRenderer(
+		t,
+		{ width: 1440, height: 800 },
+		fixture,
+		{ large: "steps" },
+	);
+	await page.locator("#page-1").click();
+	await page.evaluate(() => {
+		window.hold = true;
+	});
+	await page.locator(".session-open").first().click();
+	const log = page.locator(".read-log");
+	await expect(log).not.toContainText("Reading…");
+	await expect(log).toContainText("Reading…");
+	await page.evaluate(() => {
+		window.hold = false;
+		window.resume();
+	});
+	await log.locator(".work-toggle").click();
+	const step = log.locator('[data-step="7972"]');
+	const height = (el) =>
+		el.getBoundingClientRect().top -
+		el.closest(".work-scroll").getBoundingClientRect().top;
+	await step.evaluate((el) => {
+		el.scrollIntoView();
+		el.closest(".work-scroll").scrollTop += 4;
+	});
+	await expect(step).toBeInViewport();
+	const offset = await step.evaluate(height);
+	await step.hover();
+	// Hold the page until the wheel has landed, then check the very same
+	// row before and after prepending. No scroll correction from the test.
+	await page.evaluate(() => {
+		window.hold = true;
+		window.resume = null;
+	});
+	await page.mouse.wheel(0, -900);
+	await page.waitForFunction(() => !!window.resume);
+	const first = log.locator('[data-step="7952"]');
+	const before = await first.evaluate(height);
+	await page.evaluate(() => {
+		window.hold = false;
+		window.resume();
+	});
+	await expect(log.locator('[data-step="7904"]')).toHaveCount(1);
+	assert.ok(Math.abs((await first.evaluate(height)) - before) < 1);
+	await step.evaluate(async (el) => {
+		el.scrollIntoView();
+		el.closest(".work-scroll").scrollTop += 4;
+		await new Promise(requestAnimationFrame);
+	});
+	await expect
+		.poll(async () => Math.abs((await step.evaluate(height)) - offset))
+		.toBeLessThan(1);
+	await page.evaluate(() => window.pages.close());
+	await page.reload();
+	await page.locator("#page-1").click();
+	await expect(step).toBeInViewport();
+	assert.ok(Math.abs((await step.evaluate(height)) - offset) < 1);
+	assert.equal(await page.evaluate(() => window.calls[0].item), "7972");
+	await step.hover();
+	await page.mouse.wheel(0, 900);
+	await expect(log.locator('[data-step="7999"]')).toHaveCount(1);
+	assert.deepEqual(errors, []);
+});
+
+for (const large of ["short", "receipt", "mixed"])
+	test(`A middle range keeps its position and news across visits (${large})`, async (t) => {
+		const { page, errors } = await openRenderer(
+			t,
+			{ width: 1440, height: 740 },
+			fixture,
+			{ large },
+		);
+		await page.evaluate((large) => {
+			localStorage.layout = JSON.stringify({
+				tabs: [1],
+				collapsed: [],
+				selected: 1,
+				reading: [
+					[
+						"1",
+						{
+							entry: JSON.stringify([
+								large === "short" ? "4000" : "12",
+								"4000",
+							]),
+							offset: -7,
+						},
+					],
+				],
+			});
+		}, large);
+		await page.reload();
+		await page.locator("#page-1").click();
+		await page.locator(".session-open").first().click();
+		const item = page.locator('[data-moment="4000"]');
+		await expect(item).toBeInViewport();
+		const height = (el) =>
+			el.getBoundingClientRect().top -
+			el.closest(".read-log").getBoundingClientRect().top;
+		if (large === "mixed")
+			await expect(page.locator('[data-moment="4031"]')).toBeInViewport();
+		await expect
+			.poll(async () => Math.abs((await item.evaluate(height)) + 7))
+			.toBeLessThan(1);
+		if (large === "receipt") {
+			await expect(item).toContainText("Rig delivery");
+			await page.locator("#page-2").click();
+			await page.evaluate(() => {
+				window.confirmed = true;
+			});
+			await page.locator("#page-1").click();
+			await expect(item).toContainText("Letter received");
+			assert.equal(await page.evaluate(() => window.calls.length), 1);
+		} else if (large === "short") {
+			await page.locator(".read-log").evaluate((el) => {
+				el.scrollTop = 0;
+			});
+			await expect(page.locator('[data-moment="3977"]')).toHaveCount(1);
+		}
+		assert.deepEqual(errors, []);
+	});

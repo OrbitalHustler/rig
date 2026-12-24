@@ -47,8 +47,15 @@ function runs(turn: Turn) {
 	}
 	return groups;
 }
-export type ReadingPlace = { entry: string; offset: number };
+export type ReadingPlace = {
+	entry: string;
+	offset: number;
+	stepOffset?: number;
+};
 type Embedded = {
+	head?: number;
+	later?: () => void;
+	latest: () => void;
 	places: Map<string, ReadingPlace>;
 	header: React.ReactNode;
 	hidden: boolean;
@@ -60,11 +67,19 @@ type Embedded = {
 	reached: () => void;
 	empty: string;
 };
-type Content = { syncPosition: () => void } & Pick<
+type Content = {
+	earlier?: () => void;
+	later?: () => void;
+	syncPosition: () => void;
+	place?: ReadingPlace;
+} & Pick<
 	ReaderProps,
 	"writing" | "conversation" | "now" | "links" | "open" | "detail"
 >;
 const Transcript = memo(function Transcript({
+	earlier,
+	later,
+	place,
 	syncPosition,
 	writing,
 	turn,
@@ -74,6 +89,7 @@ const Transcript = memo(function Transcript({
 	detail,
 	open,
 }: Content & { turn: Turn }) {
+	const [savedTurn, saved] = place ? JSON.parse(place.entry) : [];
 	return runs(turn).map(({ voice, entries }) => {
 		const person =
 			typeof voice === "object"
@@ -101,16 +117,38 @@ const Transcript = memo(function Transcript({
 								: age(now, entry.atMs);
 						const label = current === previous ? "" : current;
 						if (current) previous = current;
+						const restore =
+							entry.kind === "work" &&
+							turn.id === savedTurn &&
+							entry.steps.some((s) => s.id === saved);
+						const key = restore ? saved : entry.id;
 						return (
 							<div
 								className="read-entry"
 								key={entry.id}
 								data-turn={turn.id}
-								data-entry={JSON.stringify([turn.id, entry.id])}
+								data-entry={
+									entry.kind === "attempt" || !entry.id
+										? undefined
+										: JSON.stringify([turn.id, key])
+								}
 								data-moment={entry.id}
 							>
 								{entry.kind === "work" ? (
 									<Work
+										earlier={
+											entry.steps[0] === turn.items[0] ? earlier : undefined
+										}
+										later={
+											entry.steps.at(-1) === turn.items.at(-1)
+												? later
+												: undefined
+										}
+										initial={
+											restore && place?.stepOffset !== undefined
+												? { id: saved, offset: place.stepOffset }
+												: undefined
+										}
 										syncPosition={syncPosition}
 										turn={turn.id}
 										steps={entry.steps}
@@ -197,11 +235,14 @@ export function Conversation({
 	const [away, setAway] = useState(false);
 	const anchor = useRef<{ element: Element; top: number } | null>(null);
 
-	const first = turns[0]?.id;
+	const first = turns.length
+		? JSON.stringify([turns[0].id, turns[0].items[0]?.id])
+		: undefined;
 	const places = panel?.places;
 	const id = conversation.id;
 	const returning = useRef(places?.get(id));
-	const attempted = useRef<string>(undefined);
+	const later = panel?.later;
+	const head = useRef(panel?.head);
 	const latest = useCallback(() => {
 		const el = log.current;
 		if (el) el.scrollTop = el.scrollHeight;
@@ -211,13 +252,29 @@ export function Conversation({
 	const syncPosition = useCallback(() => {
 		const el = log.current;
 		if (!el) return;
-		follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 3;
+		const top = el.getBoundingClientRect().top;
+		const list = Array.from(
+			el.querySelectorAll<HTMLElement>(".work-scroll[data-list]"),
+		).find(
+			(l) =>
+				l.getBoundingClientRect().bottom > top &&
+				l.getBoundingClientRect().top < top + el.clientHeight,
+		);
+		const step =
+			list &&
+			Array.from(list.querySelectorAll<HTMLElement>("[data-step]")).find(
+				(s) =>
+					s.getBoundingClientRect().bottom > list.getBoundingClientRect().top,
+			);
+		follow.current =
+			!step && !later && el.scrollHeight - el.scrollTop - el.clientHeight < 3;
 		setAway(!follow.current);
 		if (!follow.current && el.clientHeight) {
-			const top = el.getBoundingClientRect().top;
-			const entry = Array.from(el.querySelectorAll(".read-entry")).find(
-				(node) => node.getBoundingClientRect().bottom > top,
-			);
+			const entry =
+				step?.closest(".read-entry") ??
+				Array.from(el.querySelectorAll(".read-entry[data-entry]")).find(
+					(node) => node.getBoundingClientRect().bottom > top,
+				);
 			anchor.current = entry
 				? { element: entry, top: entry.getBoundingClientRect().top }
 				: null;
@@ -226,24 +283,48 @@ export function Conversation({
 			const key = anchor.current?.element.getAttribute("data-entry");
 			if (key && anchor.current)
 				places.set(id, {
-					entry: key,
+					entry: step
+						? JSON.stringify([
+								anchor.current.element.getAttribute("data-turn"),
+								step.dataset.step,
+							])
+						: key,
+					stepOffset:
+						step && list
+							? step.getBoundingClientRect().top -
+								list.getBoundingClientRect().top
+							: undefined,
 					offset: anchor.current.top - el.getBoundingClientRect().top,
 				});
 			else places.delete(id);
 		}
-	}, [places, id]);
+	}, [places, id, later]);
 	const load = useCallback(() => earlier?.(), [earlier]);
 	// Changing width reflows the visible entry.
 	const layout = panel?.hidden ? null : panel?.middle ? "middle" : "panel";
 	useLayoutEffect(() => {
 		if (!first || !layout || follow.current) return;
 		const point = anchor.current;
-		if (point?.element.isConnected && log.current)
-			log.current.scrollTop +=
-				point.element.getBoundingClientRect().top - point.top;
-	}, [first, layout]);
+		if (point && log.current) {
+			const key = places?.get(id)?.entry;
+			const element = point.element.isConnected
+				? point.element
+				: key && log.current.querySelector(`[data-entry="${CSS.escape(key)}"]`);
+			if (element) {
+				point.element = element;
+				log.current.scrollTop +=
+					element.getBoundingClientRect().top - point.top;
+			}
+		}
+	}, [first, layout, places, id]);
 	useLayoutEffect(() => {
 		if (panel?.hidden) return;
+		if (head.current !== panel?.head) {
+			head.current = panel?.head;
+			returning.current = undefined;
+			places?.delete(id);
+			latest();
+		}
 		if (panel?.turn) {
 			const entries = log.current?.querySelectorAll<HTMLElement>(
 				`[data-turn="${CSS.escape(panel.turn)}"]`,
@@ -276,25 +357,28 @@ export function Conversation({
 			const entry = log.current.querySelector<HTMLElement>(
 				`[data-entry="${CSS.escape(place.entry)}"]`,
 			);
-			if (!entry && earlier) {
-				if (attempted.current !== first) {
-					attempted.current = first;
-					load();
-				}
-				return;
-			}
-			returning.current = undefined;
 			if (entry) {
-				log.current.scrollTop +=
+				// A run of commands can fold a whole page into one line. Keep
+				// the original anchor until there is room for its pixel offset.
+				const el = log.current;
+				const target =
+					el.scrollTop +
 					entry.getBoundingClientRect().top -
-					log.current.getBoundingClientRect().top -
+					el.getBoundingClientRect().top -
 					place.offset;
+				if (target > el.scrollHeight - el.clientHeight + 1 && later) {
+					later();
+					return;
+				}
+				returning.current = undefined;
+				el.scrollTop = target;
 				syncPosition();
 				return;
 			}
+			returning.current = undefined;
 		}
-		if ((turns.length || panel) && follow.current) latest();
-	}, [turns, first, earlier, load, latest, panel, syncPosition]);
+		if ((turns.length || panel) && follow.current && !later) latest();
+	}, [turns, first, later, latest, panel, syncPosition, places, id]);
 	const { reason, name, since, watch } = conversation;
 	const [inbox, setInbox] = useState(false);
 	const [target, reveal] = useState<Moment | null>(null);
@@ -388,8 +472,28 @@ export function Conversation({
 					ref={log}
 					onScroll={(e) => {
 						if (panel?.hidden) return;
+						const previous = anchor.current;
+						const moved = previous?.element.isConnected
+							? previous.element.getBoundingClientRect().top - previous.top
+							: undefined;
 						syncPosition();
-						if (!follow.current && e.currentTarget.scrollTop < 100) load();
+						const el = e.currentTarget;
+						const margin = Math.min(
+							480,
+							el.clientHeight / 2,
+							(el.scrollHeight - el.clientHeight) / 2,
+						);
+						if (
+							!follow.current &&
+							el.scrollTop < margin &&
+							(moved === undefined || moved > 0)
+						)
+							load();
+						else if (
+							(moved === undefined || moved < 0) &&
+							el.scrollHeight - el.clientHeight - el.scrollTop < margin
+						)
+							later?.();
 					}}
 				>
 					{earlier && (
@@ -402,6 +506,9 @@ export function Conversation({
 					)}
 					{turns.map((turn) => (
 						<Transcript
+							earlier={turn === turns[0] ? earlier : undefined}
+							later={turn === turns.at(-1) ? later : undefined}
+							place={places?.get(id)}
 							syncPosition={syncPosition}
 							key={turn.id}
 							turn={turn}
@@ -413,10 +520,26 @@ export function Conversation({
 							detail={detail}
 						/>
 					))}
+					{later && (
+						<button type="button" className="read-earlier" onClick={later}>
+							Load later messages
+						</button>
+					)}
 					{panel?.outgoing}
 				</section>
-				{away && (
-					<button type="button" className="read-latest" onClick={latest}>
+				{(away || later) && (
+					<button
+						type="button"
+						className="read-latest"
+						onClick={() => {
+							if (later) {
+								panel?.latest();
+								return;
+							}
+							latest();
+							places?.delete(id);
+						}}
+					>
 						↓ Latest
 					</button>
 				)}
