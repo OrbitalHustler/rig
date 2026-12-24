@@ -162,7 +162,7 @@ test("desktop incidents survive crashes, veto, acknowledgement and restart", asy
 	await button("3 incidents").focus();
 	await win.keyboard.press("Shift+Tab");
 	await expect(win.locator(".incidents section")).toHaveCount(0);
-	await expect(win.locator("nav .page")).toBeFocused();
+	await expect(button("Fill sidebar with Workspaces")).toBeFocused();
 	await button("3 incidents").click();
 	await button("Open folder").focus();
 	await win.keyboard.press("Tab");

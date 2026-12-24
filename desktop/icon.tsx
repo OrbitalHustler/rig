@@ -1,4 +1,5 @@
 const paths = {
+	folder: "M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v11H3z M3 10h18",
 	pin: "M8 3h8m-6 0v6l-4 5h12l-4-5V3m-2 11v7",
 	hold: "M2 4h20v16H2zM10 4v16M6 7v10",
 

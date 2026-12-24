@@ -5,6 +5,7 @@ import { Badge } from "./dashboard/Badge";
 import type { Navigate, Conversation as Row } from "./dashboard/contract";
 
 import type { See } from "./dashboard/see";
+import { FolderChips } from "./folders";
 import { Icon } from "./icon";
 import { Marks } from "./marks";
 import { WorkNodes } from "./work-links";
@@ -207,6 +208,7 @@ export function Chat({
 				</button>
 				<WorkNodes workspace={workspace} row={row} />
 			</div>
+			<FolderChips workspace={workspace} chat={String(row.number)} />
 			{journal && (
 				<Journal
 					middle={middle}

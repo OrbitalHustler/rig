@@ -7,6 +7,7 @@ import {
 } from "react";
 import { Icon } from "../icon";
 export type Sizing = {
+	folders?: boolean;
 	width?: number;
 	sizes?: number[];
 	folded?: number[];
@@ -24,6 +25,7 @@ export function Rail({
 	sections: {
 		name: string;
 		items: ReactNode;
+		lazy?: boolean;
 		count: number;
 		action?: ReactNode;
 	}[];
@@ -95,7 +97,7 @@ export function Rail({
 			onKeyDown={onKeyDown}
 		>
 			{controls}
-			{sections.map(({ name, items, count, action }, i) => (
+			{sections.map(({ name, items, count, action, lazy }, i) => (
 				<section
 					key={name}
 					aria-label={name}
@@ -158,13 +160,15 @@ export function Rail({
 						}}
 						hidden={shut(i)}
 					>
-						{items ?? (
-							<p>
-								{i === 3
-									? "No active workspaces"
-									: `No ${name.toLowerCase()} yet`}
-							</p>
-						)}
+						{lazy && shut(i)
+							? null
+							: (items ?? (
+									<p>
+										{i === 3
+											? "No active workspaces"
+											: `No ${name.toLowerCase()} yet`}
+									</p>
+								))}
 						{i === 0 && add}
 					</div>
 				</section>

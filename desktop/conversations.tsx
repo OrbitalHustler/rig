@@ -5,6 +5,7 @@ import { AwayUndo } from "./dashboard/Inbox";
 import { excerpt } from "./dashboard/TeamCard";
 import { directory, emptySearch, PastDetail, SearchBar } from "./directory";
 import { Finder } from "./finder";
+import { FolderChips } from "./folders";
 import { chatTarget, Neighbors } from "./frame/Companions";
 import { HereDetail, label } from "./HereDetail";
 import { Icon } from "./icon";
@@ -215,7 +216,12 @@ export function Conversations({
 				page === null ? "conversations directory" : "conversations here"
 			}
 		>
-			{page !== null && <h2>Here now</h2>}
+			{page !== null && (
+				<>
+					<FolderChips workspace={workspace} node={page} />
+					<h2>Here now</h2>
+				</>
+			)}
 			{!form && !past && actionsBar}
 			{picker && (
 				<Finder

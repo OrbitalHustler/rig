@@ -217,10 +217,7 @@ async fn run_executor(
     // This thread keeps the profile lock until process exit. It watches even
     // the last admitted click and never delays shutdown for a provider reply.
     if !trial {
-        let store = Arc::clone(store);
-        std::thread::Builder::new()
-            .name("observer".into())
-            .spawn(move || store.observe_conversations())?;
+        store.start_observers()?;
     }
     let background = async {
         let result = tokio::join!(shutdown, run(&stop, listen(listener, &owner, &stop)), jobs,);

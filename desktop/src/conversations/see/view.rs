@@ -25,6 +25,8 @@ struct View {
     last_turns: HashMap<String, Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     former_nodes: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    workspaces: Vec<Value>,
     wakes_paused: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pilot_changes: Vec<together::team::Change>,
@@ -96,6 +98,7 @@ pub(super) fn dashboard(
         "SELECT min(a.created+120) FROM attempt a JOIN team_delivery w ON w.client=a.client WHERE a.created+120>?",
         [now], |r|r.get::<_,Option<Time>>(0))?;
     let mut view = View {
+        workspaces: crate::conversations::folders::list(tx)?,
         issues: window::issues(tx, now)?,
         pilot_changes: together::team::changes(tx)?,
         messages: together::mail::for_person(tx, live)?,

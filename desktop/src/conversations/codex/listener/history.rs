@@ -36,6 +36,7 @@ pub(crate) struct Earlier {
 
 pub(crate) struct Page {
     pub turns: Vec<Turn>,
+    pub folders: Vec<Use>,
     pub earlier: Option<Earlier>,
     pub revision: Value,
     pub users: Vec<Value>,
@@ -64,7 +65,16 @@ fn id(v: &Value) -> Result<&str> {
 pub(in crate::conversations::codex) fn visit(
     thread: &str,
     earlier: Option<&Earlier>,
+    call: impl FnMut(&str, Value) -> Result<Value>,
+    project: impl FnMut(&Value, Vec<Value>, bool) -> Result<()>,
+) -> Result<(Value, Option<Earlier>)> {
+    filtered(thread, earlier, call, |_| true, project)
+}
+fn filtered(
+    thread: &str,
+    earlier: Option<&Earlier>,
     mut call: impl FnMut(&str, Value) -> Result<Value>,
+    include: impl Fn(&str) -> bool,
     mut project: impl FnMut(&Value, Vec<Value>, bool) -> Result<()>,
 ) -> Result<(Value, Option<Earlier>)> {
     if let Some(old) = earlier {
@@ -85,6 +95,9 @@ pub(in crate::conversations::codex) fn visit(
     for header in data(&headers)?.iter().rev() {
         let turn = id(header)?;
         ensure!(seen.insert(turn), "Duplicate turn");
+        if !include(turn) {
+            continue;
+        }
         let mut entries = vec![];
         let mut ids = HashSet::new();
         let mut cursors = HashSet::new();
@@ -150,12 +163,16 @@ impl Reader<'_> {
         earlier: Option<&Earlier>,
         call: impl FnMut(&str, Value) -> Result<Value>,
     ) -> Result<Page> {
+        let mut folders = vec![];
         let mut users = Vec::new();
         let mut running = None;
         let mut turns = vec![];
         let (revision, earlier) = visit(self.thread, earlier, call, |header, entries, latest| {
             let turn = id(header)?;
             let phase = facts::turn(header, None)?.phase;
+            if let Some(u) = directories(header, &entries)? {
+                folders.push(u)
+            }
             if latest && matches!(phase, Phase::Running(_)) {
                 running = Some(turn.to_owned());
             }
@@ -209,6 +226,7 @@ impl Reader<'_> {
             Ok(())
         })?;
         Ok(Page {
+            folders,
             turns,
             users,
             running,
@@ -250,4 +268,68 @@ fn detail(reply: &Value, turn: &str, item: &str) -> Result<Vec<Part>> {
         "Wrong or incomplete output"
     );
     project::detail(&entry["item"])
+}
+
+pub(crate) struct Use {
+    pub turn: String,
+    pub dirs: HashSet<String>,
+    pub ended: bool,
+}
+fn directories(header: &Value, entries: &[Value]) -> Result<Option<Use>> {
+    let t = facts::turn(header, None)?;
+    if matches!(t.phase, Phase::Running(_)) {
+        return Ok(None);
+    }
+    let dirs = entries
+        .iter()
+        .map(|e| &e["item"])
+        .filter(|i| {
+            i["type"] == "commandExecution"
+                && matches!(i["status"].as_str(), Some("completed" | "failed"))
+        })
+        .filter_map(|i| i["cwd"].as_str())
+        .filter(|p| std::path::Path::new(p).is_absolute())
+        .map(str::to_owned)
+        .collect();
+    Ok(Some(Use {
+        turn: t.id.to_string(),
+        ended: t.phase != Phase::Abandoned,
+        dirs,
+    }))
+}
+impl Reader<'_> {
+    pub(crate) fn checkout_page(
+        &self,
+        cwd: &str,
+        imported: bool,
+        earlier: Option<&Earlier>,
+        include: impl Fn(&str) -> bool,
+        foreground: tokio::sync::watch::Receiver<u64>,
+    ) -> Result<(Vec<Use>, Option<Earlier>)> {
+        let mut b = Budget::new()?;
+        ensure!(*foreground.borrow() == 0, "Foreground request");
+        b.selection = Some(foreground);
+        let mut c = Client::open(&b, self.root, super::Purpose::Messaging)?;
+        c.metadata(
+            &b,
+            self.root,
+            cwd,
+            self.thread,
+            super::ThreadKind::for_link(imported),
+        )?;
+        let mut uses = vec![];
+        let (_, next) = filtered(
+            self.thread,
+            earlier,
+            |method, p| b.wait(c.call(method, p)),
+            include,
+            |h, items, _| {
+                if let Some(row) = directories(h, &items)? {
+                    uses.push(row)
+                }
+                Ok(())
+            },
+        )?;
+        Ok((uses, next))
+    }
 }

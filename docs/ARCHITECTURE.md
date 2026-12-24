@@ -335,3 +335,9 @@ In a local Codex experiment, a CLI message queued by thread ID reached an active
 A [link](CONVERSATIONS.md) holds the relationship, trigger, instructions and allowed actions. A durable helper can use a temporary provider fork for each run. Keep the source point, run outcome, retained context and processed position distinct. Verify isolation of side effects as well as transcripts. A fork sharing a checkout can still change the original agent's files.
 
 Keep remote paths, credentials and private history on their owning host by default. Make cross-host access explicit. A provider-specific limitation should be visible before launch.
+
+### Working folders
+
+[Core’s folder reader](../desktop/src/conversations/folders.rs) shares [Talk’s verified paging](../desktop/src/conversations/codex/listener/history.rs). It reads imported launch directories from verified bindings and command directories from completed or failed Codex command items. See records newly ended turns for inspection in the observation transaction. A foreground Codex request cancels background history reads. The expanded sidebar requests up to three older pages at a time. [Migration 17](../desktop/src/migrations/17.sql) keeps coverage by chat, thread and turn, separate from the latest local Git check by canonical worktree path. The dashboard joins usage to known link intervals at read time.
+
+One worker runs [Git](../desktop/src/conversations/folders/git.rs) with a two second budget per inspection in a read-only bubblewrap mount namespace with networking off. No database transaction spans a Git or Codex request. The [sidebar and chips](../desktop/folders.tsx) share the card and take only cached results from the dashboard. Copy path writes the selected path to the clipboard.

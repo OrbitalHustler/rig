@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { Badge } from "../dashboard/Badge";
 import { attention, groups, reasonText } from "../dashboard/groups";
 import { age, full, TeamGuides } from "../dashboard/TeamCard";
+import { FolderList, folders } from "../folders";
 import { Icon } from "../icon";
 import { Marks } from "../marks";
 import { NodeTree, type ShowMenu } from "../node-tree";
@@ -32,6 +33,15 @@ export function Side({
 	const close = () => edit(undefined);
 	const scope = scopes[workspace.spaces.indexOf(workspace.current)];
 	const rail = navigation.rail;
+	const roots = folders(workspace).filter(
+		(f) =>
+			workspace.all ||
+			f.uses.some(
+				(u) =>
+					scope.rows.some((r) => String(r.number) === u.id) ||
+					u.nodes.some((id) => scope.ids.has(String(id))),
+			),
+	);
 	const [folded, fold] = useState(new Set<string>());
 	const lines = groups(workspace.dashboard?.rows ?? []).flatMap((s) =>
 		s.groups.flatMap((g) => g.teams.flatMap((t) => t.lines)),
@@ -219,6 +229,12 @@ export function Side({
 								alerts={alerts}
 							/>
 						),
+					},
+					{
+						name: "Workspaces",
+						count: roots.length,
+						lazy: true,
+						items: <FolderList workspace={workspace} roots={roots} />,
 					},
 				]}
 			>

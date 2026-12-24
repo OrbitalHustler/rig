@@ -92,14 +92,14 @@
 		12px DashboardInter,
 		sans-serif;
 }
-.rail > section:last-of-type .rail-items {
+.rail > section .rail-items:has(nav) {
 	display: flex;
 	flex-direction: column;
 	flex: 1;
 	overflow: hidden;
 	padding: 0;
 }
-.rail > section:last-of-type .rail-items[hidden] {
+.rail > section .rail-items:has(nav)[hidden] {
 	display: none;
 }
 .rail nav {

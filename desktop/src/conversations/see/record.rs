@@ -167,6 +167,18 @@ pub(super) fn observe(
         (row.get::<_, Id>("number")?, Record::read(row)?)
     };
     let previous = record.rows.latest();
+    if target.previous.get().is_some() {
+        for turn in reading
+            .earlier
+            .iter()
+            .map(|(t, _)| *t)
+            .chain(reading.snapshot.turn)
+        {
+            if !matches!(turn.phase, rig_rules::Phase::Running(_)) && previous.turn != Some(turn) {
+                super::super::folders::request(&tx, &target.key, &target.thread, turn)?;
+            }
+        }
+    }
     // A launch owns its whole history. For an unchecked manual link,
     // only a turn begun after opening can supply a missing first boundary.
     if previous.turn.map(|t| t.id) != reading.snapshot.turn.map(|t| t.id) {

@@ -40,6 +40,7 @@ export type PilotChange = {
 	why: string;
 };
 export type DashboardSnapshot = Dashboard & {
+	workspaces?: import("../folders").Folder[];
 	pilotChanges?: PilotChange[];
 	messages?: Message[];
 	checkedIds: string[];

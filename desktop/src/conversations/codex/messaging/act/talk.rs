@@ -63,6 +63,7 @@ impl Window {
         rig: &str,
         request: Request,
     ) -> Result<Value> {
+        let _foreground = store.folders.foreground();
         if let Request::Follow { view, turn } = request {
             let mut selected = self.select(rig, seq)?;
             let Some(turn) = turn else {
@@ -147,6 +148,7 @@ impl Window {
         let mut page = reader.read(cursor.as_ref(), |method, params| {
             session.budget.wait(session.client.call(method, params))
         })?;
+        store.folders.read(rig, &b.thread, page.folders);
         for user in &mut page.users {
             attribute(db, rig, &b, user)?;
         }

@@ -4,6 +4,7 @@ pub(crate) mod codex;
 mod command;
 pub(crate) mod reads;
 pub(crate) use reads::sidebar;
+pub(crate) mod folders;
 mod herdr;
 pub(crate) mod journal;
 pub(crate) mod see;
@@ -899,6 +900,7 @@ pub struct RollbackReader {
 pub struct CoreStore {
     pub reader: std::sync::Arc<RollbackReader>,
     pub(crate) see: see::See,
+    pub(crate) folders: folders::Folders,
     changes: tokio::sync::watch::Sender<(i64, Option<i64>)>,
     _owner: fs::File,
 }
@@ -946,6 +948,7 @@ impl CoreStore {
         Ok(Self {
             reader: std::sync::Arc::new(reader),
             see: see::See::default(),
+            folders: Default::default(),
             changes: tokio::sync::watch::channel((0, None)).0,
             _owner: owner,
         })

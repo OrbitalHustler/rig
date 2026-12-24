@@ -84,6 +84,8 @@ type Request =
 declare global {
 	interface Window {
 		pages: SeeBridge & {
+			copyFolder(path: string): Promise<void>;
+			workspaces(refresh: boolean): Promise<boolean | undefined>;
 			copyNodeNumber(id: number): Promise<void>;
 			frame(
 				action: "minimize" | "maximize" | "close" | "single" | "other",
@@ -991,7 +993,8 @@ export class Workspace {
 				this.spaces[0];
 			if (!layout?.spaces && layout?.rail) {
 				const rail = this.navigation.rail;
-				if (rail.folded) rail.folded = rail.folded.map((i) => i + 1);
+				if (rail.folded)
+					rail.folded = rail.folded.map((i) => (i === 3 ? 3 : i + 1));
 				if (rail.full !== undefined) rail.full++;
 				if (rail.sizes) rail.sizes.unshift(75);
 			}

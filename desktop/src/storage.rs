@@ -29,6 +29,9 @@ pub enum PageOperation {
     JournalCommit(journal::Commit),
     List,
     Dashboard,
+    Workspaces {
+        refresh: bool,
+    },
     Team {
         request: conversations::together::door::Submission,
         from: conversations::together::door::Origin,
@@ -95,6 +98,7 @@ impl PageOperation {
             Self::JournalCommit(_) => "journalCommit",
             Self::List => "list",
             Self::Dashboard => "dashboard",
+            Self::Workspaces { .. } => "workspaces",
             Self::PilotChange { .. } => "pilotChange",
             Self::PauseWakes { .. } => "pauseWakes",
             Self::Team { .. } => "team",
@@ -172,6 +176,7 @@ impl PageOperation {
                 Self::List
                 | Self::Snapshot
                 | Self::Dashboard
+                | Self::Workspaces { .. }
                 | Self::Act { .. }
                 | Self::PilotChange { .. }
                 | Self::PauseWakes { .. }
@@ -189,6 +194,15 @@ impl PageOperation {
         if role == StoragePeer::Window {
             self.validate_input()?;
         }
+        let _foreground = matches!(
+            &self,
+            Self::Act { .. }
+                | Self::Team { .. }
+                | Self::Deliver(_)
+                | Self::Command { .. }
+                | Self::DashboardAction { .. }
+        )
+        .then(|| store.folders.foreground());
         let pages = &mut store.writer().map_err(|e| {
             if matches!(self, Self::Deliver(_)) {
                 transport::Refusal("Could not open storage for delivery".into()).into()
@@ -200,6 +214,10 @@ impl PageOperation {
             Self::Team { request, from } => return request.execute(store, &mut pages.0, from),
             Self::Deliver(delivery) => delivery.execute(store, &mut pages.0)?,
             Self::Act { rig, request } => return request.execute(&store.see, &mut pages.0, &rig),
+            Self::Workspaces { refresh } => {
+                store.folders.expand(refresh);
+                return Ok(json!(true));
+            }
             Self::Dashboard => return store.see.dashboard(&mut pages.0),
             Self::PilotChange { request, accept } => {
                 return conversations::together::team::decide(

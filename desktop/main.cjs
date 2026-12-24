@@ -193,6 +193,21 @@ function openWindow(diagnostics) {
 		);
 	}
 
+	ipcMain.handle("copyFolder", (event, path) => {
+		if (
+			!trusted(event) ||
+			stopping ||
+			typeof path !== "string" ||
+			!path.startsWith("/") ||
+			path.includes("\0")
+		)
+			throw new Error("Unavailable");
+		clipboard.writeText(path);
+	});
+	ipcMain.handle("workspaces", (event, refresh) => {
+		if (trusted(event) && typeof refresh === "boolean")
+			return readWindow({ op: "workspaces", refresh });
+	});
 	ipcMain.handle("copyNodeNumber", (event, id) => {
 		if (!trusted(event) || !validPage(id) || stopping)
 			throw new Error("Unavailable");

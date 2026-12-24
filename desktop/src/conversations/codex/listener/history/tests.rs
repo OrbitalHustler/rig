@@ -17,7 +17,8 @@ fn line() -> Value {
 }
 #[test]
 fn output_is_scoped_and_not_in_a_page() {
-    let item = line();
+    let mut item = line();
+    item["item"]["cwd"] = json!("/work");
     let page = reader()
         .read(None, |method, p| {
             if method == "thread/turns/list" {
@@ -28,6 +29,8 @@ fn output_is_scoped_and_not_in_a_page() {
             Ok(json!({"data":[item],"nextCursor":null}))
         })
         .unwrap();
+    assert_eq!(page.folders[0].turn, TURN);
+    assert_eq!(page.folders[0].dirs, HashSet::from(["/work".to_owned()]));
     let saved = json!(page.turns);
     assert!(!saved.to_string().contains("only on request"));
     assert_eq!(saved[0]["items"][0]["action"], "command");

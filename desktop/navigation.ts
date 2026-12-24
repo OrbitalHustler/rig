@@ -134,7 +134,7 @@ export class Navigation {
 		peer.state.tabs = this.state.tabs;
 	}
 	place = { tree: 0 } as { tree: number; focus?: string };
-	readonly rail: import("./frame/Rail").Sizing = {};
+	readonly rail: import("./frame/Rail").Sizing = { folded: [3], folders: true };
 	readonly collapsed = new Set<number>();
 	get selected() {
 		return this.state.selected;
@@ -228,6 +228,10 @@ export class Navigation {
 		this.state.selected = "dashboard";
 		if (!layout) return;
 		Object.assign(this.rail, layout.rail);
+		if (!layout.rail?.folders) {
+			this.rail.folded = [...new Set([...(this.rail.folded ?? []), 3])];
+			this.rail.folders = true;
+		}
 		if (restore && layout.history) {
 			Object.assign(this.state, layout.history);
 		}

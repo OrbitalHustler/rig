@@ -64,7 +64,15 @@ impl CoreStore {
 
     /// The worker owns its connection. No SQLite transaction or watch lock
     /// spans provider I/O. An unavailable provider never stops the editor.
-    pub fn observe_conversations(self: &std::sync::Arc<Self>) {
+    pub fn start_observers(self: &std::sync::Arc<Self>) -> Result<()> {
+        self.folders.start(self);
+        let store = self.clone();
+        std::thread::Builder::new()
+            .name("observer".into())
+            .spawn(move || store.observe_conversations())?;
+        Ok(())
+    }
+    fn observe_conversations(self: &std::sync::Arc<Self>) {
         let mut changes = self.dashboard_changes();
         let mut due = Some(0);
         let mut listener = Listener::default();
@@ -79,6 +87,7 @@ impl CoreStore {
             };
             let db = &mut pages.0;
             let root = codex::home();
+            self.folders.wake();
             if self.see.bindings.swap(false, Ordering::AcqRel)
                 && let Err(error) =
                     self.see
@@ -111,7 +120,9 @@ impl CoreStore {
                 }
                 listener.poll(&root, |target, update| {
                     let read = matches!(update, Update::Read(_));
-                    self.see.receive(db, target, update);
+                    if self.see.receive(db, target, update) && read {
+                        self.folders.wake();
+                    }
                     if read && let Err(e) = self.reconcile(db, &target.key) {
                         eprintln!("Delivery sweep failed: {e}")
                     }
@@ -205,7 +216,7 @@ impl See {
         Ok(())
     }
 
-    fn receive(&self, db: &mut Connection, target: &Target, update: Update) {
+    fn receive(&self, db: &mut Connection, target: &Target, update: Update) -> bool {
         let mut live = self.live.lock().unwrap();
         // A receipt arrived during this poll. Discard the older read even
         // if the matching notification has not arrived on this connection.
@@ -227,6 +238,7 @@ impl See {
             _ => update.watch(live.watch(&target.key)),
         };
         self.publish(&mut live, &target.key, status, changed);
+        changed
     }
 
     fn publish(&self, live: &mut Live, key: &str, status: Watch, changed: bool) {

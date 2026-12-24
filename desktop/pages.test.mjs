@@ -1166,7 +1166,13 @@ test("only the space below the tree accepts a root-end drop", async (t) => {
 	win = await launch();
 	await expect(rows().first()).toHaveText("Atlas");
 
-	await root().dragTo(nav(), { targetPosition: { x: 50, y: 440 } });
+	const space = await nav().boundingBox();
+	const tree = await nav().locator("ul").first().boundingBox();
+	const bottom = tree.y + tree.height - space.y;
+	assert.ok(bottom < space.height);
+	await root().dragTo(nav(), {
+		targetPosition: { x: 50, y: (bottom + space.height) / 2 },
+	});
 	await expect(rows().last()).toHaveText("Child");
 	await expect(rows().nth(10)).toHaveText("Atlas");
 	await close();
@@ -10800,3 +10806,261 @@ test("Working nodes keep overlapping stretches, return visits and a worker journ
 		2,
 	);
 });
+
+for (const count of [4, 35])
+	test(`Workspaces with ${count} folders show open work first and preserve node and chat links`, async (t) => {
+		const d = desktop(t);
+		const db = seedTree(t, d.profile, d.database, [
+			[1, "harbour", "Harbour guide", "Plan a route along the coast.", null],
+			[2, "cloud", "Cloud atlas", "", null],
+		]);
+		const chats = [crypto.randomUUID(), crypto.randomUUID()];
+		for (const [i, rig] of chats.entries()) {
+			db.prepare(
+				"INSERT INTO conversations(rig,cwd,provider,root,session,account) VALUES(?,'nodes/1','codex','fixture',?,'Local')",
+			).run(rig, rig);
+			db.prepare("INSERT INTO conversation_names VALUES(?,?)").run(
+				rig,
+				i ? "Survey" : "Coast guide",
+			);
+			db.prepare(
+				"INSERT INTO links(rig,node,first_turn) VALUES(?,1,'019abc00-0000-7000-8000-000000000001')",
+			).run(rig);
+		}
+		const names = [
+			"routes",
+			"tide-tables",
+			"guide",
+			"guide",
+			"map",
+			"print",
+			"illustrations",
+			"guide-index",
+		];
+		const roots = Array.from({ length: count }, (_, i) => {
+			const repo = i % 2 ? "atlas" : "harbour";
+			const path = `/projects/${repo}/${names[i] ?? `crossing-${i}`}`;
+			const info = {
+				repo,
+				dirty: i === 0 || (i > 4 && i % 5 === 0),
+				merged: i === 3 || (i > 4 && i % 2 === 0),
+				branch: `topic/${path.split("/").at(-1)}`,
+			};
+			db.prepare("INSERT INTO folder_state VALUES(?,?,?)").run(
+				path,
+				Math.floor(Date.now() / 1000),
+				i === 2 ? null : JSON.stringify(info),
+			);
+			return path;
+		});
+		for (const [i, key] of chats.entries()) {
+			const turn = "019abc00-0000-7000-8000-000000000001";
+			db.prepare("INSERT INTO folder_scan VALUES(?,?,?,1,1)").run(
+				key,
+				key,
+				turn,
+			);
+			for (const path of i ? roots.slice(0, 1) : roots)
+				db.prepare("INSERT INTO folder_use VALUES(?,?,?,?,?)").run(
+					key,
+					key,
+					turn,
+					path,
+					path,
+				);
+		}
+		const w = await d.launch();
+		const region = w.getByRole("region", { name: "Workspaces" });
+		const list = region.locator(".folder-list");
+		await expect(list).toHaveCount(0);
+		await region.getByRole("button", { name: "Show Workspaces" }).click();
+		await expect(list.locator(".folder-row").first()).toContainText(
+			"Uncommitted",
+		);
+		await expect(
+			list.locator(".folder-row").filter({ hasText: "harbour / guide" }),
+		).toContainText("Unavailable");
+		await list.locator("summary").click();
+		await expect(
+			list.locator(".folder-row").filter({ hasText: "atlas / guide" }),
+		).toBeVisible();
+		await list.locator("summary").click();
+		if (count === 35) {
+			await region.locator(".rail-items").evaluate((el) => (el.scrollTop = 0));
+			await region.locator(".rail-items").hover();
+			await w.mouse.wheel(0, 4000);
+			await expect(list.locator("summary")).toBeInViewport();
+		}
+		await region.locator(".rail-items").evaluate((el) => (el.scrollTop = 0));
+		await w.locator("#page-1").click();
+		const chip = w
+			.locator(".here > .folder-chips .folder-chip")
+			.filter({ hasText: "routes" });
+		await expect(chip).toBeVisible();
+		for (const width of [1440, 900, 560]) {
+			await d.resize(width, width === 560 ? 640 : 880);
+			await expect(region).toBeInViewport();
+			await expect
+				.poll(() => w.evaluate(() => document.body.scrollWidth <= innerWidth))
+				.toBe(true);
+			await expect
+				.poll(() =>
+					list
+						.locator(".folder-row")
+						.first()
+						.locator("small")
+						.first()
+						.evaluate((el) => el.scrollWidth <= el.clientWidth),
+				)
+				.toBe(true);
+			await d.shot(`folders-${count}-${width}`);
+		}
+		await d.resize(1120, 760);
+		await chip.click();
+		const card = w.getByRole("dialog", { name: "routes" });
+		await expect(card.locator(".folder-user")).toHaveCount(2);
+		await expect(card).toContainText("topic/routes");
+		await expect(card).toContainText("Not merged into main");
+		await d.shot("folder-card");
+		await card.getByRole("button", { name: "Copy path" }).click();
+		await expect(card.locator("output")).toHaveText("Copied");
+		const copied = await d.evaluateHandle(({ clipboard }) =>
+			clipboard.readText(),
+		);
+		assert.equal(await copied.jsonValue(), roots[0]);
+		await w.keyboard.press("Escape");
+		await w.locator(".session-open").first().click();
+		await w.locator(".chat .folder-chip").filter({ hasText: "routes" }).click();
+		await expect(card).toBeVisible();
+		await w.keyboard.press("Escape");
+		await d.close();
+	});
+
+for (const catchup of [false, true])
+	test(
+		catchup
+			? "Workspaces finds the oldest of 13 new turns without reading unrelated history"
+			: "Workspaces reads old commands only on expansion and retries only unresolved paths",
+		async (t) => {
+			const d = desktop(t),
+				daemon = await sharedDaemon(t, d.home);
+			const db = seedTree(t, d.profile, d.database, []);
+			await stopTrial(d.profile, "SIGKILL");
+			const rig = crypto.randomUUID(),
+				id = crypto.randomUUID(),
+				root = join(d.home, ".codex"),
+				cwd = join(d.profile, "conversations", rig);
+			mkdirSync(cwd, { recursive: true });
+			const path = join(
+				root,
+				"sessions",
+				`rollout-2026-01-02T03-04-05-${id}.jsonl`,
+			);
+			writeFileSync(path, "{}");
+			const repo = join(d.home, "atlas"),
+				second = join(d.home, "tracks");
+			execFileSync("/usr/bin/git", ["init", "-q", "-b", "main", repo], {
+				env: { HOME: d.home },
+			});
+			mkdirSync(join(repo, "notes"));
+			writeFileSync(join(repo, "notes", "todo"), "Draft");
+			const turn = assignmentTurn(crypto.randomUUID(), "Read");
+			turn.startedAt = 4;
+			for (const dir of [join(repo, "notes"), repo, cwd, d.home, second])
+				turn.items.push({
+					type: "commandExecution",
+					cwd: dir,
+					status: "completed",
+					command: "pwd",
+				});
+			daemon.threads.set(id, {
+				id,
+				sessionId: id,
+				path,
+				ephemeral: false,
+				cwd,
+				status: { type: "idle" },
+				turns: [turn],
+			});
+			db.prepare(
+				"INSERT INTO conversations(rig,cwd,provider,root,session,account) VALUES(?,?,'codex',?,?,'Local')",
+			).run(rig, `conversations/${rig}`, root, id);
+			if (catchup) {
+				const thread = daemon.threads.get(id);
+				thread.turns = [
+					assignmentTurn(crypto.randomUUID(), "Baseline"),
+					turn,
+					...Array.from({ length: 12 }, () =>
+						assignmentTurn(crypto.randomUUID(), "Another"),
+					),
+				];
+				for (const [i, t] of thread.turns.entries()) {
+					t.id = `01951395-4217-7000-8000-${String(i).padStart(12, "0")}`;
+					t.startedAt = i * 2 + 1;
+					t.completedAt = t.startedAt + 1;
+				}
+				db.prepare("INSERT INTO see(rig,turn,phase) VALUES(?,?,?)").run(
+					rig,
+					thread.turns[0].id,
+					JSON.stringify({ Completed: 2 }),
+				);
+			}
+			fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
+			const w = await d.launch();
+			await expect
+				.poll(() => db.prepare("SELECT turn FROM see").get()?.turn, {
+					timeout: 15000,
+				})
+				.toBe(daemon.threads.get(id).turns.at(-1).id);
+			const reads = () =>
+				daemon.calls.filter((c) => c.method === "thread/items/list").length;
+			if (catchup) {
+				await expect
+					.poll(
+						() =>
+							db
+								.prepare("SELECT path FROM folder_state WHERE info IS NOT NULL")
+								.get()?.path,
+						{ timeout: 15000 },
+					)
+					.toBe(repo);
+				assert.equal(reads(), 13);
+				await d.close();
+				return;
+			}
+			assert.equal(reads(), 0);
+			const open = w.getByRole("button", { name: "Show Workspaces" });
+			await open.click();
+			const row = w.locator(".folder-row").filter({ hasText: "atlas" });
+			const other = w.locator(".folder-row").filter({ hasText: "tracks" });
+			await expect(row).toContainText("Uncommitted");
+			await expect(other).toContainText("Unavailable");
+			await expect(w.locator(".folder-row")).toHaveCount(2);
+			assert.equal(reads(), 1);
+			await w.getByRole("button", { name: "Hide Workspaces" }).click();
+			await d.close();
+			await stopTrial(d.profile, "SIGKILL");
+			renameSync(repo, join(d.home, "moved"));
+			for (const path of [second, d.home])
+				execFileSync("/usr/bin/git", ["init", "-q", "-b", "main", path], {
+					env: { HOME: d.home },
+				});
+			mkdirSync(repo);
+			writeFileSync(join(second, "draft"), "Draft");
+			fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
+			const again = await d.launch();
+			await again.getByRole("button", { name: "Show Workspaces" }).click();
+			await expect(
+				again.locator(".folder-row").filter({ hasText: "atlas" }),
+			).toContainText("Unavailable");
+			await expect(
+				again.locator(".folder-row").filter({ hasText: "tracks" }),
+			).toContainText("Uncommitted");
+			assert.equal(reads(), 1);
+			assert.equal(
+				daemon.calls.filter((c) => c.method === "thread/resume").length,
+				0,
+			);
+			await d.close();
+		},
+	);
