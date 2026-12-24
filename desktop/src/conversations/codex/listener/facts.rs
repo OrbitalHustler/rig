@@ -90,7 +90,7 @@ pub(super) fn turn_line(turn: &Value, goal: &Value) -> Option<TurnLine> {
 
     // Steering can add more messages. Only the first started this turn.
     let task = |text: &str| excerpt(text.trim().lines().next()?, 160);
-    if let Some(start) = items.iter().find(|item| item["type"] == "userMessage") {
+    if let Some(start) = super::first_user(turn) {
         let part = start["content"]
             .as_array()?
             .iter()

@@ -1,15 +1,10 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { peopleLinks } from "../conversation/contract";
 import { Icon } from "../icon";
+import { RowAction } from "../RowAction";
 import { Badge } from "./Badge";
-import type {
-	Click,
-	DashboardProps,
-	NodeRef,
-	PilotChange,
-	Snapshot,
-} from "./contract";
-import { attention, groups } from "./groups";
+import type { Click, DashboardProps, NodeRef, Snapshot } from "./contract";
+import { attention, attentionCount, groups } from "./groups";
 import {
 	clock,
 	label,
@@ -33,11 +28,9 @@ function jump(el: HTMLElement, selector = nameTarget) {
 
 function Shortcuts({
 	sets,
-	requests,
 	count,
 }: {
 	sets: ReturnType<typeof groups>;
-	requests: PilotChange[];
 	count: number;
 }) {
 	const [expanded, setExpanded] = useState(false);
@@ -71,25 +64,6 @@ function Shortcuts({
 				</button>
 			</div>
 			<div className="db-shortcuts">
-				{requests.map(({ request, worker }) => (
-					<button
-						type="button"
-						key={request}
-						onClick={(e) => {
-							setExpanded(false);
-							const target = e.currentTarget
-								.closest(".see-dashboard")
-								?.querySelector<HTMLElement>(
-									`[data-request="${CSS.escape(request)}"]`,
-								);
-							if (target) jump(target, ".pilot-link");
-						}}
-					>
-						<Badge row={{ id: worker.id, agent: "codex" }} />
-						<span>{worker.name}</span>
-						<small>Change pilot</small>
-					</button>
-				))}
 				{items.map(({ group, shown }) => (
 					<div key={shown[0].row.id}>
 						<h3>{group.nodes.map((n) => n.name).join(" and ") || "No node"}</h3>
@@ -168,6 +142,7 @@ export function Dashboard({
 	act,
 	open,
 	pausedGoal,
+	requests,
 }: DashboardProps) {
 	const { rows, checked, total, failed, terminal } = snapshot ?? {
 		rows: [],
@@ -181,11 +156,14 @@ export function Dashboard({
 	const missing = failed.filter((r) => !visible.has(r.id));
 	const project = useRef<NodeRef | undefined>(undefined);
 	const [warning, setWarning] = useState("");
-	const sets = useMemo(() => groups(rows), [rows]);
+	const sets = useMemo(() => groups(rows, snapshot), [rows, snapshot]);
 	const contacts = people ?? rows;
 	const links = useMemo(() => peopleLinks(contacts), [contacts]);
-	const requests = snapshot?.pilotChanges ?? [];
-	const needs = rows.filter(attention).length + requests.length;
+	const needs = attentionCount(
+		rows,
+		snapshot?.messages?.length,
+		snapshot?.pilotChanges?.length,
+	);
 	const pending = useRef<HTMLElement | null>(null);
 	const list = useRef<HTMLDivElement>(null);
 	useLayoutEffect(() => {
@@ -252,9 +230,7 @@ export function Dashboard({
 			{warning && (
 				<div className="db-warning" role="alert">
 					{warning}{" "}
-					<button type="button" onClick={() => setWarning("")}>
-						Dismiss
-					</button>
+					<RowAction onClick={() => setWarning("")}>Dismiss</RowAction>
 				</div>
 			)}
 			{!connected ? (
@@ -274,9 +250,7 @@ export function Dashboard({
 			) : null}
 			{sets.length || failed.length || terminal.length || needs ? (
 				<div className="db-layout">
-					{needs > 0 && (
-						<Shortcuts sets={sets} requests={requests} count={needs} />
-					)}
+					{needs > 0 && <Shortcuts sets={sets} count={needs} />}
 					<div
 						className="db-list"
 						ref={list}
@@ -362,6 +336,7 @@ export function Dashboard({
 												<TeamCard
 													key={team.root.id}
 													team={team}
+													requests={requests}
 													links={links}
 													tops={nodes}
 													now={now}

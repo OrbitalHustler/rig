@@ -66,11 +66,18 @@ impl Delivery {
             text,
             mode: Mode::Later,
             source: Source::Agent {},
+            reply_to: None,
         };
-        let receipt = lane::deliver(lane::observed(db, &rig)?.current, db, send, |tx| {
-            ensure!(saved_bound(tx, &rig)? == target, "Conversation changed");
-            Ok(())
-        })
+        let receipt = lane::deliver(
+            &store.see,
+            lane::observed(db, &rig)?.current,
+            db,
+            send,
+            |tx| {
+                ensure!(saved_bound(tx, &rig)? == target, "Conversation changed");
+                Ok(())
+            },
+        )
         .map_err(|e| Refusal(e.to_string()))?;
         store.see.changed();
         let saved = lookup(db, &client)?.context("Delivery uncertain")?;

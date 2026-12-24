@@ -1,3 +1,4 @@
+import type { Message } from "../writing/generated";
 import type { Action, Conversation, Dashboard } from "./generated";
 
 export type { Conversation, Dashboard as Snapshot, NodeRef } from "./generated";
@@ -15,13 +16,16 @@ export type Click = {
 	action: Action;
 };
 export type DashboardProps = {
-	snapshot: (Dashboard & { pilotChanges?: PilotChange[] }) | null;
+	snapshot:
+		| (Dashboard & { pilotChanges?: PilotChange[]; messages?: Message[] })
+		| null;
 	people?: Conversation[];
 	checkLaunch?: () => void;
 	connected: boolean;
 	hasIssues?: boolean;
 	now: number;
 	open: Navigate;
+	requests?: (id: string) => React.ReactNode;
 	pausedGoal?: (id: string) => React.ReactNode;
 	act: (click: Click) => Promise<"applied" | "stale" | "failed" | "unknown">;
 };
@@ -37,6 +41,7 @@ export type PilotChange = {
 };
 export type DashboardSnapshot = Dashboard & {
 	pilotChanges?: PilotChange[];
+	messages?: Message[];
 	checkedIds: string[];
 	lastTurns?: Record<string, { at: number | null; reply: string | null }>;
 	formerNodes?: { id: number; title: string; parent: number | null }[];

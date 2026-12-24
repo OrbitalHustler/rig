@@ -1,6 +1,8 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { RowAction } from "../RowAction";
 import type { Workspace } from "../workspace";
-import { writing } from "../writing/session";
+import { ForYou } from "../writing/Mail";
+import { replyFocus, writing } from "../writing/session";
 import type { Click, Navigate, PilotChange } from "./contract";
 import { Dashboard } from "./Dashboard";
 import type { See } from "./see";
@@ -72,35 +74,74 @@ export function Inbox({ workspace, see }: { workspace: Workspace; see: See }) {
 	return (
 		<div className="see-dashboard" hidden={!visible}>
 			{notice && <div role="alert">{notice}</div>}
-			{snapshot?.pilotChanges?.length ? (
-				<section className="pilot-changes" aria-label="Pilot changes">
-					{snapshot.pilotChanges.map((change) => (
-						<ChangePilot
-							key={change.request}
-							change={change}
-							see={see}
-							open={open}
-						/>
-					))}
-				</section>
-			) : null}
-			{snapshot?.issues?.length ? (
-				<section className="delivery-issues" aria-label="Unresolved delivery">
-					{snapshot.issues.map((issue) => (
-						<button
-							key={issue.attempt}
-							type="button"
-							onClick={() => open({ ...issue, kind: "conversation" })}
-						>
-							{issue.name} · Check delivery
-						</button>
-					))}
-				</section>
-			) : null}
+			<div className="dashboard-requests">
+				{snapshot?.issues?.length ? (
+					<section className="delivery-issues" aria-label="Unresolved delivery">
+						{snapshot.issues.map((issue) => (
+							<button
+								key={issue.attempt}
+								type="button"
+								onClick={() => open({ ...issue, kind: "conversation" })}
+							>
+								{issue.name} · Check delivery
+							</button>
+						))}
+					</section>
+				) : null}
+			</div>
 			<Dashboard
 				snapshot={snapshot}
 				people={see.snapshot?.rows}
 				hasIssues={!!snapshot?.issues?.length}
+				requests={(id) => {
+					const questions =
+						snapshot?.messages?.filter((m) => m.sender === id) ?? [];
+					const decisions =
+						snapshot?.pilotChanges?.filter((c) => c.worker.id === id) ?? [];
+					if (!questions.length && !decisions.length) return null;
+					const sender = workspace.conversations.find(
+						(r) => String(r.number) === id,
+					);
+					return (
+						<div className="db-requests">
+							{questions.map((message) => (
+								<ForYou
+									key={message.requestId}
+									message={message}
+									now={now}
+									sender={sender?.key}
+									reply={async () => {
+										if (!sender) return "Conversation unavailable.";
+										const writer = writing.for(sender.key);
+										if (!writer.snapshot && !(await writer.read()))
+											return "Cannot open the draft. Try again.";
+										if (
+											!workspace.canNavigate ||
+											!workspace.navigation.dashboard
+										)
+											return "Open Conversations to reply.";
+										if (!writer.selectReply(message, replyFocus))
+											return "Finish or cancel your other reply first.";
+										workspace.journal(sender.key, false);
+										open({
+											kind: "conversation",
+											id,
+											name: sender.name ?? "Codex",
+										});
+									}}
+								/>
+							))}
+							{decisions.map((change) => (
+								<ChangePilot
+									key={change.request}
+									change={change}
+									see={see}
+									open={open}
+								/>
+							))}
+						</div>
+					);
+				}}
 				pausedGoal={(id) => {
 					const paused = snapshot?.pausedGoals?.[id];
 					return paused && <ContinueGoal key={paused.goal} {...paused} />;
@@ -142,8 +183,7 @@ function ChangePilot({
 			{label(row)}
 		</button>
 	);
-	async function decide(accept: boolean, clicks: number) {
-		if (clicks > 1) return;
+	async function decide(accept: boolean) {
 		setError("");
 		setPending(true);
 		const result = await see.pilotChange(change.request, accept);
@@ -158,27 +198,26 @@ function ChangePilot({
 		<div className="pilot-choice" data-request={change.request}>
 			<div>
 				<div>
-					Move {chat(change.worker)} from {chat(change.current)} to{" "}
+					<strong>Change pilot</strong> from {chat(change.current)} to{" "}
 					{chat(change.proposed)}?
 				</div>
 				<div className="pilot-why">{change.why}</div>
 				{error && <div role="alert">{error}</div>}
 			</div>
 			<div className="pilot-actions">
-				<button
-					type="button"
+				<RowAction
 					disabled={pending || !see.available}
-					onClick={(event) => decide(false, event.detail)}
+					onClick={() => decide(false)}
 				>
 					Keep pilot
-				</button>
-				<button
-					type="button"
+				</RowAction>
+				<RowAction
+					className="primary-choice"
 					disabled={pending || !see.available}
-					onClick={(event) => decide(true, event.detail)}
+					onClick={() => decide(true)}
 				>
 					Change pilot
-				</button>
+				</RowAction>
 			</div>
 		</div>
 	);
@@ -197,8 +236,7 @@ function ContinueGoal({
 	return (
 		<div className="db-continue">
 			<span>{objective}</span>
-			<button
-				type="button"
+			<RowAction
 				disabled={!!state}
 				onClick={async () => {
 					setState("Continuing…");
@@ -210,7 +248,7 @@ function ContinueGoal({
 				}}
 			>
 				Continue goal
-			</button>
+			</RowAction>
 			{state && <span role="status">{state}</span>}
 		</div>
 	);
@@ -252,11 +290,9 @@ export function AwayUndo({ see, click }: { see: See; click: Click }) {
 	const [saving, setSaving] = useState(false);
 	return (
 		<>
-			<button
-				type="button"
+			<RowAction
 				disabled={saving || !see.available}
-				onClick={async (event) => {
-					if (event.detail > 1) return;
+				onClick={async () => {
 					setSaving(true);
 					const result = await see.act(click);
 					setMessage(
@@ -272,7 +308,7 @@ export function AwayUndo({ see, click }: { see: See; click: Click }) {
 				}}
 			>
 				Undo
-			</button>
+			</RowAction>
 			{message && (
 				<span className="undo-error" role="alert">
 					{message}

@@ -7,7 +7,7 @@ use crate::{conversations::codex::listener::TurnLine, pages::read_outline};
 use anyhow::Result;
 use rig_rules::{
     Section, Time, Watch,
-    dashboard::{Action, Dashboard, Details, Line, Named, NodeRef},
+    dashboard::{Action, Dashboard, Details, Line, Named, NodeRef, Status},
 };
 use rusqlite::Transaction;
 use serde::Serialize;
@@ -28,6 +28,8 @@ struct View {
     wakes_paused: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pilot_changes: Vec<together::team::Change>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    messages: Vec<together::mail::Message>,
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     paused_goals: HashMap<String, Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -96,6 +98,7 @@ pub(super) fn dashboard(
     let mut view = View {
         issues: window::issues(tx, now)?,
         pilot_changes: together::team::changes(tx)?,
+        messages: together::mail::for_person(tx, live)?,
         wakes_paused: together::delivery::paused(tx)?,
         ..View::default()
     };
@@ -166,7 +169,7 @@ pub(super) fn dashboard(
                 && let Some((turn, _)) = rows.done
             {
                 view.put_away_undo.push(Selection {
-                    id,
+                    id: id.clone(),
                     turn: turn.to_string(),
                     history: record.history.to_string(),
                     action: Action::Undo,
@@ -196,9 +199,19 @@ pub(super) fn dashboard(
                     number,
                     r.get::<_, Option<String>>("turn")?
                 ])?,
-            pending_reports: tx
-                .prepare_cached("SELECT 1 FROM team_stop WHERE pilot=? AND NOT seen")?
-                .exists([number])?,
+            pending_mail: tx
+                .prepare_cached(
+                    "SELECT (SELECT count(*) FROM team_stop WHERE pilot=?1 AND NOT seen) +
+                        (SELECT count(*) FROM mail_waiting WHERE recipient=?1)",
+                )?
+                .query_one([number], |r| r.get(0))?,
+            personal: if view.messages.iter().any(|m| m.sender.as_ref() == Some(&id)) {
+                Some(Status::Message)
+            } else if view.pilot_changes.iter().any(|c| c.worker.id == id) {
+                Some(Status::Pilot)
+            } else {
+                None
+            },
             history: record.history,
             waiting_for,
             put_away: hidden,
@@ -210,6 +223,26 @@ pub(super) fn dashboard(
             ..Details::default()
         };
         chats.push((number, record.rows, details));
+    }
+    // A quiet lead still locates the worker who is asking. Pilot links are acyclic.
+    let indices: HashMap<_, _> = chats
+        .iter()
+        .enumerate()
+        .map(|(i, (n, _, _))| (*n, i))
+        .collect();
+    for i in 0..chats.len() {
+        if chats[i].2.personal.is_none() {
+            continue;
+        }
+        let mut parent = chats[i].2.pilot;
+        while let Some(&index) = parent.and_then(|n| indices.get(&n)) {
+            let d = &mut chats[index].2;
+            if d.leads_request {
+                break;
+            }
+            d.leads_request = true;
+            parent = d.pilot;
+        }
     }
     chats.sort_unstable_by_key(|(number, _, d)| (d.order, *number));
     for (number, rows, d) in chats {

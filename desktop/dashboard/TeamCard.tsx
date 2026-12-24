@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { peer, type ReaderProps } from "../conversation/contract";
 import { Marks } from "../marks";
+import { RowAction } from "../RowAction";
 import { Badge } from "./Badge";
 import type {
 	Click,
@@ -9,7 +10,14 @@ import type {
 	NodeRef,
 	Target,
 } from "./contract";
-import { attention, type Line, reasonText, type Team } from "./groups";
+import {
+	attention,
+	type Line,
+	personal,
+	reasonText,
+	type Team,
+	waitingText,
+} from "./groups";
 import "./team.css";
 
 const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" });
@@ -189,7 +197,10 @@ export function TeamGuides({ ancestors }: { ancestors: string[] }) {
 	);
 }
 
-type Actions = Pick<DashboardProps, "now" | "open" | "pausedGoal"> & {
+type Actions = Pick<
+	DashboardProps,
+	"now" | "open" | "pausedGoal" | "requests"
+> & {
 	links: ReaderProps["links"];
 	act?: (click: Click) => void;
 };
@@ -204,10 +215,13 @@ function ConversationLine({
 	act,
 	open,
 	pausedGoal,
-}: { line: Line; tops: NodeRef[] } & Actions) {
+	requests,
+	context,
+}: { line: Line; tops: NodeRef[]; context?: string } & Actions) {
 	const { row, depth } = line;
 	const { id, name, reason, watch, since, action, turn, history } = row;
-	const words = row.line && excerpt(row.line);
+	const cards = requests?.(id);
+	const words = !context && !personal(row) && row.line && excerpt(row.line);
 	// Question cards already appear as a count in the reason.
 	const mail = [...new Set(row.mail)].filter(
 		(status) => !row.questions || status !== "Needs an answer",
@@ -262,14 +276,23 @@ function ConversationLine({
 			</div>
 			<div className="db-what">
 				<div className="db-status">
-					{reason !== "Working" && (
+					{context && <span className="db-context">{context}</span>}
+					{reason !== "Working" && !personal(row) && !context && (
 						<span className="db-reason">{reasonText(row)}</span>
 					)}
 					{row.activity === "Asleep" && row.watches.length > 0 && (
 						<WaitingFor row={row} links={links} open={open} />
 					)}
 					{mail.length > 0 && (
-						<span className="db-reason">{mail.join(" · ")}</span>
+						<span className="db-reason">
+							{mail
+								.map((reason) =>
+									reason === "Messages waiting"
+										? waitingText(row.waiting)
+										: reason,
+								)
+								.join(" · ")}
+						</span>
 					)}
 					{row.goal &&
 						row.goal !== "Active" &&
@@ -286,21 +309,18 @@ function ConversationLine({
 					</div>
 				)}
 			</div>
+			{cards}
 			{act && action && turn && history && (
-				<button
-					type="button"
+				<RowAction
 					// A press on the old result must not activate its replacement.
 					key={JSON.stringify([turn, history, action])}
 					className="db-action"
 					ref={retainRow}
 					aria-label={`${action} ${label(row)}`}
-					onClick={(event) => {
-						// The first press can put a different action under the pointer.
-						if (event.detail <= 1) act({ id, turn, action, history });
-					}}
+					onClick={() => act({ id, turn, action, history })}
 				>
 					{action}
-				</button>
+				</RowAction>
 			)}
 		</div>
 	);
@@ -319,12 +339,20 @@ export function TeamCard({
 		({ row }, i) => i <= 4 || attention(row) || keep.has(row.id),
 	);
 	const more = team.lines.length - compact.length;
+	const waiting = team.lines.filter((l) => l.depth && attention(l.row));
+	const context =
+		waiting.length && !attention(team.root)
+			? waiting.length === 1
+				? `${waiting[0].row.name} needs you`
+				: `${waiting.length} workers need you`
+			: undefined;
 	return (
 		<article className="db-team" aria-label={team.root.name}>
 			{(all ? team.lines : compact).map((line) => (
 				<ConversationLine
 					key={line.row.id}
 					line={line}
+					context={line.depth === 0 ? context : undefined}
 					tops={tops}
 					{...actions}
 				/>

@@ -131,6 +131,7 @@ Local Claude and Codex are available for personal testing. The [native checks](A
 ## 4. Link conversations as needed
 
 - [x] [Send work](CLI.md#delegate-to-another-conversation) across pages and open the peers of historical assignments by ID.
+- [x] [Send messages with a reason](CLI.md#send-a-message) to a worker, its pilot or the person. Verify user-first delivery, separate reading and Done, and recovery across a Core restart.
 - [x] [Wait inside a turn](WAKE.md#keep-a-wait-running-with-the-desktop-closed). Check the Asleep row, Done and Pause wakes. Use the latest transcript page for long conversations.
 - [x] Exercise a [scripted journal keeper](../experiments/journal/README.md) with two overlapping assignments, a newer reply, a quiet outcome and replay. The fixture owns publication.
 - [ ] Start with a one-off investigator tied to a message. Link existing conversations, inspect the relationship and share a result deliberately.

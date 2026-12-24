@@ -165,8 +165,12 @@ function desktop(t, main = "desktop/main.cjs") {
 	const title = () => win.getByRole("textbox", { name: "Node title" });
 	const body = () => win.getByRole("textbox", { name: "Markdown" });
 	const rows = () => win.getByRole("navigation").locator("button.page");
-	const create = () =>
+	const clickNewNode = () =>
 		win.getByRole("button", { name: "New node" }).first().click();
+	const create = async () => {
+		await clickNewNode();
+		await expect(title()).toBeFocused();
+	};
 	const saved = () => expect(win.locator("footer output")).toHaveText("Saved");
 	const retry = () => win.getByRole("button", { name: "Retry" }).click();
 	const shot = (name) =>
@@ -226,6 +230,7 @@ function desktop(t, main = "desktop/main.cjs") {
 		body,
 		rows,
 		create,
+		clickNewNode,
 		saved,
 		retry,
 		shot,
@@ -350,6 +355,7 @@ test("local pages", { timeout: 60000 }, async (t) => {
 		body,
 		rows,
 		create,
+		clickNewNode,
 		saved,
 		retry,
 		shot,
@@ -469,7 +475,7 @@ test("local pages", { timeout: 60000 }, async (t) => {
 	win = await launch();
 	await expect(rows()).toHaveText(["Release notes", "Shipping now"]);
 	db.exec("BEGIN IMMEDIATE");
-	await create();
+	await clickNewNode();
 	await expect(win.getByRole("alert")).toContainText(
 		"Couldn’t confirm node creation",
 	);
@@ -2076,6 +2082,7 @@ async function sharedDaemon(t, home) {
 					return send(result);
 				}
 				case "thread/items/list": {
+					fixture.beforeItems?.(params);
 					const items = threads
 						.get(params.threadId)
 						.turns.filter((t) => !params.turnId || t.id === params.turnId)
@@ -2087,10 +2094,13 @@ async function sharedDaemon(t, home) {
 						);
 					const start = Number(params.cursor ?? 0),
 						end = start + params.limit;
-					return send({
-						data: items.slice(start, end),
-						nextCursor: end < items.length ? String(end) : null,
-					});
+					const reply = () =>
+						send({
+							data: items.slice(start, end),
+							nextCursor: end < items.length ? String(end) : null,
+						});
+					if (!params.turnId && fixture.holdProof) return;
+					return reply();
 				}
 				case "thread/resume":
 					if (fixture.stallResume) {
@@ -2104,7 +2114,28 @@ async function sharedDaemon(t, home) {
 					fixture.details.push(() => send({ data: [] }));
 					return;
 				case "thread/queue/list":
-					return send({ data: [], nextCursor: null });
+					return send({ data: fixture.queue ?? [], nextCursor: null });
+				case "thread/queue/delete": {
+					const queue = fixture.queue;
+					fixture.queue = queue.filter(
+						(entry) => entry.id !== params.queuedSubmissionId,
+					);
+					if (fixture.loseDelete) return socket.terminate();
+					return send({ deleted: fixture.queue.length !== queue.length });
+				}
+				case "turn/steer":
+					return fixture.steer(
+						params,
+						send,
+						() =>
+							socket.send(
+								JSON.stringify({
+									id,
+									error: { code: -32600, message: "no active turn to steer" },
+								}),
+							),
+						() => socket.terminate(),
+					);
 				case "turn/start":
 					return fixture.start(params, send);
 				case "thread/queue/add":
@@ -2427,6 +2458,7 @@ for (const { scenario, recovery, send, stalled } of [
 			await button("When it has time").click();
 			await button("Send").click();
 			await expect.poll(() => !!finish).toBe(true);
+			await expect(win.locator(".outgoing")).toContainText("Sending");
 			const { rig, session } = db
 				.prepare("SELECT rig,session FROM conversations")
 				.get();
@@ -2445,10 +2477,7 @@ for (const { scenario, recovery, send, stalled } of [
 
 		if (recovery) db.exec("ROLLBACK");
 		else process.kill(storage, "SIGCONT");
-		if (send) {
-			await expect(win.locator(".outgoing")).toContainText("Sending");
-			if (!stalled) finish();
-		}
+		if (send && !stalled) finish();
 		// mise reports a terminal interrupt as 130.
 		await expect
 			.poll(() => terminal.exitCode, {
@@ -4586,6 +4615,7 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 	await draft.fill("Keep this draft");
 	daemon.hold = null;
 	a.turns = [...a.turns, turn("Try again", "Updated result")];
+	daemon.changed(a);
 	await open(0);
 	await expect(history).toContainText("Updated result");
 	daemon.release();
@@ -4676,7 +4706,647 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 	await close();
 });
 
-test("Core refuses an unsaved claim without clearing the editor or calling Codex", async (t) => {
+async function busyConversation(t) {
+	const d = desktop(t);
+	const daemon = await sharedDaemon(t, d.home);
+	const start = () =>
+		fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
+	start();
+	const win = await d.launch();
+	const button = (name) => win.getByRole("button", { name, exact: true });
+	await button("Pause wakes").click();
+	await expect(button("Resume wakes")).toBeVisible();
+	await d.create();
+	await button("New Codex").click();
+	await button("Start Codex").click();
+	await expect(win.locator(".session-open")).toBeVisible();
+	const [thread] = daemon.threads.values();
+	const turn = assignmentTurn(crypto.randomUUID(), "Work in progress");
+	turn.id = "01951395-4217-7000-8000-0123456789ab";
+	thread.turns = [{ ...turn, status: "inProgress", completedAt: null }];
+	thread.status = { type: "active", activeFlags: [] };
+	daemon.changed(thread);
+	await win.locator(".session-open").click();
+	await expect(button("Stop")).toBeVisible();
+	const field = win.getByRole("textbox", { name: "Message" });
+	async function later(words) {
+		await field.fill(words);
+		await button("When it has time").click();
+		await button("Send").click();
+		await expect(field).toHaveValue("");
+		await expect(
+			win
+				.locator(".outgoing")
+				.filter({ hasText: words.slice(0, 12) })
+				.locator(".remove-queued"),
+		).toBeVisible();
+	}
+	function end(change = {}) {
+		thread.turns = [{ ...turn, ...change }];
+		thread.status = { type: "idle" };
+		daemon.changed(thread);
+	}
+	return { d, win, daemon, start, later, end, field };
+}
+
+async function askPerson({ d, daemon }, text) {
+	const [actor] = daemon.threads.values();
+	const request = crypto.randomUUID();
+	await promisify(execFile)(
+		resolve("target/debug/rig"),
+		[
+			"conversation",
+			"send",
+			"user",
+			text,
+			"--why",
+			"Route",
+			"--request-id",
+			request,
+			"--profile",
+			d.profile,
+		],
+		{
+			cwd: actor.cwd,
+			env: {
+				HOME: d.home,
+				CODEX_SESSION_ID: actor.id,
+				CODEX_THREAD_ID: actor.id,
+			},
+			timeout: 5000,
+		},
+	);
+	return request;
+}
+
+async function openQuestions({ win, d }) {
+	await win
+		.getByRole("button", { name: "Conversations", exact: true })
+		.first()
+		.click();
+	await win.keyboard.press("Control+Shift+n");
+	return secondWindow(d);
+}
+
+const question = (w, id) => w.locator(`.letter[data-request="${id}"]`);
+
+test("Reply settles just its question at acceptance and Remove reopens it in both windows", async (t) => {
+	const chat = await busyConversation(t);
+	const { win, d, later, field } = chat;
+	const id = await askPerson(chat, "First choice?");
+	const other = await openQuestions(chat);
+	await question(win, id).getByRole("button", { name: "Reply" }).click();
+	await expect(field).toBeFocused();
+	await expect(
+		win.getByRole("button", { name: "Now", exact: true }),
+	).toHaveAttribute("aria-pressed", "true");
+	const sibling = await askPerson(chat, "One more choice?");
+	await expect(
+		other.locator('section[aria-label="Your turn"] h2 span'),
+	).toHaveText("2");
+	await expect(win.locator(".reply-target")).toContainText("First choice?");
+	await later("Take the shorter route.");
+	await expect(question(other, id)).toHaveCount(0);
+	await expect(question(other, sibling)).toBeVisible();
+	await expect(other.locator(".db-toggle")).toHaveText("For you 1");
+	await expect(win.locator(".reply-target")).toHaveCount(0);
+	await win.locator(".remove-queued").click();
+	await expect(question(other, id)).toContainText("Reply removed");
+	await win
+		.getByRole("button", { name: "Conversations", exact: true })
+		.first()
+		.click();
+	for (const w of [win, other]) {
+		await expect(question(w, id)).toContainText("Reply removed");
+		await expect(question(w, sibling).locator(".reply-issue")).toHaveCount(0);
+		await expect(w.locator(".db-toggle")).toHaveText("For you 2");
+	}
+	await d.close();
+});
+
+for (const [outcome, reason] of [
+	["refusal", "Reply refused"],
+	["unsaved refusal", "Rig couldn't save the refusal."],
+	["lost reply", "Delivery uncertain"],
+	["accepted", null],
+]) {
+	test(`Reply clears before a steer returns and handles ${outcome}`, async (t) => {
+		const chat = await busyConversation(t);
+		const { win, d, field, daemon } = chat;
+		const id = await askPerson(chat, "Which path?");
+		const sibling = await askPerson(chat, "Other choice?");
+		const other = await openQuestions(chat);
+		const db = fixtureDatabase(d.database);
+		t.after(() => db.close());
+		if (outcome === "unsaved refusal")
+			db.exec(
+				"CREATE TRIGGER full BEFORE UPDATE OF evidence ON attempt BEGIN SELECT RAISE(ABORT,'full'); END",
+			);
+		await question(win, id).getByRole("button", { name: "Reply" }).click();
+		await expect(question(other, id)).toBeVisible();
+		let finish;
+		daemon.steer = (args, ok, refuse, drop) => {
+			assert.equal(args.input[0].text, "The northern pass");
+			finish =
+				outcome === "accepted"
+					? () => ok({})
+					: outcome === "lost reply"
+						? drop
+						: refuse;
+		};
+		await field.fill("The northern pass");
+		await win.getByRole("button", { name: "Send", exact: true }).click();
+		await expect.poll(() => !!finish).toBe(true);
+		await expect(question(other, id)).toHaveCount(0);
+		await expect(other.locator(".db-toggle")).toHaveText("For you 1");
+		await expect(question(other, sibling)).toBeVisible();
+		finish();
+		if (reason) {
+			await expect(question(other, id)).toContainText(reason);
+			await expect(other.locator(".db-toggle")).toHaveText("For you 2");
+		} else {
+			await expect
+				.poll(
+					() =>
+						db
+							.prepare("SELECT confirmed FROM mail_status WHERE reply_to=?")
+							.get(id)?.confirmed,
+				)
+				.toBe(1);
+			await expect(question(other, id)).toHaveCount(0);
+		}
+		await expect(win.locator(".outgoing")).toContainText("The northern pass");
+		assert.equal(
+			daemon.calls.filter((c) => c.method === "turn/steer").length,
+			1,
+		);
+		await d.close();
+	});
+}
+
+test("an opposite-window Done prevents a stale Reply and keeps the draft until Cancel reply", async (t) => {
+	const chat = await busyConversation(t);
+	const { win, d, field } = chat;
+	const id = await askPerson(chat, "Check the bridge?");
+	const other = await openQuestions(chat);
+	await question(win, id).getByRole("button", { name: "Reply" }).click();
+	await expect(field).toBeFocused();
+	await question(other, id).getByRole("button", { name: "Done" }).click();
+	await expect(question(other, id)).toHaveCount(0);
+	await win.getByRole("button", { name: "When it has time" }).click();
+	const words = "Leave this with me.";
+	await field.fill(words);
+	await win.getByRole("button", { name: "Send", exact: true }).click();
+	const db = fixtureDatabase(d.database);
+	t.after(() => db.close());
+	await expect
+		.poll(
+			() =>
+				db.prepare("SELECT reply_to FROM draft WHERE text=?").get(words)
+					?.reply_to,
+		)
+		.toBe(id);
+	await expect(win.locator(".write-box")).toContainText("already handled");
+	await expect(field).toHaveValue(words);
+	await win.getByRole("button", { name: "Cancel reply" }).click();
+	await expect
+		.poll(
+			() =>
+				db.prepare("SELECT reply_to FROM draft WHERE text=?").get(words)
+					?.reply_to,
+		)
+		.toBe(null);
+	await expect(field).toHaveValue(words);
+	await expect(win.locator(".write-box")).not.toContainText("already handled");
+	assert.equal(
+		db
+			.prepare("SELECT count(*) AS count FROM team_mail WHERE sender IS NULL")
+			.get().count,
+		0,
+	);
+	await d.close();
+});
+
+test("a restored reply keeps the question and only a generated preview hides the envelope", async (t) => {
+	const chat = await busyConversation(t);
+	const { win, d, field, end, daemon } = chat;
+	const id = await askPerson(chat, "Back up?");
+	await win
+		.getByRole("button", { name: "Conversations", exact: true })
+		.first()
+		.click();
+	await question(win, id).getByRole("button", { name: "Reply" }).click();
+	await field.fill("After restart");
+	await d.close();
+	await stopTrial(d.profile, "SIGKILL");
+	chat.start();
+	const w = await d.launch();
+	await reopenTab(w, 1);
+	await expect(w.locator(".reply-target")).toContainText("Back up?");
+	const restored = w.getByRole("textbox", { name: "Message" });
+	await expect(restored).toHaveValue("After restart");
+	await w
+		.getByRole("button", { name: "When it has time", exact: true })
+		.click();
+	await w.getByRole("button", { name: "Send", exact: true }).click();
+	await expect(w.locator(".remove-queued")).toBeEnabled();
+	await restored.fill("Measure the height too");
+	await w
+		.getByRole("button", { name: "When it has time", exact: true })
+		.click();
+	await w.getByRole("button", { name: "Send", exact: true }).click();
+	await expect(w.locator(".remove-queued")).toHaveCount(2);
+	const db = fixtureDatabase(d.database);
+	t.after(() => db.close());
+	const [thread] = daemon.threads.values();
+	let delivery;
+	daemon.add = (p, reply) => {
+		delivery = assignmentTurn(p.clientUserMessageId, p.input[0].text);
+		thread.turns.push({ ...delivery, status: "inProgress", completedAt: null });
+		thread.status = { type: "active", activeFlags: [] };
+		reply({ queuedSubmission: { ...p, id: "saved-words" } });
+		daemon.changed(thread);
+	};
+	end();
+	await expect(w.locator(".read-delivery .letter-words")).toHaveText([
+		"After restart",
+		"Measure the height too",
+	]);
+	const preview = () => db.prepare("SELECT turn,line FROM see").get();
+	await expect.poll(() => preview().turn).toBe(delivery.id);
+	assert.equal(preview().line, null);
+	const native = assignmentTurn(
+		crypto.randomUUID(),
+		delivery.items[0].content[0].text,
+	);
+	thread.turns.splice(-1, 1, delivery, {
+		...native,
+		status: "inProgress",
+		completedAt: null,
+	});
+	daemon.changed(thread);
+	await expect.poll(() => preview().line).toContain("From Mathieu");
+	await d.close();
+});
+
+for (const late of [
+	"original queued",
+	"delete reply lost",
+	"original read",
+	"retry read",
+]) {
+	test(`Reply follows late evidence after a lost receipt and a retry: ${late}`, async (t) => {
+		const chat = await busyConversation(t);
+		const { d, win, daemon, later, end } = chat;
+		const id = await askPerson(chat, "Which route?");
+		const other = await openQuestions(chat);
+		await question(win, id).getByRole("button", { name: "Reply" }).click();
+		await later("Via the harbour");
+		await later("Return over the hill");
+		const [thread] = daemon.threads.values();
+		const entries = [];
+		daemon.add = (params, reply, drop) => {
+			const entry = { ...params, id: String(entries.length + 1) };
+			entries.push(entry);
+			if (entries.length === 1) return drop();
+			daemon.queue = [entry];
+			reply({ queuedSubmission: entry });
+		};
+		end();
+		await expect.poll(() => entries.length).toBe(1);
+		await expect(question(other, id)).toContainText("Delivery uncertain");
+		daemon.changed(thread);
+		await win.getByRole("button", { name: "Send again" }).click();
+		await win.getByRole("button", { name: "Send anyway" }).click();
+		await expect.poll(() => entries.length).toBe(2);
+		await expect(question(other, id)).toHaveCount(0);
+		if (late !== "retry read") {
+			daemon.queue = entries.slice();
+			daemon.changed(thread);
+			const remove = win.locator(".outgoing .remove-queued");
+			await expect(remove).toHaveCount(2);
+			await remove.last().click();
+			await expect(remove).toHaveCount(1);
+			assert.equal(daemon.queue[0].id, "1");
+			const db = fixtureDatabase(d.database);
+			t.after(() => db.close());
+			await expect
+				.poll(
+					() =>
+						db
+							.prepare("SELECT delivery FROM mail_status WHERE reply_to=?")
+							.get(id)?.delivery,
+				)
+				.toBe("queued");
+			await expect(question(other, id)).toHaveCount(0);
+			if (late === "original queued" || late === "delete reply lost") {
+				daemon.loseDelete = late === "delete reply lost";
+				await remove.click();
+				await expect(question(other, id)).toContainText(
+					daemon.loseDelete ? "Delivery uncertain" : "Reply removed",
+				);
+			}
+		}
+		if (late !== "original queued") {
+			await chat.field.fill("My next draft");
+			daemon.queue = [];
+			const delivered = late === "retry read" ? entries[1] : entries[0];
+			thread.turns.push(
+				assignmentTurn(delivered.clientUserMessageId, delivered.input[0].text),
+			);
+			daemon.changed(thread);
+			const words = ["Via the harbour", "Return over the hill"];
+			await expect(win.locator(".outgoing")).toHaveCount(0);
+			await expect(win.locator(".read-delivery .letter-words")).toHaveText(
+				words,
+			);
+			if (late === "retry read") {
+				// Losing a later scan of the original cannot undo the retry's read.
+				const db = fixtureDatabase(d.database);
+				t.after(() => db.close());
+				daemon.holdProof = true;
+				daemon.changed(thread);
+				await expect
+					.poll(
+						() =>
+							db
+								.prepare("SELECT diagnostic FROM attempt WHERE client=?")
+								.get(entries[0].clientUserMessageId)?.diagnostic,
+						{ timeout: 9000 },
+					)
+					.toContain("Timed out");
+			}
+			await win
+				.getByRole("button", { name: "Conversations", exact: true })
+				.first()
+				.click();
+			await win.locator(".db-name a").first().click();
+			await expect(win.locator(".read-delivery .letter-words")).toHaveText(
+				words,
+			);
+			await expect(chat.field).toHaveValue("My next draft");
+			await expect(question(other, id)).toHaveCount(0);
+		}
+		assert.equal(entries.length, 2);
+		await d.close();
+	});
+}
+
+test("a late receipt turns an earlier Rig disclosure into the original cards in place", async (t) => {
+	const { d, win, daemon, later, end } = await busyConversation(t);
+	await later("Keep the budget");
+	await later("Also measure shadows");
+	const [thread] = daemon.threads.values();
+	let merged;
+	daemon.add = (p, reply) => {
+		merged = assignmentTurn(p.clientUserMessageId, p.input[0].text);
+		daemon.queue = [{ ...p, id: "combined" }];
+		reply({ queuedSubmission: daemon.queue[0] });
+	};
+	end();
+	const pending = win.locator(".outgoing[data-attempt]");
+	await expect(pending).toContainText("Queued");
+	// The queue entry is consumed after the submission lane has returned.
+	daemon.queue = [];
+	daemon.holdProof = true;
+	const trailing = Array.from({ length: 12 }, (_, i) =>
+		assignmentTurn(crypto.randomUUID(), `After delivery ${i}`),
+	);
+	thread.turns.push(merged, ...trailing);
+	daemon.changed(thread);
+	await expect(
+		win.getByText("After delivery 11", { exact: true }),
+	).toBeVisible();
+	// The reader keeps the original turn loaded, now on the previous page.
+	await expect(win.getByText("Work in progress", { exact: true })).toHaveCount(
+		1,
+	);
+	const item = win.locator(".read-delivery:not(.outgoing .read-delivery)");
+	await expect(item.locator("summary")).toHaveText("Rig delivery");
+	const words = ["Keep the budget", "Also measure shadows"];
+	await expect(pending.locator(".letter-words")).toHaveText(words);
+	await expect(item.locator("pre")).toBeHidden();
+	await expect(pending).toContainText("Timed out", { timeout: 9000 });
+	await expect(pending.locator(".letter-words")).toHaveText(words);
+	daemon.holdProof = false;
+	daemon.changed(thread);
+	await expect(item.locator(".letter-words")).toHaveText(words);
+	await expect(win.locator(".outgoing")).toHaveCount(0);
+	await expect(item.locator("pre")).toBeHidden();
+	await item.locator("summary").click();
+	await expect(item.locator("pre")).toContainText("From Mathieu");
+	await d.close();
+});
+
+test("one double click closes one personal message, and both windows show the other", async (t) => {
+	const chat = await busyConversation(t);
+	const { d, win } = chat;
+	for (const text of ["Choice A", "Choice B"]) await askPerson(chat, text);
+	const other = await openQuestions(chat);
+	const done = win
+		.locator(".letter")
+		.getByRole("button", { name: "Done", exact: true });
+	await expect(done).toHaveCount(2);
+	const rect = await done.first().boundingBox();
+	await win.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+	await expect(done).toHaveCount(1);
+	assert.deepEqual(await done.boundingBox(), rect);
+	await win.mouse.down({ clickCount: 2 });
+	await win.mouse.up({ clickCount: 2 });
+	for (const w of [win, other]) {
+		await expect(w.locator(".pilot-choice.letter")).toContainText("Choice B");
+		await expect(w.locator(".rail-space em")).toContainText("1");
+	}
+	await done.press("Enter");
+	for (const w of [win, other])
+		await expect(w.locator(".pilot-choice.letter")).toHaveCount(0);
+	await d.close();
+});
+
+test("Remove speaks in both windows and a second click cannot remove the next message", async (t) => {
+	const { d, win, later, field, daemon } = await busyConversation(t);
+	await later("First note");
+	await later("Other note");
+	await win.keyboard.press("Control+Shift+n");
+	const other = await secondWindow(d);
+	await other.locator("#page-1").click();
+	await other.locator(".session-open").click();
+	await expect(other.locator(".write-box .edit-here")).toBeVisible();
+	const db = fixtureDatabase(d.database);
+	t.after(() => db.close());
+	db.exec(
+		"CREATE TRIGGER full BEFORE UPDATE OF closed ON team_mail BEGIN SELECT RAISE(ABORT,'full'); END",
+	);
+	const remove = other.locator(".outgoing .remove-queued");
+	await remove.first().click();
+	for (const w of [win, other])
+		await expect(w.locator(".write-box")).toContainText("Couldn’t remove");
+	await field.fill("The next draft");
+	await expect
+		.poll(() => db.prepare("SELECT text FROM draft").get()?.text)
+		.toBe("The next draft");
+	for (const w of [win, other])
+		await expect(w.locator(".write-box")).toContainText("Couldn’t remove");
+	db.exec("DROP TRIGGER full");
+	const rect = await remove.first().boundingBox();
+	await other.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+	await expect(remove).toHaveCount(1);
+	await expect(win.locator(".outgoing")).toContainText("Other note");
+	await other.mouse.down({ clickCount: 2 });
+	await other.mouse.up({ clickCount: 2 });
+	await expect(remove).toBeEnabled();
+	await remove.press("Space");
+	await expect(remove).toHaveCount(0);
+	await expect(field).toHaveValue("The next draft");
+	assert.ok(!daemon.calls.some((c) => c.method === "thread/queue/add"));
+	await d.close();
+});
+
+test("both windows keep the rejected Remove warning through the next draft save", async (t) => {
+	const { d, win, field, daemon, later, end } = await busyConversation(t);
+	await later("About to leave");
+	await win.keyboard.press("Control+Shift+n");
+	const other = await secondWindow(d);
+	await other.locator("#page-1").click();
+	await other.locator(".session-open").click();
+	const db = fixtureDatabase(d.database);
+	t.after(() => db.close());
+	// Hold the editor lane until Core claims the message for the idle worker.
+	await win.evaluate((rig) => {
+		const gate = Promise.withResolvers();
+		window.release = gate.resolve;
+		window.rigWriting.for(rig).enqueue(() => gate.promise);
+	}, db.prepare("SELECT rig FROM conversations").get().rig);
+	const remove = other.locator(".outgoing .remove-queued");
+	await remove.click();
+	await expect(remove).toBeDisabled();
+	daemon.add = (p, reply) =>
+		reply({ queuedSubmission: { ...p, id: "already-sent" } });
+	end();
+	await expect
+		.poll(() => db.prepare("SELECT client FROM team_mail").get().client)
+		.not.toBeNull();
+	await win.evaluate(() => window.release());
+	for (const w of [win, other])
+		await expect(w.locator(".write-box")).toContainText("already left Rig");
+	await field.fill("The next draft");
+	await expect
+		.poll(() => db.prepare("SELECT text FROM draft").get()?.text)
+		.toBe("The next draft");
+	for (const w of [win, other])
+		await expect(w.locator(".write-box")).toContainText("already left Rig");
+	await d.close();
+});
+
+test("Resume reopens a usage-limited chat with waiting words", async (t) => {
+	const { d, win, daemon, later, end } = await busyConversation(t);
+	await later("After the limit");
+	const resume = win.getByRole("button", { name: "Resume", exact: true });
+	end({ status: "failed", error: { codexErrorInfo: "usageLimitExceeded" } });
+	await expect(resume).toBeEnabled();
+	await expect(win.locator(".write-box")).toContainText("1 message waits");
+	const adds = () =>
+		daemon.calls.filter((c) => c.method === "thread/queue/add");
+	assert.equal(adds().length, 0);
+	daemon.start = (p, reply) => {
+		const thread = daemon.threads.get(p.threadId);
+		const next = assignmentTurn(p.clientUserMessageId, p.input[0].text);
+		thread.turns.push(next);
+		reply({ turn: next });
+		daemon.changed(thread);
+	};
+	daemon.add = (p, reply) =>
+		reply({ queuedSubmission: { ...p, id: "after-limit" } });
+	await resume.click();
+	await expect.poll(() => adds().length).toBe(1);
+	assert.equal(adds()[0].params.input[0].text, "After the limit");
+	await d.close();
+	assert.equal(adds().length, 1);
+});
+
+test("only Send anyway retries a full generated batch and preserves the next draft", async (t) => {
+	const { d, daemon, later, end, field } = await busyConversation(t);
+	const first = "a".repeat(32768),
+		last = "b".repeat(32768);
+	await later(first);
+	await later(last);
+	await field.fill("New text");
+	const tries = [];
+	daemon.add = (p, reply, drop) => {
+		tries.push(p);
+		if (tries.length === 1) return drop();
+		reply({ queuedSubmission: { ...p, id: "accepted" } });
+	};
+	end();
+	await expect.poll(() => tries.length).toBe(1);
+	await d.close();
+	await stopTrial(d.profile, "SIGKILL");
+	fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
+	const again = await d.launch();
+	await again.locator(".db-name a").first().click();
+	const next = again.getByRole("textbox", { name: "Message" });
+	await expect(next).toHaveValue("New text");
+	await again.getByRole("button", { name: "Send again" }).click();
+	assert.equal(tries.length, 1);
+	await again.getByRole("button", { name: "Send anyway" }).click();
+	await expect.poll(() => tries.length).toBe(2);
+	assert.notEqual(tries[0].clientUserMessageId, tries[1].clientUserMessageId);
+	assert.deepEqual(tries[0].input, tries[1].input);
+	assert.ok(
+		tries[1].input[0].text.includes(first) &&
+			tries[1].input[0].text.endsWith(last),
+	);
+	await expect(next).toHaveValue("New text");
+	await d.close();
+	assert.equal(tries.length, 2);
+});
+
+test("deferred words survive a Core and window restart and pass Pause wakes at idle", async (t) => {
+	const {
+		d,
+		win: initial,
+		daemon,
+		start,
+		later,
+		end,
+	} = await busyConversation(t);
+	let win = initial;
+	const button = (name) => win.getByRole("button", { name, exact: true });
+	const text = "  Keep the trace.\nTry one change. ✓\n";
+	const pending = () => win.locator(".read-message .remove-queued");
+	await later(text);
+	const field = () => win.getByRole("textbox", { name: "Message" });
+	await field().fill("A new draft");
+	await d.close();
+	await stopTrial(d.profile, "SIGKILL");
+	start();
+	win = await d.launch();
+	await expect(button("Resume wakes")).toBeVisible();
+	await win.locator(".db-name a").first().click();
+	await expect(field()).toHaveValue("A new draft");
+	await expect(pending()).toBeVisible();
+	await expect(win.locator(".outgoing")).toContainText(
+		"Goes when it has time, while Rig is open",
+	);
+	const added = () =>
+		daemon.calls.filter((c) => c.method === "thread/queue/add");
+	assert.equal(added().length, 0);
+	daemon.add = (params, reply) =>
+		reply({ queuedSubmission: { ...params, id: "accepted" } });
+	end();
+	await expect.poll(() => added().length).toBe(1);
+	await expect(
+		win.getByText("Goes when it has time, while Rig is open"),
+	).toHaveCount(0);
+	await expect(win.locator(".outgoing")).toContainText("Queued");
+	await expect(pending()).toBeVisible();
+	await expect(field()).toHaveValue("A new draft");
+	await d.close();
+	assert.equal(added().length, 1);
+	assert.deepEqual(added()[0].params.input, [{ type: "text", text }]);
+});
+
+test("Core refuses an unsaved deferred message without clearing the editor or calling Codex", async (t) => {
 	const d = desktop(t);
 	const daemon = await sharedDaemon(t, d.home);
 	fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
@@ -4689,7 +5359,7 @@ test("Core refuses an unsaved claim without clearing the editor or calling Codex
 	const db = fixtureDatabase(d.database);
 	t.after(() => db.close());
 	db.exec(
-		"CREATE TRIGGER reject_claim BEFORE INSERT ON attempt BEGIN SELECT RAISE(ABORT,'full'); END",
+		"CREATE TRIGGER reject_claim BEFORE INSERT ON team_mail BEGIN SELECT RAISE(ABORT,'full'); END",
 	);
 	const field = win.getByRole("textbox", { name: "Message" });
 	await field.fill("save first");
@@ -4711,7 +5381,7 @@ async function dispatchFixture(t) {
 	const daemon = await sharedDaemon(t, home);
 	fixtureRequest(home, database, { op: "create", token: "page" });
 	let pid;
-	function invoke(args, source) {
+	function invoke(args, source, write) {
 		return new Promise((ok, reject) => {
 			const env = { HOME: home };
 			if (source)
@@ -4729,7 +5399,12 @@ async function dispatchFixture(t) {
 				},
 			);
 			pid = child.pid;
-			child.stdin.end(args[0] === "send" ? "hello" : undefined);
+			// Rejected arguments can close stdin before the test writes the body.
+			child.stdin.on("error", (e) => {
+				if (e.code !== "EPIPE") reject(e);
+			});
+			if (write) write(child.stdin);
+			else child.stdin.end(args[0] === "send" ? "hello" : undefined);
 		});
 	}
 	const create = (key = crypto.randomUUID()) =>
@@ -4743,7 +5418,7 @@ async function dispatchFixture(t) {
 			key,
 		]);
 	function inspect(fn) {
-		const db = new DatabaseSync(database);
+		const db = fixtureDatabase(database);
 		try {
 			return fn(db);
 		} finally {
@@ -4946,11 +5621,8 @@ for (const phase of ["before", "after"])
 	test(`imported workspace removed ${phase} send`, async (t) => {
 		const d = await dispatchFixture(t);
 		const { daemon, profile, inspect } = d;
-		const lead = await d.create(),
-			worker = await d.create();
-		const source = daemon.threads.get(lead.threadId),
-			target = daemon.threads.get(worker.threadId);
-		source.status.type = "active";
+		const worker = await d.create();
+		const target = daemon.threads.get(worker.threadId);
 		target.cwd = join(d.home, "external");
 		mkdirSync(target.cwd);
 		inspect((db) => {
@@ -4973,10 +5645,14 @@ for (const phase of ["before", "after"])
 			reply({ queuedSubmission: { ...params, id: "accepted" } });
 		};
 		const client = crypto.randomUUID();
-		const result = await d.invoke(
-			["send", worker.id, "--profile", profile, "--client-id", client],
-			source,
-		);
+		const result = await d.invoke([
+			"send",
+			worker.id,
+			"--profile",
+			profile,
+			"--client-id",
+			client,
+		]);
 		assert.equal(existsSync(target.cwd), false);
 		assert.equal(
 			daemon.calls.filter((c) => c.method === "thread/queue/add").length,
@@ -4985,6 +5661,310 @@ for (const phase of ["before", "after"])
 		assert.equal(result.code, phase === "before" ? 1 : 0);
 		if (phase === "after") assert.equal(result.delivery, "queued");
 	});
+
+async function activePair(t, { idle = false } = {}) {
+	const d = await dispatchFixture(t);
+	const first = await d.create();
+	const second = await d.create();
+	const [actor, worker] = [first, second].map(({ threadId }) => {
+		const thread = d.daemon.threads.get(threadId);
+		if (idle && threadId === second.threadId) return thread;
+		thread.turns = [
+			{
+				...assignmentTurn(crypto.randomUUID(), "Working"),
+				id: "01951395-4217-7000-8000-0123456789ab",
+				status: "inProgress",
+				completedAt: null,
+			},
+		];
+		thread.status = { type: "active", activeFlags: [] };
+		return thread;
+	});
+	const core = coreFixture(t, d);
+	await core.startCore();
+	const latest = () =>
+		d.inspect(
+			(db) =>
+				db.prepare("SELECT turn FROM see WHERE rig=?").get(first.id)?.turn,
+		);
+	await expect.poll(latest).toBe(actor.turns[0].id);
+	return { d, actor, worker, latest, core };
+}
+
+async function nextTurn(d, actor, latest) {
+	// This new turn began after the old caller made its request.
+	const time = Date.now().toString(16).padStart(12, "0");
+	const id = `${time.slice(0, 8)}-${time.slice(8)}-7000-8000-000000000001`;
+	actor.turns = [
+		{ ...actor.turns[0], status: "interrupted", completedAt: 16 },
+		{ ...actor.turns[0], id },
+	];
+	d.daemon.changed(actor);
+	await expect.poll(latest).toBe(id);
+}
+
+test("a send held on stdin cannot speak for a successor turn", async (t) => {
+	const { d, actor, latest } = await activePair(t);
+	const args = [
+		"send",
+		"user",
+		"--why",
+		"Ready",
+		"--request-id",
+		crypto.randomUUID(),
+		"--profile",
+		d.profile,
+	];
+	let input;
+	const pending = d.invoke(args, actor, (stream) => {
+		input = stream;
+		stream.write("hello");
+	});
+	// The command is asleep reading the rest of its input, before any RPC.
+	await expect
+		.poll(() => readFileSync(`/proc/${d.pid}/status`, "utf8"))
+		.toMatch(/^State:\s+S/m);
+	await nextTurn(d, actor, latest);
+	input.end();
+	const result = await pending;
+	assert.equal(result.code, 1, JSON.stringify(result));
+	assert.match(result.error, /original running Codex turn/);
+	assert.deepEqual(await d.invoke(args, actor), result);
+	assert.equal(
+		d.inspect(
+			(db) => db.prepare("SELECT count(*) AS n FROM team_mail").get().n,
+		),
+		0,
+	);
+});
+
+test("a stale read delayed at the daemon leaves the next turn's mail unread", async (t) => {
+	const { d, actor, worker, latest } = await activePair(t);
+	const profile = ["--profile", d.profile];
+	d.daemon.holdStatus = true;
+	const stale = d.invoke(["read", ...profile], actor);
+	await expect.poll(() => !!d.daemon.status).toBe(true);
+	d.daemon.holdStatus = false;
+	await nextTurn(d, actor, latest);
+	const note = await d.invoke(
+		[
+			"send",
+			"1",
+			"--why",
+			"Ready",
+			"--request-id",
+			crypto.randomUUID(),
+			...profile,
+		],
+		worker,
+	);
+	assert.equal(note.delivery, "waiting", JSON.stringify(note));
+	d.daemon.status();
+	assert.equal((await stale).code, 1);
+	const fresh = () => d.invoke(["read", ...profile], actor);
+	assert.equal((await fresh()).notice.messages[0].requestId, note.requestId);
+	assert.equal((await fresh()).notice, undefined);
+});
+
+test("waiting during a worker refresh sleeps on the observation and replays one decision", async (t) => {
+	const { d, actor, worker } = await activePair(t);
+	const { daemon } = d;
+	daemon.holdSee = true;
+	daemon.changed(worker);
+	await expect.poll(() => !!daemon.releaseSee).toBe(true);
+	const args = [
+		"wait",
+		"2",
+		"--request-id",
+		crypto.randomUUID(),
+		"--profile",
+		d.profile,
+	];
+	const reads = () =>
+		daemon.calls.filter(
+			(c) =>
+				c.method === "thread/turns/list" &&
+				!c.observer &&
+				c.params.threadId === actor.id,
+		).length;
+	const before = reads();
+	const waiting = d.invoke(args, actor);
+	await expect.poll(reads).toBeGreaterThan(before);
+	daemon.holdSee = false;
+	daemon.releaseSee();
+	const answer = await waiting;
+	assert.equal(answer.waiting, true, JSON.stringify(answer));
+	assert.deepEqual(await d.invoke(args, actor), answer);
+});
+
+for (const restart of [false, true])
+	test(`a read assignment ahead of the listener settles after ${restart ? "a revert and restart" : "the fresh observation"}`, async (t) => {
+		const { d, actor, worker, core } = await activePair(t, { idle: true });
+		const profile = ["--profile", d.profile];
+		const { daemon } = d;
+		let issue;
+		daemon.add = (p, reply) => {
+			issue = () => reply({ queuedSubmission: { ...p, id: "started" } });
+			// The matching item appears after the listener read an empty worker.
+			daemon.beforeItems = () => {
+				daemon.holdSee = true;
+				worker.turns = [assignmentTurn(p.clientUserMessageId, p.input[0].text)];
+			};
+		};
+		const sent = await d.invoke(
+			[
+				"send",
+				"2",
+				"--request-id",
+				crypto.randomUUID(),
+				"--why",
+				"Assignment",
+				...profile,
+			],
+			actor,
+		);
+		assert.equal(sent.delivery, "waiting");
+		await expect.poll(() => !!issue).toBe(true);
+		const wait = await d.invoke(["wait", "2", ...profile], actor);
+		assert.equal(wait.waiting, true);
+		issue();
+		const { db } = core;
+		const status = () =>
+			db.prepare("SELECT delivery FROM mail_status").get().delivery;
+		await expect.poll(status).toBe("queued");
+		daemon.changed(worker);
+		await expect.poll(status).toBe("read");
+		const notice = () =>
+			db.prepare("SELECT notice FROM team_wait WHERE caller=1").get()?.notice;
+		await expect.poll(() => !!daemon.releaseSee).toBe(true);
+		assert.equal(notice(), null);
+		daemon.holdSee = false;
+		daemon.beforeItems = undefined;
+		if (restart) {
+			await core.stopCore();
+			worker.turns = [];
+			await core.startCore();
+			await expect
+				.poll(notice)
+				.toContain("No worker can make further progress");
+		} else {
+			daemon.releaseSee();
+			await expect.poll(notice).not.toBeNull();
+			const news = await d.invoke(["read", ...profile], actor);
+			assert.equal(news.notice.results[0].subject, 2, JSON.stringify(news));
+		}
+		assert.equal(status(), "read");
+		assert.equal(
+			daemon.calls.filter((c) => c.method === "thread/queue/add").length,
+			1,
+		);
+	});
+
+test("an uncertain assignment ends the wait and a later exact match updates the receipt once", async (t) => {
+	const { d, actor, worker } = await activePair(t, { idle: true });
+	const profile = ["--profile", d.profile];
+	let lose;
+	const attempts = [];
+	d.daemon.add = (p, _, drop) => {
+		attempts.push(p);
+		lose = drop;
+	};
+	const note = await d.invoke(
+		[
+			"send",
+			"2",
+			"--request-id",
+			crypto.randomUUID(),
+			"--why",
+			"Get started",
+			...profile,
+		],
+		actor,
+	);
+	assert.equal(note.delivery, "waiting");
+	await expect.poll(() => !!lose).toBe(true);
+	const wait = await d.invoke(["wait", "2", ...profile], actor);
+	assert.equal(wait.waiting, true);
+	lose();
+	await expect
+		.poll(() =>
+			d.inspect(
+				(db) =>
+					db.prepare("SELECT notice FROM team_wait WHERE caller=1").get()
+						?.notice,
+			),
+		)
+		.toContain("No worker can make further progress");
+	const read = () => d.invoke(["read", ...profile], actor);
+	const news = await read();
+	assert.equal(news.sent[0].delivery, "unknown");
+	assert.match(news.notice.reason, /No worker/);
+	const p = attempts[0];
+	worker.turns = [assignmentTurn(p.clientUserMessageId, p.input[0].text)];
+	d.daemon.changed(worker);
+	await expect.poll(async () => (await read()).sent[0].delivery).toBe("read");
+	assert.equal(attempts.length, 1);
+});
+
+test("an attributed send needs a live caller and a reason, then replays the original destination", async (t) => {
+	const d = await dispatchFixture(t);
+	const a = await d.create(),
+		b = await d.create();
+	const actor = d.daemon.threads.get(a.threadId);
+	const task = {
+		...assignmentTurn(crypto.randomUUID(), "Check both sizes"),
+		id: "01951395-4217-7000-8000-0123456789ab",
+		status: "inProgress",
+		completedAt: null,
+	};
+	actor.turns = [task];
+	actor.status = { type: "active", activeFlags: [] };
+	const service = coreFixture(t, d);
+	await service.startCore();
+	const key = crypto.randomUUID();
+	const post = ["send", "user", "--request-id", key, "--profile", d.profile];
+	const args = [...post, "--why", "Choose a size"];
+	assert.equal((await d.invoke(args)).code, 1);
+	assert.equal((await d.invoke(post, actor)).code, 1);
+	assert.equal(
+		(await d.invoke([...post, "--why", "Not\none line"], actor)).code,
+		1,
+	);
+	const shell = await d.invoke(
+		["send", b.id, "--profile", d.profile, "--client-id", crypto.randomUUID()],
+		actor,
+	);
+	assert.equal(shell.code, 1);
+	assert.match(shell.error, /--why/);
+	const first = await d.invoke(args, actor);
+	assert.deepEqual(first, {
+		code: 0,
+		accepted: true,
+		recipient: "user",
+		requestId: key,
+		delivery: "waiting",
+	});
+	const news = await d.invoke(["read", "--profile", d.profile], actor);
+	assert.equal(news.sent[0].requestId, key);
+	assert.equal(news.sent[0].delivery, "waiting");
+	assert.equal(
+		(await d.invoke([...post, "--why", "Other purpose"], actor)).code,
+		1,
+	);
+	actor.turns = [{ ...task, status: "completed", completedAt: 15 }];
+	actor.status = { type: "idle" };
+	d.daemon.changed(actor);
+	assert.deepEqual(await d.invoke(args, actor), first);
+	const fresh = args.map((s) => (s === key ? crypto.randomUUID() : s));
+	assert.equal((await d.invoke(fresh, actor)).code, 1);
+	assert.equal(
+		d.inspect(
+			(db) => db.prepare("SELECT count(*) AS n FROM team_mail").get().n,
+		),
+		1,
+	);
+	assert.ok(!d.daemon.calls.some((c) => c.method === "thread/queue/add"));
+});
 
 test("CLI dispatch serializes matching IDs and rejects a changed target", async (t) => {
 	const d = await dispatchFixture(t);
@@ -6419,7 +7399,7 @@ test("close waits for a hidden Codex refusal", async (t) => {
 	await button("Start Codex").click();
 	await win.locator(".session-open").click();
 	await expect(win.locator(".history")).toContainText("No messages yet");
-	await button("When it has time").click();
+	// Now still requires a provider response. Later is committed in Rig first.
 	// Let the initial read finish before gating the send's metadata request.
 	await win.locator(".composer textarea").fill("refused");
 	await expect(button("Send")).toBeEnabled();
@@ -7646,7 +8626,7 @@ test("a team folds without hiding its count and wait links open the named worker
 	await d.close();
 });
 
-test("a double click decides only one pilot change after the next request moves up", async (t) => {
+test("a double click decides only one pilot change across two conversation rows", async (t) => {
 	const { d, win, button, log, answer, publish, initial, rows } =
 		await seeDesktop(t);
 	const decisions = [];
@@ -7669,7 +8649,8 @@ test("a double click decides only one pilot change after the next request moves 
 		await win.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
 		await expect(action).toHaveCount(1);
 		await expect(needs).toHaveText("For you 5");
-		assert.deepEqual(await action.boundingBox(), rect);
+		const next = await action.boundingBox();
+		await win.mouse.move(next.x + next.width / 2, next.y + next.height / 2);
 		await win.mouse.down({ clickCount: 2 });
 		await win.mouse.up({ clickCount: 2 });
 		decisions.push({ request: changes[0].request, accept });

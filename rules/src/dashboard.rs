@@ -11,7 +11,9 @@ pub struct Details {
     /// The current pilot can differ from the recipient of this ending.
     pub pilot: Party,
     pub reported: bool,
-    pub pending_reports: bool,
+    pub pending_mail: usize,
+    pub personal: Option<Status>,
+    pub leads_request: bool,
     pub put_away: bool,
     pub order: usize,
     pub name: String,
@@ -77,8 +79,12 @@ pub enum Status {
     #[serde(rename = "Needs an answer")]
     Answer,
     Asleep,
-    #[serde(rename = "Mail pending")]
+    #[serde(rename = "Messages waiting")]
     Pending,
+    #[serde(rename = "Message for you")]
+    Message,
+    #[serde(rename = "Change pilot")]
+    Pilot,
     Done,
     #[serde(rename = "Earlier result")]
     Earlier,
@@ -142,6 +148,9 @@ pub struct Conversation {
     pub watches: Vec<String>,
     // Other open user cards, excluding any result already shown as the reason.
     pub mail: Vec<Status>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub waiting: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub goal: Option<Goal>,
@@ -251,11 +260,11 @@ impl Rows {
             pilot: d.pilot,
             user_result: d.waiting_for.is_none() && !d.reported,
             delegated: d.reported,
-            pending: d.pending_reports,
+            pending: d.pending_mail > 0,
             undo: (view.section == Some(Section::Done)).then_some(Action::Undo),
             ..Context::default()
         };
-        project(i, self.latest().turn, view, d, context)
+        project(i, self, view, d, context)
     }
 }
 
@@ -270,14 +279,9 @@ struct Context {
     undo: Option<Action>,
 }
 
-fn project(
-    i: Id,
-    turn: Option<Turn>,
-    view: View,
-    d: Details,
-    context: Context,
-) -> Option<Conversation> {
+fn project(i: Id, rows: &Rows, view: View, d: Details, context: Context) -> Option<Conversation> {
     use Placement::*;
+    let turn = rows.latest().turn;
     let mut open = context.open;
     let undo = context.undo;
     let ended = match turn.map(|t| t.phase) {
@@ -308,6 +312,11 @@ fn project(
             let (at, key) = open.remove(0);
             (YourTurn, notice(key), Some(at), undo)
         }
+        // Done settles the interruption. New work still needs the person
+        // to resume the conversation, even after the Undo window closes.
+        _ if context.pending && rows.held() => (Interrupted, Status::Pending, None, undo),
+        _ if let Some(request) = d.personal => (YourTurn, request, None, undo),
+        _ if d.leads_request && undo.is_some() => (Member, Status::Done, ended, undo),
         State::Done { at, .. } if undo.is_some() && !d.put_away => {
             (Done, Status::Done, Some(at), undo)
         }
@@ -321,7 +330,13 @@ fn project(
         State::Finished(a) if !d.put_away && view.watch != Watch::Current => {
             (Working, Status::Stop(a.reason), ended, None)
         }
+        _ if d.leads_request => (Member, Status::Earlier, None, None),
         _ => return None,
+    };
+    let section = if d.personal.is_some() {
+        YourTurn
+    } else {
+        section
     };
 
     let action = action.filter(|_| view.watch == Watch::Current);
@@ -346,10 +361,11 @@ fn project(
         questions: 0,
         watches: d.waiting_for.unwrap_or_default(),
         reason,
+        waiting: (d.pending_mail > 0).then_some(d.pending_mail),
         mail: open
             .into_iter()
             .map(|(_, key)| notice(key))
-            .chain((d.pending_reports && reason != Status::Pending).then_some(Status::Pending))
+            .chain((d.pending_mail > 0 && reason != Status::Pending).then_some(Status::Pending))
             .collect(),
         goal: view.goal,
         since,
@@ -407,7 +423,7 @@ impl Team {
                 .iter()
                 .filter(|(_, k)| matches!(self.cards[k].content, Content::Question(_)))
                 .count();
-            let Some(mut row) = project(i, turn, view, d, context) else {
+            let Some(mut row) = project(i, &chat.see, view, d, context) else {
                 continue;
             };
             row.questions = questions;
@@ -452,6 +468,7 @@ impl Team {
                 questions: 0,
                 watches: vec![],
                 reason: notice(key),
+                waiting: None,
                 mail: cards.into_iter().map(|(_, key)| notice(key)).collect(),
                 goal: None,
                 since: Some(at),

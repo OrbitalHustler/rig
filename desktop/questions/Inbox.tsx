@@ -1,4 +1,5 @@
 import { age, Time } from "../conversation/Message";
+import { RowAction } from "../RowAction";
 import type { Mail } from "./contract";
 import type { Controls } from "./Panel";
 
@@ -68,13 +69,12 @@ export function Inbox({
 							card.editable &&
 							!read && (
 								<>
-									<button
-										type="button"
+									<RowAction
 										disabled={disabled}
 										onClick={() => act({ kind: "now", id })}
 									>
 										Send now
-									</button>
+									</RowAction>
 									<button
 										type="button"
 										disabled={disabled}
@@ -82,13 +82,12 @@ export function Inbox({
 									>
 										Edit
 									</button>
-									<button
-										type="button"
+									<RowAction
 										disabled={disabled}
 										onClick={() => act({ kind: "remove", id })}
 									>
 										Remove
-									</button>
+									</RowAction>
 								</>
 							)
 						)}

@@ -7,13 +7,77 @@ use std::sync::{Arc, atomic::Ordering};
 
 #[derive(PartialEq)]
 pub(crate) struct Wake {
-    pub turn: String,
+    pub turn: Option<String>,
     pub request: Option<String>,
+}
+
+// A wait is consumed on entry. Remember which immutable results actually
+// went into this turn, independently of later changes to the team.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(crate) struct News {
+    stops: Vec<u64>,
+    reason: Option<String>,
+    paused: bool,
+}
+
+#[derive(Serialize, ts_rs::TS)]
+pub(crate) struct Report {
+    id: String,
+    sender: String,
+    why: String,
+    text: Option<String>,
+}
+
+#[derive(Serialize, ts_rs::TS)]
+pub(crate) struct Cards {
+    messages: Vec<mail::Message>,
+    reports: Vec<Report>,
+    reason: Option<String>,
+    paused: bool,
+}
+
+pub(crate) fn cards(
+    db: &Connection,
+    client: &str,
+    wake: bool,
+    news: Option<&News>,
+) -> Result<Option<Cards>> {
+    let messages = mail::claimed(db, client)?;
+    if !wake && messages.len() < 2 {
+        return Ok(None);
+    }
+    let mut reports = Vec::new();
+    if let Some(news) = news {
+        let mut q = db.prepare_cached("SELECT subject,reason,words FROM team_stop WHERE id=?")?;
+        for id in &news.stops {
+            reports.push(q.query_one([id], |row| {
+                Ok(Report {
+                    id: id.to_string(),
+                    sender: row.get::<_, Id>(0)?.to_string(),
+                    why: row.get(1)?,
+                    text: row.get(2)?,
+                })
+            })?);
+        }
+    }
+    Ok(Some(Cards {
+        messages,
+        reports,
+        reason: news.and_then(|n| n.reason.clone()),
+        paused: news.is_some_and(|n| n.paused),
+    }))
+}
+
+pub(crate) struct Batch {
+    pub news: Option<News>,
+    pub text: String,
+    pub from_user: bool,
+    messages: Vec<String>,
 }
 
 // Same transaction as the Act claim. Later arrivals cannot be marked read
 // by a receipt for this batch.
-pub(crate) fn freeze(tx: &Transaction<'_>, rig: &str, request: Option<&str>) -> Result<String> {
+pub(crate) fn freeze(tx: &Transaction<'_>, rig: &str, request: Option<&str>) -> Result<Batch> {
     let caller = number(tx, rig)?;
     let wait = if let Some(request) = request {
         let notice = wait_results(tx, caller, now())?.context("No wake ready")?;
@@ -25,20 +89,56 @@ pub(crate) fn freeze(tx: &Transaction<'_>, rig: &str, request: Option<&str>) -> 
     } else {
         None
     };
-    let notice = reports(tx, caller, wait, true)?.context("No wake ready")?;
-    let mut lines = vec![request.map_or_else(
-        || "Rig · Team report".to_owned(),
-        |id| format!("Rig wake · {id}"),
-    )];
+    let mail = mail::unread(tx, caller, true)?;
+    let notice = if paused(tx)? {
+        None
+    } else {
+        reports(tx, caller, wait, true)?
+    };
+    ensure!(notice.is_some() || !mail.is_empty(), "No wake ready");
+    let mut batch = Batch {
+        news: None,
+        text: String::new(),
+        from_user: notice.is_none() && mail.iter().all(|m| m.sender.is_none()),
+        messages: mail.iter().map(|m| m.request_id.clone()).collect(),
+    };
+    if batch.from_user && mail.len() == 1 {
+        batch.text = mail.into_iter().next().unwrap().text;
+        return Ok(batch);
+    }
+    let mut lines = Vec::new();
+    let mut name = tx.prepare_cached(
+        "SELECT coalesce(name,'Codex #'||number) FROM conversations LEFT JOIN conversation_names USING(rig) WHERE number=?",
+    )?;
+    for m in &mail {
+        let from = match &m.sender {
+            None => "Mathieu".to_owned(),
+            Some(id) => format!(
+                "rig:conversation/{id} · {}",
+                name.query_one([id], |r| r.get::<_, String>(0))?
+            ),
+        };
+        let why = m
+            .why
+            .as_ref()
+            .map(|s| format!(" · {s}"))
+            .unwrap_or_default();
+        lines.push(format!("From {from} · {}{why}\n{}", m.at, m.text));
+    }
+    if notice.is_some() {
+        lines.push(request.map_or_else(
+            || "Rig · Team report".to_owned(),
+            |id| format!("Rig wake · {id}"),
+        ));
+    }
+    let notice = notice.unwrap_or_default();
     if let Some(reason) = &notice.reason {
         lines.push(reason.clone());
     }
-    if goals::paused_goal(tx, caller)?.is_some() {
+    let paused = !batch.from_user && goals::paused_goal(tx, caller)?.is_some();
+    if paused {
         lines.push("Your goal is still paused.".into());
     }
-    let mut name = tx.prepare_cached(
-        "SELECT name FROM conversations LEFT JOIN conversation_names USING(rig) WHERE number=?",
-    )?;
     for result in &notice.results {
         let label: Option<String> = name.query_one([result.subject], |r| r.get(0))?;
         let words = result.words.as_deref().unwrap_or("(no closing words)");
@@ -51,10 +151,19 @@ pub(crate) fn freeze(tx: &Transaction<'_>, rig: &str, request: Option<&str>) -> 
             words
         ));
     }
-    lines.push(format!(
-        "Continue your work. Use rig conversation read NUMBER for details. {IMPORT_HINT}"
-    ));
-    Ok(lines.join("\n"))
+    if !batch.from_user {
+        batch.news = Some(News {
+            stops: notice.results.iter().map(|r| r.id).collect(),
+            reason: notice.reason,
+            paused,
+        });
+        let count = mail.len() + notice.results.len();
+        lines.push(format!(
+            "Rig · {count} {}. Continue your work. Use rig conversation read NUMBER for details. {IMPORT_HINT}", if count == 1 { "item" } else { "items" }
+        ));
+    }
+    batch.text = lines.join("\n");
+    Ok(batch)
 }
 
 pub(crate) fn paused(db: &Connection) -> Result<bool> {
@@ -62,26 +171,36 @@ pub(crate) fn paused(db: &Connection) -> Result<bool> {
 }
 
 pub(crate) fn eligible(db: &Connection, live: &Live, rig: &str) -> Result<Option<Wake>> {
-    if live.watch(rig) != Watch::Current || paused(db)? {
+    if live.watch(rig) != Watch::Current {
         return Ok(None);
     }
     let caller = number(db, rig)?;
     let (_, rows) = subject(db, caller)?;
     let snapshot = rows.latest();
-    let Some(Turn {
-        id,
-        phase: Phase::Completed(_) | Phase::Failed(_),
-    }) = snapshot.turn
-    else {
+    if rows.held()
+        || matches!(
+            snapshot.turn,
+            Some(Turn {
+                phase: Phase::Running(_),
+                ..
+            })
+        )
+    {
         return Ok(None);
-    };
+    }
     if snapshot
         .goal
         .is_some_and(|g| g.status == rig_rules::Goal::Active)
     {
         return Ok(None);
     }
-    let turn = id.to_string();
+    let turn = snapshot.turn.map(|t| t.id.to_string());
+    if paused(db)? {
+        return Ok(mail::human_waiting(db, caller)?.then_some(Wake {
+            turn,
+            request: None,
+        }));
+    }
     let request = db
         .query_row(
             "SELECT w.request FROM team_wait w JOIN team_request q ON w.request=q.id
@@ -94,7 +213,8 @@ pub(crate) fn eligible(db: &Connection, live: &Live, rig: &str) -> Result<Option
     if request.is_none()
         && !db
             .prepare_cached(
-                "SELECT 1 FROM team_stop WHERE pilot=? AND NOT seen AND client IS NULL",
+                "SELECT 1 FROM team_stop WHERE pilot=?1 AND NOT seen AND client IS NULL
+                 UNION ALL SELECT 1 FROM mail_waiting WHERE recipient=?1",
             )?
             .exists([caller])?
     {
@@ -104,6 +224,7 @@ pub(crate) fn eligible(db: &Connection, live: &Live, rig: &str) -> Result<Option
 }
 
 pub(crate) fn claimed(
+    batch: &Batch,
     tx: &Transaction<'_>,
     rig: &str,
     request: Option<&str>,
@@ -116,6 +237,13 @@ pub(crate) fn claimed(
         )?;
         ensure!(taken == 1, "Wake already taken");
     }
+    let mut mark = tx.prepare_cached("UPDATE team_mail SET client=? WHERE request=?")?;
+    for id in &batch.messages {
+        mark.execute([client, id])?;
+    }
+    if batch.from_user {
+        return Ok(());
+    }
     // The same writer transaction just gathered every unread, unclaimed report.
     tx.execute(
         "UPDATE team_stop SET client=? WHERE pilot=? AND NOT seen AND client IS NULL",
@@ -125,6 +253,10 @@ pub(crate) fn claimed(
 }
 
 pub(crate) fn entered(tx: &Transaction<'_>, client: &str) -> Result<()> {
+    tx.execute(
+        "UPDATE team_mail SET seen=1 WHERE client=? AND NOT seen",
+        [client],
+    )?;
     if let Some((caller, words)) = tx
         .query_row(
             "SELECT caller,notice FROM team_wait WHERE client=? AND NOT withdrawn",
@@ -242,6 +374,7 @@ fn check_exits(db: &Connection, live: &Live, at: Time) -> Result<()> {
                 || rows.held()
                 || matches!(rows.view(at).state, State::Working(_) | State::NeedsYou(_))
                 || sleeping(db, n, &rows)?
+                || mail::in_flight(db, n)?
             {
                 open = true;
                 break;
@@ -276,11 +409,12 @@ pub(crate) fn due(store: &Arc<CoreStore>, db: &mut Connection, at: Time) -> Resu
         next = clocks(&tx, live, at)?;
         check_exits(&tx, live, at)?;
         let mut work = Vec::new();
-        if !paused(&tx)? {
+        {
             let mut q = tx.prepare_cached(
                 "SELECT rig FROM conversations WHERE number IN (
                    SELECT caller FROM team_wait WHERE notice IS NOT NULL AND client IS NULL AND NOT withdrawn
-                   UNION SELECT pilot FROM team_stop WHERE pilot IS NOT NULL AND NOT seen AND client IS NULL)",
+                   UNION SELECT pilot FROM team_stop WHERE pilot IS NOT NULL AND NOT seen AND client IS NULL
+                   UNION SELECT recipient FROM mail_waiting)",
             )?;
             for row in q.query_map([], |r| r.get::<_, String>(0))? {
                 let rig=row?;
@@ -331,9 +465,6 @@ pub(crate) fn due(store: &Arc<CoreStore>, db: &mut Connection, at: Time) -> Resu
 
 fn run(store: &CoreStore, rig: &str) -> Result<()> {
     let db = &mut store.writer()?.0;
-    if paused(db)? {
-        return Ok(());
-    }
     if let Some(proof) = store.see.observing(|live| goals::proof(db, live, rig))? {
         return notice::lift(store, db, rig, proof);
     }

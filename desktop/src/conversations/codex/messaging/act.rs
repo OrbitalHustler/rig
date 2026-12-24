@@ -1,6 +1,10 @@
 //! Window, command and wake share one lane and claim per delivery.
 use super::super::valid_uuid;
 use super::{Budget, Client, Purpose, ThreadKind, receipt};
+use crate::conversations::{
+    see::{Live, See},
+    together::{self, delivery, mail},
+};
 use anyhow::{Context, Result, bail, ensure};
 use rig_rules::{TurnId, team::Evidence};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior::Immediate, params};
@@ -60,6 +64,8 @@ enum Source {
     Wake {
         #[serde(default)]
         request: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        news: Option<delivery::News>,
     },
 }
 
@@ -76,12 +82,19 @@ struct Send {
     source: Source,
     mode: Mode,
     text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reply_to: Option<String>,
 }
 
 impl Send {
     fn validate(&self) -> Result<()> {
         ensure!(
-            valid_uuid(&self.client) && !self.text.trim().is_empty() && self.text.len() <= 65536,
+            // Again copies the exact stored batch, including headers added
+            // after intake. claim checks its parent, text and mode together.
+            valid_uuid(&self.client)
+                && !self.text.trim().is_empty()
+                && (matches!(self.source, Source::Again { .. })
+                    || self.text.len() <= crate::conversations::cli::MAX_INPUT),
             "Invalid submission"
         );
         Ok(())
@@ -97,8 +110,30 @@ fn draft(db: &Connection, rig: &str) -> Result<String> {
 
 fn save(db: &Connection, rig: &str, text: &str) -> Result<()> {
     db.execute(
-        "INSERT INTO draft VALUES (?,?) ON CONFLICT(rig) DO UPDATE SET text=excluded.text",
+        "INSERT OR REPLACE INTO draft(rig,text) VALUES (?,?)",
         params![rig, text],
+    )?;
+    Ok(())
+}
+
+// Commit the selected question, words and claim together. Later receives
+// its provider client only when the conversation can accept the batch.
+fn accept_words(db: &Connection, live: &Live, request: &Send, now: i64) -> Result<()> {
+    let who = together::number(db, &request.rig)?;
+    if let Some(question) = &request.reply_to {
+        mail::answering(db, live, who, question)?;
+    }
+    db.execute(
+        "INSERT INTO team_mail(request,recipient,created,words,reply_to,client)
+         VALUES(?1,?2,?3,?4,?5,CASE WHEN ?6 THEN ?1 END)",
+        params![
+            request.client,
+            who,
+            now,
+            request.text,
+            request.reply_to,
+            request.mode == Mode::Now
+        ],
     )?;
     Ok(())
 }
@@ -158,6 +193,18 @@ fn lookup(db: &Connection, client: &str) -> Result<Option<Saved>> {
 }
 
 impl Saved {
+    fn cards(&self, db: &Connection) -> Result<Option<delivery::Cards>> {
+        match &self.request.source {
+            Source::Wake { news, .. } => {
+                delivery::cards(db, &self.request.client, true, news.as_ref())
+            }
+            Source::Window if self.request.mode == Mode::Later => {
+                delivery::cards(db, &self.request.client, false, None)
+            }
+            Source::Again { parent, .. } => lane::by_id(db, &self.request.rig, *parent)?.cards(db),
+            _ => Ok(None),
+        }
+    }
     fn receipt(self) -> Option<String> {
         self.queue.filter(|_| self.confirmed)
     }
@@ -183,22 +230,20 @@ struct Permit {
 // The trusted caller verifies authority (including the pair) before lookup.
 // Only new requests need a binding and a freshly checked, current See view.
 fn claim(
+    live: &mut Live,
     db: &mut Connection,
     mut request: Send,
     now: i64,
-    authority: impl FnOnce(&Connection, &Send) -> Result<()>,
+    authority: impl FnOnce(&Connection, &Send, &Live) -> Result<()>,
     current: impl FnOnce(&Connection) -> Result<Current>,
 ) -> Result<Claim> {
     let tx = db.transaction_with_behavior(Immediate)?;
-    authority(&tx, &request)?;
+    authority(&tx, &request, live)?;
     if let Some(saved) = lookup(&tx, &request.client)? {
         ensure!(saved.request == request, "Conflicting submission");
         return Ok(Claim::Replay(saved));
     }
-    if let Source::Wake { request: wait } = &request.source {
-        request.text =
-            crate::conversations::together::delivery::freeze(&tx, &request.rig, wait.as_deref())?;
-    }
+    let mut batch = None;
     // The lane validates user input before connecting. A wake is generated
     // here and can contain several conversations' worth of replies.
     let state = current(&tx)?;
@@ -217,7 +262,7 @@ fn claim(
                     && previous.request.mode == request.mode,
                 "Retry changed"
             );
-            retry = Some(parent);
+            retry = Some(*parent);
         }
         Source::Resume { view } => ensure!(
             view == &state.view
@@ -226,11 +271,25 @@ fn claim(
                 && state.resume == Some(request.text.as_str()),
             "Cannot resume"
         ),
-        Source::Wake { .. } => {
+        Source::Wake { request: wait, .. } => {
             ensure!(
                 request.mode == Mode::Later && !state.running && !state.held,
                 "Cannot wake this conversation"
             );
+            let mut selected = delivery::freeze(&tx, &request.rig, wait.as_deref())?;
+            request.text = std::mem::take(&mut selected.text);
+            // A user's deferred input retains its attribution and retry controls.
+            // Clearing the draft belonged to intake, never to this later claim.
+            let id = wait.clone();
+            if selected.from_user {
+                request.source = Source::Window;
+            } else {
+                request.source = Source::Wake {
+                    request: id.clone(),
+                    news: selected.news.take(),
+                };
+            }
+            batch = Some((id, selected));
         }
         Source::Agent { .. } => {
             ensure!(
@@ -252,8 +311,12 @@ fn claim(
             retry
         ],
     )?;
-    if let Source::Wake { request: wait } = &request.source {
-        crate::conversations::together::delivery::claimed(
+    if request.reply_to.is_some() {
+        accept_words(&tx, live, &request, now)?;
+    }
+    if let Some((wait, selected)) = batch {
+        delivery::claimed(
+            &selected,
             &tx,
             &request.rig,
             wait.as_deref(),
@@ -261,6 +324,7 @@ fn claim(
         )?;
     }
     tx.commit()?;
+    live.submissions.insert(request.client.clone(), None);
     Ok(Claim::New(Permit {
         request,
         current: state,
@@ -269,6 +333,7 @@ fn claim(
 
 #[derive(Debug, PartialEq)]
 enum Proof {
+    Accepted,
     Receipt(String),
     Conflict,
     Queue(String),
@@ -278,13 +343,24 @@ enum Proof {
     Checking(String),
 }
 
-fn record(db: &mut Connection, client: &str, binding: &Binding, proof: Proof) -> Result<()> {
+// A matching item may be the first news of a new turn. Its receipt
+// persists, while the reason to refresh lasts only until the next reading.
+fn record(
+    db: &mut Connection,
+    client: &str,
+    binding: &Binding,
+    proof: Proof,
+) -> Result<Option<String>> {
     let tx = db.transaction_with_behavior(Immediate)?;
     let mut a = lookup(&tx, client)?.context("Unknown attempt")?;
     ensure!(&a.binding == binding, "Binding changed");
     let mut diagnostic = None;
     let confirmed = matches!(proof, Proof::Receipt(_));
     let observed = match proof {
+        Proof::Accepted => {
+            a.confirmed = true;
+            None
+        }
         Proof::Receipt(q) | Proof::Queue(q) if a.queue.as_ref().is_none_or(|old| old == &q) => {
             a.queue = Some(q);
             a.confirmed |= confirmed;
@@ -309,9 +385,19 @@ fn record(db: &mut Connection, client: &str, binding: &Binding, proof: Proof) ->
             None
         }
     };
+    let mut refresh = None;
     if observed.is_some_and(|next| a.evidence.record(next)) {
         let (state, turn) = match a.evidence {
-            Evidence::Read(id) => ("read", Some(id.to_string())),
+            Evidence::Read(id) => {
+                let turn = id.to_string();
+                if tx
+                    .prepare_cached("SELECT 1 FROM see WHERE rig=? AND turn IS NOT ?")?
+                    .exists(params![a.request.rig, turn])?
+                {
+                    refresh = Some(a.request.rig);
+                }
+                ("read", Some(turn))
+            }
             Evidence::Queued => ("queued", None),
             Evidence::Unknown => ("unknown", None),
             Evidence::Refused => ("refused", None),
@@ -327,12 +413,9 @@ fn record(db: &mut Connection, client: &str, binding: &Binding, proof: Proof) ->
         "UPDATE attempt SET queue=?,confirmed=?,diagnostic=?,conflict=? WHERE id=?",
         params![a.queue, a.confirmed, diagnostic, a.conflict, a.id],
     )?;
-    if let Source::Wake { .. } = &a.request.source
-        && matches!(a.evidence, Evidence::Read(_))
-        && a.conflict.is_none()
-    {
-        crate::conversations::together::delivery::entered(&tx, client)?;
+    if matches!(a.evidence, Evidence::Read(_)) && a.conflict.is_none() {
+        delivery::entered(&tx, client)?;
     }
     tx.commit()?;
-    Ok(())
+    Ok(refresh)
 }

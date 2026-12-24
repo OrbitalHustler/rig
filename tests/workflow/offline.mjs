@@ -160,16 +160,39 @@ function queued(result, link, job) {
 	assert.equal(result.clientId, job.key);
 	assert.ok(result.queueId);
 }
+function accepted(result, link, job) {
+	assert.equal(result.requestId, job.key);
+	assert.equal(result.recipient, workers.indexOf(link) + 2);
+	assert.equal(result.accepted, true);
+	assert.equal(result.delivery, "waiting");
+}
+function delivered({ sent }, ...jobs) {
+	for (const job of jobs) {
+		const receipt = sent.find((m) => m.requestId === job.key);
+		assert.equal(receipt.delivery, "read");
+		assert.ok(receipt.clientId);
+		assert.ok(receipt.turn);
+		job.receipt = receipt;
+	}
+}
 function history(result, link, ...jobs) {
 	checkLink(result, link);
 	assert.equal(result.turns.length, jobs.length);
-	for (const [i, { prompt, answer, key }] of jobs.entries()) {
+	for (const [
+		i,
+		{ prompt, answer, key, submitted, receipt },
+	] of jobs.entries()) {
 		const turn = result.turns[i];
 		assert.ok(turn.id);
 		assert.equal(turn.status, "completed");
 		assert.equal(turn.answered, true);
+		if (receipt) assert.equal(turn.id, receipt.turn);
 		assert.deepEqual(turn.messages, [
-			{ role: "user", clientId: key, texts: [prompt] },
+			{
+				role: "user",
+				clientId: receipt?.clientId ?? key,
+				texts: [submitted ?? prompt],
+			},
 			{ role: "assistant", phase: "final_answer", text: answer },
 		]);
 	}
@@ -286,7 +309,7 @@ async function challengeIdentity() {
 }
 
 function send(command, profile, worker, job) {
-	return `printf '%s' '${job.prompt}' | ${command} send ${worker.id} --profile ${profile} --client-id ${job.key}`;
+	return `printf '%s' '${job.prompt}' | ${command} send ${worker.id} --profile ${profile} --why 'Measure frame cost' --request-id ${job.key}`;
 }
 
 // Strings request shell commands. The first answer suspends this script until the wake.
@@ -308,7 +331,7 @@ async function* coordinate() {
 	);
 	checkList(yield `${command} list --profile ${profile}`);
 	for (const worker of workers)
-		queued(
+		accepted(
 			yield send(command, profile, worker, worker.job),
 			worker,
 			worker.job,
@@ -347,18 +370,20 @@ async function* coordinate() {
 	owner = await startOwner();
 	await rows(["Working", "Working", "Working"], "working");
 	for (const worker of workers) worker.job.release.resolve();
+	for (const worker of workers) await finished(worker, 1);
+	delivered(yield `${command} read --profile ${profile}`, draw, texture);
 	for (const worker of workers) {
-		await finished(worker, 1);
 		history(
-			yield `${command} read ${worker.id} --profile ${profile}`,
+			yield `${command} read ${worker.id} --profile ${profile} --request-id ${crypto.randomUUID()}`,
 			worker,
 			worker.job,
 		);
 	}
-	queued(yield send(command, profile, batcher, follow), batcher, follow);
+	accepted(yield send(command, profile, batcher, follow), batcher, follow);
 	const wait = yield `${command} wait ${batcher.id} --in 30s`;
 	assert.equal(wait.waiting, true);
 	const notice = yield answer(kickoff.answer);
+	delivered(yield `${command} read --profile ${profile}`, follow);
 	const completed = history(
 		await cli("read", batcher.id),
 		batcher,
@@ -477,8 +502,17 @@ async function respond(input, threadId) {
 	const call = lead.call;
 	if (worker !== lead) {
 		const job =
-			worker === batcher && prompt === follow.prompt ? follow : worker.job;
-		assert.equal(prompt, job.prompt);
+			worker === batcher && prompt.split("\n")[1] === follow.prompt
+				? follow
+				: worker.job;
+		const [sender, words, instruction] = prompt.split("\n");
+		assert.match(
+			sender,
+			/^From rig:conversation\/1 · .+ · .+Z · Measure frame cost$/,
+		);
+		assert.equal(words, job.prompt);
+		assert.match(instruction, /^Rig · 1 item/);
+		job.submitted = prompt;
 		job.started.resolve();
 		await job.release.promise;
 		return answer(job.answer);

@@ -32,6 +32,9 @@ pub(crate) use record::Selection;
 #[derive(Default)]
 pub(crate) struct Live {
     watches: HashMap<String, Watch>,
+    // No proof on disk. None while submitting, otherwise the unsaved outcome.
+    pub(crate) submissions: HashMap<String, Option<&'static str>>,
+    refresh: HashMap<String, String>,
     pub(super) permit: HashMap<String, super::together::goals::Permission>,
     deadline: Option<Time>,
 }
@@ -102,6 +105,9 @@ impl CoreStore {
                     && let Err(e) = self.see.observing(|live| m.collect(live))
                 {
                     eprintln!("Cannot read agent commands: {e}");
+                }
+                for (_, thread) in self.see.live.lock().unwrap().refresh.drain() {
+                    listener.invalidate(&thread);
                 }
                 listener.poll(&root, |target, update| {
                     let read = matches!(update, Update::Read(_));
@@ -201,6 +207,11 @@ impl See {
 
     fn receive(&self, db: &mut Connection, target: &Target, update: Update) {
         let mut live = self.live.lock().unwrap();
+        // A receipt arrived during this poll. Discard the older read even
+        // if the matching notification has not arrived on this connection.
+        if matches!(update, Update::Read(_)) && live.refresh.contains_key(&target.key) {
+            return;
+        }
         let mut changed = live.intent(&target.key, &update);
         let status = match update {
             Update::Read(read) => match record::observe(db, target, read, now(), &mut live) {
@@ -261,6 +272,12 @@ impl See {
 }
 
 impl Live {
+    pub(crate) fn refresh(&mut self, rig: String, thread: &str) {
+        self.watches
+            .insert(rig.clone(), Update::Checking.watch(self.watch(&rig)));
+        self.refresh.insert(rig, thread.to_owned());
+    }
+
     #[cfg(test)]
     pub(crate) fn checked(keys: &[&str]) -> Self {
         Self {

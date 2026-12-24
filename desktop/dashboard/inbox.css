@@ -16,9 +16,12 @@
 .see-dashboard .db-index {
 	padding-right: 0;
 }
-.delivery-issues {
-	max-height: 25%;
+.dashboard-requests {
+	max-height: 40%;
 	overflow: auto;
+	scroll-padding-block: 6px;
+}
+.delivery-issues {
 	background: #211f1b;
 }
 .delivery-issues button {
@@ -67,24 +70,68 @@
 	color: var(--muted);
 }
 
-.pilot-changes {
-	max-height: 33%;
-	overflow: auto;
-	background: #121923;
+.db-requests {
+	grid-column: 2 / -1;
+	min-width: 0;
+}
+.db-row:has(.db-requests) {
+	align-items: start;
+	padding-block: 9px;
+}
+.db-row:has(.db-requests) > .db-what:has(> .db-status:only-child:empty) {
+	display: none;
+}
+.db-row:has(.db-requests) > .db-action {
+	grid-column: 3;
+	grid-row: 1;
+}
+.db-what + .db-requests:not(:first-child) {
+	align-self: start;
+}
+.db-context {
+	color: var(--quiet);
+	font-weight: 400;
+	font-size: 13px;
+}
+@container (max-width: 740px) {
+	.db-row .db-requests {
+		grid-column: 1 / -1;
+		padding-left: 40px;
+	}
+	.db-row[data-child="true"] .db-requests {
+		padding-left: calc(50px + var(--depth) * 18px);
+	}
+	.db-row:has(.db-requests) > .db-action {
+		grid-column: 2;
+	}
+}
+@container (max-width: 460px) {
+	.db-row[data-child="true"] .db-requests {
+		padding-left: calc(30px + var(--depth) * 12px);
+	}
+}
+.db
+	.db-row:has(.db-requests)
+	.db-what:not(:has(> .db-status:only-child:empty)) {
+	margin-bottom: 8px;
 }
 .pilot-choice {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
 	gap: 8px 22px;
-	padding: 13px 24px;
-	border-bottom: 1px solid #263140;
+	padding: 0;
 	font-size: 14px;
 	line-height: 1.5;
 	overflow-wrap: anywhere;
 }
+.pilot-choice + .pilot-choice {
+	border-top: 1px solid var(--edge);
+	padding-top: 12px;
+	margin-top: 12px;
+}
 .pilot-choice > :first-child {
-	flex: 1 1 22rem;
+	flex: 1 1 19rem;
 	min-width: 0;
 }
 .pilot-choice button {
@@ -110,10 +157,15 @@
 	gap: 6px;
 	font-size: 13px;
 }
-.pilot-actions button:last-child {
+.db .pilot-actions button {
+	padding: 5px 10px;
+	border-radius: 7px;
+	color: var(--sub);
+}
+.db .pilot-actions .primary-choice {
 	color: #cfe3ff;
 	background: #253c5b;
 }
-.pilot-actions button:last-child:hover {
+.db .pilot-actions .primary-choice:hover {
 	background: #304f7a;
 }

@@ -77,7 +77,8 @@ def run(lab):
         for number, name in [(2, "Build"), (3, "Checks")]:
             commands.append(shlex.join([*rig, "create", "--profile", str(profile),
                                         "--request-id", key(), "--name", name]))
-            send = shlex.join([*rig, "send", str(number), "--profile", str(profile), "--client-id", key()])
+            send = shlex.join([*rig, "send", str(number), "--profile", str(profile),
+                               "--why", "Check the build", "--request-id", key()])
             commands.append(f"echo {name} | {send}")
 
         # The pilot's next model response must follow both workers' first

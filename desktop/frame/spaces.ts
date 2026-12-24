@@ -1,6 +1,6 @@
 import type { Conversation, PilotChange, Target } from "../dashboard/contract";
 import { urgency } from "../dashboard/generated";
-import { attention, groups } from "../dashboard/groups";
+import { attention, attentionCount, groups } from "../dashboard/groups";
 import type { Nodes } from "../nodes/generated";
 import { outline } from "../tree";
 
@@ -26,6 +26,7 @@ export function membership<T extends Member>(
 	tree: Nodes["tree"],
 	choices: Choice[],
 	requests: PilotChange[] = [],
+	mail: import("../writing/generated").Message[] = [],
 ) {
 	const full = outline(tree, new Set<string>());
 	const ordered = Array.from(full.walk());
@@ -89,6 +90,9 @@ export function membership<T extends Member>(
 		const pilotChanges = requests.filter(
 			(c) => pick.id === "All" || numbers.has(c.worker.id),
 		);
+		const messages = mail.filter(
+			(m) => pick.id === "All" || (m.sender && numbers.has(m.sender)),
+		);
 		const branch = ordered.flatMap((id) => {
 			const n = full.byId.get(id);
 			if (!n || !ids.has(id)) return [];
@@ -105,10 +109,8 @@ export function membership<T extends Member>(
 			tree: branch,
 			rows: inside,
 			pilotChanges,
-			needs:
-				pilotChanges.length +
-				inside.filter((r) => r.section && attention({ section: r.section }))
-					.length,
+			messages,
+			needs: attentionCount(inside, messages.length, pilotChanges.length),
 			busy: inside.filter((r) => r.activity === "Working").length,
 		};
 	});

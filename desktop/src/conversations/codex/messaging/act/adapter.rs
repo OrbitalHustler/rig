@@ -136,9 +136,7 @@ impl Session {
                     Ok(m) if m.get("result").is_none() && refused_steer(&m["error"], &turn) => {
                         Proof::Refused
                     }
-                    Ok(m) if m.get("error").is_none() && m["result"].is_object() => {
-                        Proof::Checking("Awaiting message in history".into())
-                    }
+                    Ok(m) if m.get("error").is_none() && m["result"].is_object() => Proof::Accepted,
                     _ => Proof::Checking("Steer unconfirmed".into()),
                 };
             }
@@ -149,7 +147,7 @@ impl Session {
                 Ok(q) => Proof::Receipt(q),
                 Err(e) => Proof::Checking(e.to_string()),
             },
-            Ok(_) => Proof::Checking("Awaiting message in history".into()),
+            Ok(_) => Proof::Accepted,
             Err(e) => Proof::Checking(e.to_string()),
         }
     }
@@ -196,7 +194,7 @@ impl Session {
     }
 
     // One scan per binding. Only a complete scan can prove absence.
-    pub(super) fn observe(&mut self, db: &mut Connection, ids: &[&str]) -> Result<()> {
+    pub(super) fn observe(&mut self, see: &See, db: &mut Connection, ids: &[&str]) -> Result<()> {
         let mut wanted = BTreeMap::new();
         for &id in ids {
             let a = lookup(db, id)?.context("Unknown client")?;
@@ -209,7 +207,12 @@ impl Session {
                 Ok(()) => proof,
                 Err(e) => Proof::Checking(e.to_string()),
             };
-            record(db, id, &self.binding, proof)?;
+            see.deciding(|live| {
+                if let Some(rig) = record(db, id, &self.binding, proof)? {
+                    live.refresh(rig, &self.binding.thread);
+                }
+                Ok(())
+            })?;
         }
         result
     }

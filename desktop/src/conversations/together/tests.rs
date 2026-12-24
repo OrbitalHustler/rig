@@ -151,7 +151,7 @@ fn one_claim_collects_both_workers_but_does_not_consume_later_words() -> Result<
     for id in [3, 2] {
         record(&tx, id, TurnId::parse_str(TURN)?, "Finished", 3)?;
     }
-    let words = delivery::freeze(&tx, "a", Some("pilot"))?;
+    let words = delivery::freeze(&tx, "a", Some("pilot"))?.text;
     for (i, text) in [(2, "b last words"), (3, "c last words")] {
         assert!(words.contains(text));
         assert!(words.contains(&format!("rig:conversation/{i}")));
@@ -174,12 +174,12 @@ fn a_new_turn_can_read_a_claimed_notice_without_reissuing_it() -> Result<()> {
     apply(&mut db, &wait("pilot", "a", &["2"]))?;
     let tx = db.transaction()?;
     record(&tx, 2, TurnId::parse_str(TURN)?, "Finished", 3)?;
-    delivery::freeze(&tx, "a", Some("pilot"))?;
+    let batch = delivery::freeze(&tx, "a", Some("pilot"))?;
     tx.execute_batch(
         "INSERT INTO attempt(client,rig,binding,request,claimed_view,created,evidence)
         VALUES ('lost','a','{}','{}','{}',4,'unknown');",
     )?;
-    delivery::claimed(&tx, "a", Some("pilot"), "lost")?;
+    delivery::claimed(&batch, &tx, "a", Some("pilot"), "lost")?;
     tx.execute("UPDATE see SET turn=? WHERE rig='a'", [NEXT])?;
     tx.commit()?;
     let read = Request {
@@ -321,7 +321,7 @@ fn a_claim_names_each_worker_once_even_if_the_first_winner_is_offline() -> Resul
         delivery::eligible(&tx, &Live::checked(&["a"]), "a",)?
             .is_some_and(|wake| wake.request.as_deref() == Some("both"))
     );
-    let words = delivery::freeze(&tx, "a", Some("both"))?;
+    let words = delivery::freeze(&tx, "a", Some("both"))?.text;
     assert_eq!(words.matches("rig:conversation/2").count(), 1);
     assert_eq!(words.matches("rig:conversation/3").count(), 1);
     assert!(words.contains("Failed") && words.contains("new result"));
@@ -335,12 +335,12 @@ fn confirmed_removal_keeps_a_readable_result_without_a_second_send() -> Result<(
     apply(&mut db, &wait("report", "a", &["2"]))?;
     let tx = db.transaction()?;
     record(&tx, 2, TurnId::parse_str(TURN)?, "Finished", 2)?;
-    delivery::freeze(&tx, "a", Some("report"))?;
+    let batch = delivery::freeze(&tx, "a", Some("report"))?;
     tx.execute_batch(
         "INSERT INTO attempt(client,rig,binding,request,claimed_view,created,evidence)
                     VALUES ('wake','a','{}','{}','{}',4,'queued');",
     )?;
-    delivery::claimed(&tx, "a", Some("report"), "wake")?;
+    delivery::claimed(&batch, &tx, "a", Some("report"), "wake")?;
     delivery::removed(&tx, "wake")?;
     assert!(!pending_turn(&tx, 1, TurnId::parse_str(TURN)?)?);
     assert!(delivery::eligible(&tx, &Live::checked(&["a"]), "a")?.is_none());
@@ -507,14 +507,14 @@ fn reports_keep_the_recipient_at_the_stop_and_waiters_are_independent() -> Resul
 }
 
 fn claim_report(tx: &Transaction<'_>, client: &str) -> Result<String> {
-    let words = delivery::freeze(tx, "a", None)?;
+    let batch = delivery::freeze(tx, "a", None)?;
     tx.execute(
         "INSERT INTO attempt(client,rig,binding,request,claimed_view,created,evidence)
         VALUES (?,'a','{}','{}','{}',4,'unknown')",
         [client],
     )?;
-    delivery::claimed(tx, "a", None, client)?;
-    Ok(words)
+    delivery::claimed(&batch, tx, "a", None, client)?;
+    Ok(batch.text)
 }
 
 #[test]
@@ -568,14 +568,15 @@ fn migration_keeps_a_live_wait_and_its_cursor_through_the_next_result() -> Resul
     assert_eq!(look(&tx, 1, 2)?, Some(9));
     assert!(ready(&tx, 1, 2)?.is_none());
     record(&tx, 2, NEXT.parse()?, "Finished", 3)?;
-    let text = delivery::freeze(&tx, "a", Some("pending"))?;
+    let batch = delivery::freeze(&tx, "a", Some("pending"))?;
+    let text = &batch.text;
     assert!(text.contains(NEXT) && !text.contains("Already read"));
     tx.execute(
         "INSERT INTO attempt(client,rig,binding,request,claimed_view,created,evidence,read_turn,item)
          VALUES ('wake','a','{}','{}','{}',4,'read','received','words')",
         [],
     )?;
-    delivery::claimed(&tx, "a", Some("pending"), "wake")?;
+    delivery::claimed(&batch, &tx, "a", Some("pending"), "wake")?;
     delivery::entered(&tx, "wake")?;
     tx.commit()?;
     drop(db);
@@ -645,14 +646,15 @@ fn two_stops_join_an_unrelated_wait_without_taking_later_reports() -> Result<()>
     )?;
     let wake = delivery::eligible(&tx, &live, "a")?.unwrap();
     assert_eq!(wake.request.as_deref(), Some("pending"));
-    let text = delivery::freeze(&tx, "a", Some("pending"))?;
+    let batch = delivery::freeze(&tx, "a", Some("pending"))?;
+    let text = &batch.text;
     assert!(text.find(TURN).unwrap() < text.find(NEXT).unwrap());
     tx.execute(
         "INSERT INTO attempt(client,rig,binding,request,claimed_view,created,evidence)
         VALUES ('batch','a','{}','{}','{}',4,'queued')",
         [],
     )?;
-    delivery::claimed(&tx, "a", Some("pending"), "batch")?;
+    delivery::claimed(&batch, &tx, "a", Some("pending"), "batch")?;
     record(&tx, 2, TurnId::from_u128(3), "Done", 5)?;
     delivery::entered(&tx, "batch")?;
     assert_eq!(look(&tx, 1, 2)?, Some(2));
@@ -667,3 +669,5 @@ fn two_stops_join_an_unrelated_wait_without_taking_later_reports() -> Result<()>
     assert_eq!(left.results[0].reason, "Done");
     Ok(())
 }
+
+mod messages;

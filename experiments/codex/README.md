@@ -62,3 +62,5 @@ For the complete handoff run `python -B experiments/codex/act_switch.py --prepar
 After `cargo build --locked --bins`, run `./experiments/codex/run together`. The [pilot](together.py) creates two workers through the CLI, waits under regular workspace permissions, ends its turn and reads both results from one wake. Core dies twice. Check one Act attempt for the pilot and no third turn.
 
 Run `./experiments/codex/run teams` for [three levels of delegation](teams.py) with private Codex. Two pilots add workers under ordinary workspace permissions and replay each add. The middle pilot waits, the director does not. After a stop with Core offline, each pilot should receive exactly one notice across two restarts.
+
+Run `./experiments/codex/run messages` for [an immediate assignment](messages.py), replay and wait. Kill Core with two notes and one report ready. The pilot gets one turn and the person’s message stays open.

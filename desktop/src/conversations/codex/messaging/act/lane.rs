@@ -61,13 +61,12 @@ pub(super) fn observed(db: &Connection, rig: &str) -> Result<Observed> {
     let record = Record::read(rows.next()?.context("Unknown conversation")?)?;
     let turn = record.rows.latest().turn;
     let phase = turn.map(|t| t.phase);
-    let resume = match phase {
-        Some(Phase::Interrupted(_)) => Some("Continue."),
+    let resume = record.rows.held().then_some(match phase {
         Some(Phase::Abandoned) => {
-            Some("You were cut off. Check what is already there before repeating anything.")
+            "You were cut off. Check what is already there before repeating anything."
         }
-        _ => None,
-    };
+        _ => "Continue.",
+    });
     Ok(Observed {
         need: match phase {
             Some(Phase::Running(n)) => n,
@@ -91,10 +90,11 @@ pub(super) fn session(b: &Binding) -> Result<Session> {
     Session::open(b.clone())
 }
 
-pub(super) fn submit(state: Current, db: &mut Connection, request: Send) -> Result<()> {
-    deliver(state, db, request, |_| Ok(())).map(drop)
+pub(super) fn submit(see: &See, state: Current, db: &mut Connection, request: Send) -> Result<()> {
+    deliver(see, state, db, request, |_| Ok(())).map(drop)
 }
 pub(super) fn deliver(
+    see: &See,
     mut state: Current,
     db: &mut Connection,
     request: Send,
@@ -119,24 +119,28 @@ pub(super) fn deliver(
     let mut s = session(&state.binding)?;
     if let Source::Again { parent, .. } = &request.source {
         let original = by_id(db, &rig, *parent)?;
-        s.observe(db, &[&original.request.client])?;
+        s.observe(see, db, &[&original.request.client])?;
         ensure!(by_id(db, &rig, *parent)?.retryable(), "Delivery changed");
     }
     s.prepare(&request, &mut state)?;
-    let claim = claim(
-        db,
-        request,
-        command::now_ms()?,
-        |tx, _| authority(tx),
-        |tx| {
-            ensure!(binding(tx, &rig)? == s.binding, "Binding changed");
-            Ok(state)
-        },
-    )?;
-    submit_claim(db, &mut s, claim)
+    let claim = see.deciding(|live| {
+        claim(
+            live,
+            db,
+            request,
+            command::now_ms()?,
+            |tx, _, _| authority(tx),
+            |tx| {
+                ensure!(binding(tx, &rig)? == s.binding, "Binding changed");
+                Ok(state)
+            },
+        )
+    })?;
+    submit_claim(see, db, &mut s, claim)
 }
 
 pub(super) fn submit_claim(
+    see: &See,
     db: &mut Connection,
     s: &mut Session,
     claim: Claim,
@@ -145,6 +149,8 @@ pub(super) fn submit_claim(
         Claim::Replay(a) => Ok(a.receipt()),
         Claim::New(permit) => {
             let client = permit.request.client.clone();
+            // The committed claim is visible even while the provider is slow.
+            see.changed();
             let proof = s.submit(permit);
             let receipt = match &proof {
                 Proof::Receipt(q) => Some(q.clone()),
@@ -152,9 +158,20 @@ pub(super) fn submit_claim(
             };
             // A committed claim remains applied even when recording its receipt
             // fails. The passive sweep will look for evidence, never resubmit.
-            if let Err(e) = record(db, &client, &s.binding, proof) {
-                eprintln!("Act receipt not saved: {e}");
-            }
+            let unsaved = if proof == Proof::Refused {
+                "Reply refused. Rig couldn't save the refusal."
+            } else {
+                "Delivery uncertain. Rig couldn't save the receipt."
+            };
+            see.deciding(|live| {
+                if let Err(e) = record(db, &client, &s.binding, proof) {
+                    eprintln!("Act receipt not saved: {e}");
+                    live.submissions.insert(client, Some(unsaved));
+                } else {
+                    live.submissions.remove(&client);
+                }
+                Ok(())
+            })?;
             Ok(receipt)
         }
     }
@@ -200,7 +217,11 @@ impl CoreStore {
         let db = &mut self.writer()?.0;
         let b = binding(db, rig)?;
         let result = match session(&b) {
-            Ok(mut s) => s.observe(db, &ids.iter().map(String::as_str).collect::<Vec<_>>()),
+            Ok(mut s) => s.observe(
+                &self.see,
+                db,
+                &ids.iter().map(String::as_str).collect::<Vec<_>>(),
+            ),
             Err(e) => {
                 for id in ids {
                     record(db, id, &b, Proof::Checking(e.to_string()))?;

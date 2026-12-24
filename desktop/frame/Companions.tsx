@@ -6,6 +6,7 @@ import { HereDetail } from "../HereDetail";
 import { LinkAction } from "../journal";
 import { useJournalLinks } from "../journal-links";
 import { Marks } from "../marks";
+import { RowAction } from "../RowAction";
 import { nameOf } from "../tree";
 import type { Conversation, Workspace } from "../workspace";
 
@@ -179,13 +180,12 @@ export function Companions({
 						</button>
 					)}
 					{source && (
-						<button
-							type="button"
+						<RowAction
 							aria-label={`Remove ${t.name}`}
 							onClick={() => w.forget([t])}
 						>
 							×
-						</button>
+						</RowAction>
 					)}
 				</div>
 				{open && render(t)}

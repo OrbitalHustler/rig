@@ -16,7 +16,7 @@
 	overflow-wrap: anywhere;
 }
 .chat .outgoing {
-	margin: 12px 0 12px 10%;
+	margin: 12px 0 12px auto;
 	padding: 12px;
 	background: #202730;
 	color: var(--ink);

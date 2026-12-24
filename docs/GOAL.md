@@ -1,6 +1,6 @@
 # Conversation foundations
 
-**Step 3. Together, release B.** Imported pilots shipped. Release Teams on the two-window frame, verify three levels in Rig and prepare Messages for review.
+**Step 3. Together, release B.** Messages completes the work on imported pilots and Teams. Verify the installed [message flow](CLI.md#send-a-message) with new test conversations only.
 
 Work autonomously under [the operating rules](../AGENTS.md#iterate-quickly-on-the-personal-beta). Ask Mathieu only about user-visible design decisions. Local Rig deployments, restarts and GitHub pushes are authorized with the backup, verification, rollback and privacy checks there. Stop and report any failed or suspect deployment or push. Never delete user data or stop, move or restart shared Codex or Herdr.
 
@@ -22,7 +22,8 @@ Work autonomously under [the operating rules](../AGENTS.md#iterate-quickly-on-th
 
 ## Ledger
 
-- 2026-12-24. Teams review cleared on the two-window frame `d077a6e`. Checked folding, links, pilot requests and space counts in two isolated windows. Fresh completions following a revert survived nine outage trials. Verify the installed team before starting Messages.
+- 2026-12-24. Messages on 5a `3a9a501`, schema 15. In two Electron windows an accepted answer clears its question immediately. A removal, refusal or uncertain result brings it back unless another copy is on its way. Verified delayed receipts, grouped retries and the transcript after reopening. In private Codex a new assignment, two replies and one report survived a Core restart. Existing provider queues stay in Codex.
+- 2026-12-24. Teams installed and pushed at `a571a79` on the two-window frame `d077a6e`. Verified the backup and all original tables. Three new chats produced one report per level and only the lead needed Done. All 201 desktop cases passed. Nine private outage trials covered reverts.
 - 2026-12-24. Teams on `step3b` uses schema 14. A stop keeps its original recipient. The [three-level probe](../experiments/codex/teams.py) exercises nested pilots across two Core kills. Upgrade tests now use the [migration registry](../desktop/src/versions.rs) to build older databases. A wait from version 13 receives the next result once across upgrade and reopen. All 192 desktop tests passed.
 
 - 2026-12-24. Imported pilots installed and pushed at `5257782`. The new test import received one wake. Verified the backup, desktop, Core and unchanged Codex process. Built on Spaces `82af225` and the frame update `102a063`. Use Core directly with an explicit profile. A fork sharing a managed folder cannot collect its parent’s reply. Schema stays at 13.

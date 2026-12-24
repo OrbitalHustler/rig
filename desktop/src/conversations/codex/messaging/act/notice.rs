@@ -34,21 +34,22 @@ pub(crate) struct Actor {
 impl Actor {
     pub fn open(db: &Connection, rig: &str, created: u64, wait: bool) -> Result<Self> {
         let mut session = lane::session(&lane::binding(db, rig)?)?;
-        let (turn, running) = session.latest(false)?;
         ensure!(
-            running && session.metadata()?["status"]["type"] == "active",
+            session.metadata()?["status"]["type"] == "active",
             "Expected an active Codex thread"
-        );
-        let turn = TurnId::parse_str(&turn.context("Missing current turn")?)?;
-        ensure!(
-            created > turn_millis(turn),
-            "Request predates this turn or timing is ambiguous"
         );
         let goal = if wait {
             goal(&mut session)?
         } else {
             Value::Null
         };
+        // Thread activity can belong to a successor. Read the actual turn last.
+        let (turn, running) = session.latest(false)?;
+        let turn = TurnId::parse_str(&turn.context("Missing current turn")?)?;
+        ensure!(
+            running && created > turn_millis(turn),
+            "Request predates this turn or the caller is no longer running"
+        );
         Ok(Self {
             turn,
             session,
@@ -141,13 +142,13 @@ pub(crate) fn send(
 ) -> Result<()> {
     let current = lane::observed(db, rig)?.current;
     ensure!(
-        !current.running && !current.held && current.view.turn.as_ref() == Some(&wake.turn),
+        !current.running && !current.held && current.view.turn == wake.turn,
         "Turn changed"
     );
     let mut s = lane::session(&current.binding)?;
     let check = |s: &mut Session| -> Result<Value> {
         ensure!(
-            s.latest(true)? == (Some(wake.turn.clone()), false),
+            s.latest(true)? == (wake.turn.clone(), false),
             "Turn changed"
         );
         ensure!(goal(s)?["status"] != "active", "Active goal");
@@ -167,8 +168,10 @@ pub(crate) fn send(
     let send = Send {
         rig: rig.to_owned(),
         client: crate::uuid()?,
+        reply_to: None,
         source: Source::Wake {
             request: wake.request.clone(),
+            news: None,
         },
         mode: Mode::Later,
         text: String::new(), // Gather all results in the Act transaction.
@@ -176,10 +179,11 @@ pub(crate) fn send(
     let claim = store.see.deciding(|live| {
         let client = send.client.clone();
         let claimed = claim(
+            live,
             db,
             send,
             command::now_ms()?,
-            |tx, _| {
+            |tx, _, live| {
                 ensure!(
                     delivery::eligible(tx, live, rig)?.as_ref() == Some(&wake),
                     "Wait changed"
@@ -202,7 +206,7 @@ pub(crate) fn send(
         }
         Ok(claimed)
     })?;
-    lane::submit_claim(db, &mut s, claim)?;
+    lane::submit_claim(&store.see, db, &mut s, claim)?;
     // The receipt may precede or follow either observation.
     store.see.changed();
     Ok(())

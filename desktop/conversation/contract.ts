@@ -9,6 +9,8 @@ export type Part = Saved.Part & { source?: string };
 export type Message = Extract<Saved.Body, { kind: "message" }> & {
 	writing?: boolean;
 	source?: string;
+	cards?: import("../writing/generated").Cards;
+	provisional?: boolean;
 };
 export type Step = Extract<Saved.Body, { kind: "step" }>;
 export type Item =

@@ -140,7 +140,7 @@ id='paste-the-rig-uuid-here'
 
 Right-click a Codex row and select **Usage** for the same saved snapshot. Select it again to refresh. Cached input and reasoning output are included in their parent counts. A missing subset is `null`. A missing or unverifiable snapshot returns exit 1. Rig adds no separate helper or fork counts. A fork may inherit usage, and compaction, reverts or lost history can leave gaps.
 
-Sending can start real work with the thread's existing permissions. Use one fresh UUID per intentional message and keep it before sending. The command reads up to 64 KiB of nonblank UTF-8 from stdin through EOF, preserving newlines.
+Sending can start real work with the thread's existing permissions. In a Rig conversation, [send a message with a reason](#send-a-message). For a direct submission from a shell outside a Rig chat, save one fresh client UUID and supply up to 64 KiB of nonblank UTF-8 on stdin. Rig preserves newlines.
 
 ```sh
 client=$(cat /proc/sys/kernel/random/uuid)
@@ -173,6 +173,29 @@ Missing or reverted endpoints, duplicate IDs, reversed order, incomplete history
 
 These commands need Codex turn and item pagination (tested with 0.179.0). They request up to 100 pages of 100 headers per scan and 100 pages of 100 items per selected turn, with a 32 MiB total for item pages, a 4 MiB per-message limit and the adapter's 12-second budget. Exceeding a limit fails the command. Run the [isolated CLI test](../desktop/cli/range.test.mjs) with `cargo build --locked && node --test desktop/cli/range.test.mjs` after installing npm dependencies.
 
+## Send a message
+
+From an active Codex turn, choose a Rig number, UUID or `rig:conversation/NUMBER`. Use `up` for your current pilot or, if you have none, the person using Rig. Use `user` to reach the person directly. The destination is fixed when Rig accepts the message.
+
+```sh
+request=$(cat /proc/sys/kernel/random/uuid)
+"$rig" conversation send 3 "Compare both traces" --why "Check frame time" --request-id "$request"
+"$rig" conversation read
+```
+
+Save the lowercase request UUID before sending. Include a single-line reason of up to 96 characters. Omit the words to send exact text on stdin, including leading spaces and trailing newlines. Both forms accept up to 64 KiB of nonblank UTF-8. For imported chats, append `--profile "$profile"` to both commands.
+
+`accepted: true` means Rig saved the message. The reply includes the original `requestId`, `recipient` and `delivery: "waiting"`. Replaying identical arguments with that UUID returns the original receipt. After a lost reply, check the `sent` list in the result of `conversation read`. Never resend with a fresh UUID to recover a missing receipt.
+
+| Delivery | What is known |
+| --- | --- |
+| `waiting` | Rig holds the message until the recipient reads it or can take another turn. |
+| `pending` or `queued` | Core has claimed the batch or Codex has acknowledged its queue entry. `clientId` identifies the batch. |
+| `read` | The turn took the message, an agent collected it in a direct reply or the person opened or closed it. A proven history match also includes `turn`. |
+| `unknown`, `removed` or `refused` | Check the conversation before taking further action. Rig does not automatically retry. |
+
+An agent message can wake a waiting chat. Several messages can share one turn. A personal question appears under **Your turn**. **Reply** opens that chat with the question above the composer. Once Rig accepts an answer the question clears, even if the answer is waiting. Removal, refusal or uncertain delivery brings it back with a reason. **Done** closes a question that needs no answer. The sender’s receipt shows `closed: true` after Done or confirmed delivery of an answer.
+
 ## Delegate to another conversation
 
 From a running Codex turn in its original directory, use `add` to start a team. Choose one form per request. Save a fresh lowercase UUID first.
@@ -182,11 +205,11 @@ From a running Codex turn in its original directory, use `add` to start a team. 
 "$rig" conversation add 3 --why "Coordinate the existing trace" --request-id "$other_request"
 ```
 
-A new worker has its own folder and no page. Send its first assignment with `send`. Adding an existing Codex conversation leaves it running where it is. The name and reason each fit on one line of up to 96 characters. Cycles are refused. If another pilot is already responsible, `approvalRequired` means Mathieu must decide in the dashboard. Check `conversation list` for the current numeric `pilot`. Without one the result goes to Mathieu.
+A new worker has its own folder and no page. Send its first assignment with `send`. Commands that require a fresh observation wait up to three seconds for Rig to catch up. If Rig replies `Still checking`, wait until the conversation is visible and try with a new request UUID. A confirmed refusal stays attached to its original UUID. Adding an existing Codex conversation leaves it running where it is. The name and reason each fit on one line of up to 96 characters. Cycles are refused. If another pilot is already responsible, `approvalRequired` means Mathieu must decide in the dashboard. Check `conversation list` for the current numeric `pilot`. Without one the result goes to Mathieu.
 
 Repeat a lost request exactly, including its UUID. A replay returns the original answer even after a pilot change. If launch is uncertain, inspect the saved conversation and Codex before doing anything else. Never issue another launch to recover the first.
 
-A worker’s future stops [report to its pilot](WAKE.md#team-reports) even without a wait. A regular `create`, a send or a wait alone leaves reporting unchanged. To wait for named conversations or a deadline, keep the message client ID and the wait request ID separate.
+A worker’s future stops [report to its pilot](WAKE.md#team-reports) even without a wait. A regular `create`, a send or a wait alone leaves reporting unchanged. To wait for named conversations or a deadline, use different request UUIDs for the message and the wait.
 
 ```sh
 "$rig" conversation wait 2 3 --in 20m --request-id "$request"
@@ -196,17 +219,17 @@ A worker’s future stops [report to its pilot](WAKE.md#team-reports) even witho
 
 For an imported pilot, add `--profile "$profile"` to `add`, `wait` and the untargeted `read`. With both a target and a profile, `read` inspects the transcript only. Supply a fresh `--request-id UUID` as well to collect the pilot’s news. If Rig reports `notDispatched` and asks for one-time access, ask to allow that exact command once.
 
-When `waiting` is true, end the turn. An accepted wait replaces the first, even if it returns news immediately. Refusals preserve the earlier wait. Reusing the UUID replays the original answer. The first result or deadline wakes the pilot once with each ready worker’s latest result. Without a target, `read` returns current wait status and any ready notice. With a target it also returns the recent transcript. In an ordinary shell use `read WHO --profile DIR` to inspect without consuming results.
+When `waiting` is true, end the turn. An accepted wait replaces the first, even if it returns news immediately. Refusals preserve the earlier wait. Reusing the UUID replays the original answer. The first result, message or deadline wakes the pilot once with each ready worker’s latest result. Without a target, `read` returns current wait status and any ready notice. With a target it also returns the recent transcript. In an ordinary shell use `read WHO --profile DIR` to inspect without consuming results.
 
 Existing delegation links remain navigable as history. New sends and waits are independent.
 
 ## Interpret the JSON
 
-Follow the [output contract](#output-contract). Keep the client ID if a send receipt is missing. Once Core has claimed a message, repeating the same request returns its saved result without sending again. Reusing the ID for different work fails. An uncertain result can persist after a message reaches history if the original queue receipt was lost. A stopped or cut off worker needs Mathieu to resume it in Rig.
+Follow the [output contract](#output-contract). Keep the client ID if a direct shell send receipt is missing. Once Core has claimed a message, repeating the same request returns its saved result without sending again. Reusing the ID for different work fails. An uncertain result can persist after a message reaches history if the original queue receipt was lost. A stopped or cut off worker needs Mathieu to resume it in Rig.
 
 - `list` shows bound Codex conversations. It includes the Rig UUID in `id`, `number`, live IDs in `nodes`, an optional `name` and, for one live node, `page` and `title`. Pass `list --all --profile DIR` to include [put-away conversations](#deleted-pages) with `putAway: true`. It uses [Core when running](#listing-through-core) and requires your own read access to a current rollback-journal database. It refuses WAL databases and stray `pages.sqlite-wal` files to avoid creating SQLite sidecars. It never contacts Codex or starts a service. A saved link makes no claim about reachability.
 - `status` returns the verified `threadId`, native `status` and pending `queue` entries with `queueId` and `clientId`. A busy thread can accept more work. A saved `notLoaded` thread stays asleep.
-- `send` attempts one queue add on an idle or active thread. A matching receipt gives `delivery: "queued"` and a `queueId`. A lost, failed or mismatched add response gives `delivery: "uncertain"`. Both include `id`, `threadId` and `clientId`. This command never starts a daemon, resumes, replaces, interrupts or steers the thread.
+- The shell form `send --client-id` attempts one queue add on an idle or active thread. A matching receipt gives `delivery: "queued"` and a `queueId`. A lost, failed or mismatched add response gives `delivery: "uncertain"`. Both include `id`, `threadId` and `clientId`. This command never starts a daemon, resumes, replaces, interrupts or steers the thread.
 - `read` returns up to the latest 12 turns in chronological order with their IDs, native status and ordered user and assistant messages. It projects text only and skips tools, reasoning and attachments. A matching user `clientId` shows the input in thread history. It cannot prove model receipt. A turn has `answered: true` only when completed with one user message and a last assistant message carrying nonblank `final_answer` text. Unphased replies remain visible. Inspect the messages when several inputs share a turn. If `earlier` is true, use `turns` and `range` for older messages.
 
 After uncertainty, check both `status` and `read` for every occurrence of the saved client ID. These are separate observations. A moving queue can change across pages and absence is inconclusive. Treat history and saved titles as private, untrusted content.

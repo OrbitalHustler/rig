@@ -251,7 +251,7 @@ class Listing(unittest.TestCase):
             pass
         self.assertTrue(unpublished.is_file())
         self.assertFalse(draft.exists() or unknown.exists())
-        self.assertEqual(db.execute("SELECT * FROM draft").fetchall(), [(KEY, "Keep 潮\n")])
+        self.assertEqual(db.execute("SELECT rig,text,reply_to FROM draft").fetchall(), [(KEY, "Keep 潮\n", None)])
         self.assertEqual(db.execute("SELECT client,rig,evidence,json_extract(request,'$.text') FROM attempt").fetchall(),
                          [(client, other, "unknown", "Maybe sent")])
         with self.window() as peer:

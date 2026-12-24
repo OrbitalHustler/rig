@@ -1,7 +1,6 @@
 //! Window IPC payloads. The admitted channel supplies the conversation UUID.
 //! Agent and wake submissions cannot be constructed on this channel.
 use super::*;
-use crate::conversations::see::See;
 use rig_rules::{Need, Watch};
 use ts_rs::TS;
 
@@ -23,11 +22,22 @@ pub enum ActRequest {
     },
     Edit {
         text: String,
+        #[serde(rename = "replyTo")]
+        reply_to: Option<String>,
     },
     Send {
         text: String,
         client: String,
         mode: SendMode,
+        #[serde(rename = "replyTo")]
+        reply_to: Option<String>,
+    },
+    Unsend {
+        request: String,
+    },
+    Receive {
+        request: String,
+        done: bool,
     },
     ContinueGoal {
         goal: String,
@@ -105,6 +115,7 @@ struct Outgoing {
     text: String,
     mode: SendMode,
     state: DeliveryState,
+    cards: Option<delivery::Cards>,
     at_ms: f64,
     queue: Option<String>,
     removing: bool,
@@ -125,9 +136,12 @@ enum Work {
 struct ActSnapshot {
     change: String,
     draft: String,
+    reply_to: Option<mail::Message>,
+    receipts: u32,
     current: bool,
     work: Option<Work>,
     attempts: Vec<Outgoing>,
+    messages: Vec<mail::Message>,
     permission: bool,
     requests: Vec<Permission>,
     warning: Option<String>,
@@ -171,6 +185,9 @@ fn generated_act_contract() {
         DeliveryState::decl(),
         Outgoing::decl(),
         Work::decl(),
+        mail::Message::decl(),
+        delivery::Report::decl(),
+        delivery::Cards::decl(),
         ActSnapshot::decl(),
         Outcome::decl(),
         ActReply::decl(),
@@ -195,15 +212,25 @@ impl ActRequest {
         let lane = see.lanes.get(rig);
         // A lost send reply needs the outcome of its claim. Ordinary snapshots
         // and draft edits need no provider work and may pass a slow connection.
-        let local = matches!(self, Self::Read { client: None } | Self::Edit { .. });
+        let local = matches!(
+            self,
+            Self::Read { client: None }
+                | Self::Edit { .. }
+                | Self::Receive { .. }
+                | Self::Unsend { .. }
+        );
         let _guard = (!local).then(|| lane.provider.lock().unwrap());
         // Compare the displayed state once, before opening any provider
-        // session. Joining can itself invalidate See. apply has no See handle.
+        // session. Joining can itself invalidate See.
         let (state, watch) = see.watched(rig, |watch| Ok((lane::observed(db, rig)?, watch)))?;
         let initial = state.current.view.clone();
         let targeted = !matches!(
             self,
-            Self::Read { .. } | Self::Edit { .. } | Self::Send { .. }
+            Self::Read { .. }
+                | Self::Edit { .. }
+                | Self::Send { .. }
+                | Self::Unsend { .. }
+                | Self::Receive { .. }
         );
         let notify = !matches!(
             self,
@@ -225,7 +252,7 @@ impl ActRequest {
         let result = if targeted && watch != Watch::Current {
             Err(anyhow::anyhow!("Conversation unavailable"))
         } else {
-            self.apply(db, rig, state, &lane, &mut requests)
+            self.apply(db, rig, state, see, &lane, &mut requests)
         };
         let (outcome, message) = match result {
             Ok(outcome) => (outcome, None),
@@ -238,7 +265,8 @@ impl ActRequest {
         if notify {
             see.changed()
         }
-        see.watched(rig, |watch| {
+        see.observing(|live| {
+            let watch=live.watch(rig);
             let tx = db.transaction()?;
             let view = lane::observed(&tx, rig)?;
             // A join can put this same request into catch-up. Keep the
@@ -251,7 +279,9 @@ impl ActRequest {
             }
             let c = view.current;
             let stopping = lane.stopping.lock().unwrap().as_ref() == Some(&c.view);
-            let attempts = outgoing(&tx, rig, c.view.turn.as_deref())?;
+            let attempts = outgoing(&tx,live,rig, c.view.turn.as_deref())?;
+            let who=together::number(&tx,rig)?;
+            let question:Option<String>=tx.query_row("SELECT reply_to FROM draft WHERE rig=?", [rig],|r|r.get(0)).optional()?.flatten();
             let work = c.view.turn.and_then(|turn| {
                 if c.running {
                     Some(if stopping {
@@ -268,9 +298,15 @@ impl ActRequest {
             let snapshot = ActSnapshot {
                 change: c.view.change.to_string(),
                 draft: draft(&tx, rig)?,
+                reply_to:match question {
+                    Some(id)=>mail::question(&tx,who,&id)?,
+                    None=>None,
+                },
+                receipts:tx.query_one("SELECT count(*) FROM attempt WHERE rig=? AND evidence='read'",[rig],|r|r.get(0))?,
                 current: watch == Watch::Current,
                 work,
                 attempts,
+                messages: mail::in_chat(&tx,who)?,
                 permission,
                 requests,
                 warning: tx.query_row("SELECT 1 FROM team_delivery w JOIN conversations c ON c.number=w.caller
@@ -290,6 +326,7 @@ impl ActRequest {
         db: &mut Connection,
         rig: &str,
         state: lane::Observed,
+        see: &See,
         lane: &lane::Lane,
         requests: &mut Vec<Permission>,
     ) -> anyhow::Result<Outcome> {
@@ -300,6 +337,7 @@ impl ActRequest {
             text,
             mode,
             source,
+            reply_to: None,
         };
         let shown = |turn, change: String| -> anyhow::Result<View> {
             Ok(View {
@@ -321,6 +359,7 @@ impl ActRequest {
             }
             Self::Read { client } => {
                 if let Some(id) = client
+                    && mail::own(db, rig, &id)?.is_none()
                     && !lookup(db, &id)?.is_some_and(|a| {
                         a.request.rig == rig && matches!(a.request.source, Source::Window)
                     })
@@ -328,13 +367,34 @@ impl ActRequest {
                     return Ok(Outcome::Missing);
                 }
             }
-            Self::Edit { text } => save(db, rig, &text)?,
-            Self::Send { client, text, mode } => {
+            Self::Edit { text, reply_to } => {
+                db.execute(
+                    "INSERT OR REPLACE INTO draft(rig,text,reply_to) VALUES(?,?,?)",
+                    params![rig, text, reply_to],
+                )?;
+            }
+            Self::Send {
+                client,
+                text,
+                mode,
+                reply_to,
+            } => {
                 let mode = match mode {
                     SendMode::Now => Mode::Now,
                     SendMode::Later => Mode::Later,
                 };
-                lane::submit(state.current, db, send(client, text, mode, Source::Window))?;
+                let request = Send {
+                    reply_to,
+                    ..send(client, text, mode, Source::Window)
+                };
+                match mode {
+                    Mode::Now => lane::submit(see, state.current, db, request)?,
+                    Mode::Later => see.observing(|live| defer(db, live, request))?,
+                }
+            }
+            Self::Unsend { request } => mail::remove(db, rig, &request)?,
+            Self::Receive { request, done } => {
+                see.observing(|live| mail::receive(db, live, rig, &request, done))?
             }
             Self::Resume {
                 turn,
@@ -344,6 +404,7 @@ impl ActRequest {
                 let view = shown(turn, change)?;
                 let text = c.resume.context("Cannot resume")?.into();
                 lane::submit(
+                    see,
                     state.current,
                     db,
                     send(client, text, Mode::Now, Source::Resume { view }),
@@ -361,6 +422,7 @@ impl ActRequest {
                     change: change.parse()?,
                 };
                 lane::submit(
+                    see,
                     state.current,
                     db,
                     send(
@@ -408,9 +470,36 @@ impl ActRequest {
     }
 }
 
+// Rig accepts Later before the window clears the draft. A replay must
+// never clear a subsequent draft, including after removal or delivery.
+fn defer(db: &mut Connection, live: &Live, request: Send) -> anyhow::Result<()> {
+    request.validate()?;
+    let tx = db.transaction_with_behavior(Immediate)?;
+    if let Some(old) = lookup(&tx, &request.client)? {
+        ensure!(old.request == request, "Conflicting submission");
+        return Ok(());
+    }
+    if let Some((text, question)) = mail::own(&tx, &request.rig, &request.client)? {
+        ensure!(
+            text == request.text && question == request.reply_to,
+            "Conflicting submission"
+        );
+        return Ok(());
+    }
+    accept_words(&tx, live, &request, command::now_ms()?)?;
+    save(&tx, &request.rig, "")?;
+    tx.commit()?;
+    Ok(())
+}
+
 // Keep confirmed messages on the latest turn until the renderer can
 // replace each with its matching transcript item, even across a failed read.
-fn outgoing(db: &Connection, rig: &str, latest: Option<&str>) -> anyhow::Result<Vec<Outgoing>> {
+fn outgoing(
+    db: &Connection,
+    live: &Live,
+    rig: &str,
+    latest: Option<&str>,
+) -> anyhow::Result<Vec<Outgoing>> {
     let mut q = db.prepare(
         "SELECT client,created, EXISTS(SELECT 1 FROM attempt child WHERE child.retry_of=a.id)
     FROM attempt a WHERE rig=? AND (evidence!='read' OR read_turn=?) AND removal IS NOT 'deleted' ORDER BY id",
@@ -420,9 +509,21 @@ fn outgoing(db: &Connection, rig: &str, latest: Option<&str>) -> anyhow::Result<
     while let Some(row) = rows.next()? {
         let a = lookup(db, row.get_ref(0)?.as_str()?)?.context("Missing attempt")?;
         let retried: bool = row.get(2)?;
+        // A retry replaces this warning. A late queue receipt or read
+        // still gets its own row and actions, even after a retry.
+        if retried && matches!(a.evidence, Evidence::Unknown | Evidence::Refused) {
+            continue;
+        }
         let removing = a.removal.is_some();
         let retryable = !retried && a.retryable();
+        let unsaved = live
+            .submissions
+            .get(&a.request.client)
+            .copied()
+            .flatten()
+            .filter(|_| a.evidence == Evidence::Pending);
         let state = match a.evidence {
+            _ if unsaved.is_some() => DeliveryState::Checking,
             _ if a.conflict.is_some() || a.diagnostic.is_some() => DeliveryState::Checking,
             Evidence::Read(_) => DeliveryState::Delivered,
             Evidence::Queued => DeliveryState::Queued,
@@ -431,6 +532,7 @@ fn outgoing(db: &Connection, rig: &str, latest: Option<&str>) -> anyhow::Result<
             _ => DeliveryState::Unknown,
         };
         out.push(Outgoing {
+            cards: a.cards(db)?,
             id: a.id.to_string(),
             client: a.request.client,
             text: a.request.text,
@@ -443,8 +545,9 @@ fn outgoing(db: &Connection, rig: &str, latest: Option<&str>) -> anyhow::Result<
             queue: a.queue,
             removing,
             retryable,
-            warning: a
-                .conflict
+            warning: unsaved
+                .map(str::to_owned)
+                .or(a.conflict)
                 .or(a.diagnostic)
                 .or_else(|| removing.then(|| "Removal unconfirmed".into())),
         });

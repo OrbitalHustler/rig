@@ -160,7 +160,9 @@ export function Conversations({
 				key={chat.key}
 				rows={peers}
 				row={chat}
-				openPeer={select}
+				openPeer={(key, where) =>
+					where ? workspace.middle(key, where === "background") : select(key)
+				}
 				activity={activity(chat)}
 				see={see}
 				close={() => (middle ? workspace.returnFromChat() : select(undefined))}

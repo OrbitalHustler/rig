@@ -43,6 +43,8 @@ pub(crate) struct Reading {
     pub snapshot: Snapshot,
     pub started: Option<Time>,
     pub line: Option<TurnLine>,
+    // Only needed until See knows whether this is Rig's own envelope.
+    pub input: Option<Box<(String, String)>>,
     pub earlier: Vec<(Turn, Option<TurnLine>)>,
     /// Includes the latest turn. A new request closes the preceding run,
     /// whereas a goal continuation has no initiating user message.
@@ -97,6 +99,14 @@ impl Listener {
         }
     }
 
+    pub(crate) fn invalidate(&mut self, thread: &str) {
+        if let Some(s) = &mut self.session
+            && self.threads.contains_key(thread)
+        {
+            s.invalidate(thread);
+        }
+    }
+
     pub fn poll(&mut self, root: &str, mut emit: impl FnMut(&Target, Update)) {
         if self.threads.is_empty() {
             std::thread::sleep(TICK);
@@ -137,10 +147,11 @@ struct CatchUp {
     cursor: String,
 }
 
-fn initiated(header: &Value) -> bool {
+fn first_user(header: &Value) -> Option<&Value> {
     header["items"]
-        .as_array()
-        .is_some_and(|items| items.iter().any(|item| item["type"] == "userMessage"))
+        .as_array()?
+        .iter()
+        .find(|item| item["type"] == "userMessage")
 }
 
 impl CatchUp {
@@ -168,7 +179,7 @@ impl CatchUp {
             .ok_or_else(|| anyhow::anyhow!("Missing turns"))?;
         for value in turns {
             let turn = facts::turn(value, None)?;
-            if initiated(value) {
+            if first_user(value).is_some() {
                 self.read.requests.insert(turn.id);
             }
             self.read
@@ -270,6 +281,14 @@ impl Session {
         Ok(())
     }
 
+    fn invalidate(&mut self, thread: &str) {
+        if let Some(read) = self.pending.values_mut().find(|read| read.thread == thread) {
+            read.stage = Stage::Invalidated;
+        } else if !self.ready.iter().any(|other| other == thread) {
+            self.ready.push_back(thread.to_owned());
+        }
+    }
+
     fn step(
         &mut self,
         root: &str,
@@ -336,11 +355,7 @@ impl Session {
                     Update::Checking
                 };
                 emit(target, update);
-                if let Some(read) = self.pending.values_mut().find(|read| read.thread == t) {
-                    read.stage = Stage::Invalidated;
-                } else if !self.ready.iter().any(|other| other == t) {
-                    self.ready.push_back(t.to_owned());
-                }
+                self.invalidate(t);
             }
             return Ok(());
         }
@@ -384,7 +399,20 @@ impl Session {
                     Stage::Latest(meta, goal) => {
                         let started = result["data"][0]["startedAt"].as_u64();
                         let cursor = result["nextCursor"].take();
-                        let request = initiated(&result["data"][0]);
+                        let head = &result["data"][0];
+                        let user = first_user(head);
+                        let request = user.is_some();
+                        let input =
+                            user.filter(|_| head["status"] == "inProgress")
+                                .and_then(|item| {
+                                    let [part] = item["content"].as_array()?.as_slice() else {
+                                        return None;
+                                    };
+                                    Some(Box::new((
+                                        item["clientId"].as_str()?.to_owned(),
+                                        part["text"].as_str()?.to_owned(),
+                                    )))
+                                });
                         let goal_started = goal["goal"]["createdAt"].as_u64();
                         facts::snapshot(&thread, meta, result, goal).and_then(|(snapshot, line)| {
                             CatchUp::begin(
@@ -393,6 +421,7 @@ impl Session {
                                     snapshot,
                                     started,
                                     line,
+                                    input,
                                     earlier: vec![],
                                     requests: snapshot
                                         .turn

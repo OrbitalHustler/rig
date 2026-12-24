@@ -1,11 +1,14 @@
 import { useEffect } from "react";
+import type { ReaderProps } from "../conversation/contract";
+import type { User } from "../conversation/talk";
 import { watch } from "../dashboard/see";
 import { useEditor } from "../frame/windows";
-
+import { RowAction } from "../RowAction";
 import { Composer, Delivery } from "./Composer";
 import type { Attempt, Writing } from "./contract";
-import type { DeliveryState } from "./generated";
-import { writing } from "./session";
+import type { DeliveryState, Outgoing as Submission } from "./generated";
+import { Delivered, Letter } from "./Mail";
+import { replyFocus, writing } from "./session";
 import "./panel.css";
 
 const label: Record<DeliveryState, Attempt["state"]> = {
@@ -40,7 +43,9 @@ export function useWriting(id: string, name: string, connected: boolean) {
 		canSend,
 		sending: !!editor.sending,
 		change: s?.change,
-		queued: s?.attempts.filter((a) => a.state === "queued").length ?? 0,
+		queued:
+			(s?.attempts.filter((a) => a.state === "queued").length ?? 0) +
+			(s?.messages?.filter((m) => m.sender === null).length ?? 0),
 		work: s?.work ?? null,
 		requests: editor.requests.map((r) =>
 			r.kind === "terminal"
@@ -55,13 +60,14 @@ export function useWriting(id: string, name: string, connected: boolean) {
 		warning:
 			!connected || !editor.available
 				? "Writing unavailable. Checking for updates…"
-				: editor.warning || s?.warning || undefined,
+				: editor.warning || editor.removalWarning || s?.warning || undefined,
 		act: (_, action) => editor.act(action, s?.change),
 	};
 	return {
 		change: s?.change,
 		history: JSON.stringify([
 			s?.change,
+			s?.receipts,
 			s?.attempts.filter((a) => a.state === "delivered").map((a) => a.id),
 		]),
 		editor,
@@ -79,30 +85,72 @@ export function useWriting(id: string, name: string, connected: boolean) {
 type Panel = NonNullable<ReturnType<typeof useWriting>>;
 
 export function WriteBox({ panel }: { panel: Panel }) {
-	const takeover = useEditor(`chat/${panel.editor.id}`);
+	const { editor } = panel;
+	const take = editor.focus === replyFocus;
+	const takeover = useEditor(`chat/${editor.id}`, take);
 	if (takeover)
 		return (
 			<div className="composer write-box">
 				{takeover}
+				{panel.props.writing.warning && (
+					<div role="status">{panel.props.writing.warning}</div>
+				)}
 				<textarea aria-label="Message" readOnly value={panel.editor.draft} />
 			</div>
 		);
-	return <Composer {...panel.props} loading={!panel.editor.snapshot} />;
+	const question = editor.reply;
+	return (
+		<Composer
+			{...panel.props}
+			loading={!editor.snapshot}
+			focus={
+				take
+					? () => {
+							editor.focus = undefined;
+						}
+					: undefined
+			}
+		>
+			{question && (
+				<div className="reply-target">
+					<div>
+						<strong>{question.why}</strong>
+						<p>{question.text}</p>
+					</div>
+					<RowAction
+						aria-label="Cancel reply"
+						title="Keep the draft and send separately"
+						onClick={() => editor.selectReply(undefined, replyFocus)}
+					>
+						Cancel reply
+					</RowAction>
+				</div>
+			)}
+		</Composer>
+	);
 }
 
 export function Outgoing({
 	panel,
 	users,
-}: {
+	links,
+	open,
+}: Pick<ReaderProps, "links" | "open"> & {
 	panel: Panel;
-	users: { client: string | null; texts: string[] }[];
+	users: User[];
 }) {
 	const { editor, props } = panel;
-	const shown = new Map(users.map((u) => [u.client, u.texts.join("\n")]));
+	const shown = new Map(users.map((u) => [u.client, u]));
+	function displayed(attempt: Submission) {
+		const item = shown.get(attempt.client);
+		return attempt.cards
+			? !!item?.cards
+			: item?.texts.join("\n") === attempt.text;
+	}
 	return (
 		<>
 			{editor.snapshot?.attempts.map((a) =>
-				shown.get(a.client) === a.text ? null : (
+				displayed(a) ? null : (
 					<Delivery
 						key={JSON.stringify([
 							a.id,
@@ -118,7 +166,45 @@ export function Outgoing({
 							removable: !!a.queue && a.state === "queued",
 							warning: a.warning ?? undefined,
 						}}
+					>
+						{a.cards ? (
+							<Delivered
+								cards={a.cards}
+								raw={a.text}
+								links={links}
+								open={open}
+							/>
+						) : null}
+					</Delivery>
+				),
+			)}
+			{editor.snapshot?.messages?.map((m) =>
+				m.sender ? (
+					<Letter
+						key={m.requestId}
+						message={m}
+						links={links}
+						open={open}
+						waiting
 					/>
+				) : (
+					<div
+						key={m.requestId}
+						className="read-message outgoing"
+						data-voice="user"
+					>
+						<div>{m.text}</div>
+						<small>Goes when it has time, while Rig is open</small>
+						<RowAction
+							className="remove-queued"
+							disabled={!editor.ready}
+							onClick={() =>
+								editor.act({ kind: "unsend", request: m.requestId })
+							}
+						>
+							Remove
+						</RowAction>
+					</div>
 				),
 			)}
 			{editor.sending && (

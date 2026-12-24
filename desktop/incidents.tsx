@@ -5,6 +5,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { RowAction } from "./RowAction";
 import "./incidents.css";
 
 const components = { desktop: "Desktop", core: "Core", launcher: "Launcher" };
@@ -157,8 +158,7 @@ export function Incidents({
 							</div>
 							<div>
 								{recovered ? "Recovered" : "Recovery unconfirmed"}
-								<button
-									type="button"
+								<RowAction
 									onClick={(event) =>
 										void act(
 											() => window.diagnostics.dismiss(id),
@@ -168,7 +168,7 @@ export function Incidents({
 									}
 								>
 									Dismiss
-								</button>
+								</RowAction>
 							</div>
 						</div>
 					))}

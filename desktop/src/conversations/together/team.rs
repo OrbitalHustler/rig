@@ -136,12 +136,7 @@ fn assign(
         Ok(()) => (),
     }
     let (rig, rows) = subject(tx, worker)?;
-    ensure!(
-        live.watch(&rig) == Watch::Current,
-        Refusal(format!(
-            "Still checking #{worker}. Try again when it is visible."
-        ))
-    );
+    ensure!(live.watch(&rig) == Watch::Current, Checking(worker));
     if !live.permit.contains_key(&rig) {
         remember(tx, worker, &rows, at)?;
     }
@@ -212,7 +207,7 @@ pub(super) fn resolve(
         return Ok(json!("stale"));
     };
     if accept && let Err(error) = assign(&tx, live, pilot, worker, true, now()) {
-        if error.is::<Refusal>() {
+        if error.is::<Refusal>() || error.is::<Checking>() {
             return Ok(json!({"error":error.to_string()}));
         }
         return Err(error);
@@ -226,7 +221,7 @@ pub(super) fn resolve(
 pub(crate) struct Change {
     request: String,
     why: String,
-    worker: rig_rules::dashboard::Named,
+    pub(crate) worker: rig_rules::dashboard::Named,
     current: rig_rules::dashboard::Named,
     proposed: rig_rules::dashboard::Named,
 }

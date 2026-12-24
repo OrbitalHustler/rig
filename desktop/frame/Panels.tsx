@@ -6,6 +6,7 @@ import { Finder } from "../finder";
 import { Icon } from "../icon";
 import { page } from "../nodes/inside";
 import { type Launch, Starter } from "../nodes/NodePage";
+import { RowAction } from "../RowAction";
 import { type Choice, type Membership, membership, type Space } from "./spaces";
 
 function Panel({
@@ -231,14 +232,13 @@ export function Editor({
 				{below > 0 && <small>and {below} below it</small>}
 				{via && !own && <small>with {via}</small>}
 				{removable && (
-					<button
-						type="button"
+					<RowAction
 						className="take"
 						aria-label={`Take out ${t.name}`}
 						onClick={change}
 					>
 						<Icon name="close" />
-					</button>
+					</RowAction>
 				)}
 			</>
 		);
@@ -306,21 +306,19 @@ export function Editor({
 							onChange={(e) => set({ ...pick, name: e.target.value })}
 						/>
 						{remove && (
-							<button
-								type="button"
+							<RowAction
 								disabled={disabled}
 								onClick={() => (confirm ? remove() : ask(true))}
 							>
 								{confirm ? "Confirm removal" : "Remove space"}
-							</button>
+							</RowAction>
 						)}
-						<button
-							type="button"
+						<RowAction
 							disabled={disabled || !pick.name.trim()}
 							onClick={() => save({ ...pick, name: pick.name.trim() })}
 						>
 							Done
-						</button>
+						</RowAction>
 					</header>
 					<input
 						aria-label="Find something to add"

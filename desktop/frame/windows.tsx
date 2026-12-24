@@ -58,9 +58,12 @@ const registry: ReturnType<typeof editors> =
 	(window.location.protocol === "file:" && window.opener?.rigEditors) ||
 	editors();
 window.rigEditors = registry;
-export function useEditor(key: string) {
+export function useEditor(key: string, take = false) {
 	const [token] = useState(() => Symbol());
 	useLayoutEffect(() => registry.join(key, token), [key, token]);
+	useLayoutEffect(() => {
+		if (take) registry.take(key, token);
+	}, [key, token, take]);
 	const active = useSyncExternalStore(registry.subscribe, () =>
 		registry.active(key, token),
 	);

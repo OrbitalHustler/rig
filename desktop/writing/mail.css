@@ -1,0 +1,106 @@
+.letter,
+.reply-target {
+	overflow-wrap: anywhere;
+	color: var(--ink);
+}
+.letter strong,
+.pilot-choice strong,
+.reply-target strong {
+	font-weight: 600;
+}
+.letter-words,
+.reply-target p {
+	margin: 3px 0 0;
+	white-space: pre-wrap;
+	unicode-bidi: plaintext;
+	color: #c9ced7;
+}
+.letter time {
+	margin-left: 10px;
+}
+.reply-issue,
+.letter small {
+	color: #edbe78;
+	font-size: 12px;
+	margin-top: 5px;
+	display: block;
+}
+.reply-target {
+	display: flex;
+	align-items: start;
+	gap: 12px;
+	justify-content: space-between;
+	margin: 0 4px 9px;
+	border-left: 2px solid var(--accent);
+	padding-left: 10px;
+	font-size: 13px;
+	line-height: 1.46;
+}
+.reply-target > div {
+	max-height: 14vh;
+	overflow: auto;
+	min-width: 0;
+}
+.reply-target button {
+	white-space: nowrap;
+	flex: none;
+	color: var(--accent);
+	font-size: 12px;
+}
+.read-delivery {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 10px;
+}
+.read-delivery summary {
+	font-size: 12px;
+	cursor: pointer;
+	color: var(--muted);
+	width: fit-content;
+}
+.read-delivery summary:hover {
+	color: var(--ink);
+}
+.read-delivery pre {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	background: var(--raised);
+	border-radius: 8px;
+	padding: 12px;
+	max-height: 26vh;
+	overflow: auto;
+	font-size: 12px;
+}
+.history .letter {
+	font-size: 14px;
+	line-height: 1.5;
+}
+.history .letter .read-by a {
+	display: inline-flex;
+	align-items: center;
+}
+.history .letter .read-by a .db-badge {
+	margin-right: 7px;
+}
+.history .letter .read-by {
+	margin-bottom: 5px;
+}
+.history .letter[data-voice="peer"] {
+	background: #1b222b;
+}
+.history .letter[data-voice="user"] .letter-words {
+	color: inherit;
+	margin-top: 0;
+}
+.history > .letter,
+.history .letter:has(small) {
+	margin-top: 12px;
+}
+.chat .outgoing:has(.read-delivery) {
+	width: auto;
+	max-width: none;
+	background: none;
+	padding: 0;
+	margin-inline: 0;
+	white-space: normal;
+}

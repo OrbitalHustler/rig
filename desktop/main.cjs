@@ -682,17 +682,22 @@ function validAction(r) {
 		case "read":
 			return r.client === null || valid(r.client);
 		case "edit":
-			return text;
+			return text && (r.replyTo == null || valid(r.replyTo));
 		case "inspect":
 			return number(r.change);
 		case "send":
 			return (
 				valid(r.client) &&
+				(r.replyTo == null || valid(r.replyTo)) &&
 				text &&
 				r.text.trim() &&
 				Buffer.byteLength(r.text) <= 65536 &&
 				["Now", "Later"].includes(r.mode)
 			);
+		case "receive":
+			return valid(r.request) && typeof r.done === "boolean";
+		case "unsend":
+			return valid(r.request);
 		case "continueGoal":
 			return token(r.goal);
 		case "stop":

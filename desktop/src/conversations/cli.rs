@@ -16,16 +16,20 @@ use std::{
 
 pub const USAGE: &str =
     "rig conversation add (WHO | --name NAME) --why TEXT --request-id UUID [--profile DIR]
+rig conversation send WHO|up|user [TEXT] --why TEXT --request-id UUID [--profile DIR]
 rig conversation wait [WHO...] [--in 20m] [--profile DIR] [--request-id UUID]
 rig conversation read [WHO] [--profile DIR] [--request-id UUID]
 rig conversation list --profile DIR [--all]
-rig conversation status|read|usage|turns|send WHO --profile DIR [--client-id UUID for send]
+rig conversation status|read|usage|turns WHO --profile DIR
+rig conversation send WHO --profile DIR --client-id UUID (shell scripts outside a Rig chat)
 rig conversation range WHO --profile DIR --from FIRST --through LAST [--fingerprint SAVED]
 rig conversation create --profile DIR [--node ID]... --request-id UUID [--name NAME]
 
 WHO is a Rig UUID, number or rig:conversation/NUMBER.
 From your active Codex turn in its original folder, add a new worker by name or take on WHO.
 Add assigns future stops to you. Replacing another pilot needs confirmation in Rig.
+Send reads stdin if TEXT is omitted. Up reaches your pilot or the user. User reaches the user now.
+Accepted means saved in Rig. Read without WHO to see delivery. Never repeat with a new ID.
 Wait for one or more workers or a timer. Waiting alone does not change their pilot.
 Imported chat: use --profile DIR. In a Rig-created folder omit --profile for file fallback.
 Save the request UUID first. If waiting is true, end your turn. Core wakes you once.
@@ -34,7 +38,24 @@ to also collect news, or omit that ID to inspect the transcript only.
 After a lost reply reuse the same request ID.";
 const WAIT_HINT: &str = "From the original folder, run rig conversation wait WHO --profile DIR --request-id UUID and end your turn if waiting is true. See rig conversation --help.";
 pub const WHOAMI_USAGE: &str = "rig whoami [--profile DIR]";
-const MAX_INPUT: usize = 64 * 1024;
+pub(super) const MAX_INPUT: usize = 64 * 1024;
+
+pub(super) fn message(inline: Option<&str>) -> Result<String> {
+    let mut text = String::new();
+    if let Some(words) = inline {
+        text.push_str(words);
+    } else {
+        io::stdin()
+            .take(MAX_INPUT as u64 + 1)
+            .read_to_string(&mut text)
+            .context("Expected UTF-8 on stdin")?;
+    }
+    ensure!(
+        text.len() <= MAX_INPUT && !text.trim().is_empty(),
+        "Expected nonblank text up to 64 KiB"
+    );
+    Ok(text)
+}
 
 fn whoami_daemon_error(error: anyhow::Error) -> anyhow::Error {
     // Verify passes socket errors through but wraps peer and handshake failures.
@@ -267,15 +288,13 @@ pub fn conversation_cli(
         {
             let id = resolve(dir, id)?;
             let store = Store::open(Path::new(dir))?;
-            let mut text = String::new();
-            io::stdin()
-                .take(MAX_INPUT as u64 + 1)
-                .read_to_string(&mut text)
-                .context("Expected UTF-8 on stdin")?;
-            ensure!(
-                text.len() <= MAX_INPUT && !text.trim().is_empty(),
-                "Expected nonblank text up to 64 KiB"
-            );
+            if env::var_os("CODEX_THREAD_ID").is_some() {
+                ensure!(
+                    origin(&store, Access::CoreRequired)?.is_none(),
+                    "From a Rig conversation use send WHO --why TEXT --request-id UUID"
+                );
+            }
+            let text = message(None)?;
             let link = binding(&store, &id)?;
             return codex::act::command::Delivery::agent(&store, &id, client, text, link)
                 .map(with_wait_hint);

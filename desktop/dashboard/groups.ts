@@ -1,8 +1,29 @@
-import type { Conversation, NodeRef, Section } from "./contract";
+import type {
+	Conversation,
+	DashboardProps,
+	NodeRef,
+	Section,
+} from "./contract";
 
 import { urgency as sections, attention as urgent } from "./generated";
 export const attention = (row: Pick<Conversation, "section">) =>
 	urgent.includes(row.section);
+type Status = Partial<Pick<Conversation, "section" | "reason">>;
+export const personal = (row: Status) =>
+	row.reason === "Message for you" || row.reason === "Change pilot";
+export function attentionCount(rows: Status[], messages = 0, changes = 0) {
+	return (
+		messages +
+		changes +
+		rows.filter(
+			(row) =>
+				row.section && attention({ section: row.section }) && !personal(row),
+		).length
+	);
+}
+export function waitingText(count = 1) {
+	return count === 1 ? "1 message waiting" : `${count} messages waiting`;
+}
 export type Line = {
 	paths: NodeRef[][];
 	row: Conversation;
@@ -51,7 +72,16 @@ export function branches(rows: Conversation[]) {
 	}
 	return { byId, children, roots, visit };
 }
-export function groups(rows: Conversation[]) {
+export function groups(
+	rows: Conversation[],
+	snapshot?: DashboardProps["snapshot"],
+) {
+	const decisions = new Map<string, number>();
+	function add(id: string) {
+		decisions.set(id, (decisions.get(id) ?? 0) + 1);
+	}
+	for (const m of snapshot?.messages ?? []) if (m.sender) add(m.sender);
+	for (const c of snapshot?.pilotChanges ?? []) add(c.worker.id);
 	const { roots, visit } = branches(rows);
 	const bySection = new Map<Section, Team[]>();
 	for (const root of roots) {
@@ -72,7 +102,11 @@ export function groups(rows: Conversation[]) {
 		teams.push({
 			root,
 			lines,
-			count: lines.filter((l) => l.row.section === section).length,
+			count: lines.reduce((n, { row }) => {
+				if (row.section !== section) return n;
+				const extra = decisions.get(row.id) ?? 0;
+				return n + (personal(row) ? Math.max(1, extra) : 1 + extra);
+			}, 0),
 			since,
 		});
 		bySection.set(section, teams);
@@ -114,7 +148,10 @@ export function groups(rows: Conversation[]) {
 	});
 }
 
-export function reasonText(row: Pick<Conversation, "reason" | "questions">) {
+export function reasonText(
+	row: Pick<Conversation, "reason" | "questions" | "waiting">,
+) {
+	if (row.reason === "Messages waiting") return waitingText(row.waiting);
 	const count = row.questions;
 	if (!count) return row.reason;
 	const words = `${count} question${count === 1 ? "" : "s"}`;

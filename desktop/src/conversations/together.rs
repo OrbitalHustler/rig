@@ -16,6 +16,7 @@ pub(crate) mod delivery;
 pub(crate) mod door;
 pub(crate) mod folder;
 pub(super) mod goals;
+pub(crate) mod mail;
 pub(crate) mod team;
 #[cfg(test)]
 mod tests;
@@ -23,6 +24,20 @@ use rig_rules::{Rows, Stop, Time, TurnId, team::Id};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+
+// Only admission may yield this. No command has committed or sent anything.
+#[derive(Debug)]
+struct Checking(Id);
+
+impl std::fmt::Display for Checking {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Still checking #{}. Try again once Rig can see it.",
+            self.0
+        )
+    }
+}
 
 pub(crate) const IMPORT_HINT: &str = "Imported pilots must add --profile DIR.";
 
@@ -178,6 +193,11 @@ enum Command {
         target: String,
         why: String,
     },
+    Send {
+        target: String,
+        why: String,
+        text: String,
+    },
     Wait {
         targets: Vec<String>,
         after: Option<Time>,
@@ -187,15 +207,17 @@ enum Command {
     },
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 struct Notice {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    messages: Vec<mail::Message>,
     #[serde(default)]
     results: Vec<ResultAt>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
 }
 
-fn number(db: &Connection, who: &str) -> Result<Id> {
+pub(crate) fn number(db: &Connection, who: &str) -> Result<Id> {
     let short = who.strip_prefix("rig:conversation/").unwrap_or(who);
     let binding: Option<(Id, String, bool)> = db.query_row(
         "SELECT number,provider,session IS NOT NULL FROM conversations WHERE rig=?1 OR number=?2",
@@ -221,7 +243,12 @@ fn subject(db: &Connection, id: Id) -> Result<(String, Rows)> {
 
 fn ready(tx: &Transaction<'_>, caller: Id, now: Time) -> Result<Option<Notice>> {
     let wait = wait_results(tx, caller, now)?;
-    reports(tx, caller, wait, false)
+    let mut notice = reports(tx, caller, wait, false)?;
+    let messages = mail::unread(tx, caller, false)?;
+    if !messages.is_empty() {
+        notice.get_or_insert_default().messages = messages;
+    }
+    Ok(notice)
 }
 
 // Waiting follows the latest result of each target. Reporting preserves
@@ -238,13 +265,7 @@ fn reports(
     )?;
     let mut notice = wait;
     for item in q.query_map(params![caller, automatic], ResultAt::read)? {
-        notice
-            .get_or_insert_with(|| Notice {
-                results: Vec::new(),
-                reason: None,
-            })
-            .results
-            .push(item?);
+        notice.get_or_insert_default().results.push(item?);
     }
     if let Some(n) = &mut notice {
         n.results.sort_unstable_by_key(|r| r.id);
@@ -272,8 +293,8 @@ fn wait_results(tx: &Transaction<'_>, caller: Id, now: Time) -> Result<Option<No
         Some((Some(s), _, true)) => return Ok(Some(serde_json::from_str(&s)?)),
         Some((Some(s), _, false)) => serde_json::from_str(&s)?,
         Some((_, Some(at), _)) if at <= now => Notice {
-            results: vec![],
             reason: Some("Deadline".into()),
+            ..Notice::default()
         },
         _ => return Ok(None),
     };
@@ -295,6 +316,7 @@ fn wait_results(tx: &Transaction<'_>, caller: Id, now: Time) -> Result<Option<No
 }
 
 fn consume(tx: &Transaction<'_>, caller: Id, notice: &Notice) -> Result<()> {
+    mail::mark_read(tx, &notice.messages)?;
     for r in &notice.results {
         advance(tx, caller, r.subject, r.id)?;
         tx.execute(
@@ -438,6 +460,9 @@ impl Request {
             Command::Add { target, .. } => {
                 team::add(&tx, live, caller, number(&tx, target)?, &self.id, at)?
             }
+            Command::Send { target, why, text } => {
+                mail::post(&tx, caller, &self.id, target, why, text, at)?
+            }
             Command::Wait { targets, after } => {
                 self.declare(&tx, live, caller, targets, *after, at)?
             }
@@ -462,8 +487,11 @@ impl Request {
         } else {
             self.save(&tx, &answer)?;
         }
+        // The caller lane orders this grant with Window Later, which revokes
+        // an earlier grant. Human words may share the next wake's client ID.
+        let allow_restart = pause && !mail::human_waiting(&tx, caller)?;
         tx.commit()?;
-        if pause {
+        if allow_restart {
             live.permit
                 .insert(self.rig.clone(), goals::Permission::new(turn));
         }
@@ -478,7 +506,7 @@ impl Request {
                     .latest()
                     .turn
                     .is_some_and(|t| t.id == turn && matches!(t.phase, Phase::Running(_))),
-            Refusal("Rig cannot confirm your current turn. Check the conversation.".into())
+            Checking(caller)
         );
         tx.execute(
             "INSERT INTO team_request(id,caller,turn,created,command) VALUES(?,?,?,?,?)",
@@ -536,12 +564,7 @@ impl Request {
         for &id in &ids {
             let (key, mut rows) = subject(tx, id)?;
             rows.watch = live.watch(&key);
-            ensure!(
-                rows.watch == Watch::Current,
-                Refusal(format!(
-                    "Still checking #{id}. Try again once Rig can see it."
-                ))
-            );
+            ensure!(rows.watch == Watch::Current, Checking(id));
             if !live.permit.contains_key(&key) {
                 remember(tx, id, &rows, at)?;
             }
@@ -559,13 +582,14 @@ impl Request {
             }
             reachable |= live.permit.contains_key(&key)
                 || matches!(rows.view(at).state, State::Working(_) | State::NeedsYou(_))
-                || sleeping(tx, id, &rows)?;
+                || sleeping(tx, id, &rows)?
+                || mail::in_flight(tx, id)?;
         }
         if !results.is_empty() {
             results.sort_by_key(|r| r.id);
             let notice = Notice {
                 results,
-                reason: None,
+                ..Notice::default()
             };
             consume(tx, caller, &notice)?;
             return Ok(json!({"waiting":false,"notice":notice}));
@@ -628,6 +652,12 @@ impl Request {
         {
             // Also available when the CLI that declared it lost its reply.
             answer["lastWait"] = serde_json::from_str(&previous)?;
+        }
+        if target.is_none() {
+            let receipts = mail::receipts(tx, caller)?;
+            if !receipts.is_empty() {
+                answer["sent"] = json!(receipts);
+            }
         }
         answer["waiting"] = json!(tx.query_one(
             "SELECT EXISTS(SELECT 1 FROM team_wait WHERE caller=? AND NOT withdrawn)",

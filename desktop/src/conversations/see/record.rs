@@ -148,11 +148,16 @@ fn event(change: &Change) -> Value {
 pub(super) fn observe(
     db: &mut Connection,
     target: &Target,
-    reading: Reading,
+    mut reading: Reading,
     now: Time,
     live: &mut Live,
 ) -> Result<bool> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some((client, text)) = reading.input.as_deref()
+        && crate::conversations::codex::act::talk::is_delivery(&tx, &target.key, client, text)?
+    {
+        reading.line = None;
+    }
     let (number, mut record) = {
         let mut stmt = tx.prepare_cached(&format!(
             "{SOURCE} AND c.rig=? AND c.session=? AND c.provider='codex'"

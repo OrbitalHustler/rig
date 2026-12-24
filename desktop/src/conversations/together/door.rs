@@ -3,6 +3,7 @@
 use super::*;
 use crate::{
     conversations::{
+        Budget,
         cli::{caller_profile, native_caller, unique_binding},
         codex::{Operation, Outcome},
         load, valid_uuid,
@@ -13,7 +14,7 @@ use crate::{
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -50,10 +51,19 @@ fn duration(v: &str) -> Result<Time> {
 }
 
 pub(crate) fn agent(args: &[&str]) -> Result<Option<Outcome>> {
-    let [verb @ ("wait" | "read" | "add"), tail @ ..] = args else {
+    let [verb @ ("wait" | "read" | "add" | "send"), tail @ ..] = args else {
         return Ok(None);
     };
+    // A slow stdin producer can outlive the turn that started this command.
+    let created = SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_millis()
+        .try_into()?;
     let cwd = env::current_dir()?;
+    if matches!(args, ["send", _, "--profile", _, "--client-id", _]) {
+        return Ok(None);
+    }
+    let mut inline = None;
     let mut after = None;
     let mut name = None;
     let mut why = None;
@@ -69,7 +79,7 @@ pub(crate) fn agent(args: &[&str]) -> Result<Option<Outcome>> {
                 name = Some(super::super::SavedName::cli(s)?.0.to_owned());
                 rest = next;
             }
-            "--why" if *verb == "add" && why.is_none() => {
+            "--why" if matches!(*verb, "add" | "send") && why.is_none() => {
                 let (s, next) = more.split_first().context("Expected a reason")?;
                 why = Some(
                     super::super::SavedName::cli(s)
@@ -96,6 +106,16 @@ pub(crate) fn agent(args: &[&str]) -> Result<Option<Outcome>> {
                 path = Some(Path::new(s));
                 rest = next;
             }
+            "up" | "user" if *verb == "send" && targets.is_empty() => {
+                targets.push(word.to_string());
+            }
+            _ if *verb == "send"
+                && targets.len() == 1
+                && inline.is_none()
+                && !word.starts_with("--") =>
+            {
+                inline = Some(*word);
+            }
             _ => {
                 let n = word.strip_prefix("rig:conversation/").unwrap_or(word);
                 ensure!(
@@ -110,13 +130,19 @@ pub(crate) fn agent(args: &[&str]) -> Result<Option<Outcome>> {
     if *verb == "read" && targets.len() == 1 && id.is_none() && path.is_some() {
         return Ok(None);
     }
-    let command = if *verb == "add" {
+    let command = if matches!(*verb, "add" | "send") {
         ensure!(
             id.as_deref().is_some_and(super::super::lowercase_uuid),
             "Save a lowercase UUID first and supply it with --request-id"
         );
         let why = why.context("Give a short reason with --why")?;
         match (name, targets.as_slice()) {
+            (None, [target]) if *verb == "send" => Command::Send {
+                target: target.clone(),
+                why,
+                text: super::super::cli::message(inline)?,
+            },
+            _ if *verb == "send" => anyhow::bail!("Supply one conversation, up or user"),
             (Some(name), []) => Command::New { name, why },
             (None, [target]) => Command::Add {
                 target: target.clone(),
@@ -159,10 +185,7 @@ pub(crate) fn agent(args: &[&str]) -> Result<Option<Outcome>> {
         },
         root,
         thread,
-        created: SystemTime::now()
-            .duration_since(UNIX_EPOCH)?
-            .as_millis()
-            .try_into()?,
+        created,
         command,
     };
     let op = PageOperation::Team {
@@ -194,6 +217,11 @@ pub(crate) fn agent(args: &[&str]) -> Result<Option<Outcome>> {
                 );
             }
             return Ok(Some(Outcome::Uncertain(answer)));
+        }
+        if *verb == "send" {
+            return Ok(Some(Outcome::Uncertain(json!({
+                "requestId":request.id, "message":"Message acceptance unconfirmed. Repeat send only with the same words, recipient, reason and request ID."
+            }))));
         }
         let message = reply["message"].as_str().map(str::to_owned).unwrap_or_else(|| {
             format!("Check rig conversation read or repeat with the same --request-id. {IMPORT_HINT} Do not issue another wait yet.")
@@ -269,11 +297,30 @@ impl Request {
         if let Some(saved) = self.replay(db, caller)? {
             return Ok(saved);
         }
-        // Both entrances use the same saved outcome. A client may die
-        // between seeing a refusal and removing the corresponding file.
-        match self.run(store, db, caller) {
-            Err(e) if e.is::<Refusal>() => self.refused(db, caller, e.to_string()),
-            result => result,
+        // Subscribe before admission to cover a read that lands during it.
+        // Only an uncommitted decision can wait. Drop the transaction and
+        // verify the native caller afresh on the next observation.
+        let mut changes = store.dashboard_changes();
+        let mut budget = None;
+        loop {
+            changes.borrow_and_update();
+            match self.run(store, db, caller) {
+                Err(e) if e.is::<Checking>() => {
+                    const LIMIT: Duration = Duration::from_secs(3);
+                    let remaining = match &budget {
+                        Some(b) => b,
+                        None => budget.insert(Budget::with_limits(LIMIT, LIMIT)?),
+                    };
+                    if remaining
+                        .wait(async { Ok(changes.changed().await?) })
+                        .is_err()
+                    {
+                        return self.refused(db, caller, e.to_string());
+                    }
+                }
+                Err(e) if e.is::<Refusal>() => return self.refused(db, caller, e.to_string()),
+                result => return result,
+            }
         }
     }
 

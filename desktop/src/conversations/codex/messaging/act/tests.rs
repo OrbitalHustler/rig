@@ -17,7 +17,10 @@ pub(super) fn binding() -> Binding {
 
 pub(super) fn init(db: &mut Connection, b: &Binding) -> Result<()> {
     crate::versions::startup(db)?;
+    insert_conversation(db, b)
+}
 
+fn insert_conversation(db: &Connection, b: &Binding) -> Result<()> {
     db.execute(
         "INSERT INTO conversations(rig,cwd,account,root,session,provider)
          VALUES(?,?,'Local',?,?,'codex')",
@@ -45,13 +48,96 @@ fn send() -> Send {
         client: ID.into(),
         rig: RIG.into(),
         source: Source::Window,
+        reply_to: None,
         text: WORDS.into(),
         mode: Mode::Later,
     }
 }
 
 fn attempt(db: &mut Connection, r: Send) -> Result<Claim> {
-    claim(db, r, 10, |_, _| Ok(()), |_| Ok(current()))
+    claim(
+        &mut Live::default(),
+        db,
+        r,
+        10,
+        |_, _, _| Ok(()),
+        |_| Ok(current()),
+    )
+}
+
+#[test]
+fn a_reply_tracks_its_own_attempt_across_restart_retry_and_late_proof() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    init(&mut db, &binding())?;
+    db.execute(
+        "INSERT INTO team_mail(request,sender,created,words) VALUES('question',1,1,'Choose?')",
+        [],
+    )?;
+    let answer = Send {
+        mode: Mode::Now,
+        reply_to: Some("question".into()),
+        ..send()
+    };
+    let mut live = Live::default();
+    let claim = claim(
+        &mut live,
+        &mut db,
+        answer.clone(),
+        10,
+        |_, _, _| Ok(()),
+        |_| Ok(current()),
+    )?;
+    assert!(matches!(claim, Claim::New(_)));
+    assert!(mail::for_person(&db, &live)?.is_empty());
+    let restarted = Live::default();
+    let open = mail::for_person(&db, &restarted)?;
+    assert!(open[0].issue.as_ref().unwrap().contains("uncertain"));
+    assert!(matches!(
+        attempt(&mut db, answer.clone())?,
+        Claim::Replay(_)
+    ));
+    record(&mut db, ID, &binding(), Proof::Accepted)?;
+    assert!(mail::for_person(&db, &restarted)?.is_empty());
+    save(&db, RIG, "next draft")?;
+    assert!(
+        attempt(
+            &mut db,
+            Send {
+                client: RIG.into(),
+                ..answer
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(draft(&db, RIG)?, "next draft");
+
+    record(&mut db, ID, &binding(), Proof::Miss)?;
+    let retry = Send {
+        client: RIG.into(),
+        mode: Mode::Now,
+        source: Source::Again {
+            view: current().view,
+            parent: 1,
+        },
+        ..send()
+    };
+    attempt(&mut db, retry)?;
+    record(&mut db, RIG, &binding(), Proof::Accepted)?;
+    assert!(mail::for_person(&db, &restarted)?.is_empty());
+    record(&mut db, RIG, &binding(), Proof::Refused)?;
+    // The retry was refused, but the original can still enter a turn.
+    assert_eq!(
+        mail::for_person(&db, &restarted)?[0].issue.as_deref(),
+        Some("Delivery uncertain. Check before replying again.")
+    );
+    record(
+        &mut db,
+        ID,
+        &binding(),
+        Proof::Read(ID.parse()?, "item".into()),
+    )?;
+    assert!(mail::for_person(&db, &restarted)?.is_empty());
+    Ok(())
 }
 
 #[test]
@@ -74,7 +160,10 @@ fn a_report_batch_can_exceed_the_input_limit_without_losing_stops() -> Result<()
     let Claim::New(batch) = attempt(
         &mut db,
         Send {
-            source: Source::Wake { request: None },
+            source: Source::Wake {
+                request: None,
+                news: None,
+            },
             text: String::new(),
             ..send()
         },
@@ -83,6 +172,33 @@ fn a_report_batch_can_exceed_the_input_limit_without_losing_stops() -> Result<()
         panic!("expected a new report")
     };
     assert_eq!(batch.request.text.matches(&words).count(), 48);
+    // A later stop must not change which cards this turn received.
+    let user = json!({"turn":ID,"client":ID,"item":"0","texts":[batch.request.text]});
+    let mut pending = user.clone();
+    talk::attribute(&db, RIG, &binding(), &mut pending)?;
+    assert_eq!(pending["provisional"], true);
+    record(
+        &mut db,
+        ID,
+        &binding(),
+        Proof::Read(ID.parse()?, "0".into()),
+    )?;
+    db.execute("INSERT INTO team_stop(subject,turn,reason,at,words,pilot) VALUES(2,'new','Finished',2,'New result',1)",[])?;
+    let mut delivered = user.clone();
+    talk::attribute(&db, RIG, &binding(), &mut delivered)?;
+    let cards = delivered["cards"]["reports"].as_array().unwrap();
+    assert_eq!(cards.len(), 48);
+    assert!(cards.iter().all(|c| c["text"] == words));
+    for field in ["item", "turn", "client", "texts"] {
+        let mut other = user.clone();
+        other[field] = if field == "texts" {
+            json!(["different"])
+        } else {
+            json!("different")
+        };
+        talk::attribute(&db, RIG, &binding(), &mut other)?;
+        assert!(other.get("cards").is_none());
+    }
     assert!(
         Send {
             text: batch.request.text,
@@ -116,15 +232,23 @@ fn claim_clears_draft_atomically_and_replay_preserves_new_words() -> Result<()> 
     assert_eq!(draft(&db, RIG)?, "");
     save(&db, RIG, "new")?;
     assert!(matches!(
-        claim(&mut db, r.clone(), 11, |_, _| Ok(()), |_| panic!())?,
+        claim(
+            &mut Live::default(),
+            &mut db,
+            r.clone(),
+            11,
+            |_, _, _| Ok(()),
+            |_| panic!()
+        )?,
         Claim::Replay(_)
     ));
     assert!(
         claim(
+            &mut Live::default(),
             &mut db,
             r.clone(),
             11,
-            |_, _| bail!("no authority"),
+            |_, _, _| bail!("no authority"),
             |_| panic!()
         )
         .is_err()
@@ -132,6 +256,40 @@ fn claim_clears_draft_atomically_and_replay_preserves_new_words() -> Result<()> 
     assert!(attempt(&mut db, send()).is_err());
     assert_eq!(lookup(&db, ID)?.unwrap().request, r);
     assert_eq!(draft(&db, RIG)?, "new");
+    Ok(())
+}
+
+#[test]
+fn upgrade_keeps_native_queue_receipts_without_a_second_copy_in_the_inbox() -> Result<()> {
+    use crate::conversations::see::See;
+    use window::{ActRequest, SendMode};
+    let mut db = Connection::open_in_memory()?;
+    crate::versions::through(&db, 14)?;
+    insert_conversation(&db, &binding())?;
+    db.execute("INSERT INTO codex_imports VALUES(?)", [RIG])?;
+    attempt(&mut db, send())?;
+    record(
+        &mut db,
+        ID,
+        &binding(),
+        Proof::Queue("already-queued".into()),
+    )?;
+    save(&db, RIG, "next draft")?;
+
+    crate::versions::startup(&mut db)?;
+    let replay = ActRequest::Send {
+        reply_to: None,
+        client: ID.into(),
+        text: WORDS.into(),
+        mode: SendMode::Later,
+    }
+    .execute(&See::default(), &mut db, RIG)?;
+    assert_eq!(replay["outcome"], "applied");
+    let snapshot = &replay["snapshot"];
+    assert_eq!(snapshot["draft"], "next draft");
+    assert_eq!(snapshot["messages"], json!([]));
+    assert_eq!(snapshot["attempts"][0]["queue"], "already-queued");
+    assert_eq!(snapshot["attempts"][0]["text"], WORDS);
     Ok(())
 }
 
@@ -179,10 +337,11 @@ fn one_retry_and_no_automatic_resume() -> Result<()> {
     r.source = Source::Agent {};
     assert!(
         claim(
+            &mut Live::default(),
             &mut db,
             r,
             12,
-            |_, _| Ok(()),
+            |_, _, _| Ok(()),
             |_| Ok(Current {
                 held: true,
                 ..current()
@@ -232,13 +391,14 @@ fn private_act() -> Result<()> {
     };
     c.view.turn = Some(env::var("ACT_TURN")?);
     let mut s = Session::open(b.clone())?;
+    let see = See::default();
     match op.as_str() {
         "partial" => ensure!(
-            s.observe(&mut db, &[&id]).is_err(),
+            s.observe(&see, &mut db, &[&id]).is_err(),
             "Expected loss on page two"
         ),
         "observe" => {
-            s.observe(&mut db, &[&id])?;
+            s.observe(&see, &mut db, &[&id])?;
         }
         "stop" => s.stop(
             Stop {
@@ -280,7 +440,14 @@ fn private_act() -> Result<()> {
                 c.view.change = env::var("ACT_CHANGE")?.parse()?;
             }
             stage("before-claim");
-            let result = claim(&mut db, r, 1, |_, _| Ok(()), |_| Ok(c))?;
+            let result = claim(
+                &mut Live::default(),
+                &mut db,
+                r,
+                1,
+                |_, _, _| Ok(()),
+                |_| Ok(c),
+            )?;
             if let Claim::New(permit) = result {
                 stage("after-claim");
                 let proof = s.submit(permit);
@@ -349,13 +516,14 @@ fn fresh_typing_follows_the_current_turn() -> Result<()> {
     fresh.view.turn = Some(ID.into());
     fresh.running = true;
     let Claim::New(p) = claim(
+        &mut Live::default(),
         &mut db,
         Send {
             mode: Mode::Now,
             ..send()
         },
         0,
-        |_, _| Ok(()),
+        |_, _, _| Ok(()),
         |_| Ok(fresh),
     )?
     else {
@@ -406,10 +574,11 @@ fn resume_after_new_work_is_refused() -> Result<()> {
     r.text = "Continue.".into();
     assert!(
         claim(
+            &mut Live::default(),
             &mut db,
             r,
             11,
-            |_, _| Ok(()),
+            |_, _, _| Ok(()),
             |_| Ok(Current {
                 running: true,
                 resume: Some("Continue."),

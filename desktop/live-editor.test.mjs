@@ -755,6 +755,37 @@ for (const cached of [true, false])
 		assert.deepEqual(errors, []);
 	});
 
+test("a lost Remove reply stays unconfirmed when a claim won the race", async (t) => {
+	const {
+		module: { Writer },
+	} = await runnerImport("./desktop/writing/session.ts");
+	const snapshot = {
+		draft: "Keep this",
+		current: true,
+		messages: [{ requestId: "one" }],
+	};
+	globalThis.window = {
+		pages: {
+			async act(_, request) {
+				if (request.kind === "unsend") {
+					snapshot.messages = [];
+					return undefined;
+				}
+				return { outcome: "applied", snapshot: structuredClone(snapshot) };
+			},
+		},
+	};
+	t.after(() => {
+		delete globalThis.window;
+	});
+	const writer = new Writer("chat");
+	await writer.read();
+	writer.act({ kind: "unsend", request: "one" });
+	await writer.read();
+	assert.match(writer.removalWarning, /Removal unconfirmed/);
+	assert.equal(writer.draft, "Keep this");
+});
+
 test("See retries a silent outage and ignores an earlier connection's reply", async (t) => {
 	const delayed = Promise.withResolvers();
 	const listeners = new Set();

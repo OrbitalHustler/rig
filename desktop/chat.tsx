@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Conversation as Reader } from "./conversation/Conversation";
 import { project, useLog } from "./conversation/talk";
 import { Badge } from "./dashboard/Badge";
-import type { Conversation as Row } from "./dashboard/contract";
+import type { Navigate, Conversation as Row } from "./dashboard/contract";
 
 import type { See } from "./dashboard/see";
 import { Icon } from "./icon";
@@ -10,9 +10,9 @@ import { Marks } from "./marks";
 import type { Conversation } from "./workspace";
 import "./chat.css";
 
+import { peopleLinks } from "./conversation/contract";
 import { Journal } from "./journal";
 import type { JournalSettings } from "./journal-settings";
-
 import { Outgoing, useWriting, WriteBox } from "./writing/Panel";
 
 export function Chat({
@@ -41,7 +41,7 @@ export function Chat({
 	showJournal: (value: boolean) => void;
 	rows: Conversation[];
 	row: Conversation;
-	openPeer: (key: string) => void;
+	openPeer: (key: string, where?: "background" | "middle") => void;
 	activity?: string;
 	see: See;
 	close: () => void;
@@ -92,23 +92,30 @@ export function Chat({
 		() => project(log.page, log.partial),
 		[log.page, log.partial],
 	);
-	const number = String(row.number);
-	const current = see.snapshot?.rows.find((r) => r.id === number);
-	const badge: Row = current ?? {
-		id: number,
-		name: row.name ?? "Codex",
-		agent: "codex",
-		activity: "Idle",
-		section: "Member",
-		reason: "Earlier result",
-		since: null,
-		action: null,
-		watch: "current",
-		turn: null,
-		nodes: [],
-		questions: 0,
-		watches: [],
-		mail: [],
+	const { peers, badge } = useMemo(() => {
+		const all = new Map(see.snapshot?.rows.map((r) => [r.id, r]));
+		const contact = (chat: Conversation): Row =>
+			all.get(String(chat.number)) ?? {
+				id: String(chat.number),
+				name: chat.name ?? `Codex #${chat.number}`,
+				agent: "codex",
+				activity: "Idle",
+				section: "Member",
+				reason: "Earlier result",
+				since: null,
+				action: null,
+				watch: "current",
+				turn: null,
+				nodes: [],
+				questions: 0,
+				watches: [],
+				mail: [],
+			};
+		return { peers: peopleLinks(rows.map(contact)), badge: contact(row) };
+	}, [see.snapshot, rows, row]);
+	const follow: Navigate = (target, where) => {
+		const chat = rows.find((r) => String(r.number) === target.id);
+		if (chat) openPeer(chat.key, where);
 	};
 	const detail = useCallback(
 		async (turn: string, item: string) => {
@@ -144,7 +151,7 @@ export function Chat({
 						</span>
 					</button>
 					<Marks
-						target={{ kind: "conversation", id: number, name: badge.name }}
+						target={{ kind: "conversation", id: badge.id, name: badge.name }}
 					/>
 					<button
 						type="button"
@@ -250,8 +257,8 @@ export function Chat({
 			<Reader
 				now={Math.floor(Date.now() / 1000)}
 				turns={turns}
-				links={{}}
-				open={() => {}}
+				links={peers}
+				open={follow}
 				conversation={badge}
 				detail={detail}
 				earlier={log.earlier}
@@ -260,7 +267,14 @@ export function Chat({
 					header,
 					hidden: journal,
 					middle,
-					outgoing: <Outgoing panel={writer} users={log.page?.users ?? []} />,
+					outgoing: (
+						<Outgoing
+							panel={writer}
+							links={peers}
+							open={follow}
+							users={log.page?.users ?? []}
+						/>
+					),
 					turn: target,
 					found: () => seek(undefined),
 					target: writer.editor.target,

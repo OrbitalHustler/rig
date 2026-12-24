@@ -41,6 +41,7 @@ pub(crate) fn import(db: &Connection) -> Result<()> {
                 .context("Missing recovery client")?
                 .into(),
             source: Source::Window,
+            reply_to: None,
             mode: Mode::Later,
             text: text.into(),
         };

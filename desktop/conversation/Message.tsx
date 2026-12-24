@@ -2,6 +2,7 @@ import { marked, type Token } from "marked";
 import { Fragment, memo, type ReactNode } from "react";
 import { Badge } from "../dashboard/Badge";
 import { Open } from "../dashboard/TeamCard";
+import { Delivered } from "../writing/Mail";
 import type { Item, Part, ReaderProps, Message as Speech } from "./contract";
 import { peer } from "./contract";
 
@@ -148,6 +149,10 @@ export function Message({
 	open,
 }: Links & { item: Item & Speech; first: boolean; label: string }) {
 	const { parts } = item;
+	if (item.cards || item.provisional) {
+		const raw = parts.map((p) => (p.kind === "text" ? p.text : "")).join("\n");
+		return <Delivered cards={item.cards} raw={raw} links={links} open={open} />;
+	}
 	const from =
 		typeof item.from === "string" ? undefined : peer(links, item.from.id);
 	const to = item.to && peer(links, item.to.id);

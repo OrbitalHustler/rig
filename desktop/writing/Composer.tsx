@@ -1,5 +1,6 @@
-import { useRef, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import type { Conversation } from "../dashboard/contract";
+import { RowAction } from "../RowAction";
 import type { Action, Attempt, Mode, Request, Writing } from "./contract";
 import "./writing.css";
 
@@ -11,7 +12,11 @@ function targetReady({ conversation, writing }: Props) {
 	return conversation.watch === "current" && writing.work?.kind !== "stopping";
 }
 
-export function Delivery({ attempt, ...props }: Props & { attempt: Attempt }) {
+export function Delivery({
+	attempt,
+	children,
+	...props
+}: Props & { attempt: Attempt; children?: ReactNode }) {
 	const [confirm, setConfirm] = useState(false);
 	const uncertain = attempt.state === "This may not have arrived";
 	const held =
@@ -23,12 +28,11 @@ export function Delivery({ attempt, ...props }: Props & { attempt: Attempt }) {
 			className="read-message outgoing"
 			data-voice="user"
 		>
-			<div>{attempt.text}</div>
+			{children ?? <div>{attempt.text}</div>}
 			<small>{held ? "Waiting for you" : attempt.state}</small>
 			{(held || attempt.removable) && attempt.removable !== false && (
-				<button
+				<RowAction
 					className="remove-queued"
-					type="button"
 					disabled={!targetReady(props) || attempt.removing}
 					onClick={() =>
 						props.writing.act(props.conversation.id, {
@@ -38,7 +42,7 @@ export function Delivery({ attempt, ...props }: Props & { attempt: Attempt }) {
 					}
 				>
 					{attempt.removing ? "Removing…" : "Remove"}
-				</button>
+				</RowAction>
 			)}
 			{attempt.warning && <div>{attempt.warning}</div>}
 			{attempt.retryable !== false &&
@@ -117,8 +121,7 @@ export function Permission({
 			<pre dir="ltr">{visible(request.command)}</pre>
 			<div className="write-actions">
 				{request.accept && (
-					<button
-						type="button"
+					<RowAction
 						className="write-send"
 						disabled={disabled || request.answering}
 						onClick={() =>
@@ -126,17 +129,16 @@ export function Permission({
 						}
 					>
 						Allow
-					</button>
+					</RowAction>
 				)}
-				<button
-					type="button"
+				<RowAction
 					disabled={disabled || request.answering}
 					onClick={() =>
 						act({ kind: "answer", key: request.key, decision: "decline" })
 					}
 				>
 					Deny
-				</button>
+				</RowAction>
 				<span>
 					{request.answering
 						? "Answering…"
@@ -148,11 +150,23 @@ export function Permission({
 		</section>
 	);
 }
-export function Composer(props: Props & { loading?: boolean }) {
+export function Composer(
+	props: Props & {
+		loading?: boolean;
+		children?: ReactNode;
+		focus?: () => void;
+	},
+) {
 	const { conversation, writing } = props;
 	const { work, draft, requests } = writing;
 	const [mode, setMode] = useState<Mode>("Now");
 	const field = useRef<HTMLTextAreaElement>(null);
+	useLayoutEffect(() => {
+		if (props.focus && !props.loading) {
+			field.current?.focus();
+			props.focus();
+		}
+	}, [props.focus, props.loading]);
 	const disabled = !targetReady(props);
 	const act = (action: Action) => writing.act(conversation.id, action);
 	const turn = conversation.turn;
@@ -191,8 +205,12 @@ export function Composer(props: Props & { loading?: boolean }) {
 					after your next message, or Resume.
 				</div>
 			)}
+			{mode === "When it has time" && (
+				<div className="waiting">Goes when it has time, while Rig is open</div>
+			)}
 			{tooLong && <div role="status">Message exceeds 64 KiB</div>}
 			{writing.warning && <div role="status">{writing.warning}</div>}
+			{props.children}
 			<textarea
 				rows={1}
 				ref={field}

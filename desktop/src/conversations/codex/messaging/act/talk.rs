@@ -166,15 +166,38 @@ impl Window {
     }
 }
 
+fn authored(db: &Connection, rig: &str, client: &str, text: &str) -> Result<Option<Saved>> {
+    Ok(lookup(db, client)?.filter(|a| a.request.rig == rig && a.request.text == text))
+}
+
+// The first line of a generated prompt is transport metadata. Do not
+// publish it, even in the gap before Act can verify the exact read item.
+pub(crate) fn is_delivery(db: &Connection, rig: &str, client: &str, text: &str) -> Result<bool> {
+    let Some(a) = authored(db, rig, client, text)? else {
+        return Ok(false);
+    };
+    Ok(a.binding == lane::binding(db, rig)? && a.cards(db)?.is_some())
+}
+
 pub(super) fn attribute(db: &Connection, rig: &str, b: &Binding, user: &mut Value) -> Result<()> {
     if let Some(client) = user["client"].as_str()
-        && let Some(a) = lookup(db, client)?
-        && a.request.rig == rig
+        && let Some([Value::String(text)]) = user["texts"].as_array().map(Vec::as_slice)
+        && let Some(a) = authored(db, rig, client, text)?
         && &a.binding == b
-        && a.conflict.is_none()
-        && matches!(a.evidence, Evidence::Read(id) if user["turn"]==id.to_string())
-        && a.item.as_deref() == user["item"].as_str()
     {
+        let cards = a.cards(db)?;
+        if a.conflict.is_some()
+            || !matches!(a.evidence, Evidence::Read(id) if user["turn"]==id.to_string())
+            || a.item.as_deref() != user["item"].as_str()
+        {
+            if cards.is_some() {
+                user["provisional"] = json!(true);
+            }
+            return Ok(());
+        }
+        if let Some(group) = cards {
+            user["cards"] = serde_json::to_value(group)?;
+        }
         user["source"] = json!(match a.request.source {
             Source::Agent { .. } => "Command",
             Source::Wake { .. } => "Wake",

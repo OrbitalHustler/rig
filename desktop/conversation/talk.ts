@@ -3,11 +3,13 @@ import { watch } from "../dashboard/see";
 import type { Part, Turn } from "./contract";
 import type * as Saved from "./generated";
 
-type User = {
+export type User = {
 	turn: string;
 	item: string;
 	client: string | null;
 	texts: string[];
+	cards?: import("../writing/generated").Cards;
+	provisional?: boolean;
 	source?: "Window" | "Command" | "Wake";
 };
 type Page = {
@@ -150,7 +152,12 @@ export function historyReader(id: string) {
 			let latest = await read(null);
 			const old = value.page;
 			if (!old) return latest;
-			const overlap = saved && saved.revision === latest.revision;
+			// A delayed Act receipt can change the attribution of an older
+			// item without changing the Codex transcript revision.
+			const overlap =
+				saved &&
+				saved.revision === latest.revision &&
+				!saved.users.some((u) => u.provisional);
 			const ids = new Set(old.turns.map((t) => t.id));
 			const seen = new Set<string>();
 			while (latest.before) {
@@ -270,7 +277,12 @@ export function project(
 		const items: Turn["items"] = t.items.map((item) => {
 			if (item.kind !== "message" || item.from !== "user") return item;
 			const u = users.find((u) => u.item === item.id);
-			return { ...item, source: u?.source };
+			return {
+				...item,
+				source: u?.source,
+				cards: u?.cards,
+				provisional: u?.provisional,
+			};
 		});
 		if (
 			partial?.turn === t.id &&

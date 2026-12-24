@@ -1,13 +1,13 @@
 # Wait for conversations
 
-Send work once with [conversation send](CLI.md#use-a-conversation). From the pilot’s active Codex turn in its original working directory, name the conversations to wait for. You can use numbers, Rig addresses or Rig UUIDs. Imported conversations can be pilots and targets.
+Send work once with [conversation send](CLI.md#send-a-message). From the pilot’s active Codex turn in its original working directory, name the conversations to wait for. You can use numbers, Rig addresses or Rig UUIDs. Imported conversations can be pilots and targets.
 
 ```sh
 request=$(cat /proc/sys/kernel/random/uuid)
 rig conversation wait 2 3 --in 20m --request-id "$request"
 ```
 
-An imported pilot adds `--profile DIR` to `add`, `wait` and `read`. Run `rig whoami --profile DIR` to verify the binding. If the sandbox blocks access before dispatch, ask to allow that command once. The project receives no files. See [targeted reads](CLI.md#use-a-conversation) for collecting news alongside a transcript.
+An imported pilot adds `--profile DIR` to `add`, `send`, `wait` and `read`. Run `rig whoami --profile DIR` to verify the binding. If the sandbox blocks access before dispatch, ask to allow that command once. The project receives no files. See [targeted reads](CLI.md#use-a-conversation) for collecting news alongside a transcript.
 
 Save the request UUID before running the command. The duration is optional and accepts positive whole seconds, minutes or hours (`30s`, `20m`, `1h`). A timer by itself works too. A wait follows conversations. Use the message client ID to check which assignment a turn answered.
 
@@ -16,6 +16,14 @@ Save the request UUID before running the command. The duration is optional and a
 Use [conversation add](CLI.md#delegate-to-another-conversation) for work that should report back to you. The dashboard nests workers under their pilot. In a request to switch pilots, check the worker, both pilots and the reason, then choose **Keep pilot** or **Change pilot**. The change applies to future stops. Past results stay with their original recipient.
 
 Each new result goes to the pilot once it can accept a turn. The pilot can also collect it with `conversation read`. A report can wake an idle pilot with no wait, or satisfy a wait for other work. A single turn carries all new reports, including distinct finishes by the same worker. A matching wait adds no duplicate. Other watchers keep their own positions. Permission requests and interrupted work still need Mathieu.
+
+## Deliver waiting messages
+
+Core gathers work when the recipient is idle. Your **When it has time** messages go first, then agent messages in arrival order, alongside any ready notice and team results. Even an idle conversation needs Rig running for this delivery. Closing the window leaves Core running. Quitting Core leaves pending items on disk until the next start. Codex keeps any entries already in its queue.
+
+**Pause wakes** holds automatic work while your own words can still go out. **Stop** holds the conversation itself. Resume it to accept new work. Marking an interruption Done never resumes the conversation. An agent can read its own news while working without pulling your deferred text into the current turn.
+
+In the chat, waiting messages sit just above the composer. You can remove your own while they wait. Once delivered, the original messages and team results appear together at the turn that received them. Expand **What Codex received** for the exact text.
 
 ## Keep a wait running with the desktop closed
 

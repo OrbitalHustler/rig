@@ -4,6 +4,7 @@ import type {
 	ActReply,
 	ActRequest,
 	ActSnapshot,
+	Message,
 	Permission,
 } from "./generated";
 
@@ -11,6 +12,8 @@ export type ActBridge = {
 	act(id: string, request: ActRequest): Promise<ActReply | undefined>;
 };
 
+// Private to this document. Reply also transfers editor focus between windows.
+export const replyFocus = Symbol();
 const sessions = new Map<string, Writer>();
 let frozen = false;
 const listeners = new Set<() => void>();
@@ -78,6 +81,28 @@ export class Writer {
 	warning = "";
 	draft = "";
 	private saved = "";
+	private savedTarget?: string;
+	reply?: Message;
+	focus?: symbol;
+	selectReply(question?: Message, focus?: symbol) {
+		if (this.pending || frozen) return false;
+		if (
+			question &&
+			this.draft &&
+			this.reply &&
+			this.reply.requestId !== question.requestId
+		)
+			return false;
+		this.reply = question;
+		if (!this.failed) this.warning = "";
+		this.focus = focus;
+		if (this.dirty) this.schedule();
+		publish();
+		return true;
+	}
+	private get draftTarget() {
+		return this.draft ? this.reply?.requestId : undefined;
+	}
 	requests: Permission[] = [];
 	private inspection?: { change: string };
 	// Read details only when the open conversation changes. A slow join
@@ -113,7 +138,18 @@ export class Writer {
 			publish();
 		});
 	}
-	private pending?: { client: string; text: string };
+	private pending?: { client: string; text: string; reply?: Message };
+	private removal?: { request: string; rejection?: string | null };
+	get removalWarning() {
+		const removal = this.removal;
+		if (!removal) return undefined;
+		if (removal.rejection) return removal.rejection;
+		// Claiming a message also removes it from the list. Its absence
+		// cannot confirm that a lost Remove reply was successful.
+		return this.snapshot?.messages?.some((m) => m.requestId === removal.request)
+			? "Couldn’t remove. The message is still waiting and may be sent."
+			: "Removal unconfirmed. Check the conversation before sending again.";
+	}
 	private timer?: number;
 	private lane = Promise.resolve();
 	readonly reader: ReturnType<typeof historyReader>;
@@ -121,7 +157,12 @@ export class Writer {
 		this.reader = historyReader(id);
 	}
 	get dirty() {
-		return this.failed || this.draft !== this.saved || !!this.pending;
+		return (
+			this.failed ||
+			this.draft !== this.saved ||
+			this.draftTarget !== this.savedTarget ||
+			!!this.pending
+		);
 	}
 	get words() {
 		return [this.pending?.text, this.draft].filter(Boolean).join("\n\n");
@@ -154,7 +195,11 @@ export class Writer {
 		this.inspect(reply?.snapshot);
 		if (reply) {
 			// Only the first read initializes the editor. News never edits it.
-			if (!this.snapshot) this.draft = this.saved = reply.snapshot.draft;
+			if (!this.snapshot) {
+				this.draft = this.saved = reply.snapshot.draft;
+				this.reply = reply.snapshot.replyTo ?? undefined;
+				this.savedTarget = this.reply?.requestId;
+			}
 			this.snapshot = reply.snapshot;
 		}
 		publish();
@@ -174,9 +219,11 @@ export class Writer {
 		if (!pending || reply.outcome === "unconfirmed") return;
 		if (reply.outcome !== "applied") {
 			this.draft = this.words;
+			this.reply = pending.reply;
 			this.warning = reply.message ?? "Not sent. Your message is still here.";
 		} else {
 			this.saved = "";
+			this.savedTarget = undefined;
 			this.failed = false;
 			this.warning = reply.message ?? "";
 		}
@@ -195,11 +242,21 @@ export class Writer {
 			}
 			if (!this.dirty) return;
 			const text = this.draft;
-			const saved = await this.call({ kind: "edit", text });
+			const target = this.draftTarget;
+			const saved = await this.call({
+				kind: "edit",
+				text,
+				replyTo: target ?? null,
+			});
 			const reply = saved ?? (await this.call({ kind: "read", client: null }));
-			if (reply?.snapshot.draft === text) {
+			if (
+				reply?.snapshot.draft === text &&
+				reply.snapshot.replyTo?.requestId === target
+			) {
 				this.saved = text;
-				this.warning = "";
+				this.savedTarget = target;
+				// Saving the draft resolves a save error, never a rejected action.
+				if (this.failed) this.warning = "";
 				this.failed = false;
 			} else {
 				this.failed = true;
@@ -213,7 +270,7 @@ export class Writer {
 		clearTimeout(this.timer);
 		this.timer = window.setTimeout(() => void this.flush(), 300);
 	}
-	act(action: Action, shown?: string) {
+	act(action: Action | { kind: "unsend"; request: string }, shown?: string) {
 		if (frozen) return;
 		if (action.kind === "edit") {
 			this.draft = action.text;
@@ -222,17 +279,25 @@ export class Writer {
 			return;
 		}
 		const s = this.snapshot;
-		if (!s || !this.ready || (action.kind !== "send" && !s.current)) return;
+		if (
+			!s ||
+			!this.ready ||
+			(action.kind !== "send" && action.kind !== "unsend" && !s.current)
+		)
+			return;
 		const change = shown ?? s.change;
 		let request: ActRequest;
 		switch (action.kind) {
 			case "send": {
 				clearTimeout(this.timer);
 				const client = crypto.randomUUID();
-				this.pending = { client, text: action.text };
+				if (action.text !== this.draft) return;
+				this.pending = { client, text: action.text, reply: this.reply };
 				this.draft = "";
+				this.reply = undefined;
 				request = {
 					kind: "send",
+					replyTo: this.pending.reply?.requestId ?? null,
 					client,
 					text: action.text,
 					mode: action.mode === "Now" ? "Now" : "Later",
@@ -264,17 +329,27 @@ export class Writer {
 					client: crypto.randomUUID(),
 				};
 				break;
+			case "unsend":
 			case "answer":
 				request = action;
 				break;
 		}
 		this.busy = true;
+		this.removal = undefined;
 		this.warning = "";
 		publish();
 		void this.enqueue(async () => {
 			const result = await this.call(request);
 			if (request.kind === "answer") this.inspection = undefined;
-			if (!result || result.outcome === "unconfirmed") {
+			const unknown = !result || result.outcome === "unconfirmed";
+			if (request.kind === "unsend" && result?.outcome !== "applied") {
+				this.removal = {
+					request: request.request,
+					rejection: unknown ? undefined : result.message,
+				};
+				if (unknown) await this.reload();
+				else this.accept(result);
+			} else if (unknown) {
 				this.warning = result?.message ?? "Reply lost. Checking what happened…";
 				publish();
 				const refreshed = await this.reload(true);

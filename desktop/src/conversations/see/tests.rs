@@ -53,6 +53,7 @@ fn reading(id: &str, phase: Phase) -> Reading {
             goal: None,
         },
         line: None,
+        input: None,
         started: Some(1),
         earlier: vec![],
         requests: Default::default(),
@@ -140,7 +141,8 @@ fn the_team_keeps_a_busy_pilot_visible_with_its_pending_report() -> Result<()> {
     assert!(row("1")["pilot"].is_null());
     assert_eq!(row("2")["pilot"], "1");
     assert_eq!(row("2")["reason"], "Working");
-    assert_eq!(row("2")["mail"], json!(["Mail pending"]));
+    assert_eq!(row("2")["mail"], json!(["Messages waiting"]));
+    assert_eq!(row("2")["waiting"], 1);
     assert_eq!(row("4")["pilot"], "2");
     assert_eq!(row("4")["section"], "Member");
     assert!(row("4")["action"].is_null());
@@ -667,5 +669,37 @@ fn same_second_catch_up_keeps_the_resume_before_its_result() -> Result<()> {
         .map(|e| e["event"].as_str().unwrap())
         .collect::<Vec<_>>();
     assert_eq!(names, ["Finished", "Resumed", "Interrupted"]);
+    Ok(())
+}
+
+#[test]
+fn pending_mail_brings_a_held_chat_back_after_done_without_resuming_it() -> Result<()> {
+    let mut db = fixture()?;
+    bind("new").apply(&mut db)?;
+    let mut live = Live::checked(&["new"]);
+    observe(
+        &mut db,
+        &target("new"),
+        reading(FIRST, Phase::Interrupted(7)),
+        7,
+    )?;
+    let (d, _) = view::dashboard(&db.transaction()?, &live, 8)?;
+    assert!(record::act(
+        &mut db,
+        &mut live,
+        selection(&d["rows"][0]),
+        8
+    )?);
+    let at = 9 + RECENT;
+    let (d, _) = view::dashboard(&db.transaction()?, &live, at)?;
+    assert_eq!(d["rows"], json!([]));
+    db.execute("INSERT INTO team_mail(request,sender,recipient,created,words) VALUES('one',1,2,1,'Details')",[])?;
+    let (d, _) = view::dashboard(&db.transaction()?, &live, at)?;
+    let row = &d["rows"][0];
+    assert_eq!(row["section"], "Interrupted");
+    assert_eq!(row["reason"], "Messages waiting");
+    assert_eq!(row["waiting"], 1);
+    assert!(row["action"].is_null());
+    assert!(crate::conversations::together::delivery::eligible(&db, &live, "new")?.is_none());
     Ok(())
 }
