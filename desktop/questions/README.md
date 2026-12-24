@@ -1,6 +1,6 @@
 # Questions and the inbox
 
-**One card per question.** Extend `rig_rules::team::Content` with `Question { text, why, choices }` and `Answer { question, text }`. Keep `Cause::Message(id)`. Your turn and Chat show the same open question. Asking leaves work running. Done leaves questions open. If the asker was deleted, offer Close and keep any draft.
+**One card per question.** This preview uses question text, context, choices and a message ID linking each answer to its question. Your turn and Chat show the same open question. Asking leaves work running. Done leaves questions open. If the asker was deleted, offer Close and keep any draft.
 
 | Agent command | Rig replies |
 | --- | --- |

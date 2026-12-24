@@ -2,7 +2,6 @@ use rig_rules::{dashboard::*, team::*, *};
 use ts_rs::TS;
 
 fn scene(now: Time) -> Vec<Conversation> {
-    let mut t = Team::default();
     let names = [
         "Field guide",
         "Map checks",
@@ -11,6 +10,7 @@ fn scene(now: Time) -> Vec<Conversation> {
         "Cover art",
         "Index",
     ];
+    let mut result = Vec::new();
     for (i, phase) in [
         Phase::Running(None),
         Phase::Completed(now - 120),
@@ -23,54 +23,72 @@ fn scene(now: Time) -> Vec<Conversation> {
     .enumerate()
     {
         let id = i as u64 + 1;
-        let c = t.chats.entry(id).or_default();
-        c.see.watch = Watch::Current;
-        c.see.latest.get_or_insert_default().turn = Some(Turn {
-            id: TurnId::from_u128(id.into()),
-            phase,
-        });
+        let mut r = enrolled();
+        let turn = TurnId::from_u128(id.into());
+        r.latest.as_mut().unwrap().turn = Some(Turn { id: turn, phase });
+        if id == 6 {
+            r.decide(Input::Done(turn), now);
+        }
+        let mut row = r
+            .dashboard(
+                id,
+                now,
+                Details {
+                    pilot: matches!(id, 2 | 3).then_some(1),
+                    reported: id == 2,
+                    personal: (id == 6).then_some(Status::Answer),
+                    last_activity: (id == 6).then_some(now),
+                    history: id,
+                    name: names[i].into(),
+                    nodes: vec![vec![NodeRef {
+                        id: u64::MAX.to_string(),
+                        name: "Coastal walks".into(),
+                    }]],
+                    started: Some(now - 900),
+                    line: match id {
+                        1 => Some(Line::Task {
+                            text: "Check the routes before printing.".into(),
+                            asked_by: None,
+                        }),
+                        2 => Some(Line::Reply {
+                            text: "All paths meet at the pier.".into(),
+                        }),
+                        3 => Some(Line::Task {
+                            text: "Export the booklet.".into(),
+                            asked_by: Some("Field guide".into()),
+                        }),
+                        4 => Some(Line::Reply {
+                            text: "The morning crossings are ready. Should I add the return times?"
+                                .into(),
+                        }),
+                        _ => None,
+                    },
+                    ..Details::default()
+                },
+            )
+            .unwrap();
+        // The preview also demonstrates secondary mail and a missing sender.
+        if id == 3 {
+            row.mail.push(Status::Answer);
+        }
+        result.push(row);
     }
-    for i in [2, 3] {
-        t.report_to(i, Some(1), false).unwrap();
-    }
-    t.send(1, Some(3), None, "Which format?".into(), now - 60)
-        .unwrap();
-    t.chats.entry(7).or_default().see.watch = Watch::Current;
-    t.send(2, Some(7), None, "Are the labels ready?".into(), now - 240)
-        .unwrap();
-    t.delete(7, now - 180).unwrap();
-    t.settle(now);
-    t.decide(Event::Observe(6, Input::Done(TurnId::from_u128(6))), now)
-        .unwrap();
-    t.send(3, Some(6), None, "Another question".into(), now)
-        .unwrap();
-    t.dashboard(now, |i| Details {
-        history: i,
-        name: names[i as usize - 1].into(),
-        nodes: vec![vec![NodeRef {
-            id: u64::MAX.to_string(),
-            name: "Coastal walks".into(),
-        }]],
-        started: Some(now - 900),
-        line: match i {
-            1 => Some(Line::Task {
-                text: "Check the routes before printing.".into(),
-                asked_by: None,
-            }),
-            2 => Some(Line::Reply {
-                text: "All paths meet at the pier.".into(),
-            }),
-            3 => Some(Line::Task {
-                text: "Export the booklet.".into(),
-                asked_by: Some("Field guide".into()),
-            }),
-            4 => Some(Line::Reply {
-                text: "The morning crossings are ready. Should I add the return times?".into(),
-            }),
-            _ => None,
-        },
-        ..Details::default()
-    })
+    result.push(
+        enrolled()
+            .dashboard(
+                7,
+                now,
+                Details {
+                    name: "Deleted conversation 7".into(),
+                    agent: Agent::Rig,
+                    personal: Some(Status::Answer),
+                    last_activity: Some(now - 240),
+                    ..Details::default()
+                },
+            )
+            .unwrap(),
+    );
+    result
 }
 
 #[test]
@@ -269,111 +287,37 @@ fn coverage_includes_quiet_chats_and_names_failures_without_a_visible_row() {
 }
 
 #[test]
-fn see_and_an_independent_team_member_show_the_same_row() {
-    for phase in [
-        Phase::Running(None),
-        Phase::Running(Some(Need::Answer)),
-        Phase::Failed(9),
-        Phase::Completed(10),
-        Phase::UsageLimited,
-        Phase::Abandoned,
-    ] {
-        let mut r = enrolled();
-        read(&mut r, phase);
-        let mut t = Team::default();
-        t.chats.entry(1).or_default().see = r.clone();
-        t.settle(10);
-        for action in [None, Some(Action::Done), Some(Action::Undo)] {
-            if let Some(action) = action {
-                if r.act(1, 1, click(1, action), 11).is_err() {
-                    break;
-                }
-                let turn = click(1, action).turn;
-                t.decide(
-                    match action {
-                        Action::Done => Event::Observe(1, Input::Done(turn)),
-                        Action::Undo => Event::Undo(1, turn),
-                    },
-                    11,
-                )
-                .unwrap();
-            }
-            let see = r.dashboard(1, 11, Details::default());
-            let team = t.dashboard(11, |_| Details::default());
-            assert_eq!(
-                serde_json::to_value(see).unwrap(),
-                serde_json::to_value(team.first()).unwrap()
-            );
-        }
-    }
+fn a_stale_watch_preserves_the_reason_but_disables_actions() {
+    let mut r = enrolled();
+    read(&mut r, Phase::Completed(10));
+    r.watch = Watch::NotWatching { since: 11 };
+    let row = r.dashboard(1, 12, Details::default()).unwrap();
+    assert_eq!(row.reason, Status::Stop(Stop::Finished));
+    assert_eq!(row.action, None);
+    assert_eq!(row.history, None);
 }
 
 #[test]
 fn a_question_leaves_the_active_wait_and_its_direction_intact() {
-    let mut t = Team::default();
-    for i in 1..=3 {
-        let chat = t.chats.entry(i).or_default();
-        chat.see.watch = Watch::Current;
-        chat.see.latest.get_or_insert_default().turn = Some(Turn {
-            id: TurnId::from_u128(i.into()),
-            phase: Phase::Running(None),
-        });
+    let mut r = enrolled();
+    read(&mut r, Phase::Completed(3));
+    for (personal, section) in [
+        (Some(Status::Message), Placement::YourTurn),
+        (None, Placement::Asleep),
+    ] {
+        let row = r
+            .dashboard(
+                1,
+                3,
+                Details {
+                    personal,
+                    waiting_for: Some(vec!["2".into(), "3".into()]),
+                    ..Details::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(row.section, section);
+        assert_eq!(row.activity, Activity::Asleep);
+        assert_eq!(row.watches, ["2", "3"]);
     }
-    t.wait(
-        1,
-        TurnId::from_u128(1),
-        Wait {
-            targets: [(2, None), (3, None)].into(),
-            ..Wait::default()
-        },
-        2,
-    )
-    .unwrap();
-    t.ask(
-        1,
-        1,
-        Question {
-            text: "Which?".into(),
-            why: None,
-            choices: vec![],
-        },
-        2,
-    )
-    .unwrap();
-    t.decide(
-        Event::Observe(
-            1,
-            Input::Read(Snapshot {
-                turn: Some(Turn {
-                    id: TurnId::from_u128(1),
-                    phase: Phase::Completed(3),
-                }),
-                goal: None,
-            }),
-        ),
-        3,
-    )
-    .unwrap();
-    let rows = t.dashboard(3, |_| Details::default());
-    assert_eq!(rows[0].section, Placement::YourTurn);
-    assert_eq!(rows[0].activity, Activity::Asleep);
-    assert_eq!(rows[0].questions, 1);
-    assert_eq!(rows[0].watches, ["2", "3"]);
-    assert!(rows[1..].iter().all(|r| r.watches.is_empty()));
-    t.decide(
-        Event::Observe(
-            2,
-            Input::Read(Snapshot {
-                turn: Some(Turn {
-                    id: TurnId::from_u128(2),
-                    phase: Phase::Completed(4),
-                }),
-                goal: None,
-            }),
-        ),
-        4,
-    )
-    .unwrap();
-    let rows = t.dashboard(4, |_| Details::default());
-    assert!(rows[0].watches.is_empty());
 }

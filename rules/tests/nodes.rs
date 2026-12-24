@@ -20,108 +20,106 @@ fn scene(input: &str) -> (Nodes, Vec<Conversation>) {
             }
         })
         .collect();
-    let mut t = Team::default();
-    let mut details = std::collections::BTreeMap::new();
-    let mut done = vec![];
+    let mut rows = Vec::new();
     let now = 1_798_000_000;
     for (i, line) in chats.lines().enumerate() {
         let [pilot, state, count, nodes, name]: [&str; 5] =
             line.split('|').collect::<Vec<_>>().try_into().unwrap();
         let id = i as Id + 1;
         let turn = TurnId::from_u128(id.into());
-        let chat = t.chats.entry(id).or_default();
-        chat.pilot = (pilot != "0").then(|| pilot.parse().unwrap());
-        chat.see.watch = Watch::Current;
         let phase = match state {
             "cut" => Phase::Abandoned,
             "working" => Phase::Running(None),
             "approval" => Phase::Running(Some(Need::Permission)),
-            "waiting" => {
-                chat.wait = Some((
-                    turn,
-                    Wait {
-                        until: Some(now + 3600),
-                        ..Wait::default()
-                    },
-                ));
-                Phase::Completed(now - 1)
-            }
-            "done" => {
-                done.push((id, turn));
-                Phase::Completed(now - 1)
-            }
-            "returned" | "yours" => Phase::Completed(now - 1),
+            "waiting" | "done" | "returned" | "yours" => Phase::Completed(now - 1),
             _ => panic!("unknown example"),
         };
-        chat.see.latest.get_or_insert_default().turn = Some(Turn { id: turn, phase });
-        for j in 0..count.parse::<u64>().unwrap() {
-            t.ask(
+        let r = Rows {
+            watch: Watch::Current,
+            latest: Some(Snapshot {
+                turn: Some(Turn { id: turn, phase }),
+                goal: None,
+            }),
+            done: (state == "done").then_some((turn, now)),
+            ..Rows::default()
+        };
+        let questions: usize = count.parse().unwrap();
+        let mut row = r
+            .dashboard(
                 id,
-                100 * id + j,
-                Question {
-                    text: format!("Question {j}"),
-                    why: None,
-                    choices: vec![],
-                },
                 now,
+                Details {
+                    pilot: (pilot != "0").then(|| pilot.parse().unwrap()),
+                    reported: state == "returned",
+                    personal: (questions > 0).then_some(Status::Answer),
+                    last_activity: (questions > 0).then_some(now),
+                    waiting_for: (state == "waiting").then(|| {
+                        // The packing chain watches the next worker. Other waits use a timer.
+                        if (56..63).contains(&id) {
+                            vec![(id + 1).to_string()]
+                        } else {
+                            vec![]
+                        }
+                    }),
+                    name: name.into(),
+                    history: 1,
+                    started: Some(now - 60 * id),
+                    nodes: nodes
+                        .split_terminator(',')
+                        .map(|n| {
+                            let mut path = vec![];
+                            let mut id = Some(n);
+                            while let Some(s) = id {
+                                let node = &tree[s.parse::<usize>().unwrap() - 1];
+                                path.push(NodeRef {
+                                    id: node.id.clone(),
+                                    name: node.name.clone(),
+                                });
+                                id = node.parent.as_deref();
+                            }
+                            path.reverse();
+                            path
+                        })
+                        .collect(),
+                    ..Details::default()
+                },
             )
             .unwrap();
+        row.questions = questions;
+        row.mail = vec![Status::Answer; questions.saturating_sub(1)];
+        rows.push(row);
+    }
+    // Only the synthetic node preview needs this inherited location.
+    let mut people = vec![];
+    for row in &rows {
+        if matches!(row.section, Placement::Done | Placement::Member) {
+            continue;
         }
-        details.insert(id, (name, nodes));
-    }
-    // The packing chain waits on its next worker. Other sleeps use the timer.
-    for i in 56..63 {
-        if let Some((_, wait)) = t.chats.get_mut(&i).and_then(|c| c.wait.as_mut()) {
-            wait.targets.insert(i + 1, None);
+        let mut owner = row;
+        while owner.nodes.is_empty() {
+            let Some(pilot) = &owner.pilot else { break };
+            owner = &rows[pilot.parse::<usize>().unwrap() - 1];
         }
-    }
-    t.settle(now);
-    for (id, turn) in done {
-        t.decide(Event::Observe(id, Input::Done(turn)), now)
-            .unwrap();
-    }
-    let describe = |i| {
-        let (name, nodes) = details[&i];
-        Details {
-            name: name.into(),
-            history: 1,
-            started: Some(now - 60 * i),
-            nodes: nodes
-                .split_terminator(',')
-                .map(|n| {
-                    let mut path = vec![];
-                    let mut id = Some(n);
-                    while let Some(s) = id {
-                        let node = &tree[s.parse::<usize>().unwrap() - 1];
-                        path.push(NodeRef {
-                            id: node.id.clone(),
-                            name: node.name.clone(),
-                        });
-                        id = node.parent.as_deref();
-                    }
-                    path.reverse();
-                    path
-                })
+        if owner.id != row.id && !ATTENTION.contains(&row.section) {
+            continue;
+        }
+        people.push(Person {
+            id: row.id.clone(),
+            name: row.name.clone(),
+            agent: Agent::Codex,
+            section: row.section,
+            activity: row.activity,
+            reason: row.reason,
+            questions: row.questions,
+            nodes: owner
+                .nodes
+                .iter()
+                .map(|path| path.last().unwrap().id.clone())
                 .collect(),
-            ..Details::default()
-        }
-    };
-    let rows = t.dashboard(now, describe);
-    (
-        t.nodes(
-            tree.iter()
-                .map(|n| Node {
-                    id: n.id.clone(),
-                    name: n.name.clone(),
-                    parent: n.parent.clone(),
-                    tasks: n.tasks,
-                })
-                .collect(),
-            now,
-            describe,
-        ),
-        rows,
-    )
+        });
+    }
+    people.sort_by_key(|p| URGENCY.iter().position(|s| *s == p.section));
+    (Nodes { tree, people }, rows)
 }
 
 #[test]

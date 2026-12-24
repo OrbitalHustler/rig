@@ -1,7 +1,6 @@
-//! One projection for See and settled teams. Core supplies presentation data.
+//! Core supplies the facts for one conversation at a time.
 use crate::{team::*, *};
 use serde::Serialize;
-use std::collections::BTreeMap;
 use ts_rs::TS;
 
 #[derive(Default)]
@@ -170,24 +169,6 @@ pub struct Conversation {
     pub history: Option<String>,
 }
 
-fn subject(key: Cause, card: &Card) -> Party {
-    match key {
-        Cause::Reminder(i, _) | Cause::Wake(i, _) => Some(i),
-        _ => card.from,
-    }
-}
-
-fn notice(key: Cause) -> Status {
-    match key {
-        Cause::Message(_) => Status::Answer,
-        Cause::Result(..) => Status::Earlier,
-        Cause::Delivery(_) => Status::Delivery,
-        Cause::GoalReview(..) => Status::GoalReview,
-        Cause::Lost(_) => Status::Lost,
-        _ => Status::Handoff,
-    }
-}
-
 #[derive(Serialize, TS)]
 pub struct Named {
     pub id: String,
@@ -262,231 +243,100 @@ impl Rows {
 
     pub fn dashboard(&self, i: Id, now: Time, d: Details) -> Option<Conversation> {
         let view = self.view(now);
-        let context = Context {
-            asleep: d.waiting_for.is_some(),
-            pilot: d.pilot,
-            user_result: d.waiting_for.is_none() && !d.reported,
-            delegated: d.reported,
-            pending: d.pending_mail > 0,
-            undo: (view.section == Some(Section::Done)).then_some(Action::Undo),
-            ..Context::default()
-        };
-        project(i, self, view, d, context)
-    }
-}
-
-#[derive(Default)]
-struct Context {
-    pilot: Party,
-    user_result: bool,
-    delegated: bool,
-    asleep: bool,
-    pending: bool,
-    open: Vec<(Time, Cause)>,
-    undo: Option<Action>,
-}
-
-fn project(i: Id, rows: &Rows, view: View, d: Details, context: Context) -> Option<Conversation> {
-    use Placement::*;
-    let turn = rows.latest().turn;
-    let mut open = context.open;
-    let undo = context.undo;
-    let ended = match turn.map(|t| t.phase) {
-        Some(Phase::Completed(at) | Phase::Failed(at) | Phase::Interrupted(at)) => Some(at),
-        _ => None,
-    };
-    let (section, reason, since, action) = match view.state {
-        State::NeedsYou(need) => (
-            YourTurn,
-            match need {
-                Need::Permission => Status::Permission,
-                Need::Answer => Status::Answer,
-            },
-            None,
-            None,
-        ),
-        State::CutOff(a) => (
-            Interrupted,
-            Status::Stop(a.reason),
-            ended,
-            Some(Action::Done),
-        ),
-        State::Finished(a) if context.user_result => {
-            open.retain(|(_, key)| Some(*key) != turn.map(|t| Cause::Result(i, t.id)));
-            (YourTurn, Status::Stop(a.reason), ended, Some(Action::Done))
-        }
-        _ if !open.is_empty() => {
-            let (at, key) = open.remove(0);
-            (YourTurn, notice(key), Some(at), undo)
-        }
-        // Done settles the interruption. New work still needs the person
-        // to resume the conversation, even after the Undo window closes.
-        _ if context.pending && rows.held() => (Interrupted, Status::Pending, None, undo),
-        _ if let Some(request) = d.personal => (YourTurn, request, None, undo),
-        _ if d.leads_request && undo.is_some() => (Member, Status::Done, ended, undo),
-        State::Done { at, .. } if undo.is_some() && !d.put_away => {
-            (Done, Status::Done, Some(at), undo)
-        }
-        State::Working(Work::Running) => (Working, Status::Working, d.started, None),
-        _ if context.asleep => (Asleep, Status::Asleep, ended, None),
-        State::Working(Work::WaitingForGoalTurn) => (Working, Status::GoalGap, ended, None),
-        State::Finished(a) if !d.put_away && context.delegated => {
-            (Member, Status::Stop(a.reason), ended, None)
-        }
-        State::NoTurns if d.starting => (Working, Status::Starting, None, None),
-        _ if context.pending => (Working, Status::Pending, None, undo),
-        State::Finished(a) if !d.put_away && view.watch != Watch::Current => {
-            (Working, Status::Stop(a.reason), ended, None)
-        }
-        _ if d.leads_request => (Member, Status::Earlier, None, None),
-        _ => return None,
-    };
-    let section = if d.personal.is_some() {
-        YourTurn
-    } else {
-        section
-    };
-
-    let action = action.filter(|_| view.watch == Watch::Current);
-    Some(Conversation {
-        id: i.to_string(),
-        name: d.name,
-        turn: turn.map(|t| t.id.to_string()),
-        pilot: context.pilot.map(|p| p.to_string()),
-        nodes: d.nodes,
-        agent: d.agent,
-        line: d.line,
-        section,
-        activity: match view.state {
-            State::NeedsYou(_) => Activity::Waiting,
-            State::CutOff(_) => Activity::Interrupted,
-            State::Working(_) => Activity::Working,
-            _ if context.asleep => Activity::Asleep,
-            State::Finished(_) => Activity::Finished,
-            State::Done { .. } => Activity::Done,
-            State::NoTurns if d.starting => Activity::Working,
-            _ => Activity::Idle,
-        },
-        questions: 0,
-        watches: d.waiting_for.unwrap_or_default(),
-        reason,
-        waiting: (d.pending_mail > 0).then_some(d.pending_mail),
-        mail: open
-            .into_iter()
-            .map(|(_, key)| notice(key))
-            .chain((d.pending_mail > 0 && reason != Status::Pending).then_some(Status::Pending))
-            .collect(),
-        goal: view.goal,
-        since: d.last_activity.or(since),
-        watch: match view.watch {
-            Watch::Current => Watching::Current,
-            Watch::CatchingUp => Watching::CatchingUp,
-            Watch::NotWatching { since } => Watching::Lost(since),
-        },
-        history: action.map(|_| d.history.to_string()),
-        action,
-    })
-}
-
-impl Team {
-    pub fn dashboard(
-        &self,
-        now: Time,
-        mut details: impl FnMut(Id) -> Details,
-    ) -> Vec<Conversation> {
+        let asleep = d.waiting_for.is_some();
+        let pending = d.pending_mail > 0;
+        let undo = (view.section == Some(Section::Done)).then_some(Action::Undo);
         use Placement::*;
-        let mut inbox = BTreeMap::<Party, Vec<_>>::new();
-        for (key, card) in self.inbox(None) {
-            inbox
-                .entry(subject(key, card))
-                .or_default()
-                .push((card.at, key));
-        }
-        let mut rows = vec![];
-        let mut sections = BTreeMap::new();
-        for (&i, chat) in &self.chats {
-            let view = self.view(i, now);
-            let turn = chat.see.latest().turn;
-            let result = turn.map(|t| Cause::Result(i, t.id));
-            let receipt = result.and_then(|k| self.cards.get(&k));
-            let user_receipt = chat.held() || receipt.is_some_and(|c| c.holder.is_none());
-            let undo = self
-                .done(i)
-                .filter(|(_, at)| user_receipt && now.saturating_sub(*at) < RECENT)
-                .map(|_| Action::Undo);
-            let mut open = inbox.remove(&Some(i)).unwrap_or_default();
-            open.sort_unstable();
-            let d = details(i);
-            let order = d.order;
-            let context = Context {
-                pilot: chat.pilot,
-                user_result: receipt.is_some_and(|c| c.holder.is_none() && c.closed.is_none()),
-                delegated: receipt.is_some_and(|c| c.holder.is_some() && c.closed.is_none()),
-                asleep: self.asleep(i),
-                pending: self.inbox(Some(i)).next().is_some(),
-                open,
-                undo,
-            };
-            let questions = context
-                .open
-                .iter()
-                .filter(|(_, k)| matches!(self.cards[k].content, Content::Question(_)))
-                .count();
-            let Some(mut row) = project(i, &chat.see, view, d, context) else {
-                continue;
-            };
-            row.questions = questions;
-            // A saved paused goal may outlive the wait until dispatch.
-            if let Some((turn, wait)) = &chat.wait
-                && !self.cards.contains_key(&Cause::Wake(i, *turn))
-            {
-                row.watches = wait.targets.keys().map(Id::to_string).collect();
+        let turn = self.latest().turn;
+        let ended = match turn.map(|t| t.phase) {
+            Some(Phase::Completed(at) | Phase::Failed(at) | Phase::Interrupted(at)) => Some(at),
+            _ => None,
+        };
+        let (section, reason, since, action) = match view.state {
+            State::NeedsYou(need) => (
+                YourTurn,
+                match need {
+                    Need::Permission => Status::Permission,
+                    Need::Answer => Status::Answer,
+                },
+                None,
+                None,
+            ),
+            State::CutOff(a) => (
+                Interrupted,
+                Status::Stop(a.reason),
+                ended,
+                Some(Action::Done),
+            ),
+            State::Finished(a) if !asleep && !d.reported => {
+                (YourTurn, Status::Stop(a.reason), ended, Some(Action::Done))
             }
-            sections.insert(i, row.section);
-            rows.push((order, i, row));
-        }
-        // A delegated stop is context only. Omit branches with no visible pilot.
-        rows.retain(|&(_, mut i, ref row)| {
-            if row.section != Member {
-                return true;
+            // Done settles the interruption. New work still needs the person
+            // to resume the conversation, even after the Undo window closes.
+            _ if pending && self.held() => (Interrupted, Status::Pending, None, undo),
+            _ if let Some(request) = d.personal => (YourTurn, request, None, undo),
+            _ if d.leads_request && undo.is_some() => (Member, Status::Done, ended, undo),
+            State::Done { at, .. } if undo.is_some() && !d.put_away => {
+                (Done, Status::Done, Some(at), undo)
             }
-            while sections.get(&i) == Some(&Member) {
-                let Some(p) = self.chats[&i].pilot else {
-                    return false;
-                };
-                i = p;
+            State::Working(Work::Running) => (Working, Status::Working, d.started, None),
+            _ if asleep => (Asleep, Status::Asleep, ended, None),
+            State::Working(Work::WaitingForGoalTurn) => (Working, Status::GoalGap, ended, None),
+            State::Finished(a) if !d.put_away && d.reported => {
+                (Member, Status::Stop(a.reason), ended, None)
             }
-            sections.get(&i).is_some_and(|&s| s != Done)
-        });
-        rows.sort_by_key(|(order, _, _)| *order);
-        let mut out: Vec<_> = rows.into_iter().map(|(_, _, row)| row).collect();
-        // Open cards survive deletion. Never offer a link to a missing chat.
-        for (who, mut cards) in inbox {
-            cards.sort_unstable();
-            let (at, key) = cards.remove(0);
-            out.push(Conversation {
-                id: who.map_or_else(|| "rig".into(), |i| i.to_string()),
-                name: who.map_or_else(|| "Rig".into(), |i| format!("Deleted conversation {i}")),
-                turn: None,
-                pilot: None,
-                nodes: vec![],
-                agent: Agent::Rig,
-                line: None,
-                section: YourTurn,
-                activity: Activity::Idle,
-                questions: 0,
-                watches: vec![],
-                reason: notice(key),
-                waiting: None,
-                mail: cards.into_iter().map(|(_, key)| notice(key)).collect(),
-                goal: None,
-                since: Some(at),
-                watch: Watching::Current,
-                action: None,
-                history: None,
-            });
-        }
-        out
+            State::NoTurns if d.starting => (Working, Status::Starting, None, None),
+            _ if pending => (Working, Status::Pending, None, undo),
+            State::Finished(a) if !d.put_away && view.watch != Watch::Current => {
+                (Working, Status::Stop(a.reason), ended, None)
+            }
+            _ if d.leads_request => (Member, Status::Earlier, None, None),
+            _ => return None,
+        };
+        let section = if d.personal.is_some() {
+            YourTurn
+        } else {
+            section
+        };
+
+        let action = action.filter(|_| view.watch == Watch::Current);
+        Some(Conversation {
+            id: i.to_string(),
+            name: d.name,
+            turn: turn.map(|t| t.id.to_string()),
+            pilot: d.pilot.map(|p| p.to_string()),
+            nodes: d.nodes,
+            agent: d.agent,
+            line: d.line,
+            section,
+            activity: match view.state {
+                State::NeedsYou(_) => Activity::Waiting,
+                State::CutOff(_) => Activity::Interrupted,
+                State::Working(_) => Activity::Working,
+                _ if asleep => Activity::Asleep,
+                State::Finished(_) => Activity::Finished,
+                State::Done { .. } => Activity::Done,
+                State::NoTurns if d.starting => Activity::Working,
+                _ => Activity::Idle,
+            },
+            questions: 0,
+            watches: d.waiting_for.unwrap_or_default(),
+            reason,
+            waiting: pending.then_some(d.pending_mail),
+            mail: (pending && reason != Status::Pending)
+                .then_some(Status::Pending)
+                .into_iter()
+                .collect(),
+            goal: view.goal,
+            since: d.last_activity.or(since),
+            watch: match view.watch {
+                Watch::Current => Watching::Current,
+                Watch::CatchingUp => Watching::CatchingUp,
+                Watch::NotWatching { since } => Watching::Lost(since),
+            },
+            history: action.map(|_| d.history.to_string()),
+            action,
+        })
     }
 }
 
@@ -524,59 +374,4 @@ pub struct Person {
 pub struct Nodes {
     pub tree: Vec<Node>,
     pub people: Vec<Person>,
-}
-
-impl Team {
-    pub fn nodes(
-        &self,
-        tree: Vec<Node>,
-        now: Time,
-        mut details: impl FnMut(Id) -> Details,
-    ) -> Nodes {
-        // Even a pilot absent from the dashboard can locate an urgent worker.
-        let mut links = BTreeMap::new();
-        let rows = self.dashboard(now, |i| {
-            let d = details(i);
-            let ids: Vec<_> = d
-                .nodes
-                .iter()
-                .filter_map(|p| p.last().map(|n| n.id.clone()))
-                .collect();
-            if !ids.is_empty() {
-                links.insert(i, ids);
-            }
-            d
-        });
-        let mut people = Vec::new();
-        for row in rows {
-            if matches!(row.section, Placement::Done | Placement::Member)
-                || matches!(row.agent, Agent::Rig)
-            {
-                continue;
-            }
-            let id: Id = row.id.parse().unwrap();
-            let mut owner = id;
-            while !links.contains_key(&owner) {
-                let Some(pilot) = self.chats[&owner].pilot else {
-                    break;
-                };
-                owner = pilot;
-            }
-            if owner != id && !ATTENTION.contains(&row.section) {
-                continue;
-            }
-            people.push(Person {
-                id: row.id,
-                name: row.name,
-                agent: row.agent,
-                section: row.section,
-                reason: row.reason,
-                questions: row.questions,
-                activity: row.activity,
-                nodes: links.get(&owner).cloned().unwrap_or_default(),
-            });
-        }
-        people.sort_by_key(|p| URGENCY.iter().position(|s| *s == p.section));
-        Nodes { tree, people }
-    }
 }
