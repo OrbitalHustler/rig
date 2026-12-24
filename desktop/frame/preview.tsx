@@ -429,13 +429,7 @@ function App({ lot, reset }: { lot: boolean; reset: (lot: boolean) => void }) {
 				</div>
 			</Actions.Provider>
 			{panel === "find" && (
-				<Jump
-					list={list}
-					current={scope.id}
-					open={open}
-					go={go}
-					close={close}
-				/>
+				<Jump list={list} open={open} go={go} close={close} />
 			)}
 			{typeof panel === "object" && "edit" in panel && (
 				<Editor

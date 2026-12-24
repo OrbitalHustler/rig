@@ -48,7 +48,7 @@ type Hit = {
 	id: string;
 	group: string;
 	name: string;
-	about: string;
+	about?: string;
 	icon: ReactNode;
 	target?: Target;
 	heading?: string;
@@ -84,13 +84,11 @@ function matches(items: readonly Hit[], q: string) {
 }
 export function Jump({
 	list,
-	current,
 	open,
 	go,
 	close,
 }: {
 	list: Membership[];
-	current: string;
 	open: Navigate;
 	go: (id: string) => void;
 	close: () => void;
@@ -101,7 +99,6 @@ export function Jump({
 			id: s.id,
 			group: "Spaces",
 			name: s.name,
-			about: s.id === current ? "You are here" : "Space",
 			icon: Array.from(s.name).slice(0, 2).join(""),
 			needs: s.needs,
 		})),
@@ -125,12 +122,11 @@ export function Jump({
 			group: "Nodes",
 			target: page(n),
 			name: n.name,
-			about:
-				all
-					.path(n.id)
-					.slice(0, -1)
-					.map((n) => n.name)
-					.join(" / ") || "Node",
+			about: all
+				.path(n.id)
+				.slice(0, -1)
+				.map((n) => n.name)
+				.join(" / "),
 			icon: <Icon name="page" />,
 		})),
 	];
@@ -154,9 +150,11 @@ export function Jump({
 						<span className="hit-title" title={h.name}>
 							{h.name}
 						</span>
-						<span className="hit-path" title={h.about}>
-							{h.about}
-						</span>
+						{h.about && (
+							<span className="hit-path" title={h.about}>
+								{h.about}
+							</span>
+						)}
 						{h.number && <small>#{h.number}</small>}
 						{!!h.needs && <em>● {h.needs}</em>}
 					</span>

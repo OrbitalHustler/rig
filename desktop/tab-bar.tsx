@@ -294,7 +294,6 @@ export function TabBar({
 			{search && canNavigate && (
 				<Jump
 					list={workspace.scopes}
-					current={workspace.current.choice.id}
 					go={(id) => workspace.switchSpace(id)}
 					close={() => setSearch(false)}
 					open={async (target, mode) => {

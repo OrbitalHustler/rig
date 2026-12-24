@@ -8836,6 +8836,11 @@ for (const volume of ["few", "many"])
 			"All of this computer",
 			"Walking routes",
 		]);
+		await expect(dialog.locator(".hit-path")).toHaveCount(0);
+		await query.fill("Coastal walks");
+		await expect(dialog.locator(".hit-path")).toHaveCount(0);
+		await query.fill("Distances");
+		await expect(dialog.locator(".hit-path")).toHaveText(["Coastal walks"]);
 		for (const width of [1440, 1120, 760]) {
 			await d.resize(width, width === 1440 ? 900 : 760);
 			await query.fill("");
