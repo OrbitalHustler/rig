@@ -976,7 +976,7 @@ test("Chat follows one turn, preserves its anchor and ignores an old stream", as
 	assert.deepEqual(errors, []);
 });
 
-test("Only proven senders label otherwise identical messages", async (t) => {
+test("Chat keeps its header size and labels only commands and wakes", async (t) => {
 	const { page, errors } = await openRenderer(
 		t,
 		{ width: 1260, height: 710 },
@@ -1011,11 +1011,30 @@ test("Only proven senders label otherwise identical messages", async (t) => {
 	});
 	await page.getByRole("button", { name: "All conversations" }).click();
 	await page.locator(".session-open").first().click();
+	const dir = mkdtempSync(resolve("artifacts/chat-head-"));
+	console.log(dir);
+	for (const [width, height] of [
+		[1440, 1000],
+		[1120, 760],
+		[760, 480],
+	]) {
+		await page.setViewportSize({ width, height });
+		await page.screenshot({ path: `${dir}/${width}.png` });
+		const gaps = await page.locator(".chat-bar").evaluate((el) => {
+			const rect = el.getBoundingClientRect();
+			const badge = el.querySelector(".db-badge").getBoundingClientRect();
+			return [badge.top - rect.top, rect.bottom - badge.bottom];
+		});
+		assert.ok(
+			gaps.every((x) => x >= 10),
+			String(gaps),
+		);
+	}
 	const entries = page.locator(".read-entry");
 	await expect(entries).toHaveText([
-		"WindowHello",
-		"CommandHello",
-		"WakeHello",
+		"Hello",
+		"From a commandHello",
+		"Woken by RigHello",
 		"Hello",
 	]);
 	assert.deepEqual(errors, []);

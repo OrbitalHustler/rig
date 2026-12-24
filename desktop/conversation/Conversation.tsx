@@ -145,8 +145,13 @@ const Transcript = memo(function Transcript({
 									)
 								) : entry.kind === "message" ? (
 									<>
-										{entry.source && (
-											<div className="read-by">{entry.source}</div>
+										{(entry.source === "Command" ||
+											entry.source === "Wake") && (
+											<div className="read-by">
+												{entry.source === "Command"
+													? "From a command"
+													: "Woken by Rig"}
+											</div>
 										)}
 										<Message
 											item={entry}

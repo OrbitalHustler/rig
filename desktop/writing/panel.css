@@ -43,7 +43,4 @@
 	.chat:has(.write-box) {
 		overflow: auto;
 	}
-	.chat:has(.write-box) .chat-bar {
-		padding-block: 4px;
-	}
 }

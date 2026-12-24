@@ -29,6 +29,14 @@
 	margin: 0 auto;
 	border-inline: 0;
 }
+.chat .chat-bar,
+.chat-views {
+	flex: none;
+}
+.chat-bar button,
+.chat-views button {
+	height: auto;
+}
 .chat .chat-bar {
 	padding: 6px 12px;
 	gap: 4px;
@@ -137,10 +145,6 @@
 	}
 }
 @media (max-height: 480px) {
-	.chat-bar {
-		padding: 5px 10px;
-	}
-
 	.delegations > div {
 		padding-block: 1px;
 	}
@@ -191,9 +195,4 @@
 .chat-views button:last-child:not([aria-pressed]) {
 	margin-left: auto;
 	font-size: 12px;
-}
-@media (max-height: 480px) {
-	.chat-views button[aria-pressed] {
-		padding-block: 4px;
-	}
 }
