@@ -24,3 +24,14 @@
 .see-event strong {
 	color: var(--ink);
 }
+.delivery-issues {
+	max-height: 25%;
+	overflow: auto;
+	background: #211f1b;
+}
+.delivery-issues button {
+	color: #f3c37f;
+	max-width: 100%;
+	overflow: hidden;
+	text-align: left;
+}

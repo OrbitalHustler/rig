@@ -83,6 +83,7 @@ type Request =
 declare global {
 	interface Window {
 		pages: SeeBridge & {
+			act?: import("./writing/session").ActBridge["act"];
 			pageHistory: import("./page-history").HistoryRequests;
 			journalLinks(
 				page: number | null,

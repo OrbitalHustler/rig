@@ -17,6 +17,7 @@ export type Click = {
 export type DashboardProps = {
 	snapshot: Dashboard | null;
 	connected: boolean;
+	hasIssues?: boolean;
 	now: number;
 	open: Navigate;
 	act: (click: Click) => Promise<"applied" | "stale" | "failed" | "unknown">;
@@ -26,6 +27,7 @@ export type DashboardProps = {
 // for quiet rows in All and page panels. Conversation IDs are decimal Rig numbers.
 export type DashboardSnapshot = Dashboard & {
 	checkedIds: string[];
+	issues?: import("../writing/generated").DeliveryIssue[];
 	putAwayUndo: Click[];
 };
 

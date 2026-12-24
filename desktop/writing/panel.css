@@ -1,0 +1,49 @@
+.chat:has(.write-box) {
+	container: reader / inline-size;
+	--edge: var(--line);
+	--faint: var(--muted);
+	--raised: #292e36;
+}
+.chat .write-box {
+	max-height: 65%;
+	overflow: auto;
+}
+.chat .write-box textarea {
+	box-sizing: border-box;
+	line-height: 1.4;
+}
+.chat .permission pre {
+	overflow-wrap: anywhere;
+}
+.chat .outgoing {
+	margin: 12px 0 12px 10%;
+	padding: 12px;
+	background: #202730;
+	color: var(--ink);
+	border-radius: 12px;
+}
+.chat .outgoing button {
+	white-space: normal;
+	height: auto;
+	min-height: 26px;
+}
+.chat .outgoing .remove-queued {
+	color: var(--accent);
+}
+.chat:has(.write-box) .history {
+	min-height: 56px;
+}
+@media (max-height: 500px) {
+	.chat .write-box {
+		padding-block: 5px;
+	}
+	.chat .write-box .permissions {
+		max-height: 100px;
+	}
+	.chat:has(.write-box) {
+		overflow: auto;
+	}
+	.chat:has(.write-box) .chat-bar {
+		padding-block: 4px;
+	}
+}

@@ -5,9 +5,9 @@ use tokio_tungstenite::tungstenite::Message;
 
 const COMMAND: &str = "item/commandExecution/requestApproval";
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "lowercase")]
-enum Choice {
+pub(super) enum Choice {
     Accept,
     Decline,
 }

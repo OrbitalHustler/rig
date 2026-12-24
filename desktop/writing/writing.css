@@ -1,10 +1,10 @@
-.composer {
+.write-box {
 	flex: none;
 	padding: 12px 16px;
 	border-top: 1px solid var(--edge);
 	background: #16171a;
 }
-.composer textarea {
+.write-box textarea {
 	display: block;
 	font: inherit;
 	color: var(--ink);
@@ -18,7 +18,7 @@
 	resize: none;
 	overflow-y: auto;
 }
-.composer textarea::placeholder {
+.write-box textarea::placeholder {
 	color: var(--faint);
 }
 .write-actions,
@@ -85,7 +85,7 @@
 	white-space: pre-wrap;
 	border-radius: 6px;
 }
-.composer [role="status"],
+.write-box [role="status"],
 .outgoing small {
 	color: #edc188;
 	overflow-wrap: anywhere;
@@ -97,7 +97,7 @@
 	white-space: pre-wrap;
 }
 @container reader (max-width: 480px) {
-	.composer {
+	.write-box {
 		padding: 8px;
 	}
 	.write-actions button {
@@ -109,12 +109,12 @@
 	}
 }
 
-.composer .waiting,
+.write-box .waiting,
 .remove-queued {
 	font-size: 13px;
 	color: var(--faint);
 }
-.composer .waiting {
+.write-box .waiting {
 	margin-bottom: 8px;
 }
 .remove-queued {

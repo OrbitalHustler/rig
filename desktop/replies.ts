@@ -1,3 +1,4 @@
+import { writing as actWriting } from "./writing/session";
 export type Draft = { text: string; warning?: string } & (
 	| { state: "loading" | "blocked" }
 	| { state: "editing"; error?: string }
@@ -12,8 +13,10 @@ const empty: Draft = { text: "", state: "editing" };
 const listeners = new Set<() => void>();
 export function subscribe(listener: () => void) {
 	listeners.add(listener);
+	const unsubscribe = actWriting.subscribe(listener);
 	return () => {
 		listeners.delete(listener);
+		unsubscribe();
 	};
 }
 function update(id: string, draft: Draft) {
@@ -115,13 +118,15 @@ async function drain() {
 let frozen = false;
 export const replies = {
 	get dirty() {
-		return dirty.size > 0;
+		return dirty.size > 0 || actWriting.dirty;
 	},
 	get failures() {
-		return [...failed].map((id) => ({ id, text: drafts.get(id)?.text }));
+		return [...failed]
+			.map((id) => ({ id, text: drafts.get(id)?.text }))
+			.concat(actWriting.failures);
 	},
 	get failed() {
-		return failed.size > 0;
+		return failed.size > 0 || actWriting.failures.length > 0;
 	},
 	edit(id: string, text: string) {
 		if (frozen) return;
@@ -137,14 +142,17 @@ export const replies = {
 	},
 	async close() {
 		frozen = true;
+		const saved = actWriting.close();
 		await Promise.all(actions);
 		await flush();
-		return !dirty.size;
+		return (await saved) && !dirty.size;
 	},
 	resume() {
+		actWriting.resume();
 		frozen = false;
 	},
 	retry() {
+		actWriting.retry();
 		failed.clear();
 		void flush();
 		for (const listener of listeners) listener();

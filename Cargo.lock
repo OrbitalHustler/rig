@@ -1223,6 +1223,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "ts-rs",
  "which",
 ]
 

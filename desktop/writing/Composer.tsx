@@ -3,7 +3,10 @@ import type { Conversation } from "../dashboard/contract";
 import type { Action, Attempt, Mode, Request, Writing } from "./contract";
 import "./writing.css";
 
-type Props = { conversation: Conversation; writing: Writing };
+type Props = {
+	conversation: Pick<Conversation, "id" | "name" | "turn" | "watch">;
+	writing: Writing;
+};
 function ready({ conversation, writing }: Props) {
 	return conversation.watch === "current" && writing.work?.kind !== "stopping";
 }
@@ -14,10 +17,15 @@ export function Delivery({ attempt, ...props }: Props & { attempt: Attempt }) {
 	const held =
 		attempt.state === "Queued" && props.writing.work?.kind === "stopped";
 	return (
-		<div aria-live="polite" className="read-message outgoing" data-voice="user">
+		<div
+			data-attempt={attempt.id}
+			aria-live="polite"
+			className="read-message outgoing"
+			data-voice="user"
+		>
 			<div>{attempt.text}</div>
 			<small>{held ? "Waiting for you" : attempt.state}</small>
-			{held && (
+			{(held || attempt.removable) && attempt.removable !== false && (
 				<button
 					className="remove-queued"
 					type="button"
@@ -33,34 +41,35 @@ export function Delivery({ attempt, ...props }: Props & { attempt: Attempt }) {
 				</button>
 			)}
 			{attempt.warning && <div>{attempt.warning}</div>}
-			{(uncertain || attempt.state === "Not sent") && (
-				<div className="write-actions">
-					{uncertain && confirm && (
-						<>
-							<span>This could send a duplicate.</span>
-							<button type="button" onClick={() => setConfirm(false)}>
-								Cancel
-							</button>
-						</>
-					)}
-					<button
-						type="button"
-						disabled={!ready(props)}
-						onClick={() => {
-							if (uncertain && !confirm) {
-								setConfirm(true);
-								return;
-							}
-							props.writing.act(props.conversation.id, {
-								kind: "retry",
-								attempt: attempt.id,
-							});
-						}}
-					>
-						{uncertain && confirm ? "Send anyway" : "Send again"}
-					</button>
-				</div>
-			)}
+			{attempt.retryable !== false &&
+				(uncertain || attempt.state === "Not sent") && (
+					<div className="write-actions">
+						{uncertain && confirm && (
+							<>
+								<span>This could send a duplicate.</span>
+								<button type="button" onClick={() => setConfirm(false)}>
+									Cancel
+								</button>
+							</>
+						)}
+						<button
+							type="button"
+							disabled={!ready(props)}
+							onClick={() => {
+								if (uncertain && !confirm) {
+									setConfirm(true);
+									return;
+								}
+								props.writing.act(props.conversation.id, {
+									kind: "retry",
+									attempt: attempt.id,
+								});
+							}}
+						>
+							{uncertain && confirm ? "Send anyway" : "Send again"}
+						</button>
+					</div>
+				)}
 		</div>
 	);
 }
@@ -148,14 +157,15 @@ export function Composer(props: Props) {
 	const act = (action: Action) => writing.act(conversation.id, action);
 	const turn = conversation.turn;
 	const waiting = writing.queued;
+	const tooLong = new TextEncoder().encode(draft).length > 65536;
 	function send() {
-		if (disabled || !draft.trim()) return;
+		if (disabled || writing.sending || tooLong || !draft.trim()) return;
 		act({ kind: "send", turn, text: draft, mode });
 		setMode("Now");
 		field.current?.focus();
 	}
 	return (
-		<div className="composer">
+		<div className="composer write-box">
 			{requests.length > 0 && (
 				<div className="permissions">
 					{requests.map((request) => (
@@ -176,6 +186,7 @@ export function Composer(props: Props) {
 					after your next message, or Resume.
 				</div>
 			)}
+			{tooLong && <div role="status">Message exceeds 64 KiB</div>}
 			{writing.warning && <div role="status">{writing.warning}</div>}
 			<textarea
 				rows={1}
@@ -214,7 +225,7 @@ export function Composer(props: Props) {
 					{work && (
 						<button
 							type="button"
-							key={JSON.stringify(work)}
+							key={JSON.stringify([work, writing.change])}
 							disabled={disabled}
 							onClick={() =>
 								act({
@@ -233,8 +244,8 @@ export function Composer(props: Props) {
 					<button
 						type="button"
 						className="write-send"
-						key={JSON.stringify([turn, mode, draft])}
-						disabled={disabled || !draft.trim()}
+						key={JSON.stringify([mode, draft])}
+						disabled={disabled || writing.sending || tooLong || !draft.trim()}
 						onClick={send}
 					>
 						Send

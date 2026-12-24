@@ -1,0 +1,230 @@
+import type { Action } from "./contract";
+import type { ActReply, ActRequest, ActSnapshot } from "./generated";
+
+export type ActBridge = {
+	act(id: string, request: ActRequest): Promise<ActReply | undefined>;
+};
+
+const sessions = new Map<string, Writer>();
+let frozen = false;
+const listeners = new Set<() => void>();
+function publish() {
+	for (const fn of listeners) fn();
+}
+export const writing = {
+	for(id: string) {
+		let writer = sessions.get(id);
+		if (!writer) {
+			writer = new Writer(id);
+			sessions.set(id, writer);
+		}
+		return writer;
+	},
+	subscribe(fn: () => void) {
+		listeners.add(fn);
+		return () => {
+			listeners.delete(fn);
+		};
+	},
+	get failures() {
+		return [...sessions.values()]
+			.filter((w) => w.failed)
+			.map((w) => ({ id: w.id, text: w.words }));
+	},
+	get dirty() {
+		return [...sessions.values()].some((w) => w.dirty);
+	},
+	retry() {
+		for (const w of sessions.values()) if (w.failed) void w.flush();
+	},
+	async close() {
+		frozen = true;
+		await Promise.all([...sessions.values()].map((w) => w.flush()));
+		return !this.dirty;
+	},
+	resume() {
+		frozen = false;
+	},
+};
+
+// The editor outlives its panel. Reads, autosaves and submission share one
+// lane per conversation, including the read resolving a lost receipt.
+export class Writer {
+	snapshot?: ActSnapshot;
+	target?: string;
+	available = false;
+	failed = false;
+	busy = false;
+	warning = "";
+	draft = "";
+	private saved = "";
+	private pending?: { client: string; text: string };
+	private timer?: number;
+	private lane = Promise.resolve();
+	constructor(readonly id: string) {}
+	get dirty() {
+		return this.failed || this.draft !== this.saved || !!this.pending;
+	}
+	get words() {
+		return [this.pending?.text, this.draft].filter(Boolean).join("\n\n");
+	}
+	get sending() {
+		return this.pending?.text;
+	}
+	private enqueue<T>(task: () => Promise<T>) {
+		const result = this.lane.then(task);
+		this.lane = result.then(
+			() => {},
+			() => {},
+		);
+		return result;
+	}
+	private async call(request: ActRequest) {
+		return window.pages.act?.(this.id, request).catch(() => undefined);
+	}
+	private accept(reply?: ActReply) {
+		this.available = !!reply;
+		if (reply) {
+			// Only the first read initializes the editor. News never edits it.
+			if (!this.snapshot) this.draft = this.saved = reply.snapshot.draft;
+			this.snapshot = reply.snapshot;
+		}
+		publish();
+		return reply;
+	}
+	private async reload(resolve = !this.busy) {
+		const client = resolve ? (this.pending?.client ?? null) : null;
+		const reply = await this.call({ kind: "read", client });
+		if (client && reply) this.settle(reply);
+		return this.accept(reply);
+	}
+	read() {
+		return this.enqueue(() => this.reload());
+	}
+	private settle(reply: ActReply) {
+		const pending = this.pending;
+		if (!pending || reply.outcome === "unconfirmed") return;
+		if (reply.outcome !== "applied") {
+			this.draft = this.words;
+			this.warning = reply.message ?? "Not sent. Your message is still here.";
+		} else {
+			this.saved = "";
+			this.failed = false;
+			this.warning = reply.message ?? "";
+		}
+		this.pending = undefined;
+		if (this.dirty) this.schedule();
+	}
+	flush() {
+		clearTimeout(this.timer);
+		return this.enqueue(async () => {
+			if (this.busy && this.pending) return;
+			if (this.pending) await this.reload();
+			if (this.pending) {
+				this.failed = true;
+				publish();
+				return;
+			}
+			if (!this.dirty) return;
+			const text = this.draft;
+			const saved = await this.call({ kind: "edit", text });
+			const reply = saved ?? (await this.call({ kind: "read", client: null }));
+			if (reply?.snapshot.draft === text) {
+				this.saved = text;
+				this.warning = "";
+				this.failed = false;
+			} else {
+				this.failed = true;
+				this.warning =
+					reply?.message ?? "Draft not saved. Your words are still here.";
+			}
+			this.accept(reply);
+		});
+	}
+	private schedule() {
+		clearTimeout(this.timer);
+		this.timer = window.setTimeout(() => void this.flush(), 300);
+	}
+	act(action: Action, shown?: string) {
+		if (frozen) return;
+		if (action.kind === "edit") {
+			this.draft = action.text;
+			this.schedule();
+			publish();
+			return;
+		}
+		const s = this.snapshot;
+		if (!s?.current || !this.available || this.busy || this.pending) return;
+		const change = shown ?? s.change;
+		let request: ActRequest;
+		switch (action.kind) {
+			case "send": {
+				clearTimeout(this.timer);
+				const client = crypto.randomUUID();
+				this.pending = { client, text: action.text };
+				this.draft = "";
+				request = {
+					kind: "send",
+					client,
+					text: action.text,
+					mode: action.mode === "Now" ? "Now" : "Later",
+				};
+				break;
+			}
+			case "stop":
+				request = { kind: "stop", turn: action.turn, change };
+				break;
+			case "resume":
+				request = {
+					kind: "resume",
+					turn: action.turn,
+					change,
+					client: crypto.randomUUID(),
+				};
+				break;
+			case "remove": {
+				const queue = s.attempts.find((a) => a.id === action.attempt)?.queue;
+				if (!queue) return;
+				request = { kind: "remove", attempt: action.attempt, queue };
+				break;
+			}
+			case "retry":
+				request = {
+					kind: "retry",
+					attempt: action.attempt,
+					change,
+					client: crypto.randomUUID(),
+				};
+				break;
+			case "answer":
+				request = action;
+				break;
+		}
+		this.busy = true;
+		this.warning = "";
+		publish();
+		void this.enqueue(async () => {
+			const result = await this.call(request);
+			if (!result || result.outcome === "unconfirmed") {
+				this.warning = result?.message ?? "Reply lost. Checking what happened…";
+				publish();
+				const refreshed = await this.reload(true);
+				if (request.kind !== "send")
+					this.warning = refreshed
+						? (refreshed.message ?? "")
+						: "Action unconfirmed.";
+				if (this.pending) this.failed = true;
+			} else {
+				this.warning =
+					result.message ??
+					(result.outcome === "applied"
+						? ""
+						: "Conversation changed. Check before trying again.");
+				this.settle(result);
+				this.accept(result);
+			}
+			this.busy = false;
+			publish();
+		});
+	}
+}

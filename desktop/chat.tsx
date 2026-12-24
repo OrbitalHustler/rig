@@ -25,6 +25,7 @@ import {
 	subscribe,
 } from "./replies";
 import { type Turn, Turns } from "./turns";
+import { Outgoing, useWriting, WriteBox } from "./writing/Panel";
 
 function Composer({ id, turns }: { id: string; turns?: Turn[] }) {
 	useEffect(() => {
@@ -75,7 +76,7 @@ function Composer({ id, turns }: { id: string; turns?: Turn[] }) {
 		}
 	}
 	return (
-		<div className="composer">
+		<div className="composer legacy-reply">
 			<textarea
 				aria-label="Reply to Codex"
 				rows={2}
@@ -134,6 +135,7 @@ export function Chat({
 	close: () => void;
 }) {
 	const id = row.key;
+	const writer = useWriting(id, row.name ?? "Codex", see?.available ?? false);
 	const [selected, select] = useState<Assignment>();
 	const links = rows.flatMap((peer) => {
 		const outgoing = row.delegations?.[peer.key];
@@ -147,7 +149,7 @@ export function Chat({
 	const [error, setError] = useState("");
 	const [loading, setLoading] = useState(true);
 
-	const displayed = useRef<Turn[]>(undefined);
+	const atEnd = useRef(true);
 	const history = useRef<HTMLDivElement>(null);
 	const reading = useRef(false);
 	const refresh = useCallback(async () => {
@@ -162,15 +164,31 @@ export function Chat({
 			setError("");
 		} else setError(reply?.error ?? "Read failed");
 	}, [id]);
+	const version = writer?.change;
+	const readVersion = useRef<string>(undefined);
 	useEffect(() => {
+		if (loading && reading.current) return;
+		if (readVersion.current === version && !loading) return;
+		readVersion.current = version;
 		void refresh();
-	}, [refresh]);
+	}, [refresh, version, loading]);
 	useLayoutEffect(() => {
-		if (!journal && turns && displayed.current !== turns && history.current) {
-			displayed.current = turns;
-			history.current.scrollTop = history.current.scrollHeight;
+		if (journal || !turns || !history.current) return;
+		const editor = writer?.editor;
+		if (editor?.target && editor.snapshot) {
+			const item = history.current.querySelector<HTMLElement>(
+				`[data-attempt="${CSS.escape(editor.target)}"]`,
+			);
+			editor.target = undefined;
+			if (item) {
+				item.scrollIntoView({ block: "center" });
+				atEnd.current = false;
+				return;
+			}
 		}
-	}, [turns, journal]);
+		if (!writer || atEnd.current)
+			history.current.scrollTop = history.current.scrollHeight;
+	}, [turns, journal, writer]);
 	return (
 		<section aria-label="Codex conversation" className="chat">
 			<div className="chat-bar">
@@ -239,13 +257,21 @@ export function Chat({
 						{error}
 					</div>
 				)}
-				<div className="history" ref={history}>
+				<div
+					className="history"
+					ref={history}
+					onScroll={({ currentTarget: node }) => {
+						atEnd.current =
+							node.scrollHeight - node.scrollTop - node.clientHeight < 40;
+					}}
+				>
 					{turns?.length === 0 && "No messages yet"}
 					<Turns
 						turns={turns ?? []}
 						notify={select}
 						disabled={loading || !!error}
 					/>
+					{writer && <Outgoing panel={writer} turns={turns ?? []} />}
 				</div>
 				{selected && (
 					<Notify
@@ -255,7 +281,11 @@ export function Chat({
 						close={() => select(undefined)}
 					/>
 				)}
-				<Composer id={id} turns={loading || error ? undefined : turns} />
+				{writer ? (
+					<WriteBox panel={writer} />
+				) : (
+					<Composer id={id} turns={loading || error ? undefined : turns} />
+				)}
 			</div>
 		</section>
 	);

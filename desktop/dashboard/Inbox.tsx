@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Workspace } from "../workspace";
+import { writing } from "../writing/session";
 import type { Click, Navigate, SeeEvent } from "./contract";
 import { Dashboard } from "./Dashboard";
 import { type See, watch } from "./see";
@@ -52,8 +53,11 @@ export function Inbox({ workspace, see }: { workspace: Workspace; see: See }) {
 			setNotice("Conversation unavailable. Check All conversations.");
 			return;
 		}
-		if (row.provider === "codex") workspace.panel(null, row.key);
-		else {
+		if (row.provider === "codex") {
+			if ("attempt" in target && typeof target.attempt === "string")
+				writing.for(row.key).target = target.attempt;
+			workspace.panel(null, row.key);
+		} else {
 			const reply = await workspace.conversation(null, {
 				action: "open",
 				key: row.key,
@@ -66,8 +70,22 @@ export function Inbox({ workspace, see }: { workspace: Workspace; see: See }) {
 	return (
 		<div className="see-dashboard" hidden={!visible}>
 			{notice && <div role="alert">{notice}</div>}
+			{window.pages.act && see.snapshot?.issues?.length ? (
+				<section className="delivery-issues" aria-label="Unresolved delivery">
+					{see.snapshot.issues.map((issue) => (
+						<button
+							key={issue.attempt}
+							type="button"
+							onClick={() => open({ ...issue, kind: "conversation" })}
+						>
+							{issue.name} · Check delivery
+						</button>
+					))}
+				</section>
+			) : null}
 			<Dashboard
 				snapshot={see.snapshot}
+				hasIssues={!!window.pages.act && !!see.snapshot?.issues?.length}
 				now={now}
 				open={open}
 				act={(click) => see.act(click)}

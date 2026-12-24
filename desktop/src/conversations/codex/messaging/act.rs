@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 mod adapter;
 mod approval;
 mod tests;
+mod window;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 struct Binding {

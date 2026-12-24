@@ -12,6 +12,8 @@ export type Attempt = {
 		| "Not sent"
 		| "This may not have arrived";
 	removing?: boolean;
+	removable?: boolean;
+	retryable?: boolean;
 	warning?: string;
 };
 export type Request = { key: string } & (
@@ -37,7 +39,9 @@ export type Action =
 	| { kind: "answer"; key: string; decision: "accept" | "decline" };
 
 export type Writing = {
+	change?: string;
 	draft: string;
+	sending?: boolean;
 	queued: number;
 	requests: Request[];
 	// Running turn or any stopped or cut turn, even with no queue.

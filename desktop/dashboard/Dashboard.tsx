@@ -123,6 +123,7 @@ function Names({
 }
 
 export function Dashboard({
+	hasIssues,
 	snapshot,
 	connected,
 	now,
@@ -221,7 +222,10 @@ export function Dashboard({
 			) : null}
 			{sets.length || failed.length || terminal.length ? (
 				<div className="db-layout">
-					<Shortcuts sets={sets} complete={complete && !terminal.length} />
+					<Shortcuts
+						sets={sets}
+						complete={complete && !terminal.length && !hasIssues}
+					/>
 					<div
 						className="db-list"
 						ref={list}
@@ -323,7 +327,7 @@ export function Dashboard({
 						)}
 					</div>
 				</div>
-			) : (
+			) : hasIssues ? null : (
 				<div className="db-empty">
 					<Icon name="rig" />
 					{!complete ? (

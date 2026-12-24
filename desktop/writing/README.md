@@ -12,7 +12,7 @@ Private Codex 0.179.0 probes, generated v2 types and [delivery trials](../../exp
 
 ### One bubble per attempt
 
-Reuse desktop/replies.ts draft autosave by Rig UUID. Core commits target, mode, text and fresh `clientUserMessageId` before dispatch. Clear only the submitted draft after durable handoff. Preserve newer typing separately.
+Share the window close drain in desktop/replies.ts. Core commits target, mode, text and fresh `clientUserMessageId` before dispatch. Clear only the submitted draft after durable handoff. Preserve newer typing separately.
 
 | Evidence | Show |
 | --- | --- |
@@ -28,7 +28,7 @@ The transcript holds each attempt at send time. Use original order for ties. Lat
 
 Above the field show each `item/commandExecution/requestApproval` from the joined thread. Separate reason, environment, cwd, network host/protocol and extra permissions from the full selectable command. Wrap all lines, expose invisible controls, never substitute parsed actions. Buttons follow the details. Allow once uses offered `accept`. Deny uses `decline`. Twice it worked despite omission from availableDecisions, blocked execution and let the turn continue. Cancel interrupted. Unsupported kinds, incomplete commands and other approval types go to the terminal.
 
-Extend ReaderProps with draft, attempts (ID, text, mode, state, warning), turn, watch and requests. Scope callbacks to Rig ID. Edit text, send text and mode against the displayed turn, retry by attempt, stop by turn, decide by request key. Only the verified Window may decide. Core binds each key to daemon PID/start, request ID, thread, turn, item, optional approvalId and exact payload. Commit one choice while live before answering. Disable actions while stale or answering. Retire on serverRequest/resolved without assuming who answered. Replay only on identical pending reissue. Key buttons by target. Test held clicks, terminal resolution, restart, concurrent prompts and late replies at both widths.
+Extend ReaderProps with draft, attempts (ID, text, mode, state, warning), turn, watch and requests. Scope callbacks to Rig ID. Serialize edits and sends per conversation, retry by attempt, stop by turn, decide by request key. Only the verified Window may decide. Core binds each key to daemon PID/start, request ID, thread, turn, item, optional approvalId and exact payload. Commit one choice while live before answering. Disable actions while stale or answering. Retire on serverRequest/resolved without assuming who answered. Replay only on identical pending reissue. Key buttons by target. Test held clicks, terminal resolution, restart, concurrent prompts and late replies at both widths.
 
 ### Try the conversation preview
 
@@ -37,3 +37,10 @@ Open `/conversation/?scene=write` on desktop Vite. Try Now, then When it has tim
 These examples run entirely in memory with scripted replies. Following a conversation link and returning keeps the draft and reading position. The renderer takes a controlled draft and delivery snapshots. The host must apply edits immediately, keep a submitted draft until durable handoff, publish pending actions synchronously and reconcile replies by ID. Core persistence, provider calls and verification of the answering window remain integration work. No real command runs here.
 
 Run `RIG_CHROMIUM=/usr/sbin/chromium node desktop/conversation/check.mjs` to exercise writing and reading at 1440 and 760 pixels.
+
+
+### Desktop trial
+
+The optional Act bridge takes a Rig UUID and a [request generated from Rust](../src/conversations/codex/messaging/act/window.rs). Only the Electron fixture installs it. Regenerate with `RIG_UPDATE_ACT=1 cargo test -p rig-pages --lib generated_act_contract`. A dashboard notification prompts a fresh read. Change identifies the conversation state used by Stop, Resume and Send again. New text carries only client ID and mode. Core chooses start or steer when claiming the text.
+
+One editor per conversation keeps local changes across panel closes. In the single window, the editor reads its initial text once. Later reads never replace what is in the field. Saves and sends run in order on one connection. Core clears the saved draft in the same transaction as a new claim. A replay leaves newer words alone. Read with a client ID asks whether Core claimed that send, even after the attempt disappeared from the panel. Applied means claimed, including a delivery still in doubt. Missing or rejected restores the submitted words above any new typing. Unconfirmed keeps the words pending and blocks close until checked. Never repeat a submission to learn its outcome. Dashboard issues use decimal conversation numbers and attempt IDs, independent of the current turn.

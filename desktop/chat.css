@@ -20,7 +20,7 @@
 	color: var(--muted);
 }
 .chat-bar,
-.composer > div {
+.legacy-reply > div {
 	display: flex;
 	align-items: center;
 	gap: 6px;
@@ -31,7 +31,7 @@
 	border-bottom: 1px solid var(--line);
 }
 .chat-bar > div,
-.composer span {
+.legacy-reply span {
 	flex: 1;
 	min-width: 0;
 }
@@ -98,17 +98,17 @@
 	color: var(--ink);
 	line-height: 1.55;
 }
-.composer {
+.legacy-reply {
 	border: 1px solid #ffffff24;
 	border-radius: 10px;
 	margin: 12px;
 	padding: 10px;
 	background: #20242c;
 }
-.composer:focus-within {
+.legacy-reply:focus-within {
 	border-color: var(--accent);
 }
-.composer textarea {
+.legacy-reply textarea {
 	font: inherit;
 	width: 100%;
 	resize: none;
@@ -117,11 +117,11 @@
 	border: none;
 	outline: none;
 }
-.composer code {
+.legacy-reply code {
 	font-size: 11px;
 	color: var(--ink);
 }
-.composer button {
+.legacy-reply button {
 	background: #97baff22;
 	font-weight: 600;
 }
@@ -138,11 +138,11 @@
 	.chat-bar {
 		padding: 5px 10px;
 	}
-	.composer {
+	.legacy-reply {
 		margin: 6px;
 		padding: 6px;
 	}
-	.composer textarea {
+	.legacy-reply textarea {
 		height: 24px;
 		line-height: 20px;
 	}
@@ -152,22 +152,22 @@
 	.delegations button {
 		padding-block: 1px;
 	}
-	.composer span,
+	.legacy-reply span,
 	.chat-error {
 		max-height: 66px;
 		overflow: auto;
 	}
-	.composer:has(code) {
+	.legacy-reply:has(code) {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) auto;
 		align-items: center;
 		gap: 4px;
 		font-size: 12px;
 	}
-	.composer:has(code) > div {
+	.legacy-reply:has(code) > div {
 		display: contents;
 	}
-	.composer:has(code) span {
+	.legacy-reply:has(code) span {
 		grid-row: 2;
 		grid-column: 1 / -1;
 		line-height: 16px;

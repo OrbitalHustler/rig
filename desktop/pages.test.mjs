@@ -8020,3 +8020,343 @@ esac
 	assert.equal(readFileSync(creates, "utf8").trim().split("\n").length, 1);
 	await d.close();
 });
+
+// The only invented boundary is the Window bridge in this temporary preload.
+function inventedAct(context) {
+	const dirty = new Set(),
+		calls = [];
+	let fault,
+		replyLost = false,
+		release,
+		paused;
+	const state = {
+		change: "0",
+
+		draft: "From Core",
+		work: { kind: "running", turn: "t1" },
+		current: true,
+		requests: [],
+		attempts: [],
+		warning: null,
+	};
+	function publish(patch) {
+		Object.assign(state, patch);
+		state.change = String(Number(state.change) + 1);
+		for (const notify of dirty) notify();
+	}
+	context.exposeInMainWorld("actTrial", {
+		loseEditThenRefuse: () => {
+			fault = "edit";
+		},
+		publish,
+		calls: () => calls,
+		lose: () => {
+			replyLost = true;
+		},
+		pause: () => {
+			paused = new Promise((resolve) => {
+				release = resolve;
+			});
+		},
+		release: () => {
+			release();
+			paused = undefined;
+		},
+		snapshot: () => state,
+	});
+	return {
+		onDashboard: (fn) => {
+			dirty.add(fn);
+			return () => dirty.delete(fn);
+		},
+		dashboard: async () => ({
+			checkedIds: ["1"],
+			rows: [],
+			total: 1,
+			checked: 1,
+			putAwayUndo: [],
+			terminal: [],
+			failed: [],
+			issues: state.attempts
+				.filter((a) => a.state === "unknown")
+				.map((a) => ({ id: "1", name: "Codex #1", attempt: a.id })),
+		}),
+		act: async (id, request) => {
+			const r = request;
+			calls.push({ id, ...r });
+			const reply = (outcome = "applied") => ({
+				snapshot: state,
+				outcome,
+				message: null,
+			});
+			if (fault === "read" && r.kind === "read") {
+				fault = "send";
+				return undefined;
+			}
+			if (r.kind === "read")
+				return reply(
+					r.client && !state.attempts.some((a) => a.client === r.client)
+						? "missing"
+						: "applied",
+				);
+			if (paused) await paused;
+			if (fault === "edit" && r.kind === "edit") {
+				state.draft = r.text;
+				fault = "read";
+				return undefined;
+			}
+			if (fault === "send" && r.kind === "send") {
+				fault = undefined;
+				return reply("rejected");
+			}
+			if (r.change !== undefined && r.change !== state.change)
+				return reply("rejected");
+			if (r.kind === "send" || r.kind === "edit") {
+				state.draft = r.kind === "edit" ? r.text : "";
+				if (state.draft === "Keep at close") console.log("Saved at close");
+			}
+			if (r.kind === "send") {
+				const later = r.mode === "Later";
+				state.attempts.push({
+					id: r.client,
+					client: r.client,
+					text: r.text,
+					mode: r.mode,
+					atMs: Date.now(),
+					state: later ? "queued" : "unknown",
+					queue: later ? "q" : null,
+					removing: false,
+					retryable: !later,
+					warning: null,
+				});
+				if (!later) state.work = { kind: "running", turn: "t2" };
+			}
+			if (r.kind === "retry" || r.kind === "remove")
+				state.attempts = state.attempts.filter((a) => a.id !== r.attempt);
+			if (r.kind === "stop") state.work = { kind: "stopped", turn: r.turn };
+			if (r.kind === "resume") state.work = { kind: "running", turn: "t3" };
+			if (r.kind === "answer")
+				state.requests = state.requests.filter((q) => q.key !== r.key);
+			publish({});
+			if (replyLost) {
+				replyLost = false;
+				return undefined;
+			}
+			return reply();
+		},
+	};
+}
+
+test("Act panel sends once, keeps drafts and exposes the exact approval and uncertain delivery", async (t) => {
+	const checkout = desktopCheckout(t);
+	symlinkSync(resolve("target"), join(checkout, "target"));
+	const d = desktop(t, join(checkout, "desktop/main.cjs"));
+	const daemon = await sharedDaemon(t, d.home);
+	const preload = join(checkout, "desktop/preload.cjs");
+	const marker = 'contextBridge.exposeInMainWorld("pages", {';
+	writeFileSync(
+		preload,
+		readFileSync(preload, "utf8").replace(
+			marker,
+			`${marker}\n...(${inventedAct.toString()})(contextBridge),`,
+		),
+	);
+	const win = await d.launch(d.profile, undefined, [1440, 850]);
+	const button = (name) => win.getByRole("button", { name, exact: true });
+	const field = win.getByRole("textbox", { name: "Message" });
+	const calls = async (kind) =>
+		(await win.evaluate(() => window.actTrial.calls())).filter(
+			(r) => r.kind === kind,
+		);
+	const publish = (patch) =>
+		win.evaluate((s) => window.actTrial.publish(s), patch);
+	for (const name of ["All conversations", "New Codex", "Start Codex"])
+		await button(name).click();
+	const row = win.locator(".session-open").first();
+	await expect(row).toBeVisible();
+	const [thread] = daemon.threads.values();
+	thread.turns = [
+		{
+			id: "old",
+			status: "completed",
+			items: [
+				{
+					type: "userMessage",
+					clientId: null,
+					content: [{ type: "text", text: "Where do we start?" }],
+				},
+				{
+					type: "agentMessage",
+					phase: "final_answer",
+					text: "Start at the lighthouse and follow the coastal path.",
+				},
+			],
+		},
+	];
+	await row.click();
+	await expect(field).toHaveValue("From Core");
+	await field.fill("Keep this draft");
+	await expect
+		.poll(() => win.evaluate(() => window.actTrial.snapshot().draft))
+		.toBe("Keep this draft");
+	await button("Close conversation").click();
+	await row.click();
+	await expect(field).toHaveValue("Keep this draft");
+	await button("When it has time").click();
+	await field.press("Enter");
+	await expect(win.locator(".outgoing")).toContainText("Queued");
+	await button("Stop").click();
+	await expect(win.getByText(/1 message waits/)).toBeVisible();
+	await button("Remove").click();
+	await expect(win.locator(".outgoing")).toHaveCount(0);
+	await button("Resume").click();
+	await button("Stop").click();
+	await expect(button("Resume")).toBeVisible();
+	await win.evaluate(() => {
+		window.actTrial.lose();
+		window.actTrial.pause();
+	});
+	await field.fill("Look at the tide first");
+	await field.press("Enter");
+	await expect.poll(async () => (await calls("send")).length).toBe(2);
+	await field.fill("And the weather");
+	await win.evaluate(() => window.actTrial.release());
+	await expect(win.getByText("This may not have arrived")).toBeVisible();
+	await expect(field).toHaveValue("And the weather");
+	await expect
+		.poll(() => win.evaluate(() => window.actTrial.snapshot().draft))
+		.toBe("And the weather");
+	assert.deepEqual(
+		(await calls("send")).map((r) => r.mode),
+		["Later", "Now"],
+	);
+	await button("Back").click();
+	await button("Conversations").click();
+	await win.getByRole("button", { name: /Codex #1 · Check delivery/ }).click();
+	await expect(win.getByText("Look at the tide first")).toBeVisible();
+	await button("Send again").click();
+	assert.equal((await calls("retry")).length, 0);
+	await button("Send anyway").click();
+	await expect(win.locator(".outgoing")).toHaveCount(0);
+	assert.notEqual(
+		(await calls("retry"))[0].client,
+		(await calls("send"))[1].client,
+	);
+	const prompt = {
+		kind: "command",
+		key: "a",
+		command: "printf 'Check the tide' > tide.txt\necho done\u202e",
+		cwd: "/walks",
+		environmentId: "local",
+		reason: "Save a plan?",
+		networkApprovalContext: null,
+		additionalPermissions: null,
+		accept: true,
+		answering: false,
+	};
+	await publish({ requests: [prompt] });
+	await expect(win.locator(".permission pre")).toHaveText(
+		prompt.command.replace("\u202e", "⟦U+202E⟧"),
+	);
+	await d.shot("act-wide");
+	await d.resize(760, 680);
+	await d.shot("act-narrow");
+	await button("Allow").hover();
+	await win.mouse.down();
+	await publish({
+		requests: [{ ...prompt, key: "new", reason: "New command" }],
+	});
+	await expect(win.getByText("New command")).toBeVisible();
+	await win.mouse.up();
+	assert.equal((await calls("answer")).length, 0);
+	await button("Deny").click();
+	await expect(button("Deny")).toHaveCount(0);
+	await publish({ requests: [{ ...prompt, key: "b" }] });
+	await button("Allow").click();
+	await expect(button("Allow")).toHaveCount(0);
+	assert.deepEqual(
+		(await calls("answer")).map((r) => [r.key, r.decision]),
+		[
+			["new", "decline"],
+			["b", "accept"],
+		],
+	);
+	await field.fill("My local draft");
+	await publish({ warning: "News during typing" });
+	await expect(win.getByText("News during typing")).toBeVisible();
+	await expect(field).toHaveValue("My local draft");
+	await expect
+		.poll(() => win.evaluate(() => window.actTrial.snapshot().draft))
+		.toBe("My local draft");
+	// A pressed control belongs to the change that was on screen.
+	const stop = button("Stop");
+	const before = (await calls("stop")).length;
+	await stop.hover();
+	await win.mouse.down();
+	await publish({ warning: "New information" });
+	await expect(win.getByText("New information")).toBeVisible();
+	await win.mouse.up();
+	await expect(stop).toBeEnabled();
+	assert.equal((await calls("stop")).length, before);
+	await win.evaluate(() => window.actTrial.lose());
+	await stop.click();
+	await expect(button("Resume")).toBeEnabled();
+	await publish({ warning: "Updated after stop" });
+	await expect(win.getByText("Updated after stop")).toBeVisible();
+	await expect(win.getByText(/Checking what happened/)).toHaveCount(0);
+	assert.equal((await calls("stop")).length, before + 1);
+	await button("Resume").click();
+	await expect(stop).toBeEnabled();
+
+	// A pre-send autosave must never clean the new editor, even on identical text.
+	await win.evaluate(() => window.actTrial.pause());
+	await field.fill("A");
+	await expect.poll(async () => (await calls("edit")).at(-1).text).toBe("A");
+	await field.fill("AB");
+	await field.press("Enter");
+	await field.fill("A");
+	await win.evaluate(() => window.actTrial.release());
+	await expect.poll(async () => (await calls("send")).at(-1).text).toBe("AB");
+	await expect(stop).toBeEnabled();
+	await expect
+		.poll(() => win.evaluate(() => window.actTrial.snapshot().draft))
+		.toBe("A");
+	assert.equal((await calls("send")).filter((r) => r.text === "AB").length, 1);
+	await button("Close conversation").click();
+	await row.click();
+	await expect(field).toHaveValue("A");
+
+	// A rejected send cannot certify a preceding edit whose reply and readback were lost.
+	await win.evaluate(() => {
+		window.actTrial.loseEditThenRefuse();
+		window.actTrial.pause();
+	});
+	await field.fill("B");
+	await expect.poll(async () => (await calls("edit")).at(-1).text).toBe("B");
+	await field.fill("A");
+	await field.press("Enter");
+	await win.evaluate(() => window.actTrial.release());
+	await expect.poll(async () => (await calls("send")).at(-1).text).toBe("A");
+	await expect(field).toHaveValue("A");
+	await expect
+		.poll(() => win.evaluate(() => window.actTrial.snapshot().draft))
+		.toBe("A");
+
+	// A later refresh must not bring the submitted words back.
+	await field.fill("Last message");
+	await field.press("Enter");
+	await expect
+		.poll(async () => (await calls("send")).at(-1).text)
+		.toBe("Last message");
+	await publish({ warning: "After submission" });
+	await expect(win.getByText("After submission")).toBeVisible();
+	await expect(field).toHaveValue("");
+	assert.equal(await win.evaluate(() => window.actTrial.snapshot().draft), "");
+	assert.equal((await calls("remove"))[0].queue, "q");
+	const closed = win.waitForEvent(
+		"console",
+		(msg) => msg.text() === "Saved at close",
+	);
+	await field.fill("Keep at close");
+	await Promise.all([closed, d.close()]);
+});
