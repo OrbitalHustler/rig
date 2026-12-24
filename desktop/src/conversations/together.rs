@@ -16,6 +16,7 @@ pub(crate) mod delivery;
 pub(crate) mod door;
 pub(crate) mod folder;
 pub(super) mod goals;
+pub(crate) mod team;
 #[cfg(test)]
 mod tests;
 use rig_rules::{Rows, Stop, Time, TurnId, team::Id};
@@ -81,17 +82,20 @@ pub(super) fn record(
     reason: &str,
     at: Time,
 ) -> Result<bool> {
-    if reason == "Finished" && pending_turn(tx, subject, turn)? {
+    if reason == "Finished"
+        && (pending_turn(tx, subject, turn)? || ended_asleep(tx, subject, turn)?)
+    {
         return Ok(false);
     }
     let turn = turn.to_string();
     let inserted = tx.execute(
-        "INSERT INTO team_stop(subject,turn,reason,at,words)
-         VALUES(?1,?2,?3,?4,(SELECT json_extract(s.line,'$.text') FROM see s
-                 JOIN conversations c USING(rig) WHERE c.number=?1 AND s.turn=?2
-                 AND json_extract(s.line,'$.kind')='reply'))
+        "INSERT INTO team_stop(subject,turn,reason,at,words,pilot)
+         SELECT c.number,?2,?3,?4,
+            CASE WHEN s.turn=?2 AND json_extract(s.line,'$.kind')='reply' THEN json_extract(s.line,'$.text') END,
+            CASE WHEN ?5 AND s.baseline IS NOT ?2 THEN c.pilot END
+         FROM conversations c LEFT JOIN see s USING(rig) WHERE c.number=?1
          ON CONFLICT(subject,turn) DO NOTHING",
-        params![subject, turn, reason, at],
+        params![subject, turn, reason, at, matches!(reason,"Finished"|"Failed"|"Goal stalled"|"Done")],
     )?;
     if inserted == 0 {
         return Ok(false);
@@ -100,8 +104,14 @@ pub(super) fn record(
     tx.execute(
         "UPDATE team_wait SET notice=CASE WHEN deadline<=?1 THEN json_object('reason','Deadline')
                                           ELSE ?2 END, ready=?1
-         WHERE notice IS NULL AND caller IN (SELECT caller FROM team_target WHERE subject=?3)",
-        params![at, json!({"results":[result]}).to_string(), subject],
+         WHERE notice IS NULL AND (caller IN (SELECT caller FROM team_target WHERE subject=?3)
+              OR caller=(SELECT pilot FROM team_stop WHERE id=?4))",
+        params![
+            at,
+            json!({"results":[result]}).to_string(),
+            subject,
+            result.id
+        ],
     )?;
     Ok(true)
 }
@@ -160,6 +170,14 @@ struct Request {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 enum Command {
+    New {
+        name: String,
+        why: String,
+    },
+    Add {
+        target: String,
+        why: String,
+    },
     Wait {
         targets: Vec<String>,
         after: Option<Time>,
@@ -184,9 +202,8 @@ fn number(db: &Connection, who: &str) -> Result<Id> {
         params![who,short.parse::<i64>().ok()],
         |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
     ).optional()?;
-    let (id, provider, bound) = binding.context(Refusal(
-        "That conversation isn’t in this profile. Wait works only here.".into(),
-    ))?;
+    let (id, provider, bound) =
+        binding.context(Refusal("That conversation isn’t in this profile.".into()))?;
     ensure!(
         provider == "codex",
         Refusal("Rig can open Claude but cannot tell when it finishes.".into())
@@ -203,6 +220,39 @@ fn subject(db: &Connection, id: Id) -> Result<(String, Rows)> {
 }
 
 fn ready(tx: &Transaction<'_>, caller: Id, now: Time) -> Result<Option<Notice>> {
+    let wait = wait_results(tx, caller, now)?;
+    reports(tx, caller, wait, false)
+}
+
+// Waiting follows the latest result of each target. Reporting preserves
+// every stop, even two from the same worker or an earlier unconfirmed one.
+fn reports(
+    tx: &Transaction<'_>,
+    caller: Id,
+    wait: Option<Notice>,
+    automatic: bool,
+) -> Result<Option<Notice>> {
+    let mut q = tx.prepare_cached(
+        "SELECT id,subject,turn,reason,at,words FROM team_stop
+         WHERE pilot=?1 AND NOT seen AND (NOT ?2 OR client IS NULL) ORDER BY id",
+    )?;
+    let mut notice = wait;
+    for item in q.query_map(params![caller, automatic], ResultAt::read)? {
+        notice
+            .get_or_insert_with(|| Notice {
+                results: Vec::new(),
+                reason: None,
+            })
+            .results
+            .push(item?);
+    }
+    if let Some(n) = &mut notice {
+        n.results.sort_unstable_by_key(|r| r.id);
+    }
+    Ok(notice)
+}
+
+fn wait_results(tx: &Transaction<'_>, caller: Id, now: Time) -> Result<Option<Notice>> {
     let waiting = tx
         .query_row(
             "SELECT notice, deadline, client IS NOT NULL OR withdrawn FROM team_wait WHERE caller=?",
@@ -228,12 +278,14 @@ fn ready(tx: &Transaction<'_>, caller: Id, now: Time) -> Result<Option<Notice>> 
         _ => return Ok(None),
     };
     // The first event wins the race. Collect every observed ending at the
-    // instant of the claim (or the synchronous reply), then freeze that set.
+    // instant of the claim (or the synchronous reply). A pilot's own reports
+    // stay in team_stop so a withdrawn wait cannot replay a delivered report.
     let mut stops = tx.prepare_cached(
         "SELECT s.id,s.subject,s.turn,s.reason,s.at,s.words FROM team_target t
            JOIN team_look l USING(caller,subject)
            JOIN team_stop s ON s.subject=t.subject AND s.id>l.through
-           WHERE t.caller=? AND s.id=(SELECT max(id) FROM team_stop WHERE subject=t.subject)
+           WHERE t.caller=? AND s.pilot IS NOT t.caller
+             AND s.id=(SELECT max(id) FROM team_stop WHERE subject=t.subject)
            ORDER BY s.id",
     )?;
     notice.results = stops
@@ -245,6 +297,10 @@ fn ready(tx: &Transaction<'_>, caller: Id, now: Time) -> Result<Option<Notice>> 
 fn consume(tx: &Transaction<'_>, caller: Id, notice: &Notice) -> Result<()> {
     for r in &notice.results {
         advance(tx, caller, r.subject, r.id)?;
+        tx.execute(
+            "UPDATE team_stop SET seen=1 WHERE id=? AND pilot=?",
+            [r.id, caller],
+        )?;
     }
     tx.execute("DELETE FROM team_wait WHERE caller=?", [caller])?;
     Ok(())
@@ -280,7 +336,7 @@ pub(super) fn sleeping(db: &Connection, number: Id, rows: &Rows) -> Result<bool>
 pub(super) fn ended_asleep(db: &Connection, caller: Id, turn: TurnId) -> Result<bool> {
     Ok(db.query_one(
         "SELECT coalesce((SELECT json_extract(answer,'$.waiting') FROM team_request
-         WHERE caller=? AND turn=? ORDER BY rowid DESC LIMIT 1),0)",
+         WHERE caller=? AND turn=? AND json_type(answer,'$.waiting') IS NOT NULL ORDER BY rowid DESC LIMIT 1),0)",
         params![caller, turn.to_string()],
         |r| r.get(0),
     )?)
@@ -374,26 +430,14 @@ impl Request {
         if let Some(saved) = self.replay(&tx, caller)? {
             return Ok(saved);
         }
-        let (_, rows) = subject(&tx, caller)?;
-        ensure!(
-            live.watch(&self.rig) == Watch::Current
-                && rows
-                    .latest()
-                    .turn
-                    .is_some_and(|t| t.id == turn && matches!(t.phase, Phase::Running(_))),
-            Refusal("Rig cannot confirm your current turn. Check the conversation.".into())
-        );
-        tx.execute(
-            "INSERT INTO team_request(id,caller,turn,created,command) VALUES(?,?,?,?,?)",
-            params![
-                self.id,
-                caller,
-                turn.to_string(),
-                self.created,
-                serde_json::to_string(&self.command)?
-            ],
-        )?;
+        self.begin(&tx, live, caller, turn)?;
         let mut answer = match &self.command {
+            Command::New { .. } => {
+                unreachable!("a new launch reserves before crossing the provider")
+            }
+            Command::Add { target, .. } => {
+                team::add(&tx, live, caller, number(&tx, target)?, &self.id, at)?
+            }
             Command::Wait { targets, after } => {
                 self.declare(&tx, live, caller, targets, *after, at)?
             }
@@ -424,6 +468,29 @@ impl Request {
                 .insert(self.rig.clone(), goals::Permission::new(turn));
         }
         Ok(answer)
+    }
+
+    fn begin(&self, tx: &Transaction<'_>, live: &Live, caller: Id, turn: TurnId) -> Result<()> {
+        let (_, rows) = subject(tx, caller)?;
+        ensure!(
+            live.watch(&self.rig) == Watch::Current
+                && rows
+                    .latest()
+                    .turn
+                    .is_some_and(|t| t.id == turn && matches!(t.phase, Phase::Running(_))),
+            Refusal("Rig cannot confirm your current turn. Check the conversation.".into())
+        );
+        tx.execute(
+            "INSERT INTO team_request(id,caller,turn,created,command) VALUES(?,?,?,?,?)",
+            params![
+                self.id,
+                caller,
+                turn.to_string(),
+                self.created,
+                serde_json::to_string(&self.command)?
+            ],
+        )?;
+        Ok(())
     }
 
     fn save(&self, tx: &Transaction<'_>, answer: &Value) -> Result<()> {

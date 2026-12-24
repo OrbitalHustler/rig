@@ -276,6 +276,11 @@ function openWindow(diagnostics) {
 			return error instanceof Disconnected ? "unknown" : "failed";
 		}
 	}
+	ipcMain.handle("pilotChange", (event, request, accept) => {
+		if (!trusted(event) || !valid(request) || typeof accept !== "boolean")
+			return "failed";
+		return changeDashboard({ op: "pilotChange", request, accept });
+	});
 	ipcMain.handle("pauseWakes", (event, paused) => {
 		if (!trusted(event) || typeof paused !== "boolean") return "failed";
 		return changeDashboard({ op: "pauseWakes", paused });

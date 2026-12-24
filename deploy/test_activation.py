@@ -19,6 +19,8 @@ from unittest.mock import patch
 
 import test_launcher
 
+schema = runpy.run_path(Path(__file__).resolve().parents[1] / "tests/schema.py")["schema"]
+
 
 # Replace only the expensive build. Keep selection, process control and storage.
 SWITCH = """
@@ -971,14 +973,12 @@ exec "$0" "$@"
         # reverse-engineering the preceding schema in this restore fixture.
         database = self.profile / "pages.sqlite"
         baseline = self.profile / "baseline.sqlite"
-        migrations = Path(__file__).resolve().parents[1] / "desktop/src/migrations"
+        baseline.write_bytes(schema(6))
         with closing(sqlite3.connect(baseline)) as db:
-            db.executescript((migrations / "6.sql").read_text())
             db.executescript("""
                 INSERT INTO pages(id,token,title,body) VALUES(42,'test','Title','Before λ');
                 INSERT INTO pages(id,token,title) VALUES(43,'keep','Retained');
                 INSERT INTO conversations(rig,cwd,account,root,page) VALUES('old','nodes/42','a','r',42);
-                PRAGMA user_version=6;
             """)
         baseline.replace(database)
         (tree / "target/debug/rig-core").write_text('#!/bin/sh\nif [ "$1" = backup ]; then exec "$TEST_CORE" "$@"; fi\ntest "$1" = schema && echo 6\n')

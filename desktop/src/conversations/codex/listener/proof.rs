@@ -160,9 +160,16 @@ fn catch_up_stops_at_previous_inclusive_and_returns_oldest_first() -> Result<()>
     let StageResult::More(first) = CatchUp::begin(&t, read(), &json!("a"))? else {
         panic!()
     };
-    let StageResult::Ready(gap) = first.page(json!({"data":[header(0)],"nextCursor":null}))? else {
+    let post = "019abc00-0001-7000-8000-000000000003";
+    let mut fresh = header(3);
+    fresh["id"] = json!(post);
+    let StageResult::Ready(gap) =
+        first.page(json!({"data":[fresh,header(0)],"nextCursor":null}))?
+    else {
         panic!()
     };
-    assert!(gap.gap && gap.earlier.is_empty());
+    assert!(gap.gap);
+    assert_eq!(gap.earlier.len(), 1);
+    assert_eq!(gap.earlier[0].0.id.to_string(), post);
     Ok(())
 }

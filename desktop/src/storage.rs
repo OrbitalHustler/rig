@@ -37,6 +37,10 @@ pub enum PageOperation {
         rig: String,
         request: conversations::codex::act::window::ActRequest,
     },
+    PilotChange {
+        request: String,
+        accept: bool,
+    },
     PauseWakes {
         paused: bool,
     },
@@ -89,6 +93,7 @@ impl PageOperation {
             Self::JournalCommit(_) => "journalCommit",
             Self::List => "list",
             Self::Dashboard => "dashboard",
+            Self::PilotChange { .. } => "pilotChange",
             Self::PauseWakes { .. } => "pauseWakes",
             Self::Team { .. } => "team",
             Self::Deliver(_) => "deliver",
@@ -166,6 +171,7 @@ impl PageOperation {
                 | Self::Snapshot
                 | Self::Dashboard
                 | Self::Act { .. }
+                | Self::PilotChange { .. }
                 | Self::PauseWakes { .. }
                 | Self::DashboardAction { .. }
                 | Self::SeeHistory { .. }
@@ -192,6 +198,14 @@ impl PageOperation {
             Self::Deliver(delivery) => delivery.execute(store, &mut pages.0)?,
             Self::Act { rig, request } => return request.execute(&store.see, &mut pages.0, &rig),
             Self::Dashboard => return store.see.dashboard(&mut pages.0),
+            Self::PilotChange { request, accept } => {
+                return conversations::together::team::decide(
+                    store,
+                    &mut pages.0,
+                    &request,
+                    accept,
+                );
+            }
             Self::PauseWakes { paused } => return store.see.pause_wakes(&pages.0, paused),
             Self::DashboardAction { click } => return store.see.act(&mut pages.0, click),
             Self::SeeHistory { number } => return store.see.history(&pages.0, number),

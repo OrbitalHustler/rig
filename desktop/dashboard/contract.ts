@@ -1,4 +1,4 @@
-import type { Action, Dashboard } from "./generated";
+import type { Action, Conversation, Dashboard } from "./generated";
 
 export type { Conversation, Dashboard as Snapshot, NodeRef } from "./generated";
 export type Section = Exclude<Dashboard["rows"][number]["section"], "Member">;
@@ -28,7 +28,15 @@ export type DashboardProps = {
 
 // The admitted window receives the generated projection plus the IDs needed
 // for quiet rows in All and page panels. Conversation IDs are decimal Rig numbers.
+export type PilotChange = {
+	request: string;
+	worker: Pick<Conversation, "id" | "name">;
+	current: Pick<Conversation, "id" | "name">;
+	proposed: Pick<Conversation, "id" | "name">;
+	why: string;
+};
 export type DashboardSnapshot = Dashboard & {
+	pilotChanges?: PilotChange[];
 	checkedIds: string[];
 	wakesPaused: boolean;
 	pausedGoals?: Record<
@@ -55,6 +63,10 @@ export type SeeBridge = {
 	dashboard(): Promise<DashboardSnapshot | undefined>;
 	onDashboard(dirty: () => void): () => void;
 	dashboardAction: DashboardProps["act"];
+	pilotChange(
+		request: string,
+		accept: boolean,
+	): Promise<"applied" | "stale" | "unknown" | "failed" | { error: string }>;
 	pauseWakes(paused: boolean): Promise<"applied" | "failed" | "unknown">;
 	seeHistory(id: string): Promise<SeeEvent[] | undefined>; // newest first
 };

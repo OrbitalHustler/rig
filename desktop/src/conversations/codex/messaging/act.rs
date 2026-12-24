@@ -59,7 +59,7 @@ enum Source {
     // Receipts from the previous delivery system still label the Chat history.
     Wake {
         #[serde(default)]
-        request: String,
+        request: Option<String>,
     },
 }
 
@@ -196,9 +196,11 @@ fn claim(
         return Ok(Claim::Replay(saved));
     }
     if let Source::Wake { request: wait } = &request.source {
-        request.text = crate::conversations::together::delivery::freeze(&tx, wait)?;
+        request.text =
+            crate::conversations::together::delivery::freeze(&tx, &request.rig, wait.as_deref())?;
     }
-    request.validate()?;
+    // The lane validates user input before connecting. A wake is generated
+    // here and can contain several conversations' worth of replies.
     let state = current(&tx)?;
     let mut retry = None;
     match &request.source {
@@ -251,7 +253,12 @@ fn claim(
         ],
     )?;
     if let Source::Wake { request: wait } = &request.source {
-        crate::conversations::together::delivery::claimed(&tx, wait, &request.client)?;
+        crate::conversations::together::delivery::claimed(
+            &tx,
+            &request.rig,
+            wait.as_deref(),
+            &request.client,
+        )?;
     }
     tx.commit()?;
     Ok(Claim::New(Permit {

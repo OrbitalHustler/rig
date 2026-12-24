@@ -7413,6 +7413,11 @@ function inventedSee(context, initial) {
 			reads.push(listeners.size);
 			return state;
 		},
+		pilotChange: async (request, accept) => {
+			clicks.push({ request, accept });
+			state = reply.next;
+			return reply.result;
+		},
 		dashboardAction: async (click) => {
 			clicks.push(click);
 			await reply.gate;
@@ -7604,6 +7609,39 @@ esac
 	await expect(button("Done Map the cliffs #1")).toBeVisible();
 	return { d, win, button, log, answer, publish, initial, rows, away };
 }
+
+test("a double click decides only one pilot change after the next request moves up", async (t) => {
+	const { d, win, button, log, answer, publish, initial, rows } =
+		await seeDesktop(t);
+	const decisions = [];
+	for (const accept of [true, false]) {
+		const changes = rows.slice(2, 4).map((worker) => ({
+			request: crypto.randomUUID(),
+			worker,
+			current: rows[0],
+			proposed: rows[1],
+			why: "Check the route.",
+		}));
+		await publish({ ...initial, pilotChanges: changes });
+		const action = button(accept ? "Change pilot" : "Keep pilot");
+		await expect(action).toHaveCount(2);
+		await answer("applied", { ...initial, pilotChanges: changes.slice(1) });
+		const rect = await action.first().boundingBox();
+		await win.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+		await expect(action).toHaveCount(1);
+		assert.deepEqual(await action.boundingBox(), rect);
+		await win.mouse.down({ clickCount: 2 });
+		await win.mouse.up({ clickCount: 2 });
+		decisions.push({ request: changes[0].request, accept });
+		assert.deepEqual((await log()).clicks, decisions);
+		await answer("applied", initial);
+		await action.press("Enter");
+		await expect(action).toHaveCount(0);
+		decisions.push({ request: changes[1].request, accept });
+		assert.deepEqual((await log()).clicks, decisions);
+	}
+	await d.close();
+});
 
 test("same-name conversations open distinct drafts and a double click acknowledges only one result", async (t) => {
 	const { d, win, button, log, answer, publish, initial, rows } =

@@ -5,21 +5,31 @@ use crate::conversations::codex::act::notice;
 use rig_rules::Turn;
 use std::sync::{Arc, atomic::Ordering};
 
+#[derive(PartialEq)]
 pub(crate) struct Wake {
     pub turn: String,
-    pub request: String,
+    pub request: Option<String>,
 }
 
 // Same transaction as the Act claim. Later arrivals cannot be marked read
 // by a receipt for this batch.
-pub(crate) fn freeze(tx: &Transaction<'_>, request: &str) -> Result<String> {
-    let caller = tx.query_one(
-        "SELECT caller FROM team_wait WHERE request=?",
-        [request],
-        |r| r.get(0),
-    )?;
-    let notice = ready(tx, caller, now())?.context("No wake ready")?;
-    let mut lines = vec![format!("Rig wake · {request}")];
+pub(crate) fn freeze(tx: &Transaction<'_>, rig: &str, request: Option<&str>) -> Result<String> {
+    let caller = number(tx, rig)?;
+    let wait = if let Some(request) = request {
+        let notice = wait_results(tx, caller, now())?.context("No wake ready")?;
+        tx.execute(
+            "UPDATE team_wait SET notice=? WHERE request=?",
+            params![serde_json::to_string(&notice)?, request],
+        )?;
+        Some(notice)
+    } else {
+        None
+    };
+    let notice = reports(tx, caller, wait, true)?.context("No wake ready")?;
+    let mut lines = vec![request.map_or_else(
+        || "Rig · Team report".to_owned(),
+        |id| format!("Rig wake · {id}"),
+    )];
     if let Some(reason) = &notice.reason {
         lines.push(reason.clone());
     }
@@ -44,10 +54,6 @@ pub(crate) fn freeze(tx: &Transaction<'_>, request: &str) -> Result<String> {
     lines.push(format!(
         "Continue your work. Use rig conversation read NUMBER for details. {IMPORT_HINT}"
     ));
-    tx.execute(
-        "UPDATE team_wait SET notice=? WHERE caller=?",
-        params![serde_json::to_string(&notice)?, caller],
-    )?;
     Ok(lines.join("\n"))
 }
 
@@ -55,37 +61,66 @@ pub(crate) fn paused(db: &Connection) -> Result<bool> {
     Ok(db.query_one("SELECT paused FROM team_control", [], |r| r.get(0))?)
 }
 
-pub(crate) fn eligible(db: &Connection, live: &Live, rig: &str, request: &str) -> Result<bool> {
+pub(crate) fn eligible(db: &Connection, live: &Live, rig: &str) -> Result<Option<Wake>> {
     if live.watch(rig) != Watch::Current || paused(db)? {
-        return Ok(false);
+        return Ok(None);
     }
-    // A worker's stop is already durable. Only the recipient must still
-    // be available and in the declaring turn at the instant of the claim.
-    let Some(turn) = db
+    let caller = number(db, rig)?;
+    let (_, rows) = subject(db, caller)?;
+    let snapshot = rows.latest();
+    let Some(Turn {
+        id,
+        phase: Phase::Completed(_) | Phase::Failed(_),
+    }) = snapshot.turn
+    else {
+        return Ok(None);
+    };
+    if snapshot
+        .goal
+        .is_some_and(|g| g.status == rig_rules::Goal::Active)
+    {
+        return Ok(None);
+    }
+    let turn = id.to_string();
+    let request = db
         .query_row(
-            "SELECT q.turn FROM team_wait w JOIN team_request q ON w.request=q.id
-         JOIN conversations a ON a.number=w.caller
-         WHERE a.rig=? AND w.request=? AND w.notice IS NOT NULL AND w.client IS NULL
-         AND NOT w.withdrawn AND q.answer IS NOT NULL",
-            [rig, request],
+            "SELECT w.request FROM team_wait w JOIN team_request q ON w.request=q.id
+        WHERE w.caller=? AND q.turn=? AND w.notice IS NOT NULL AND w.client IS NULL
+          AND NOT w.withdrawn AND q.answer IS NOT NULL",
+            params![caller, turn],
             |r| r.get::<_, String>(0),
         )
-        .optional()?
-    else {
-        return Ok(false);
-    };
-    let (_, rows) = subject(db, number(db, rig)?)?;
-    Ok(
-        matches!(rows.latest().turn,Some(Turn{id,phase:Phase::Completed(_)}) if id.to_string()==turn),
-    )
+        .optional()?;
+    if request.is_none()
+        && !db
+            .prepare_cached(
+                "SELECT 1 FROM team_stop WHERE pilot=? AND NOT seen AND client IS NULL",
+            )?
+            .exists([caller])?
+    {
+        return Ok(None);
+    }
+    Ok(Some(Wake { turn, request }))
 }
 
-pub(crate) fn claimed(tx: &Transaction<'_>, request: &str, client: &str) -> Result<()> {
-    let taken = tx.execute(
-        "UPDATE team_wait SET client=? WHERE request=? AND client IS NULL AND notice IS NOT NULL AND NOT withdrawn",
-        [client, request],
+pub(crate) fn claimed(
+    tx: &Transaction<'_>,
+    rig: &str,
+    request: Option<&str>,
+    client: &str,
+) -> Result<()> {
+    if let Some(request) = request {
+        let taken = tx.execute(
+            "UPDATE team_wait SET client=? WHERE request=? AND client IS NULL AND notice IS NOT NULL AND NOT withdrawn",
+            [client, request],
+        )?;
+        ensure!(taken == 1, "Wake already taken");
+    }
+    // The same writer transaction just gathered every unread, unclaimed report.
+    tx.execute(
+        "UPDATE team_stop SET client=? WHERE pilot=? AND NOT seen AND client IS NULL",
+        params![client, number(tx, rig)?],
     )?;
-    ensure!(taken == 1, "Wake already taken");
     Ok(())
 }
 
@@ -99,6 +134,13 @@ pub(crate) fn entered(tx: &Transaction<'_>, client: &str) -> Result<()> {
         .optional()?
     {
         consume(tx, caller, &serde_json::from_str(&words)?)?;
+    }
+    let mut q = tx.prepare_cached(
+        "UPDATE team_stop SET seen=1 WHERE client=? AND NOT seen RETURNING pilot,subject,id",
+    )?;
+    let mut reports = q.query([client])?;
+    while let Some(r) = reports.next()? {
+        advance(tx, r.get(0)?, r.get(1)?, r.get(2)?)?;
     }
     Ok(())
 }
@@ -126,7 +168,9 @@ pub(crate) fn settle(tx: &Transaction<'_>, caller: Id, rows: &Rows) -> Result<bo
 // Cancel an obsolete send without losing the news. The next explicit read
 // or wait consumes this frozen notice, even if the pilot changed turns.
 fn withdraw(tx: &Transaction<'_>, caller: Id) -> Result<()> {
-    if let Some(notice) = ready(tx, caller, now())? {
+    if let Some(notice) = wait_results(tx, caller, now())?
+        && (notice.reason.is_some() || !notice.results.is_empty())
+    {
         tx.execute(
             "UPDATE team_wait SET notice=?,withdrawn=1 WHERE caller=?",
             params![serde_json::to_string(&notice)?, caller],
@@ -159,7 +203,10 @@ pub(super) fn clocks(tx: &Transaction<'_>, live: &Live, at: Time) -> Result<Opti
         [],
         |r| r.get(0),
     )?;
-    let mut targets = tx.prepare_cached("SELECT DISTINCT subject FROM team_target JOIN team_wait USING(caller) WHERE notice IS NULL")?;
+    let mut targets = tx.prepare_cached(
+        "SELECT subject FROM team_target JOIN team_wait USING(caller) WHERE notice IS NULL
+       UNION SELECT number FROM conversations WHERE pilot IS NOT NULL AND session IS NOT NULL",
+    )?;
     for target in targets.query_map([], |r| r.get(0))? {
         let id = target?;
         let (rig, rows) = subject(tx, id)?;
@@ -231,12 +278,13 @@ pub(crate) fn due(store: &Arc<CoreStore>, db: &mut Connection, at: Time) -> Resu
         let mut work = Vec::new();
         if !paused(&tx)? {
             let mut q = tx.prepare_cached(
-                "SELECT c.rig,w.request FROM team_wait w JOIN conversations c ON c.number=w.caller
-                   WHERE w.notice IS NOT NULL AND w.client IS NULL AND NOT w.withdrawn",
+                "SELECT rig FROM conversations WHERE number IN (
+                   SELECT caller FROM team_wait WHERE notice IS NOT NULL AND client IS NULL AND NOT withdrawn
+                   UNION SELECT pilot FROM team_stop WHERE pilot IS NOT NULL AND NOT seen AND client IS NULL)",
             )?;
-            for row in q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
-                let (rig, request) = row?;
-                if eligible(&tx, live, &rig, &request)? {
+            for row in q.query_map([], |r| r.get::<_, String>(0))? {
+                let rig=row?;
+                if eligible(&tx,live,&rig)?.is_some() {
                     work.push(rig);
                 }
             }
@@ -289,25 +337,7 @@ fn run(store: &CoreStore, rig: &str) -> Result<()> {
     if let Some(proof) = store.see.observing(|live| goals::proof(db, live, rig))? {
         return notice::lift(store, db, rig, proof);
     }
-    let pending = db
-        .query_row(
-            "SELECT w.request,q.turn FROM team_wait w JOIN team_request q ON w.request=q.id
-         JOIN conversations c ON c.number=w.caller
-         WHERE c.rig=? AND w.client IS NULL AND w.notice IS NOT NULL AND NOT w.withdrawn",
-            [rig],
-            |r| {
-                Ok(Wake {
-                    request: r.get(0)?,
-                    turn: r.get(1)?,
-                })
-            },
-        )
-        .optional()?;
-    let Some(wake) = pending else { return Ok(()) };
-    if store
-        .see
-        .observing(|live| eligible(db, live, rig, &wake.request))?
-    {
+    if let Some(wake) = store.see.observing(|live| eligible(db, live, rig))? {
         notice::send(store, db, rig, wake)?;
     }
     Ok(())

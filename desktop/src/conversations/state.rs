@@ -10,14 +10,15 @@ pub(super) enum Reservation {
     Refused(String),
 }
 
-fn reserve(db: &mut Connection, p: Preview, origin: Origin) -> Result<Reservation> {
-    let (acknowledged, name) = match &origin {
-        Origin::Desktop { acknowledged } => (acknowledged.as_slice(), None),
-        Origin::Cli { name } => (&[][..], name.as_deref()),
-    };
+pub(super) fn reserve(
+    tx: &rusqlite::Transaction<'_>,
+    p: &Preview,
+    acknowledged: &[String],
+    name: Option<&str>,
+    pilot: Option<u64>,
+) -> Result<Reservation> {
     let refuse = |message: &str| Ok(Reservation::Refused(message.into()));
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    if inspect(&tx, Some(&p.key), &p.nodes)? {
+    if inspect(tx, Some(&p.key), &p.nodes)? {
         return Ok(Reservation::Existing);
     }
     let (provider, account, root) = match &p.profile {
@@ -25,21 +26,27 @@ fn reserve(db: &mut Connection, p: Preview, origin: Origin) -> Result<Reservatio
         Profile::Codex { root } => ("codex", "Local", root),
     };
     // A native thread ID must never select another Codex conversation.
-    if matches!(p.profile, Profile::Codex { .. }) && native_selector(&tx, &p.key)? {
+    if matches!(p.profile, Profile::Codex { .. }) && native_selector(tx, &p.key)? {
         return refuse("Request ID is already a native Codex thread ID.");
     }
-    if !approved(&tx, &p.nodes, acknowledged)? {
+    if !approved(tx, &p.nodes, acknowledged)? {
         return refuse("Check the uncertain launch before starting another conversation.");
     }
     tx.execute(
-        "INSERT INTO conversations(rig,cwd,account,root,provider) VALUES(?,?,?,?,?)",
-        params![p.key, managed_folder(&p.key), account, root, provider],
+        "INSERT INTO conversations(rig,cwd,account,root,provider,pilot) VALUES(?,?,?,?,?,?)",
+        params![
+            p.key,
+            managed_folder(&p.key),
+            account,
+            root,
+            provider,
+            pilot
+        ],
     )?;
-    link_nodes(&tx, &p.key, &p.nodes)?;
+    link_nodes(tx, &p.key, &p.nodes)?;
     if let Some(name) = name {
-        save_name(&tx, &p.key, SavedName(name))?;
+        save_name(tx, &p.key, SavedName(name))?;
     }
-    tx.commit()?;
     Ok(Reservation::Fresh)
 }
 
@@ -175,7 +182,16 @@ impl Request {
                 let tx = db.transaction()?;
                 return Ok(json!(inspect(&tx, key.as_deref(), &nodes)?));
             }
-            Self::Reserve { preview, origin } => return Ok(json!(reserve(db, preview, origin)?)),
+            Self::Reserve { preview, origin } => {
+                let (acknowledged, name) = match &origin {
+                    Origin::Desktop { acknowledged } => (acknowledged.as_slice(), None),
+                    Origin::Cli { name } => (&[][..], name.as_deref()),
+                };
+                let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let result = reserve(&tx, &preview, acknowledged, name, None)?;
+                tx.commit()?;
+                return Ok(json!(result));
+            }
             Self::Load { key } => {
                 return Ok(json!(load(&*db.transaction()?, &key)?));
             }
@@ -186,14 +202,7 @@ impl Request {
                 session,
             } => {
                 let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-                // Imports use their own transaction. A replay of an old binding
-                // must leave its first successful read or existing receipt alone.
-                tx.execute(
-                    "INSERT INTO see(rig) SELECT rig FROM conversations
-                     WHERE rig=? AND provider='codex' AND session IS NULL",
-                    [&key],
-                )?;
-                bind(&tx, provider, &key, &session)?;
+                bind_and_enroll(&tx, provider, &key, &session)?;
                 tx.commit()?;
             }
             Self::Discard { key } => discard_unbound(db, &key)?,

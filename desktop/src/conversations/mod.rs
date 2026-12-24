@@ -101,6 +101,8 @@ pub fn uuid() -> Result<String> {
 
 #[derive(Serialize, Deserialize)]
 pub struct Summary {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pilot: Option<String>,
     number: Option<i64>,
     key: String,
     nodes: Vec<i64>,
@@ -231,7 +233,8 @@ pub(crate) fn summaries(db: &rusqlite::Transaction<'_>) -> Result<Vec<Summary>> 
         }
     }
     let mut query = db.prepare(&format!(
-        "SELECT number,rig,cwd,account,session IS NOT NULL,provider,name,{imported}
+        "SELECT number,rig,cwd,account,session IS NOT NULL,provider,name,{imported},
+            (SELECT p.rig FROM conversations p WHERE p.number=conversations.pilot)
          FROM {source} ORDER BY number"
     ))?;
     let rows = query.query_map([], |r| {
@@ -239,6 +242,7 @@ pub(crate) fn summaries(db: &rusqlite::Transaction<'_>) -> Result<Vec<Summary>> 
         let provider: String = r.get(5)?;
         let bound = r.get(4)?;
         Ok(Summary {
+            pilot: r.get(8)?,
             delegations: outgoing.remove(&key).unwrap_or_default(),
             number: (bound || provider != "claude").then_some(r.get(0)?),
             nodes: nodes(db, &key)?,
@@ -338,6 +342,21 @@ fn load(db: &Connection, key: &str) -> Result<Link> {
     Ok(link)
 }
 
+fn bind_and_enroll(
+    db: &rusqlite::Transaction<'_>,
+    provider: Provider,
+    key: &str,
+    session: &str,
+) -> Result<()> {
+    // Enroll only on a first binding. Imports own their baseline separately.
+    db.execute(
+        "INSERT INTO see(rig) SELECT rig FROM conversations
+         WHERE rig=? AND provider='codex' AND session IS NULL",
+        [key],
+    )?;
+    bind(db, provider, key, session)
+}
+
 fn bind(db: &Connection, provider: Provider, key: &str, session: &str) -> Result<()> {
     let provider = match provider {
         Provider::Claude => "claude",
@@ -370,6 +389,38 @@ pub enum Origin {
     Cli { name: Option<String> },
 }
 
+fn prepare_folder(cwd: &str) -> Result<()> {
+    let folder = Path::new(cwd);
+    ensure_directory(folder.parent().context("Missing conversation root")?)?;
+    ensure_directory(folder)
+}
+
+struct PreparedCodex(codex::Client, String);
+
+impl PreparedCodex {
+    fn prepare(b: &Budget, root: &str, cwd: &str, cli: bool) -> Result<Self> {
+        let mut client = codex::Client::interactive(b, root).map_err(|e| {
+            Refusal(format!(
+                "{} No conversation was started.",
+                codex::message(&e, "Check the Codex home and shared daemon.")
+            ))
+        })?;
+        let guidance = client.guidance(b, cwd, cli).context(Refusal(
+            "Check the Rig executable and Codex instructions. No conversation was started.".into(),
+        ))?;
+        Ok(Self(client, guidance))
+    }
+
+    fn launch(self, b: &Budget, p: &Preview) -> Launch {
+        match b.wait(self.0.start(&p.cwd, &p.key, self.1)) {
+            Ok(id) => Launch::Bound(id),
+            Err(_) => Launch::Uncertain(
+                "Codex launch uncertain. Inspect Codex before starting another conversation. No automatic retry.",
+            ),
+        }
+    }
+}
+
 fn start(store: &Store, b: &Budget, p: &Preview, origin: Origin) -> Result<Launch> {
     let refuse = |message: &str| Ok(Launch::Refused(message.into()));
     let existing = || match p.profile {
@@ -384,18 +435,14 @@ fn start(store: &Store, b: &Budget, p: &Preview, origin: Origin) -> Result<Launc
     if replay {
         return existing();
     }
-    let folder = Path::new(&p.cwd);
-    if ensure_directory(folder.parent().context("Missing conversation root")?)
-        .and_then(|_| ensure_directory(folder))
-        .is_err()
-    {
+    if prepare_folder(&p.cwd).is_err() {
         return refuse(
             "Cannot prepare the conversation folder. Check free space and profile permissions. Nothing was launched.",
         );
     }
     enum Prepared<'a> {
         Claude(&'a claude::Profile, Box<std::process::Command>),
-        Codex(Box<codex::Client>, String),
+        Codex(Box<PreparedCodex>),
     }
     let prepared = match &p.profile {
         Profile::Claude(profile) => {
@@ -410,21 +457,10 @@ fn start(store: &Store, b: &Budget, p: &Preview, origin: Origin) -> Result<Launc
             Prepared::Claude(profile, Box::new(cmd))
         }
         Profile::Codex { root } => {
-            let mut client = match codex::Client::interactive(b, root) {
-                Ok(client) => client,
-                Err(e) => {
-                    return refuse(&format!(
-                        "{} No conversation was started.",
-                        codex::message(&e, "Check the Codex home and shared daemon.")
-                    ));
-                }
-            };
-            let Ok(guidance) = client.guidance(b, &p.cwd, &origin) else {
-                return refuse(
-                    "Check the Rig executable and Codex instructions. No conversation was started.",
-                );
-            };
-            Prepared::Codex(Box::new(client), guidance)
+            match PreparedCodex::prepare(b, root, &p.cwd, matches!(origin, Origin::Cli { .. })) {
+                Ok(launch) => Prepared::Codex(Box::new(launch)),
+                Err(error) => return refuse(&error.to_string()),
+            }
         }
     };
     let reservation = State::Reserve {
@@ -440,12 +476,7 @@ fn start(store: &Store, b: &Budget, p: &Preview, origin: Origin) -> Result<Launc
     // Only the winner of the durable insert may cross the launch boundary.
     let outcome = match prepared {
         Prepared::Claude(profile, cmd) => claude::start(b, &p.cwd, &p.key, profile, *cmd),
-        Prepared::Codex(client, guidance) => match b.wait(client.start(&p.cwd, &p.key, guidance)) {
-            Ok(id) => Launch::Bound(id),
-            Err(_) => Launch::Uncertain(
-                "Codex launch uncertain. Inspect Codex before starting another conversation. No automatic retry.",
-            ),
-        },
+        Prepared::Codex(launch) => launch.launch(b, p),
     };
     match outcome {
         Launch::Bound(session) => {
@@ -487,6 +518,15 @@ fn inspect(db: &Connection, key: Option<&str>, requested: &[i64]) -> Result<bool
             .prepare_cached("SELECT 1 FROM conversations WHERE rig=?")?
             .exists([key])?
     {
+        ensure!(
+            !db.prepare_cached(
+                // Only a saved reservation owns the UUID. A refused add never took it.
+                "SELECT 1 FROM team_request WHERE id=? AND turn IS NOT NULL
+                 AND json_type(command,'$.New') IS NOT NULL"
+            )?
+            .exists([key])?,
+            Refusal("That request belongs to conversation add.".into())
+        );
         ensure!(
             db.prepare_cached("SELECT node FROM links WHERE rig=? AND initial=1 ORDER BY node")?
                 .query_map([key], |r| r.get::<_, i64>(0))?

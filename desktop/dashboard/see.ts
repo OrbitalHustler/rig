@@ -69,6 +69,15 @@ export class See {
 		if (!this.snapshot.checkedIds.includes(id)) return "Not checked";
 		return row ? reasonText(row) : "Idle";
 	}
+	async pilotChange(request: string, accept: boolean) {
+		try {
+			return await this.bridge.pilotChange(request, accept);
+		} catch {
+			return "unknown" as const;
+		} finally {
+			void this.reader?.refresh();
+		}
+	}
 	async pauseWakes(paused: boolean) {
 		try {
 			return await this.bridge.pauseWakes(paused);

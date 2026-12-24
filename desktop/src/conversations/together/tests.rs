@@ -151,7 +151,7 @@ fn one_claim_collects_both_workers_but_does_not_consume_later_words() -> Result<
     for id in [3, 2] {
         record(&tx, id, TurnId::parse_str(TURN)?, "Finished", 3)?;
     }
-    let words = delivery::freeze(&tx, "pilot")?;
+    let words = delivery::freeze(&tx, "a", Some("pilot"))?;
     for (i, text) in [(2, "b last words"), (3, "c last words")] {
         assert!(words.contains(text));
         assert!(words.contains(&format!("rig:conversation/{i}")));
@@ -174,12 +174,12 @@ fn a_new_turn_can_read_a_claimed_notice_without_reissuing_it() -> Result<()> {
     apply(&mut db, &wait("pilot", "a", &["2"]))?;
     let tx = db.transaction()?;
     record(&tx, 2, TurnId::parse_str(TURN)?, "Finished", 3)?;
-    delivery::freeze(&tx, "pilot")?;
+    delivery::freeze(&tx, "a", Some("pilot"))?;
     tx.execute_batch(
         "INSERT INTO attempt(client,rig,binding,request,claimed_view,created,evidence)
         VALUES ('lost','a','{}','{}','{}',4,'unknown');",
     )?;
-    delivery::claimed(&tx, "pilot", "lost")?;
+    delivery::claimed(&tx, "a", Some("pilot"), "lost")?;
     tx.execute("UPDATE see SET turn=? WHERE rig='a'", [NEXT])?;
     tx.commit()?;
     let read = Request {
@@ -244,14 +244,17 @@ fn a_clock_alone_wakes_after_the_declaring_turn_and_obeys_pause() -> Result<()> 
         "UPDATE team_wait SET notice=json_object('reason','Deadline')",
         [],
     )?;
-    assert!(!delivery::eligible(&tx, &live, "a", "clock")?);
+    assert!(delivery::eligible(&tx, &live, "a")?.is_none());
     tx.execute(
         "UPDATE see SET phase=json_object('Completed',12) WHERE rig='a'",
         [],
     )?;
-    assert!(delivery::eligible(&tx, &live, "a", "clock")?);
+    assert!(
+        delivery::eligible(&tx, &live, "a")?
+            .is_some_and(|wake| wake.request.as_deref() == Some("clock"))
+    );
     tx.execute("UPDATE team_control SET paused=1", [])?;
-    assert!(!delivery::eligible(&tx, &live, "a", "clock")?);
+    assert!(delivery::eligible(&tx, &live, "a")?.is_none());
     Ok(())
 }
 
@@ -314,13 +317,11 @@ fn a_claim_names_each_worker_once_even_if_the_first_winner_is_offline() -> Resul
         "UPDATE see SET phase=json_object('Completed',7) WHERE rig='a'",
         [],
     )?;
-    assert!(delivery::eligible(
-        &tx,
-        &Live::checked(&["a"]),
-        "a",
-        "both"
-    )?);
-    let words = delivery::freeze(&tx, "both")?;
+    assert!(
+        delivery::eligible(&tx, &Live::checked(&["a"]), "a",)?
+            .is_some_and(|wake| wake.request.as_deref() == Some("both"))
+    );
+    let words = delivery::freeze(&tx, "a", Some("both"))?;
     assert_eq!(words.matches("rig:conversation/2").count(), 1);
     assert_eq!(words.matches("rig:conversation/3").count(), 1);
     assert!(words.contains("Failed") && words.contains("new result"));
@@ -334,20 +335,15 @@ fn confirmed_removal_keeps_a_readable_result_without_a_second_send() -> Result<(
     apply(&mut db, &wait("report", "a", &["2"]))?;
     let tx = db.transaction()?;
     record(&tx, 2, TurnId::parse_str(TURN)?, "Finished", 2)?;
-    delivery::freeze(&tx, "report")?;
+    delivery::freeze(&tx, "a", Some("report"))?;
     tx.execute_batch(
         "INSERT INTO attempt(client,rig,binding,request,claimed_view,created,evidence)
                     VALUES ('wake','a','{}','{}','{}',4,'queued');",
     )?;
-    delivery::claimed(&tx, "report", "wake")?;
+    delivery::claimed(&tx, "a", Some("report"), "wake")?;
     delivery::removed(&tx, "wake")?;
     assert!(!pending_turn(&tx, 1, TurnId::parse_str(TURN)?)?);
-    assert!(!delivery::eligible(
-        &tx,
-        &Live::checked(&["a"]),
-        "a",
-        "report"
-    )?);
+    assert!(delivery::eligible(&tx, &Live::checked(&["a"]), "a")?.is_none());
     tx.commit()?;
     let read = Request {
         command: Command::Read { target: None },
@@ -413,5 +409,261 @@ fn a_pause_survives_a_lost_connection_but_restart_permission_does_not() -> Resul
         assert!(goals::proof(&db, &live, "a")?.is_none());
         assert!(goals::proof(&db, &Live::checked(&["a"]), "a")?.is_none());
     }
+    Ok(())
+}
+
+fn adopt(id: &str, who: &str, target: &str) -> Request {
+    Request {
+        command: Command::Add {
+            target: target.into(),
+            why: "Check the trace".into(),
+        },
+        ..wait(id, who, &[])
+    }
+}
+
+#[test]
+fn adoption_checks_the_current_graph_and_never_reassigns_on_replay() -> Result<()> {
+    let mut db = fixture()?;
+    let live = Live::checked(&["a", "b", "c"]);
+    let first = adopt("first", "a", "2");
+    assert_eq!(apply(&mut db, &first)?["pilot"], 1);
+    for target in ["1", "2", "4"] {
+        assert!(apply(&mut db, &adopt("bad", "b", target)).is_err());
+    }
+    let later = adopt("next", "c", "2");
+    assert_eq!(apply(&mut db, &later)?["approvalRequired"], true);
+    let changes = json!(team::changes(&db)?);
+    assert_eq!(changes[0]["current"]["id"], "1");
+    assert_eq!(changes[0]["proposed"]["id"], "3");
+    assert_eq!(changes[0]["why"], "Check the trace");
+    assert_eq!(team::resolve(&mut db, &live, "next", false)?, "applied");
+    apply(&mut db, &adopt("again", "c", "2"))?;
+    assert_eq!(team::resolve(&mut db, &live, "next", true)?, "stale");
+    // C now reports to B. The request to move B under C is no longer valid.
+    apply(&mut db, &adopt("child", "b", "3"))?;
+    assert!(
+        team::resolve(&mut db, &live, "again", true)?["error"]
+            .as_str()
+            .unwrap()
+            .contains("cycle")
+    );
+    team::resolve(&mut db, &live, "again", false)?;
+    apply(&mut db, &adopt("move", "a", "3"))?;
+    assert_eq!(team::resolve(&mut db, &live, "move", true)?, "applied");
+    apply(&mut db, &adopt("ok", "c", "2"))?;
+    assert_eq!(team::resolve(&mut db, &live, "ok", true)?, "applied");
+    assert_eq!(apply(&mut db, &first)?["pilot"], 1);
+    let pilot: Id = db.query_one("SELECT pilot FROM conversations WHERE number=2", [], |r| {
+        r.get(0)
+    })?;
+    assert_eq!(pilot, 3);
+    assert!(apply(&mut db, &adopt("first", "a", "3")).is_err());
+    assert!(apply(&mut db, &adopt("first", "c", "2")).is_err());
+    Ok(())
+}
+
+#[test]
+fn reports_keep_the_recipient_at_the_stop_and_waiters_are_independent() -> Result<()> {
+    let mut db = fixture()?;
+    db.execute(
+        "UPDATE see SET phase=json_object('Completed',1) WHERE rig='b'",
+        [],
+    )?;
+    apply(&mut db, &adopt("first", "a", "2"))?;
+    let tx = db.transaction()?;
+    assert!(ready(&tx, 1, 2)?.is_none());
+    assert!(!record(&tx, 2, TURN.parse()?, "Finished", 2)?);
+    tx.execute(
+        "UPDATE see SET turn=?,phase=json_object('Running',null) WHERE rig='b'",
+        [NEXT],
+    )?;
+    tx.commit()?;
+    apply(&mut db, &wait("same", "a", &["2"]))?;
+    apply(&mut db, &wait("observer", "c", &["2"]))?;
+    let tx = db.transaction()?;
+    record(&tx, 2, NEXT.parse()?, "Finished", 3)?;
+    tx.commit()?;
+    apply(&mut db, &adopt("switch", "c", "2"))?;
+    team::resolve(&mut db, &Live::checked(&["b"]), "switch", true)?;
+    let tx = db.transaction()?;
+    let later = TurnId::from_u128(3);
+    record(&tx, 2, later, "Failed", 4)?;
+    let first = reports(&tx, 1, None, true)?.unwrap();
+    assert_eq!(first.results.len(), 1);
+    assert_eq!(first.results[0].turn, NEXT);
+    // The old pilot is independently waiting for this worker's latest news.
+    let pilot = ready(&tx, 1, 5)?.unwrap();
+    assert_eq!(pilot.results.len(), 2);
+    assert_eq!(pilot.results[0].turn, NEXT);
+    assert_eq!(pilot.results[1].turn, later.to_string());
+    consume(&tx, 1, &pilot)?;
+    assert_eq!(look(&tx, 3, 2)?, Some(1));
+    let new = ready(&tx, 3, 5)?.unwrap();
+    assert_eq!(new.results.len(), 1);
+    assert_eq!(new.results[0].turn, later.to_string());
+    assert!(ready(&tx, 1, 5)?.is_none());
+    Ok(())
+}
+
+fn claim_report(tx: &Transaction<'_>, client: &str) -> Result<String> {
+    let words = delivery::freeze(tx, "a", None)?;
+    tx.execute(
+        "INSERT INTO attempt(client,rig,binding,request,claimed_view,created,evidence)
+        VALUES (?,'a','{}','{}','{}',4,'unknown')",
+        [client],
+    )?;
+    delivery::claimed(tx, "a", None, client)?;
+    Ok(words)
+}
+
+#[test]
+fn an_interrupted_wait_never_repeats_a_delivered_report() -> Result<()> {
+    let mut db = fixture()?;
+    apply(&mut db, &adopt("add", "a", "2"))?;
+    apply(&mut db, &wait("waiting", "a", &["2"]))?;
+    apply(&mut db, &wait("watcher", "c", &["2"]))?;
+    let tx = db.transaction()?;
+    record(&tx, 2, TURN.parse()?, "Finished", 3)?;
+    tx.execute("UPDATE see SET turn=? WHERE rig='a'", [NEXT])?;
+    let (_, rows) = subject(&tx, 1)?;
+    assert!(delivery::settle(&tx, 1, &rows)?);
+    assert!(claim_report(&tx, "report")?.contains(TURN));
+    delivery::entered(&tx, "report")?;
+    tx.commit()?;
+    crate::versions::startup(&mut db)?;
+    let tx = db.transaction()?;
+    assert!(ready(&tx, 1, 6)?.is_none());
+    assert_eq!(ready(&tx, 3, 6)?.unwrap().results[0].turn, TURN);
+    tx.commit()?;
+    let next = wait("again", "a", &["2"]).decide(
+        &mut db,
+        &mut Live::checked(&["a", "b"]),
+        NEXT.parse()?,
+        false,
+        json!({}),
+        6,
+    )?;
+    assert_eq!(next["waiting"], true);
+    Ok(())
+}
+
+#[test]
+fn migration_keeps_a_live_wait_and_its_cursor_through_the_next_result() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("pages.sqlite");
+    let mut db = Connection::open(&path)?;
+    crate::versions::through(&db, 13)?;
+    db.execute_batch(
+        "INSERT INTO conversations(number,rig,cwd,account,root,session,provider) VALUES
+          (1,'a','','','','A','codex'),(2,'b','','','','B','codex');
+         INSERT INTO team_request VALUES('pending',1,'caller',1,'{}','{\"waiting\":true}');
+         INSERT INTO team_wait(caller,request) VALUES(1,'pending');
+         INSERT INTO team_target VALUES(1,2);
+         INSERT INTO team_stop VALUES(9,2,'old','Finished',1,'Already read');
+         INSERT INTO team_look VALUES(1,2,9);",
+    )?;
+    crate::versions::startup(&mut db)?;
+    let tx = db.transaction()?;
+    assert_eq!(look(&tx, 1, 2)?, Some(9));
+    assert!(ready(&tx, 1, 2)?.is_none());
+    record(&tx, 2, NEXT.parse()?, "Finished", 3)?;
+    let text = delivery::freeze(&tx, "a", Some("pending"))?;
+    assert!(text.contains(NEXT) && !text.contains("Already read"));
+    tx.execute(
+        "INSERT INTO attempt(client,rig,binding,request,claimed_view,created,evidence,read_turn,item)
+         VALUES ('wake','a','{}','{}','{}',4,'read','received','words')",
+        [],
+    )?;
+    delivery::claimed(&tx, "a", Some("pending"), "wake")?;
+    delivery::entered(&tx, "wake")?;
+    tx.commit()?;
+    drop(db);
+    let mut db = Connection::open(&path)?;
+    crate::versions::startup(&mut db)?;
+    assert_eq!(look(&db, 1, 2)?, Some(10));
+    assert!(ready(&db.transaction()?, 1, 5)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_later_report_receipt_cannot_hide_an_unconfirmed_or_removed_one() -> Result<()> {
+    for removed in [false, true] {
+        let mut db = fixture()?;
+        apply(&mut db, &adopt("add", "a", "2"))?;
+        let tx = db.transaction()?;
+        record(&tx, 2, TURN.parse()?, "Finished", 3)?;
+        assert!(claim_report(&tx, "first")?.contains(TURN));
+        if removed {
+            tx.execute(
+                "UPDATE attempt SET removal='deleted' WHERE client='first'",
+                [],
+            )?;
+            delivery::removed(&tx, "first")?;
+        }
+        record(&tx, 2, NEXT.parse()?, "Failed", 6)?;
+        let words = claim_report(&tx, "second")?;
+        assert!(words.contains(NEXT) && !words.contains(TURN));
+        delivery::entered(&tx, "second")?;
+        assert_eq!(look(&tx, 1, 2)?, Some(2));
+        assert!(reports(&tx, 1, None, true)?.is_none());
+        tx.commit()?;
+        for id in ["recover", "again"] {
+            let answer = apply(
+                &mut db,
+                &Request {
+                    command: Command::Read { target: None },
+                    ..wait(id, "a", &[])
+                },
+            )?;
+            if id == "recover" {
+                assert_eq!(answer["notice"]["results"][0]["turn"], TURN);
+                assert_eq!(answer["notice"]["results"].as_array().unwrap().len(), 1);
+            } else {
+                assert!(answer.get("notice").is_none());
+            }
+        }
+        assert_eq!(look(&db, 3, 2)?, None);
+        assert_eq!(look(&db, 1, 2)?, Some(2));
+    }
+    Ok(())
+}
+
+#[test]
+fn two_stops_join_an_unrelated_wait_without_taking_later_reports() -> Result<()> {
+    let mut db = fixture()?;
+    apply(&mut db, &adopt("pick", "a", "2"))?;
+    apply(&mut db, &wait("pending", "a", &["3"]))?;
+    let live = Live::checked(&["a"]);
+    let tx = db.transaction()?;
+    record(&tx, 2, TURN.parse()?, "Finished", 3)?;
+    record(&tx, 2, NEXT.parse()?, "Failed", 4)?;
+    assert!(delivery::eligible(&tx, &live, "a")?.is_none());
+    tx.execute(
+        "UPDATE see SET phase=json_object('Completed',4) WHERE rig='a'",
+        [],
+    )?;
+    let wake = delivery::eligible(&tx, &live, "a")?.unwrap();
+    assert_eq!(wake.request.as_deref(), Some("pending"));
+    let text = delivery::freeze(&tx, "a", Some("pending"))?;
+    assert!(text.find(TURN).unwrap() < text.find(NEXT).unwrap());
+    tx.execute(
+        "INSERT INTO attempt(client,rig,binding,request,claimed_view,created,evidence)
+        VALUES ('batch','a','{}','{}','{}',4,'queued')",
+        [],
+    )?;
+    delivery::claimed(&tx, "a", Some("pending"), "batch")?;
+    record(&tx, 2, TurnId::from_u128(3), "Done", 5)?;
+    delivery::entered(&tx, "batch")?;
+    assert_eq!(look(&tx, 1, 2)?, Some(2));
+    assert!(
+        delivery::eligible(&tx, &live, "a")?
+            .unwrap()
+            .request
+            .is_none()
+    );
+    let left = ready(&tx, 1, 6)?.unwrap();
+    assert_eq!(left.results.len(), 1);
+    assert_eq!(left.results[0].reason, "Done");
     Ok(())
 }

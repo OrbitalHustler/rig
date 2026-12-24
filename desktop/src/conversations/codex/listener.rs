@@ -187,13 +187,15 @@ impl CatchUp {
             self.cursor = next.to_owned();
             return Ok(StageResult::More(self));
         }
-        if self.through.is_some() {
-            // A rollback can remove the boundary. Older history is not news.
-            self.read.earlier.clear();
+        if let Some(through) = self.through {
+            // A revert removed our boundary. Keep work started since then,
+            // even if more than one turn finished before we reconnected.
+            self.read
+                .earlier
+                .retain(|(t, _)| super::turn_millis(t.id) > super::turn_millis(through));
             self.read.gap = true;
-        } else {
-            self.read.earlier.reverse();
         }
+        self.read.earlier.reverse();
         Ok(StageResult::Ready(self.read))
     }
 }

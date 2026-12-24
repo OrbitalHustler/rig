@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import signal
 import time
@@ -17,6 +18,8 @@ import unittest
 import uuid
 
 from status import BIN, identity
+
+schema = runpy.run_path(Path(__file__).resolve().parents[1] / "schema.py")["schema"]
 
 
 KEY = "aaaaaaaa-1111-2222-3333-444444444444"
@@ -59,6 +62,9 @@ class Listing(unittest.TestCase):
         self.profile = dict(path=str(self.root), directory=identity(self.root),
                             database=identity(self.db))
         self.request = request(conversation_list_v1=self.profile)
+        self.seed()
+
+    def seed(self):
         self.writer = sqlite3.connect(self.db, timeout=0)
         self.addCleanup(self.writer.close)
         self.writer.executescript("""
@@ -210,11 +216,9 @@ class Listing(unittest.TestCase):
 
     def prior_profile(self):
         self.writer.close()
-        self.db.unlink()
+        self.db.write_bytes(schema(6))
         with contextlib.closing(sqlite3.connect(self.db)) as db:
-            db.executescript((Path(__file__).resolve().parents[2] / "desktop/src/migrations/6.sql").read_text())
             db.executescript("""
-                PRAGMA user_version=6;
                 INSERT INTO pages(id,token,title,body,deleted)
                     VALUES(7,'saved','Title','λ',NULL),(8,'hidden','Other','hidden',1);
                 CREATE TABLE conversation_names(rig TEXT PRIMARY KEY, name TEXT NOT NULL) STRICT;
@@ -223,6 +227,10 @@ class Listing(unittest.TestCase):
             """)
 
     def test_reply_import_is_atomic_once_and_never_dispatches(self):
+        self.writer.close()
+        self.db.write_bytes(schema(10))
+        self.seed()
+        db = self.writer
         other = self.conversation_pair()
         client = str(uuid.uuid4())
         draft = self.root / f".chat-{KEY}.json"
@@ -231,14 +239,6 @@ class Listing(unittest.TestCase):
         unpublished.write_bytes(b"{")
         draft.write_text(json.dumps(dict(state="editing", text="Keep 潮\n")))
         unknown.write_bytes(b"{")
-        with self.writer as db:
-            db.executescript("""
-                DROP TABLE team_target; DROP TABLE team_pause; DROP TABLE team_wait;
-                DROP TABLE team_request; DROP TABLE team_look; DROP TABLE team_stop;
-                DROP TABLE team_control; DROP TABLE frame;
-                DROP TABLE draft; DROP TABLE attempt; DROP TABLE approval;
-                PRAGMA user_version=10;
-            """)
         backup = self.root / "backup"
         shutil.copy(self.db, backup)
         result = subprocess.run([BIN/"rig-core", "serve", *self.args, "--trial"],
@@ -307,7 +307,9 @@ class Listing(unittest.TestCase):
         self.assertEqual(reopened["sequence"], second["sequence"] + 1)
         self.assertEqual(reopened["tree"]["pages"][0], dict(page, body="edited", revision=page["revision"]+1))
         schema = [BIN / "rig-core", "schema"]
-        self.assertEqual(subprocess.check_output(schema, env=self.env), b"13\n")
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            current, = db.execute("PRAGMA user_version").fetchone()
+        self.assertEqual(subprocess.check_output(schema, env=self.env), f"{current}\n".encode())
         before = self.db.read_bytes(), backup.read_bytes()
         copy = self.root / "restore-copy"
         shutil.copy(backup, copy)
@@ -335,7 +337,8 @@ class Listing(unittest.TestCase):
         self.assertEqual(self.db.read_bytes(), before)
         self.assertGreater(self.page("list")["value"]["tree"]["pages"][0]["revision"], 1)
         with contextlib.closing(sqlite3.connect(self.db)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (13,))
+            current = int(subprocess.check_output([BIN / "rig-core", "schema"], env=self.env))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (current,))
 
     def test_copy_retry_keeps_later_edits(self):
         version = self.page("snapshot")["value"]["tree"]["treeVersion"]
@@ -521,6 +524,7 @@ class Listing(unittest.TestCase):
             self.assertEqual(board["terminal"], [dict(id="3", name="Claude #3")])
             self.assertFalse(board["rows"])
             self.assertFalse(board["wakesPaused"])
+            self.assertEqual(self.page("pilotChange", peer, request=KEY, accept=True)["value"], "stale")
             self.assertEqual(self.page("pauseWakes", peer, paused=True)["value"], "applied")
             self.assertTrue(self.page("dashboard", peer)["value"]["wakesPaused"])
             self.assertEqual(self.page("seeHistory", peer, number=1)["value"], [])
@@ -535,6 +539,7 @@ class Listing(unittest.TestCase):
                             dict(op="talk", rig=KEY, talk=dict(kind="follow", view="test", turn=None)),
                             dict(op="dashboardAction", click=click),
                             dict(op="pauseWakes", paused=False),
+                            dict(op="pilotChange", request=KEY, accept=True),
                             dict(op="act", rig="hidden", request=dict(kind="read")),
                             dict(op="act", rig="hidden", request=dict(kind="edit", text="denied")),
                             dict(op="act", rig="hidden", request=dict(kind="answer", key="x", decision="accept"))]:

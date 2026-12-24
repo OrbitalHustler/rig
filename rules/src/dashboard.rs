@@ -8,6 +8,10 @@ use ts_rs::TS;
 pub struct Details {
     /// Last committed per-conversation history ID, supplied by Core.
     pub history: u64,
+    /// The current pilot can differ from the recipient of this ending.
+    pub pilot: Party,
+    pub reported: bool,
+    pub pending_reports: bool,
     pub put_away: bool,
     pub order: usize,
     pub name: String,
@@ -244,7 +248,10 @@ impl Rows {
         let view = self.view(now);
         let context = Context {
             asleep: d.waiting_for.is_some(),
-            user_result: d.waiting_for.is_none(),
+            pilot: d.pilot,
+            user_result: d.waiting_for.is_none() && !d.reported,
+            delegated: d.reported,
+            pending: d.pending_reports,
             undo: (view.section == Some(Section::Done)).then_some(Action::Undo),
             ..Context::default()
         };
@@ -339,7 +346,11 @@ fn project(
         questions: 0,
         watches: d.waiting_for.unwrap_or_default(),
         reason,
-        mail: open.into_iter().map(|(_, key)| notice(key)).collect(),
+        mail: open
+            .into_iter()
+            .map(|(_, key)| notice(key))
+            .chain((d.pending_reports && reason != Status::Pending).then_some(Status::Pending))
+            .collect(),
         goal: view.goal,
         since,
         watch: match view.watch {

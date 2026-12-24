@@ -273,8 +273,8 @@ impl ActRequest {
                 attempts,
                 permission,
                 requests,
-                warning: tx.query_row("SELECT 1 FROM team_wait w JOIN conversations c ON c.number=w.caller
-                     WHERE c.rig=? AND w.withdrawn AND w.client IS NOT NULL", [rig], |_| Ok(
+                warning: tx.query_row("SELECT 1 FROM team_delivery w JOIN conversations c ON c.number=w.caller
+                     JOIN attempt a ON a.client=w.client WHERE c.rig=? AND a.removal='deleted'", [rig], |_| Ok(
                        format!("Wake removed. Ask the pilot to run rig conversation read for the saved result. {}", crate::conversations::together::IMPORT_HINT))).optional()?,
             };
             Ok(serde_json::to_value(ActReply {
@@ -458,7 +458,7 @@ pub(crate) fn issues(db: &Connection, now: u64) -> anyhow::Result<Vec<DeliveryIs
         LEFT JOIN conversation_names n USING(rig) WHERE a.removal IS NOT 'deleted'
         AND (a.evidence IN ('unknown','refused') OR a.conflict IS NOT NULL OR a.removal='requested'
         OR (a.evidence='pending' AND a.diagnostic IS NOT NULL)
-        OR (a.created+120<=? AND a.client IN (SELECT client FROM team_wait)))
+        OR (a.created+120<=? AND a.client IN (SELECT client FROM team_delivery)))
         AND NOT EXISTS(SELECT 1 FROM attempt child WHERE child.retry_of=a.id) ORDER BY a.id",
     )?;
     Ok(q.query_map([now], |r| {

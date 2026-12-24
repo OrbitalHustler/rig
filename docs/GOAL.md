@@ -1,6 +1,6 @@
 # Conversation foundations
 
-**Step 3. Together, release B.** Ship imported pilots after Spaces. Check the installed build with one new test import only. Then build teams through verification and show the three-level dashboard before releasing teams.
+**Step 3. Together, release B.** Imported pilots shipped. Keep Teams on `step3b` for a look at the three-level dashboard before release.
 
 Work autonomously under [the operating rules](../AGENTS.md#iterate-quickly-on-the-personal-beta). Ask Mathieu only about user-visible design decisions. Local Rig deployments, restarts and GitHub pushes are authorized with the backup, verification, rollback and privacy checks there. Stop and report any failed or suspect deployment or push. Never delete user data or stop, move or restart shared Codex or Herdr.
 
@@ -21,7 +21,9 @@ Work autonomously under [the operating rules](../AGENTS.md#iterate-quickly-on-th
 
 ## Ledger
 
-- 2026-12-24. Imported pilots on Spaces `82af225` and the frame update `102a063`. Use Core directly with an explicit profile. A fork sharing a managed folder cannot collect its parent’s reply. Schema stays at 13.
+- 2026-12-24. Teams on `step3b`, schema 14 held locally. A stop keeps its original recipient. The [three-level probe](../experiments/codex/teams.py) exercises nested pilots across two Core kills. Upgrade tests now use the [migration registry](../desktop/src/versions.rs) to build older databases. A wait from version 13 receives the next result once across upgrade and reopen. All 192 desktop tests passed.
+
+- 2026-12-24. Imported pilots installed and pushed at `5257782`. The new test import received one wake. Verified the backup, desktop, Core and unchanged Codex process. Built on Spaces `82af225` and the frame update `102a063`. Use Core directly with an explicit profile. A fork sharing a managed folder cannot collect its parent’s reply. Schema stays at 13.
 
 - 2026-12-24. Together A uses migration 13 on the released frame `ac03701`. A wait and its saved news survive restart. Permission to continue a goal lasts only through uninterrupted observation. After a gap the dashboard offers Continue goal. An unexpired old wait that could still send stops the upgrade. No old waits are imported.
 - 2026-12-24. Frame 6a ships the new navigation and workspace layout in migration 12.

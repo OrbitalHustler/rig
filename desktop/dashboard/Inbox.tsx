@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Workspace } from "../workspace";
 import { writing } from "../writing/session";
-import type { Click, Navigate, SeeEvent } from "./contract";
+import type { Click, Navigate, PilotChange, SeeEvent } from "./contract";
 import { Dashboard } from "./Dashboard";
 import { type See, watch } from "./see";
+import { label } from "./TeamCard";
 import "./inbox.css";
 
 const seconds = () => Math.floor(Date.now() / 1000);
@@ -71,6 +72,18 @@ export function Inbox({ workspace, see }: { workspace: Workspace; see: See }) {
 	return (
 		<div className="see-dashboard" hidden={!visible}>
 			{notice && <div role="alert">{notice}</div>}
+			{snapshot?.pilotChanges?.length ? (
+				<section className="pilot-changes" aria-label="Pilot changes">
+					{snapshot.pilotChanges.map((change) => (
+						<ChangePilot
+							key={change.request}
+							change={change}
+							see={see}
+							open={open}
+						/>
+					))}
+				</section>
+			) : null}
 			{snapshot?.issues?.length ? (
 				<section className="delivery-issues" aria-label="Unresolved delivery">
 					{snapshot.issues.map((issue) => (
@@ -113,6 +126,68 @@ export function Inbox({ workspace, see }: { workspace: Workspace; see: See }) {
 			{see.snapshot && (
 				<WakeControl see={see} paused={see.snapshot.wakesPaused} />
 			)}
+		</div>
+	);
+}
+
+function ChangePilot({
+	change,
+	see,
+	open,
+}: {
+	change: PilotChange;
+	see: See;
+	open: Navigate;
+}) {
+	const [pending, setPending] = useState(false);
+	const [error, setError] = useState("");
+	const chat = (row: PilotChange["worker"]) => (
+		<button
+			type="button"
+			className="pilot-link"
+			onClick={() => open({ ...row, kind: "conversation" })}
+		>
+			{label(row)}
+		</button>
+	);
+	async function decide(accept: boolean, clicks: number) {
+		if (clicks > 1) return;
+		setError("");
+		setPending(true);
+		const result = await see.pilotChange(change.request, accept);
+		if (typeof result === "object") setError(result.error);
+		else if (result === "unknown")
+			setError("No confirmation. Check the team before trying again.");
+		else if (result === "failed")
+			setError("Could not save the change. Try again.");
+		setPending(false);
+	}
+	return (
+		<div className="pilot-choice">
+			<div>
+				<div>
+					Move {chat(change.worker)} from {chat(change.current)} to{" "}
+					{chat(change.proposed)}?
+				</div>
+				<div className="pilot-why">{change.why}</div>
+				{error && <div role="alert">{error}</div>}
+			</div>
+			<div className="pilot-actions">
+				<button
+					type="button"
+					disabled={pending || !see.available}
+					onClick={(event) => decide(false, event.detail)}
+				>
+					Keep pilot
+				</button>
+				<button
+					type="button"
+					disabled={pending || !see.available}
+					onClick={(event) => decide(true, event.detail)}
+				>
+					Change pilot
+				</button>
+			</div>
 		</div>
 	);
 }

@@ -55,6 +55,51 @@ fn attempt(db: &mut Connection, r: Send) -> Result<Claim> {
 }
 
 #[test]
+fn a_report_batch_can_exceed_the_input_limit_without_losing_stops() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    init(&mut db, &binding())?;
+    db.execute(
+        "INSERT INTO conversations(number,rig,cwd,account,root,session,provider)
+        VALUES(2,'b','','','','B','codex')",
+        [],
+    )?;
+    let words = "潮".repeat(480);
+    for n in 1..=48 {
+        db.execute(
+            "INSERT INTO team_stop(subject,turn,reason,at,words,pilot)
+            VALUES(2,?,'Finished',1,?,1)",
+            params![n.to_string(), words],
+        )?;
+    }
+    let Claim::New(batch) = attempt(
+        &mut db,
+        Send {
+            source: Source::Wake { request: None },
+            text: String::new(),
+            ..send()
+        },
+    )?
+    else {
+        panic!("expected a new report")
+    };
+    assert_eq!(batch.request.text.matches(&words).count(), 48);
+    assert!(
+        Send {
+            text: batch.request.text,
+            ..send()
+        }
+        .validate()
+        .is_err()
+    );
+    assert_eq!(
+        db.query_one("SELECT count(*) FROM team_stop WHERE client=?", [ID], |r| r
+            .get::<_, i64>(0))?,
+        48
+    );
+    Ok(())
+}
+
+#[test]
 fn claim_clears_draft_atomically_and_replay_preserves_new_words() -> Result<()> {
     let mut db = Connection::open_in_memory()?;
     init(&mut db, &binding())?;

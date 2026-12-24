@@ -422,6 +422,7 @@ async function respond(input, threadId) {
 			assert.match(instructions, /Keep this fixture directive/);
 			for (const op of [
 				"conversation create",
+				"conversation add",
 				"conversation list",
 				"conversation status",
 				"conversation read",

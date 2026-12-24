@@ -40,6 +40,7 @@ type Result<T = object> =
 export type Provider = "claude" | "codex";
 export type Conversation = {
 	delegations?: Record<string, string>;
+	pilot?: string;
 	name?: string;
 	provider: Provider;
 	key: string;
@@ -252,6 +253,7 @@ export class Workspace {
 				const status = rows.get(String(r.number));
 				return {
 					id: r.key,
+					pilot: r.pilot,
 					bound: r.bound,
 					number: r.number,
 					agent: r.provider,
@@ -303,6 +305,9 @@ export class Workspace {
 			terminal: snapshot.terminal.filter(inside),
 			failed: snapshot.failed.filter(inside),
 			issues: snapshot.issues?.filter(inside),
+			pilotChanges: snapshot.pilotChanges?.filter((change) =>
+				inside(change.worker),
+			),
 		};
 	}
 	switchSpace(id: string) {

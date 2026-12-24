@@ -21,6 +21,8 @@ struct View {
     dashboard: Dashboard,
     checked_ids: Vec<String>,
     wakes_paused: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pilot_changes: Vec<together::team::Change>,
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     paused_goals: HashMap<String, Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -84,10 +86,11 @@ pub(super) fn dashboard(
     let mut rows = query.query([])?;
     let mut chats = Vec::new();
     let mut next = tx.query_one(
-        "SELECT min(a.created+120) FROM attempt a JOIN team_wait w ON w.client=a.client WHERE a.created+120>?",
+        "SELECT min(a.created+120) FROM attempt a JOIN team_delivery w ON w.client=a.client WHERE a.created+120>?",
         [now], |r|r.get::<_,Option<Time>>(0))?;
     let mut view = View {
         issues: window::issues(tx, now)?,
+        pilot_changes: together::team::changes(tx)?,
         wakes_paused: together::delivery::paused(tx)?,
         ..View::default()
     };
@@ -154,6 +157,18 @@ pub(super) fn dashboard(
             None
         };
         let details = Details {
+            pilot: r.get("pilot")?,
+            reported: tx
+                .prepare_cached(
+                    "SELECT 1 FROM team_stop WHERE subject=? AND turn=? AND pilot IS NOT NULL",
+                )?
+                .exists(rusqlite::params![
+                    number,
+                    r.get::<_, Option<String>>("turn")?
+                ])?,
+            pending_reports: tx
+                .prepare_cached("SELECT 1 FROM team_stop WHERE pilot=? AND NOT seen")?
+                .exists([number])?,
             history: record.history,
             waiting_for,
             put_away: hidden,

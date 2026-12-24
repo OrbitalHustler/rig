@@ -50,11 +50,13 @@ fn duration(v: &str) -> Result<Time> {
 }
 
 pub(crate) fn agent(args: &[&str]) -> Result<Option<Outcome>> {
-    let [verb @ ("wait" | "read"), tail @ ..] = args else {
+    let [verb @ ("wait" | "read" | "add"), tail @ ..] = args else {
         return Ok(None);
     };
     let cwd = env::current_dir()?;
     let mut after = None;
+    let mut name = None;
+    let mut why = None;
     let mut targets = vec![];
     let mut id = None;
     let mut path = None;
@@ -62,6 +64,21 @@ pub(crate) fn agent(args: &[&str]) -> Result<Option<Outcome>> {
     while let [word, more @ ..] = rest {
         rest = more;
         match *word {
+            "--name" if *verb == "add" && name.is_none() => {
+                let (s, next) = more.split_first().context("Expected a worker name")?;
+                name = Some(super::super::SavedName::cli(s)?.0.to_owned());
+                rest = next;
+            }
+            "--why" if *verb == "add" && why.is_none() => {
+                let (s, next) = more.split_first().context("Expected a reason")?;
+                why = Some(
+                    super::super::SavedName::cli(s)
+                        .context("Give a single-line reason of 1 to 96 characters")?
+                        .0
+                        .to_owned(),
+                );
+                rest = next;
+            }
             "--in" if *verb == "wait" && after.is_none() => {
                 let (duration_text, next) =
                     more.split_first().context("Expected duration after --in")?;
@@ -93,7 +110,23 @@ pub(crate) fn agent(args: &[&str]) -> Result<Option<Outcome>> {
     if *verb == "read" && targets.len() == 1 && id.is_none() && path.is_some() {
         return Ok(None);
     }
-    let command = if *verb == "wait" {
+    let command = if *verb == "add" {
+        ensure!(
+            id.as_deref().is_some_and(super::super::lowercase_uuid),
+            "Save a lowercase UUID first and supply it with --request-id"
+        );
+        let why = why.context("Give a short reason with --why")?;
+        match (name, targets.as_slice()) {
+            (Some(name), []) => Command::New { name, why },
+            (None, [target]) => Command::Add {
+                target: target.clone(),
+                why,
+            },
+            _ => anyhow::bail!(
+                "Supply --name for a new worker or one existing conversation to adopt"
+            ),
+        }
+    } else if *verb == "wait" {
         ensure!(
             !targets.is_empty() || after.is_some(),
             "Name a worker or give a duration with --in 20m"
@@ -152,6 +185,16 @@ pub(crate) fn agent(args: &[&str]) -> Result<Option<Outcome>> {
         anyhow::bail!("{message}")
     }
     Ok(Some(if reply["pending"] == true {
+        if *verb == "add" {
+            let mut answer = reply;
+            answer["requestId"] = json!(request.id);
+            if answer.get("message").is_none() {
+                answer["message"] = json!(
+                    "Worker launch pending or uncertain. Repeat add with the same request ID or use Check in Rig. Do not start another worker."
+                );
+            }
+            return Ok(Some(Outcome::Uncertain(answer)));
+        }
         let message = reply["message"].as_str().map(str::to_owned).unwrap_or_else(|| {
             format!("Check rig conversation read or repeat with the same --request-id. {IMPORT_HINT} Do not issue another wait yet.")
         });
@@ -262,10 +305,16 @@ impl Request {
         }
         let needs_goal = matches!(self.command, Command::Wait { .. });
         let actor = codex::act::notice::Actor::open(db, &self.rig, self.created, needs_goal)
-            .context(Refusal("Cannot verify the original running Codex turn. Start a new wait only from an active turn.".into()))?;
+            .context(Refusal("Cannot verify the original running Codex turn. Run this command only from an active turn.".into()))?;
+        if let Command::New { name, .. } = &self.command {
+            return self.launch(store, db, caller, actor.turn, name);
+        }
         let mut reply = store.see.deciding(|live| {
             self.decide(db, live, actor.turn, actor.active(), transcript, now())
         })?;
+        if matches!(self.command, Command::Add { .. }) {
+            team::publish(store, db);
+        }
         if actor.active() && reply["waiting"] == true {
             let saved = actor.pause(db, caller);
             store

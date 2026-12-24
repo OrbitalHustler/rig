@@ -107,6 +107,47 @@ fn enrollment_and_first_read_are_distinct_even_after_replay() -> Result<()> {
 }
 
 #[test]
+fn the_team_keeps_a_busy_pilot_visible_with_its_pending_report() -> Result<()> {
+    let mut db = fixture()?;
+    bind("new").apply(&mut db)?;
+    db.execute_batch(
+        "UPDATE links SET node=1 WHERE node=2;
+         UPDATE conversations SET pilot=1 WHERE number=2;
+         UPDATE conversations SET pilot=2 WHERE number=4;",
+    )?;
+    let see = See::default();
+    for key in ["old", "new", "hidden"] {
+        see.receive(
+            &mut db,
+            &target(key),
+            Update::Read(reading(FIRST, Phase::Running(None))),
+        );
+    }
+    see.receive(
+        &mut db,
+        &target("hidden"),
+        Update::Read(reading(FIRST, Phase::Completed(2))),
+    );
+    let snapshot = see.dashboard(&mut db)?;
+    let row = |id: &str| {
+        snapshot["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap()
+    };
+    assert!(row("1")["pilot"].is_null());
+    assert_eq!(row("2")["pilot"], "1");
+    assert_eq!(row("2")["reason"], "Working");
+    assert_eq!(row("2")["mail"], json!(["Mail pending"]));
+    assert_eq!(row("4")["pilot"], "2");
+    assert_eq!(row("4")["section"], "Member");
+    assert!(row("4")["action"].is_null());
+    Ok(())
+}
+
+#[test]
 fn an_enrolled_interruption_corrected_while_core_was_offline_is_news() -> Result<()> {
     let mut db = fixture()?;
     let t = target("old");
@@ -264,6 +305,73 @@ fn parent_notice(db: &Connection) -> Result<Option<String>> {
         [],
         |r| r.get(0),
     )?)
+}
+
+#[test]
+fn native_revert_reenrolls_old_work_without_reporting_it_to_a_new_pilot() -> Result<()> {
+    let mut db = fixture()?;
+    let t = target("old");
+    observe(&mut db, &t, reading(SECOND, Phase::Completed(2)), 3)?;
+    db.execute("UPDATE conversations SET pilot=4 WHERE number=1", [])?;
+    let earlier = reading(FIRST, Phase::Completed(1));
+    observe(
+        &mut db,
+        &t,
+        Reading {
+            gap: true,
+            ..earlier
+        },
+        4,
+    )?;
+    crate::versions::startup(&mut db)?;
+    observe(&mut db, &t, reading(FIRST, Phase::Completed(1)), 5)?;
+    db.query_one(
+        "SELECT 1 FROM team_stop WHERE turn=? AND pilot IS NULL",
+        [FIRST],
+        |_| Ok(()),
+    )?;
+    let next = "019abc00-0000-7000-8000-000000000003";
+    observe(&mut db, &t, reading(next, Phase::Completed(6)), 7)?;
+    assert_eq!(
+        db.query_one(
+            "SELECT group_concat(turn) FROM team_stop WHERE pilot=4",
+            [],
+            |r| r.get::<_, String>(0)
+        )?,
+        next
+    );
+    Ok(())
+}
+
+#[test]
+fn a_finish_after_an_offline_revert_still_reports_once() -> Result<()> {
+    let mut db = fixture()?;
+    let t = target("old");
+    observe(&mut db, &t, reading(SECOND, Phase::Completed(2)), 3)?;
+    db.execute("UPDATE conversations SET pilot=4 WHERE number=1", [])?;
+    // Both turns completed in the same second, in different milliseconds.
+    let new = "019abc00-0001-7000-8000-000000000003";
+    for gap in [true, false] {
+        crate::versions::startup(&mut db)?;
+        observe(
+            &mut db,
+            &t,
+            Reading {
+                gap,
+                ..reading(new, Phase::Completed(2))
+            },
+            4,
+        )?;
+        assert_eq!(
+            db.query_one(
+                "SELECT group_concat(turn) FROM team_stop WHERE pilot=4",
+                [],
+                |r| r.get::<_, String>(0)
+            )?,
+            new
+        );
+    }
+    Ok(())
 }
 
 #[test]

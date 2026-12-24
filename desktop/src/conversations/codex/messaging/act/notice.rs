@@ -3,6 +3,7 @@
 use super::*;
 use crate::conversations::{
     CoreStore,
+    codex::turn_millis,
     together::{delivery, goals},
 };
 use adapter::Session;
@@ -40,7 +41,7 @@ impl Actor {
         );
         let turn = TurnId::parse_str(&turn.context("Missing current turn")?)?;
         ensure!(
-            created > (turn.as_u128() >> 80) as u64,
+            created > turn_millis(turn),
             "Request predates this turn or timing is ambiguous"
         );
         let goal = if wait {
@@ -180,7 +181,7 @@ pub(crate) fn send(
             command::now_ms()?,
             |tx, _| {
                 ensure!(
-                    delivery::eligible(tx, live, rig, &wake.request)?,
+                    delivery::eligible(tx, live, rig)?.as_ref() == Some(&wake),
                     "Wait changed"
                 );
                 Ok(())
@@ -194,7 +195,9 @@ pub(crate) fn send(
                 Ok(observed)
             },
         )?;
-        if let Some(permission) = live.permit.get_mut(rig) {
+        if wake.request.is_some()
+            && let Some(permission) = live.permit.get_mut(rig)
+        {
             permission.claimed(client);
         }
         Ok(claimed)

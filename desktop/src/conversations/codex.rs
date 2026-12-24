@@ -22,6 +22,11 @@ pub(super) fn executable(path: &Path) -> Result<String> {
     Ok(path.to_owned())
 }
 
+// Codex issues UUIDv7 turn IDs. Its startedAt field has only second precision.
+pub(super) fn turn_millis(turn: rig_rules::TurnId) -> u64 {
+    (turn.as_u128() >> 80) as u64
+}
+
 pub fn home() -> Result<String> {
     let root = super::command::home()?.join(".codex");
     ensure!(root.is_dir(), "Missing Codex home");
@@ -155,14 +160,9 @@ impl Client {
         bail!("Daemon disconnected")
     }
 
-    pub(super) fn guidance(
-        &mut self,
-        b: &Budget,
-        cwd: &str,
-        origin: &super::Origin,
-    ) -> Result<String> {
+    pub(super) fn guidance(&mut self, b: &Budget, cwd: &str, cli: bool) -> Result<String> {
         let mut path = std::env::current_exe()?;
-        if matches!(origin, super::Origin::Desktop { .. }) {
+        if !cli {
             path.set_file_name("rig");
         }
         let exe = executable(&path)?;

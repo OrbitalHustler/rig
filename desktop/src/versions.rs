@@ -62,6 +62,9 @@ const MIGRATIONS: &[(usize, Migration)] = &[
     (13, |db, _| {
         db.execute_batch(include_str!("migrations/13.sql"))
     }),
+    (14, |db, _| {
+        db.execute_batch(include_str!("migrations/14.sql"))
+    }),
 ];
 
 fn track(db: &Connection, table: &str) -> rusqlite::Result<()> {
@@ -195,16 +198,21 @@ pub(crate) fn startup(db: &mut Connection) -> Result<()> {
     Ok(())
 }
 
-fn migrate(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+fn apply_schema(tx: &rusqlite::Transaction<'_>, steps: &[(usize, Migration)]) -> Result<usize> {
     let start = version(tx)?;
-    for &(target, apply) in MIGRATIONS {
+    for &(target, apply) in steps {
         if target > start {
             apply(tx, start != 0)?;
-            if target == 11 {
-                crate::conversations::codex::act::legacy::import(tx)?;
-            }
             tx.pragma_update(None, "user_version", target as i64)?;
         }
+    }
+    Ok(start)
+}
+
+fn migrate(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    // Import uses Act's current conversation reader, so finish the schema first.
+    if apply_schema(tx, MIGRATIONS)? < 11 {
+        crate::conversations::codex::act::legacy::import(tx)?;
     }
     Ok(())
 }
@@ -325,16 +333,35 @@ pub(crate) fn prepare_restore(current: &Path, copy: &Path) -> Result<Value> {
 }
 
 #[cfg(test)]
+pub(crate) fn through(db: &Connection, target: usize) -> Result<()> {
+    let end = MIGRATIONS.iter().position(|(v, _)| *v == target).unwrap();
+    let tx = db.unchecked_transaction()?;
+    apply_schema(&tx, &MIGRATIONS[..=end])?;
+    assert_eq!(version(&tx)?, target);
+    tx.commit()?;
+    Ok(())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::process::Command;
+
+    #[test]
+    #[ignore = "called by tests/schema.py"]
+    fn export_fixture() -> Result<()> {
+        let file = std::env::var("RIG_FIXTURE_FILE")?;
+        let target = std::env::var("RIG_FIXTURE_VERSION")?.parse()?;
+        std::fs::File::create_new(&file)?;
+        through(&Connection::open(file)?, target)
+    }
 
     #[test]
     fn switch_only_blocks_waits_that_could_still_send() -> Result<()> {
         let profile = tempfile::tempdir()?;
         let dir = profile.path();
         let db = Connection::open(dir.join("pages.sqlite"))?;
-        db.pragma_update(None, "user_version", 11)?;
+        through(&db, 11)?;
         let wait = dir.join(".wait-worker-task.json");
         for (state, deadline, clear) in [
             ("queued", u64::MAX, true),
@@ -349,16 +376,14 @@ mod tests {
         std::fs::write(&claim, "{}")?;
         check_previous_waits(dir)?;
         std::fs::remove_file(claim)?;
-        db.pragma_update(None, "user_version", 12)?;
+        through(&db, 12)?;
         assert!(check_previous_waits(dir).is_err());
-        db.pragma_update(None, "user_version", 13)?;
+        through(&db, 13)?;
         check_previous_waits(dir)
     }
 
     fn baseline(db: &Connection) -> Result<()> {
-        let (version, create) = MIGRATIONS[0];
-        create(db, false)?;
-        db.pragma_update(None, "user_version", version as i64)?;
+        through(db, 6)?;
         db.execute_batch(
             "INSERT INTO pages(token,title,body) VALUES('t','old','exact');
              INSERT INTO conversations(number,rig,page,cwd,account,root,session,nonce,pin)
@@ -367,19 +392,12 @@ mod tests {
         Ok(())
     }
 
-    fn v7(db: &Connection) -> Result<()> {
-        let (version, apply) = MIGRATIONS[1];
-        apply(db, true)?;
-        db.pragma_update(None, "user_version", version as i64)?;
-        Ok(())
-    }
-
     #[test]
     fn hidden_links_migrate_without_moving_pages() -> Result<()> {
         let mut db = Connection::open_in_memory()?;
         db.pragma_update(None, "foreign_keys", true)?;
         baseline(&db)?;
-        v7(&db)?;
+        through(&db, 7)?;
         db.execute_batch("UPDATE pages SET deleted=1;
             INSERT INTO pages(token) VALUES('other');
             INSERT INTO conversations(rig,page,cwd,account,root) VALUES('pending',1,'nodes/1','Demo','root');
@@ -442,13 +460,7 @@ mod tests {
     fn waits_start_empty_without_touching_act_or_delegations() -> Result<()> {
         let mut db = Connection::open_in_memory()?;
         baseline(&db)?;
-        for &(v, apply) in &MIGRATIONS[1..] {
-            if v > 12 {
-                break;
-            }
-            apply(&db, true)?;
-            db.pragma_update(None, "user_version", v as i64)?;
-        }
+        through(&db, 12)?;
         db.execute_batch(
             "INSERT INTO frame VALUES(1,'{}');
              INSERT INTO delegations VALUES('key','key','past');
@@ -479,9 +491,7 @@ mod tests {
     fn history_starts_with_every_v8_page_including_blank_and_hidden() -> Result<()> {
         let mut db = Connection::open_in_memory()?;
         baseline(&db)?;
-        v7(&db)?;
-        MIGRATIONS[2].1(&db, true)?;
-        db.pragma_update(None, "user_version", 8)?;
+        through(&db, 8)?;
         for i in 2..=73 {
             db.execute(
                 "INSERT INTO pages(token,title,body,revision,deleted)
@@ -529,19 +539,14 @@ mod tests {
             tx.cache_flush()?;
             std::process::exit(33);
         }
-        for n in [0, 6, 7, 8] {
+        let prior = MIGRATIONS.iter().map(|&(v, _)| v).filter(|&v| v < LATEST);
+        for n in std::iter::once(0).chain(prior) {
             let temp = tempfile::tempdir()?;
             let file = temp.path().join("pages.sqlite");
             let db = Connection::open(&file)?;
             if n > 0 {
                 baseline(&db)?;
-                if n >= 7 {
-                    v7(&db)?;
-                    if n == 8 {
-                        MIGRATIONS[2].1(&db, true)?;
-                        db.pragma_update(None, "user_version", 8)?;
-                    }
-                }
+                through(&db, n)?;
             }
             drop(db);
             let status = Command::new(std::env::current_exe()?)

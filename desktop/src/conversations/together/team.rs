@@ -1,0 +1,261 @@
+//! The reporting relationship is independent of both pages and waits.
+use super::*;
+use crate::conversations::{
+    Budget, Launch, Lookup, PreparedCodex, Preview, Profile, Provider, Reservation,
+    bind_and_enroll, load, managed_folder, prepare_folder, profile_directory, state,
+};
+use rig_rules::team::{Chat, Refusal as Rule, Team};
+use rusqlite::TransactionBehavior::Immediate;
+
+pub(super) fn publish(store: &CoreStore, db: &Connection) {
+    if let Ok(sequence) = crate::versions::sequence(db) {
+        store.publish(sequence, None);
+    }
+    store.see.changed();
+}
+
+impl Request {
+    // A replay returns the saved answer at the door. Only the transaction
+    // winner below can cross thread/start, even for a file on disk at restart.
+    pub(super) fn launch(
+        &self,
+        store: &CoreStore,
+        db: &mut Connection,
+        pilot: Id,
+        turn: TurnId,
+        name: &str,
+    ) -> Result<Value> {
+        let root = codex::home()?;
+        let preview = Preview {
+            key: self.id.clone(),
+            nodes: vec![],
+            cwd: profile_directory(db)?
+                .join(managed_folder(&self.id))
+                .to_str()
+                .context("Invalid profile path")?
+                .to_owned(),
+            profile: Profile::Codex { root: root.clone() },
+        };
+        prepare_folder(&preview.cwd).context(Refusal(
+            "Could not prepare the worker folder. No launch attempted.".into(),
+        ))?;
+        let budget = Budget::new()?;
+        let prepared = PreparedCodex::prepare(&budget, &root, &preview.cwd, false)?;
+        let mut answer = json!({
+            "requestId": self.id, "id": self.id, "pilot": pilot, "pending": true
+        });
+        store.see.observing(|live| -> Result<()> {
+            let tx = db.transaction_with_behavior(Immediate)?;
+            self.begin(&tx, live, pilot, turn)?;
+            match state::reserve(&tx, &preview, &[], Some(name), Some(pilot))? {
+                Reservation::Fresh => (),
+                Reservation::Existing => {
+                    return Err(
+                        Refusal("That request ID already names a conversation.".into()).into(),
+                    );
+                }
+                Reservation::Refused(reason) => return Err(Refusal(reason).into()),
+            }
+            answer["number"] = json!(tx.query_one(
+                "SELECT number FROM conversations WHERE rig=?",
+                [&self.id],
+                |r| r.get::<_, Id>(0)
+            )?);
+            self.save(&tx, &answer)?;
+            tx.commit()?;
+            Ok(())
+        })?;
+        publish(store, db);
+        let Launch::Bound(session) = prepared.launch(&budget, &preview) else {
+            return Ok(answer);
+        };
+        answer["threadId"] = json!(session);
+        answer["message"] = json!(super::super::HISTORY_UNVERIFIED);
+        let bound = (|| -> Result<()> {
+            let tx = db.transaction_with_behavior(Immediate)?;
+            bind_and_enroll(&tx, Provider::Codex, &self.id, &session)?;
+            self.save(&tx, &answer)?;
+            tx.commit()?;
+            Ok(())
+        })();
+        if let Err(e) = bound {
+            answer["message"] = json!(format!(
+                "Codex started the worker. Saving its ID was not confirmed ({e}). Do not start another."
+            ));
+            return Ok(answer);
+        }
+        store.see.reload();
+        publish(store, db);
+        // The reply still carries the known thread ID if verification or
+        // recording the final receipt fails.
+        let verified = (|| -> Result<Value> {
+            let link = load(db, &self.id)?;
+            codex::lookup(&budget, &root, &link, &session, Lookup::Verify)?;
+            let mut receipt = answer.clone();
+            receipt.as_object_mut().unwrap().remove("pending");
+            receipt.as_object_mut().unwrap().remove("message");
+            let tx = db.transaction()?;
+            self.save(&tx, &receipt)?;
+            tx.commit()?;
+            Ok(receipt)
+        })();
+        Ok(verified.unwrap_or(answer))
+    }
+}
+
+fn assign(
+    tx: &Transaction<'_>,
+    live: &Live,
+    pilot: Id,
+    worker: Id,
+    approved: bool,
+    at: Time,
+) -> Result<bool> {
+    let mut graph = Team::default();
+    let mut links = tx.prepare(
+        "SELECT number,pilot FROM conversations WHERE provider='codex' AND session IS NOT NULL",
+    )?;
+    for row in links.query_map([], |r| {
+        Ok((
+            r.get(0)?,
+            Chat {
+                pilot: r.get(1)?,
+                ..Chat::default()
+            },
+        ))
+    })? {
+        let (id, chat) = row?;
+        graph.chats.insert(id, chat);
+    }
+    match graph.report_to(worker, Some(pilot), approved) {
+        Err(Rule::NeedsConsent) => return Ok(false),
+        Err(Rule::Cycle(_)) => {
+            return Err(Refusal("That reporting link would create a cycle.".into()).into());
+        }
+        Err(_) => return Err(Refusal("Expected two bound Codex conversations.".into()).into()),
+        Ok(()) => (),
+    }
+    let (rig, rows) = subject(tx, worker)?;
+    ensure!(
+        live.watch(&rig) == Watch::Current,
+        Refusal(format!(
+            "Still checking #{worker}. Try again when it is visible."
+        ))
+    );
+    if !live.permit.contains_key(&rig) {
+        remember(tx, worker, &rows, at)?;
+    }
+    tx.execute(
+        "UPDATE conversations SET pilot=? WHERE number=? AND pilot IS NOT ?",
+        [pilot, worker, pilot],
+    )?;
+    Ok(true)
+}
+
+pub(super) fn add(
+    tx: &Transaction<'_>,
+    live: &Live,
+    pilot: Id,
+    worker: Id,
+    request: &str,
+    at: Time,
+) -> Result<Value> {
+    if assign(tx, live, pilot, worker, false, at)? {
+        return Ok(json!({"number":worker,"pilot":pilot}));
+    }
+    ensure!(
+        tx.execute(
+            "INSERT INTO team_change VALUES(?,?) ON CONFLICT(subject) DO NOTHING",
+            params![worker, request]
+        )? == 1,
+        Refusal(format!(
+            "Mathieu already has a pilot change to decide for #{worker}."
+        ))
+    );
+    Ok(json!({
+        "number": worker,
+        "approvalRequired": true,
+        "proposedPilot": pilot,
+        "message": "Asked Mathieu in Rig. The current pilot stays until he accepts."
+    }))
+}
+
+pub(crate) fn decide(
+    store: &CoreStore,
+    db: &mut Connection,
+    request: &str,
+    accept: bool,
+) -> Result<Value> {
+    let reply = store
+        .see
+        .observing(|live| resolve(db, live, request, accept))?;
+    publish(store, db);
+    Ok(reply)
+}
+
+pub(super) fn resolve(
+    db: &mut Connection,
+    live: &Live,
+    request: &str,
+    accept: bool,
+) -> Result<Value> {
+    let tx = db.transaction_with_behavior(Immediate)?;
+    let pending: Option<(Id, Id)> = tx
+        .query_row(
+            "SELECT subject,caller FROM team_change
+             JOIN team_request ON id=request WHERE request=?",
+            [request],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((worker, pilot)) = pending else {
+        return Ok(json!("stale"));
+    };
+    if accept && let Err(error) = assign(&tx, live, pilot, worker, true, now()) {
+        if error.is::<Refusal>() {
+            return Ok(json!({"error":error.to_string()}));
+        }
+        return Err(error);
+    }
+    tx.execute("DELETE FROM team_change WHERE request=?", [request])?;
+    tx.commit()?;
+    Ok(json!("applied"))
+}
+
+#[derive(Serialize)]
+pub(crate) struct Change {
+    request: String,
+    why: String,
+    worker: rig_rules::dashboard::Named,
+    current: rig_rules::dashboard::Named,
+    proposed: rig_rules::dashboard::Named,
+}
+
+pub(crate) fn changes(db: &Connection) -> Result<Vec<Change>> {
+    let mut q = db.prepare(
+        "WITH named AS (SELECT number, pilot, coalesce(name,'Codex #'||number) AS name
+            FROM conversations LEFT JOIN conversation_names USING(rig))
+         SELECT r.id, json_extract(r.command,'$.Add.why'), w.number,w.name,p.number,p.name,n.number,n.name
+         FROM team_change c JOIN team_request r ON r.id=c.request
+         JOIN named w ON w.number=c.subject
+         JOIN named p ON p.number=w.pilot
+         JOIN named n ON n.number=r.caller
+         ORDER BY r.rowid",
+    )?;
+    Ok(q.query_map([], |r| {
+        let named = |col: usize| -> rusqlite::Result<_> {
+            Ok(rig_rules::dashboard::Named {
+                id: r.get::<_, Id>(col)?.to_string(),
+                name: r.get(col + 1)?,
+            })
+        };
+        Ok(Change {
+            request: r.get(0)?,
+            why: r.get(1)?,
+            worker: named(2)?,
+            current: named(4)?,
+            proposed: named(6)?,
+        })
+    })?
+    .collect::<rusqlite::Result<_>>()?)
+}

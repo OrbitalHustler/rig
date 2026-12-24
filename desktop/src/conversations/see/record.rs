@@ -1,5 +1,8 @@
 use super::{Live, Target};
-use crate::conversations::codex::listener::{Reading, TurnLine};
+use crate::conversations::codex::{
+    listener::{Reading, TurnLine},
+    turn_millis,
+};
 use crate::conversations::together;
 use anyhow::{Context, Result};
 use rig_rules::{
@@ -30,7 +33,7 @@ pub(crate) struct Record {
 // Readers and writers resolve the current conversation and revision together.
 // A NULL see.rig distinguishes an old conversation from an enrolled empty one.
 pub(crate) const SOURCE: &str = "
-    SELECT c.rig,c.number,c.provider,c.session,n.name,s.rig AS enrolled,
+    SELECT c.rig,c.number,c.provider,c.session,c.pilot,n.name,s.rig AS enrolled,
            s.turn,s.phase,s.goal,s.baseline,s.done,s.done_at,s.started,s.line,
            (SELECT max(id) FROM see_history h WHERE h.rig=c.rig) AS history
     FROM conversations c
@@ -166,6 +169,15 @@ pub(super) fn observe(
             "History changed, check the conversation",
             now,
         )?;
+        // Re-enroll only exposed history. A new turn may already have
+        // finished after a revert while Core was away.
+        if reading
+            .snapshot
+            .turn
+            .is_none_or(|t| turn_millis(t.id) <= turn_millis(turn.id))
+        {
+            record.rows = Rows::default();
+        }
     }
     // A goal continuation has no new request. Never apply the current
     // goal retroactively to a turn that finished before it started.

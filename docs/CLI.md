@@ -16,7 +16,7 @@ The exit code describes the command you ran. A saved [wait](WAKE.md) can succeed
 
 ## Choose a profile
 
-Run `cargo build --locked` at the repository root. You can list saved conversations with the desktop open or closed. Set `profile` to the existing desktop profile directory containing `pages.sqlite`. Use the [desktop profile](../README.md#try-the-desktop) you actually opened. Conversation and wake commands take an explicit profile.
+Run `cargo build --locked` at the repository root. You can list saved conversations with the desktop open or closed. Set `profile` to the existing desktop profile directory containing `pages.sqlite`. Use the [desktop profile](../README.md#try-the-desktop) you actually opened. Imported pilots always pass the profile. Rig-created pilots can omit it for team commands from their own folder.
 
 ```sh
 rig=./target/debug/rig
@@ -175,7 +175,18 @@ These commands need Codex turn and item pagination (tested with 0.179.0). They r
 
 ## Delegate to another conversation
 
-Send the assignment once, then use [conversation wait](WAKE.md) from the pilot’s original directory. Keep the message client ID and the wait request ID separate.
+From a running Codex turn in its original directory, use `add` to start a team. Choose one form per request. Save a fresh lowercase UUID first.
+
+```sh
+"$rig" conversation add --name "Trace" --why "Measure the slow frames" --request-id "$request"
+"$rig" conversation add 3 --why "Coordinate the existing trace" --request-id "$other_request"
+```
+
+A new worker has its own folder and no page. Send its first assignment with `send`. Adding an existing Codex conversation leaves it running where it is. The name and reason each fit on one line of up to 96 characters. Cycles are refused. If another pilot is already responsible, `approvalRequired` means Mathieu must decide in the dashboard. Check `conversation list` for the current numeric `pilot`. Without one the result goes to Mathieu.
+
+Repeat a lost request exactly, including its UUID. A replay returns the original answer even after a pilot change. If launch is uncertain, inspect the saved conversation and Codex before doing anything else. Never issue another launch to recover the first.
+
+A worker’s future stops [report to its pilot](WAKE.md#team-reports) even without a wait. A regular `create`, a send or a wait alone leaves reporting unchanged. To wait for named conversations or a deadline, keep the message client ID and the wait request ID separate.
 
 ```sh
 "$rig" conversation wait 2 3 --in 20m --request-id "$request"
@@ -183,7 +194,7 @@ Send the assignment once, then use [conversation wait](WAKE.md) from the pilot�
 "$rig" conversation read 2
 ```
 
-For an imported pilot, add `--profile "$profile"` to `wait` and the untargeted `read`. With both a target and a profile, `read` inspects the transcript only. Supply a fresh `--request-id UUID` as well to collect the pilot’s news. If Rig reports `notDispatched` and asks for one-time access, ask to allow that exact command once.
+For an imported pilot, add `--profile "$profile"` to `add`, `wait` and the untargeted `read`. With both a target and a profile, `read` inspects the transcript only. Supply a fresh `--request-id UUID` as well to collect the pilot’s news. If Rig reports `notDispatched` and asks for one-time access, ask to allow that exact command once.
 
 When `waiting` is true, end the turn. An accepted wait replaces the first, even if it returns news immediately. Refusals preserve the earlier wait. Reusing the UUID replays the original answer. The first result or deadline wakes the pilot once with each ready worker’s latest result. Without a target, `read` returns current wait status and any ready notice. With a target it also returns the recent transcript. In an ordinary shell use `read WHO --profile DIR` to inspect without consuming results.
 
@@ -208,7 +219,7 @@ Deleting a page does not stop work. Sends, saved waits and enabled journals cont
 
 ## Limits and offline verification
 
-Keep the CLI with its matching Core. Whoami and ordinary conversation reads use [verified read access](ARCHITECTURE.md#read-ownership-and-direct-sqlite-access) under Core or a shared offline lock. Sends require Core and the profile write grant. Only Rig-created conversations omitting `--profile` can hand the same wait or read to Core through their dedicated folder if direct contact fails before dispatch.
+Keep the CLI with its matching Core. Whoami and ordinary conversation reads use [verified read access](ARCHITECTURE.md#read-ownership-and-direct-sqlite-access) under Core or a shared offline lock. Sends require Core and the profile write grant. Only Rig-created conversations omitting `--profile` can hand the same add, wait or read to Core through their dedicated folder if direct contact fails before dispatch.
 
 Linux only. Targeted operations verify the original working directory, default shared daemon under `$HOME/.codex`, exact thread ID and saved rollout. The Codex home scopes identity. Accounts within it can change. Rig releases SQLite before contacting Codex. A thread unload can race the final send. An add accepted during unload may wait for a future native resume.
 

@@ -32,6 +32,8 @@ contextBridge.exposeInMainWorld("pages", {
 		ipcRenderer.on("dashboardChanged", signal);
 		return () => ipcRenderer.off("dashboardChanged", signal);
 	},
+	pilotChange: (request, accept) =>
+		ipcRenderer.invoke("pilotChange", request, accept),
 	pauseWakes: (paused) => ipcRenderer.invoke("pauseWakes", paused),
 	dashboardAction: (click) => ipcRenderer.invoke("dashboardAction", click),
 	seeHistory: (id) => ipcRenderer.invoke("seeHistory", id),

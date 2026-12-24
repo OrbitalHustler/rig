@@ -15,7 +15,8 @@ use std::{
 };
 
 pub const USAGE: &str =
-    "rig conversation wait [WHO...] [--in 20m] [--profile DIR] [--request-id UUID]
+    "rig conversation add (WHO | --name NAME) --why TEXT --request-id UUID [--profile DIR]
+rig conversation wait [WHO...] [--in 20m] [--profile DIR] [--request-id UUID]
 rig conversation read [WHO] [--profile DIR] [--request-id UUID]
 rig conversation list --profile DIR [--all]
 rig conversation status|read|usage|turns|send WHO --profile DIR [--client-id UUID for send]
@@ -23,7 +24,9 @@ rig conversation range WHO --profile DIR --from FIRST --through LAST [--fingerpr
 rig conversation create --profile DIR [--node ID]... --request-id UUID [--name NAME]
 
 WHO is a Rig UUID, number or rig:conversation/NUMBER.
-From your active Codex turn in its original folder, wait for one or more workers or a timer.
+From your active Codex turn in its original folder, add a new worker by name or take on WHO.
+Add assigns future stops to you. Replacing another pilot needs confirmation in Rig.
+Wait for one or more workers or a timer. Waiting alone does not change their pilot.
 Imported chat: use --profile DIR. In a Rig-created folder omit --profile for file fallback.
 Save the request UUID first. If waiting is true, end your turn. Core wakes you once.
 Use read without WHO to check your own wait. With WHO and --profile, give a request ID
@@ -381,6 +384,8 @@ pub struct ListItem {
     pub id: String,
     pub number: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pilot: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<i64>,
     nodes: Vec<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -402,7 +407,7 @@ impl super::RollbackReader {
         check_schema(&tx)?;
         let source = super::NAMED_ROWS;
         let mut query = tx.prepare(&format!(
-            "SELECT rig,number,name FROM {source}
+            "SELECT rig,number,name,pilot FROM {source}
          WHERE provider='codex' AND session IS NOT NULL ORDER BY number"
         ))?;
         let mut rows = query.query([])?;
@@ -418,6 +423,7 @@ impl super::RollbackReader {
             conversations.push(ListItem {
                 id: id.to_owned(),
                 number: row.get(1)?,
+                pilot: row.get(3)?,
                 page: single(&place.nodes).copied(),
                 nodes: place.nodes,
                 put_away: place.put_away,
