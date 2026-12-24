@@ -51,7 +51,13 @@ body {
 	white-space: nowrap;
 	font-variant-numeric: tabular-nums;
 }
+.read-viewport {
+	position: relative;
+	min-height: 0;
+	flex: 1;
+}
 .read-log {
+	height: 100%;
 	overflow: auto;
 	padding: 3px 21px 26px;
 	scrollbar-gutter: stable;

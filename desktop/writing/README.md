@@ -1,0 +1,39 @@
+# Writing in a conversation
+
+**At the foot of Chat.** Keep the reader mounted. Growing text field, Now selected, When it has time, Stop during work and Send (mockup conversation.js:245,331,614,827). Enter sends outside composition, Shift+Enter adds a line. Return to Now after submission. Keep drafts and reading position per Rig conversation. Text only. Side talks, pictures, questions and inbox editing come later.
+
+### Three actions
+
+Private Codex 0.179.0 probes, generated v2 types and [delivery trials](../../experiments/codex/README.md).
+
+- **Now.** Join running work via `thread/resume` without setting overrides. Use `turn/steer(expectedTurnId)`. Codex rejected a stale ID. Keep the words, never fall through. Idle uses `turn/start`, which may steer if a terminal wins the race. Resume unloaded threads only for explicit work, warning that goals can restart.
+- **When it has time.** For Act use `thread/queue/add`. Loaded idle ran immediately, busy waited for another turn. Unloaded waited for resume. After Stop the queue survived restart. Show “Waiting for you” until a new turn or Resume. In the private 0.179.0 trial, after interruption with two queued messages, `thread/queue/delete(threadId, queuedSubmissionId)` returned `deleted: true` for one and left the other in place. Now started a turn and the remaining message followed automatically. Adding another deferred message left both waiting. For Remove, Core maps the displayed attempt to the exact `queuedSubmission.id`, marks removal pending, then confirms deletion or rereads on a lost or negative reply. Codex can start a queued ID via `thread/queue/start` when idle. Editable Rig inbox cards come with Together.
+- **Stop.** Send `turn/interrupt(threadId, turnId)`. Show “Stopping…” then the observed outcome. An old ID failed. A natural finish stays finished. On loss say “Stop unconfirmed” and reread. Stop leaves drafts and queue intact. Leave the goal alone. On a private 0.179.0 server with scripted local replies, an active goal automatically began another turn. A second client joined and interrupted that turn. Polling turns and goal every second for 120 seconds showed the same interrupted turn and an active goal throughout. No further turn began.
+
+### One bubble per attempt
+
+Reuse desktop/replies.ts draft autosave by Rig UUID. Core commits target, mode, text and fresh `clientUserMessageId` before dispatch. Clear only the submitted draft after durable handoff. Preserve newer typing separately.
+
+| Evidence | Show |
+| --- | --- |
+| Failed before dispatch or proven refusal | Not sent · reason, recoverable text |
+| Dispatched, even with a steer receipt | Sending… |
+| Matching `clientUserMessageId` in queuedSubmission or thread/queue/list | Queued |
+| Live or historical `userMessage.clientId` | Ordinary message replaces bubble, wins over late queue evidence |
+| Lost outcome or ended turn without evidence | Checking… until queue and history readback completes. If absent, “This may not have arrived” and Send again |
+
+Core checks beyond visible turns. An accepted steer vanished on interrupt. Reusing IDs duplicated 40/40 trials. Never auto-repeat. Recheck before explicit retry, warn of duplicates and use a new ID. A failed local save after acceptance adds a warning without reversing delivery.
+
+### Permission and contract
+
+Above the field show each `item/commandExecution/requestApproval` from the joined thread. Separate reason, environment, cwd, network host/protocol and extra permissions from the full selectable command. Wrap all lines, expose invisible controls, never substitute parsed actions. Buttons follow the details. Allow once uses offered `accept`. Deny uses `decline`. Twice it worked despite omission from availableDecisions, blocked execution and let the turn continue. Cancel interrupted. Unsupported kinds, incomplete commands and other approval types go to the terminal.
+
+Extend ReaderProps with draft, attempts (ID, text, mode, state, warning), turn, watch and requests. Scope callbacks to Rig ID. Edit text, send text and mode against the displayed turn, retry by attempt, stop by turn, decide by request key. Only the verified Window may decide. Core binds each key to daemon PID/start, request ID, thread, turn, item, optional approvalId and exact payload. Commit one choice while live before answering. Disable actions while stale or answering. Retire on serverRequest/resolved without assuming who answered. Replay only on identical pending reissue. Key buttons by target. Test held clicks, terminal resolution, restart, concurrent prompts and late replies at both widths.
+
+### Try the conversation preview
+
+Open `/conversation/?scene=write` on desktop Vite. Try Now, then When it has time. Stop while Queued, then Resume. Use `?scene=permission` for two commands, `?scene=controls` for a long command with an invisible character, `?scene=uncertain` for a lost reply or `?scene=refused` for a refusal. Type another draft while the first message is sending. Reload to reset a scene.
+
+These examples run entirely in memory with scripted replies. Following a conversation link and returning keeps the draft and reading position. The renderer takes a controlled draft and delivery snapshots. The host must apply edits immediately, keep a submitted draft until durable handoff, publish pending actions synchronously and reconcile replies by ID. Core persistence, provider calls and verification of the answering window remain integration work. No real command runs here.
+
+Run `RIG_CHROMIUM=/usr/sbin/chromium node desktop/conversation/check.mjs` to exercise writing and reading at 1440 and 760 pixels.

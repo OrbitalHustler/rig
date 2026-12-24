@@ -6,6 +6,7 @@ import { age, Message, Time } from "./Message";
 import { Work } from "./Work";
 import "../dashboard/dashboard.css";
 import "./reader.css";
+import { Composer, Outgoing } from "../writing/Composer";
 
 type Entry =
 	| Exclude<Item, Step>
@@ -114,6 +115,7 @@ export function Conversation({
 	conversation,
 	now,
 	turns,
+	writing,
 	earlier,
 	open,
 	links,
@@ -155,8 +157,8 @@ export function Conversation({
 		loading.current = false;
 	}, [first]);
 	useLayoutEffect(() => {
-		if (turns.length && follow.current) latest();
-	}, [turns, latest]);
+		if (follow.current && (turns.length || writing?.attempts.length)) latest();
+	}, [turns, latest, writing?.attempts]);
 	const { reason, name, since, watch } = conversation;
 	return (
 		<main className="reader">
@@ -177,38 +179,50 @@ export function Conversation({
 					</div>
 				</div>
 			</div>
-			<section
-				className="read-log"
-				aria-label="Messages"
-				ref={log}
-				onScroll={(e) => {
-					syncPosition();
-					if (!follow.current && e.currentTarget.scrollTop < 100) load();
-				}}
-			>
-				{earlier && (
-					<button type="button" className="read-earlier" onClick={load}>
-						Load earlier messages
+			<div className="read-viewport">
+				<section
+					className="read-log"
+					aria-label="Messages"
+					ref={log}
+					onScroll={(e) => {
+						syncPosition();
+						if (!follow.current && e.currentTarget.scrollTop < 100) load();
+					}}
+				>
+					{earlier && (
+						<button type="button" className="read-earlier" onClick={load}>
+							Load earlier messages
+						</button>
+					)}
+					{!turns.length && <p className="read-note">No messages yet</p>}
+					{turns.map((turn) => (
+						<Transcript
+							syncPosition={syncPosition}
+							key={turn.id}
+							turn={turn}
+							conversation={conversation}
+							now={now}
+							links={links}
+							open={open}
+							detail={detail}
+						/>
+					))}
+					{writing && (
+						<Outgoing conversation={conversation} writing={writing} />
+					)}
+				</section>
+				{away && (
+					<button type="button" className="read-latest" onClick={latest}>
+						↓ Latest
 					</button>
 				)}
-				{!turns.length && <p className="read-note">No messages yet</p>}
-				{turns.map((turn) => (
-					<Transcript
-						syncPosition={syncPosition}
-						key={turn.id}
-						turn={turn}
-						conversation={conversation}
-						now={now}
-						links={links}
-						open={open}
-						detail={detail}
-					/>
-				))}
-			</section>
-			{away && (
-				<button type="button" className="read-latest" onClick={latest}>
-					↓ Latest
-				</button>
+			</div>
+			{writing && (
+				<Composer
+					key={conversation.id}
+					conversation={conversation}
+					writing={writing}
+				/>
 			)}
 			<Tip />
 		</main>

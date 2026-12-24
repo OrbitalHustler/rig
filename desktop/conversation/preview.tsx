@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "../style.css";
 import type { Target } from "../dashboard/contract";
+import { useExample } from "../writing/example";
 import { Conversation } from "./Conversation";
 import {
 	detail,
@@ -17,6 +18,13 @@ import {
 const mode = new URLSearchParams(location.search).get("scene");
 const initial = mode === "long" ? historyPage(2000) : scene(mode);
 
+const open = (target: Target) => {
+	location.hash = target.id;
+};
+const shared = { now, links, open, detail };
+function Write({ mode }: { mode: string }) {
+	return <Conversation {...shared} {...useExample(mode)} />;
+}
 function Preview() {
 	const [loaded, setLoaded] = useState(initial);
 	const more = mode === "long" && loaded.length < 2000;
@@ -45,9 +53,6 @@ function Preview() {
 		);
 		return () => clearTimeout(timer);
 	}, [count]);
-	const open = useCallback((target: Target) => {
-		location.hash = target.id;
-	}, []);
 	const peer = links[`rig:node/${hash.slice(1)}`];
 
 	const finished =
@@ -56,44 +61,53 @@ function Preview() {
 		count && initial.length
 			? [...initial.slice(0, -1), update(initial[initial.length - 1], count)]
 			: loaded;
-	if (peer?.kind === "conversation")
-		return (
-			<div className="read-peer">
-				<button type="button" onClick={() => history.back()}>
-					← Back
-				</button>
-				<Conversation
-					key={peer.id}
-					conversation={peer}
-					now={now}
-					links={links}
-					open={open}
-					detail={detail}
-					turns={scene(peer.id)}
-				/>
-			</div>
-		);
 	return (
-		<Conversation
-			earlier={more ? earlier : undefined}
-			conversation={
-				mode === "extras"
-					? {
-							...guide,
-							reason: "Cut off",
-							section: "Interrupted",
-							watch: "catching up",
+		<>
+			<div style={{ visibility: peer ? "hidden" : "visible" }}>
+				{mode &&
+				["write", "permission", "controls", "refused", "uncertain"].includes(
+					mode,
+				) ? (
+					<Write mode={mode} />
+				) : (
+					<Conversation
+						earlier={more ? earlier : undefined}
+						conversation={
+							mode === "extras"
+								? {
+										...guide,
+										reason: "Cut off",
+										section: "Interrupted",
+										watch: "catching up",
+									}
+								: finished
+									? {
+											...guide,
+											section: "Your turn",
+											reason: "Finished",
+											since: now,
+										}
+									: guide
 						}
-					: finished
-						? { ...guide, section: "Your turn", reason: "Finished", since: now }
-						: guide
-			}
-			now={now}
-			turns={turns}
-			links={links}
-			open={open}
-			detail={detail}
-		/>
+						turns={turns}
+						{...shared}
+					/>
+				)}
+			</div>
+			{peer?.kind === "conversation" && (
+				<div className="read-peer" style={{ position: "fixed", inset: 0 }}>
+					<button type="button" onClick={() => history.back()}>
+						← Back
+					</button>
+					<Conversation
+						key={peer.id}
+						conversation={peer}
+						{...shared}
+						turns={scene(peer.id)}
+					/>
+				</div>
+			)}
+		</>
 	);
 }
 const root = document.getElementById("root");

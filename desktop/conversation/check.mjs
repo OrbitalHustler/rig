@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { build, preview } from "vite";
+import { writing } from "../writing/check.mjs";
 
 const proof = resolve(process.argv[2] ?? "artifacts/conversation");
 const outDir = await mkdtemp(join(tmpdir(), "rig-conversation-"));
@@ -183,9 +184,9 @@ async function reading(width) {
 	await expect.poll(() => bottom(log)).toBeLessThan(2);
 	await expect(p.getByText(/both names for the landing/)).toBeInViewport();
 	await print.click();
-	await expect(p.locator("h1")).toHaveText("Print layout");
+	await expect(p.locator("h1:visible")).toHaveText("Print layout");
 	await p.getByRole("button", { name: /Back/ }).click();
-	await expect(p.locator("h1")).toHaveText("Coastal field guide");
+	await expect(p.locator("h1:visible")).toHaveText("Coastal field guide");
 	await p.close();
 }
 async function follow() {
@@ -207,7 +208,7 @@ async function follow() {
 	await expect(demo.locator("[data-writing=true]")).toBeVisible();
 	await demo.getByRole("link", { name: "Open Map checks" }).last().click();
 	await demo.getByRole("link", { name: "Open Coastal field guide" }).click();
-	await expect(demo.locator(".read-status")).toContainText("Finished", {
+	await expect(demo.locator(".read-status:visible")).toContainText("Finished", {
 		timeout: 12000,
 	});
 	await expect(demo.getByText(/both names for the landing/)).toBeInViewport();
@@ -264,6 +265,7 @@ async function paging() {
 	await p.close();
 }
 try {
+	for (const width of [1440, 760]) await writing(visit, proof, width);
 	for (const width of [1440, 760]) await reading(width);
 	const short = await visit("long", 760);
 	await short.setViewportSize({ width: 760, height: 360 });
