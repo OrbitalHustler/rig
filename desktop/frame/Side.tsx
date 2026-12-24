@@ -96,12 +96,12 @@ export function Side({
 					<button
 						type="button"
 						className="rail-find"
-						aria-label="Quick open"
+						aria-label="Go to anything"
 						disabled={!canNavigate}
 						onClick={find}
 					>
 						<Icon name="search" />
-						Find a node <kbd>Ctrl K</kbd>
+						Go to anything <kbd>Ctrl K</kbd>
 					</button>
 				}
 				sections={[

@@ -385,7 +385,9 @@ try {
 		await expect(middle.locator("h1")).toHaveText("Migration tests");
 		await press("Control+k");
 		await query.fill("#1");
-		await expect(dialog.locator(".matches button")).toHaveCount(2);
+		await expect(
+			dialog.locator(".matches small").filter({ hasText: /^#1$/ }),
+		).toHaveCount(2);
 		await press("ArrowDown");
 		await press("ArrowUp");
 		await press("Enter");

@@ -14,7 +14,7 @@ Below Go to anything show Spaces with attention and working counts, Conversation
 
 Keep For you behind the dashboard count. Its unique job is jumping to an urgent row, even deep down. Show all in page order with reason and pilot. Sidebar clicks open tabs.
 
-Ctrl+K or + opens Finder. Empty shows spaces needing attention first, then others in sidebar order. Match all words anywhere in names, ignoring case, across this computer. Group by spaces, conversations including history, nodes, workspaces. Keep space order, otherwise prefixes first then source order. Seven per group with paths. Keep exact #ID lookup, arrows, Enter and Escape.
+Ctrl+K or + opens Finder. Empty shows spaces needing attention first, then others in sidebar order. Match all words anywhere in names, ignoring case, across this computer. Group by spaces, conversations including history, nodes, workspaces. Keep space order, otherwise prefixes first then source order. Include every matching result with its path or action. Keep exact #ID lookup, arrows, Enter and Escape.
 
 ## Opening and returning
 
@@ -61,7 +61,7 @@ Use the desktop suite on a disposable profile. Check each path with the sidebar 
 
 Choose New space under Spaces or in a node’s menu in All. Choose a branch to include all its descendants. The right column shows the result before Done saves. Search to include an individual conversation. The dots beside a space reopen its choices. Removing a space leaves its nodes and conversations intact.
 
-Double click a tab to name it. Clear the name to follow the title again. Alt+Shift+1 through 9 or Alt+Shift+Up and Down switch spaces. Alt+backtick returns to the previous space. Alt+C and Alt+V open its dashboards. Alt+1 through 9 select tabs. Quick open can lead outside a space.
+Double click a tab to name it. Clear the name to follow the title again. Alt+Shift+1 through 9 or Alt+Shift+Up and Down switch spaces. Alt+backtick returns to the previous space. Alt+C and Alt+V open its dashboards. Alt+1 through 9 select tabs. Go to anything can lead outside a space.
 
 Workspace stores the choices and each space’s navigation in the existing frame value. Starting from the directory saves the launch key with the current space before dispatch. A refused save leaves the launch unsent. A new conversation stays in the starting space while it has no links. Once linked, it follows its nodes. Individual picks apply either way. The shared page tree and conversation inventory supply membership even for chats with no dashboard row. Only See supplies status and attention.
 
@@ -72,3 +72,9 @@ Hover or focus a node or conversation for Pin and Hold. Each space keeps its own
 Open a conversation’s node on the right, then choose another conversation on that node. It appears under Also open, with a link back to the node. Fold the card to keep that link, or use the cross to remove it. After three cards, expand the count to see the rest. Direct links appear once in their normal list. Each middle remembers its own cards.
 
 Closing a tab offers Undo for eight seconds. It restores the slot and name without switching away from what you are reading. Each visible Codex conversation has its own live subscription and draft. Journal and folding stop just that reader.
+
+## Desktop 6c, Go to anything
+
+Press Ctrl+K, click the sidebar search or choose + after the tabs. With no query, select a space. Type words in any order or use a number. A matching conversation and node can share a number. Both appear in their own groups. Node numbers also match in part.
+
+The search includes Done and put-away conversations. Open a Codex chat or node without changing space membership. Ctrl-click or middle-click opens a background tab. A terminal result opens in Herdr. Check launch checks only that unconfirmed conversation. Workspaces are absent until Rig tracks them.

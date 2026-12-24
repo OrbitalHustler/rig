@@ -156,6 +156,7 @@ export class Workspace {
 				const status = rows.get(String(r.number));
 				return {
 					id: r.key,
+					bound: r.bound,
 					number: r.number,
 					agent: r.provider,
 					name:
@@ -780,13 +781,7 @@ export class Workspace {
 	}
 	working = false;
 	async conversation(page: number | null, request: Request) {
-		if (
-			!this.canManage ||
-			(this.navigation.all || this.navigation.dashboard || this.navigation.nodes
-				? null
-				: this.active?.id) !== page
-		)
-			return;
+		if (!this.canManage || (this.active?.id ?? null) !== page) return;
 		let reply: Reply | undefined;
 		this.working = true;
 		this.run(async () => {

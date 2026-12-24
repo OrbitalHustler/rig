@@ -1,67 +1,11 @@
 import { useLayoutEffect, useState } from "react";
 import { revealTab } from "./reveal";
 import "./tab-bar.css";
-import { Finder } from "./finder";
+import { Jump } from "./frame/Panels";
 import { Pins } from "./frame/Pins";
 import { Icon } from "./icon";
 import { indexTree, nameOf } from "./tree";
 import type { Page, Workspace } from "./workspace";
-
-const pageSearch = "Search node titles or #ID";
-
-function matchingPages(pages: readonly Page[], query: string) {
-	const digits = /^#?(\d+)$/.exec(query)?.[1];
-	const byTitle = (page: Page) => nameOf(page).toLowerCase().includes(query);
-	if (!digits) return pages.filter(byTitle);
-
-	const exact: Page[] = [];
-	const prefixes: Page[] = [];
-	const suffixes: Page[] = [];
-	const partial: Page[] = [];
-	const titles: Page[] = [];
-	for (const page of pages) {
-		const id = String(page.id);
-		if (id === digits) exact.push(page);
-		else if (id.startsWith(digits)) prefixes.push(page);
-		else if (id.endsWith(digits)) suffixes.push(page);
-		else if (id.includes(digits)) partial.push(page);
-		else if (byTitle(page)) titles.push(page);
-	}
-	return exact.concat(prefixes, suffixes, partial, titles);
-}
-
-function QuickOpen({
-	workspace,
-	path,
-	close,
-}: {
-	workspace: Workspace;
-	path: (page: Page) => string;
-	close: () => void;
-}) {
-	return (
-		<Finder
-			title="Quick open"
-			search={pageSearch}
-			empty="No matching nodes"
-			items={workspace.pages}
-			getMatches={matchingPages}
-			close={close}
-			choose={(page) => workspace.select(page.id)}
-			background={(page) => workspace.select(page.id, true)}
-			render={(page) => (
-				<>
-					<Icon name="page" />
-					<span>
-						{nameOf(page)}
-						<span>{path(page) || "Root"}</span>
-					</span>
-					<small>#{page.id}</small>
-				</>
-			)}
-		/>
-	);
-}
 
 export function TabBar({
 	workspace,
@@ -72,8 +16,9 @@ export function TabBar({
 	search: boolean;
 	setSearch: (b: boolean) => void;
 }) {
-	const { navigation, active, pages, collapsed, canNavigate } = workspace;
+	const { navigation, pages, collapsed, canNavigate } = workspace;
 	const tabs = navigation.visible;
+	const [notice, report] = useState("");
 	const [rename, edit] = useState<(typeof tabs)[number]>();
 	const chats = new Map(workspace.conversations.map((row) => [row.key, row]));
 
@@ -296,10 +241,10 @@ export function TabBar({
 				<button
 					type="button"
 					className="new-tab"
-					aria-label="New sibling node"
-					title="New sibling node"
-					disabled={!workspace.canManage}
-					onClick={() => workspace.create(active?.parent ?? null)}
+					aria-label="Go to anything (+)"
+					title="Go to anything"
+					disabled={!canNavigate}
+					onClick={() => setSearch(true)}
 				>
 					<Icon name="plus" />
 				</button>
@@ -338,11 +283,38 @@ export function TabBar({
 					</button>
 				</div>
 			</div>
+			{notice && (
+				<div className="jump-notice" role="status">
+					{notice}
+					<button type="button" onClick={() => report("")}>
+						Dismiss
+					</button>
+				</div>
+			)}
 			{search && canNavigate && (
-				<QuickOpen
-					workspace={workspace}
-					path={path}
+				<Jump
+					list={workspace.scopes}
+					current={workspace.current.choice.id}
+					go={(id) => workspace.switchSpace(id)}
 					close={() => setSearch(false)}
+					open={async (target, mode) => {
+						const background = mode === "background";
+						if (target.kind === "node")
+							return workspace.select(Number(target.id), background);
+						const row = chats.get(target.id);
+						if (!row) return;
+						if (row.bound && row.provider === "codex")
+							return workspace.middle(row.key, background);
+						if (background) return;
+						const reply = await workspace.conversation(
+							workspace.active?.id ?? null,
+							{ action: row.bound ? "open" : "check", key: row.key },
+						);
+						report(
+							reply?.message ??
+								(reply ? "" : "Conversation unavailable. Try again."),
+						);
+					}}
 				/>
 			)}
 		</>

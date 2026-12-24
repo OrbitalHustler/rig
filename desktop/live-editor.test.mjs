@@ -812,11 +812,11 @@ test("a first link replaces launch placement but keeps manual picks after reload
 		assert.deepEqual(counts([[node]], saved), [yes, no, yes, yes]);
 });
 
-function paneFixture(t, indirect = false) {
+function paneFixture(t, indirect = false, search = false) {
 	return openRenderer(
 		t,
 		{ width: 1280, height: 800 },
-		({ first, second, dashboard, indirect }) => {
+		({ first, second, dashboard, indirect, search }) => {
 			const rows = ["North", "South"].map((name, i) => ({
 				key: name,
 				name,
@@ -827,6 +827,52 @@ function paneFixture(t, indirect = false) {
 				cwd: "/",
 				profile: "Local",
 			}));
+			let layout = null;
+			if (search) {
+				const view = { tabs: [1], selected: 1, collapsed: [] };
+				const space = (id, root) => ({
+					view,
+					choice: { id, name: id, roots: [root], pins: [], chats: [] },
+				});
+				layout = {
+					...view,
+					currentSpace: "Quiet",
+					spaces: [space("Quiet", "1"), space("Coast", "2")],
+				};
+				rows[0].nodes = [2];
+				rows[1].nodes = [2];
+				rows[1].name = "South coast";
+				rows.push(
+					...["Unconfirmed", "Put away", "Coastal terminal"].map((name, i) => ({
+						...rows[0],
+						key: `key${i}`,
+						number: i + 3,
+						nodes: [i === 1 ? 99 : 2],
+						name,
+						provider: i === 2 ? "claude" : "codex",
+						bound: i === 2,
+					})),
+				);
+				dashboard.rows = rows.slice(0, 2).map((r, i) => ({
+					id: String(r.number),
+					name: r.name,
+					agent: "codex",
+					section: i ? "Done recently" : "Your turn",
+					activity: i ? "Done" : "Finished",
+					reason: "Finished",
+					nodes: [],
+					watches: [],
+					mail: [],
+					since: null,
+					watch: "current",
+					turn: "a",
+					history: "1",
+					action: null,
+				}));
+				dashboard.checked = dashboard.total = 2;
+				dashboard.checkedIds = ["1", "2"];
+				window.actions = [];
+			}
 			const feeds = new Map(),
 				listeners = new Set();
 			window.delta = (id, delta) => {
@@ -835,6 +881,10 @@ function paneFixture(t, indirect = false) {
 			};
 			window.feeds = () => [...feeds];
 			window.pages = {
+				conversation: async (request) => {
+					window.actions.push(request);
+					return { message: `Refused ${request.key}` };
+				},
 				onConnection() {},
 				onChange(listener) {
 					window.publishLink = () => {
@@ -858,7 +908,7 @@ function paneFixture(t, indirect = false) {
 					tree: { pages: [first, second], treeVersion: 1, undo: null },
 					rows,
 					drafts: [],
-					layout: null,
+					layout,
 				}),
 				journalLinks: async () => ({ incoming: [], outgoing: [] }),
 				act: async (id) => ({
@@ -889,7 +939,7 @@ function paneFixture(t, indirect = false) {
 				},
 			};
 		},
-		{ first, second, indirect },
+		{ first, second, indirect, search },
 	);
 }
 test("folding a second live reader leaves the middle feed and draft intact", async (t) => {
@@ -1057,4 +1107,104 @@ test("Undo restores a named tab in place, stays in the current editor and expire
 	await expect(undo).toHaveCount(0);
 	await expect(page.getByRole("tab")).toHaveText(["Second"]);
 	assert.deepEqual(errors, []);
+});
+
+test("Go to anything includes Done, uncertain launches and terminals outside a space", async (t) => {
+	const { page, errors } = await paneFixture(t, false, true);
+	const dialog = page.getByRole("dialog");
+	const query = dialog.getByRole("textbox");
+	const hits = dialog.locator(".matches button");
+	const open = () => page.keyboard.press("Control+k");
+	await expect(page.locator(".frame-brand")).toContainText("Quiet");
+	await page.getByRole("button", { name: "Go to anything (+)" }).click();
+	await expect(hits.locator(".hit-title")).toHaveText([
+		"All of this computer",
+		"Coast",
+		"Quiet",
+	]);
+	await query.fill("#2");
+	await expect(hits.locator(".hit-title")).toHaveText([
+		"South coast",
+		"Second",
+	]);
+	await query.fill("coa SOU");
+	await expect(hits).toHaveCount(1);
+	await query.press("Enter");
+	await expect(page.getByRole("tab", { selected: true })).toHaveText(
+		"South coast",
+	);
+	await expect(page.locator(".frame-brand")).toContainText("Quiet");
+	await page.getByRole("button", { name: "Back", exact: true }).click();
+	await expect(page.locator("#page-1")).toHaveAttribute("aria-current", "page");
+	for (const [i, name] of ["Unconfirmed", "Put away", "Terminal"].entries()) {
+		await open();
+		await query.fill(name);
+		await expect(hits).toContainText([
+			i === 2 ? "Open in Herdr" : "Check launch",
+		]);
+		await query.press("Enter");
+		await expect(page.locator(".jump-notice")).toContainText(`Refused key${i}`);
+		await page.getByRole("button", { name: "Dismiss" }).click();
+		await expect(page.locator(".frame-brand")).toContainText("Quiet");
+	}
+	assert.deepEqual(
+		await page.evaluate(() => window.actions),
+		[0, 1, 2].map((i) => ({
+			action: i === 2 ? "open" : "check",
+			key: `key${i}`,
+			page: 1,
+		})),
+	);
+	await open();
+	await query.press("ArrowDown");
+	await query.press("Enter");
+	await expect(page.locator(".frame-brand")).toContainText("Coast");
+	assert.deepEqual(errors, []);
+});
+
+test("Go to anything keeps spaces ahead of terminal prefixes", async (t) => {
+	const { page } = await paneFixture(t, false, true);
+	await expect(page.locator(".frame-brand")).toContainText("Quiet");
+	await page.keyboard.press("Control+k");
+	const query = page.locator(".finder input");
+	await query.fill("coast");
+	await expect(page.locator(".matches .hit-title")).toHaveText([
+		"Coast",
+		"Coastal terminal",
+		"South coast",
+	]);
+	await query.press("Enter");
+	await expect(page.locator(".frame-brand")).toContainText("Coast");
+	assert.deepEqual(await page.evaluate(() => window.actions), []);
+});
+test("Go to anything checks the same key after the last node disappears", async (t) => {
+	const { page } = await paneFixture(t, false, true);
+	await page
+		.getByRole("button", { name: "All of this computer", exact: true })
+		.click();
+	await expect(page.locator("#page-1")).toHaveAttribute("aria-current", "page");
+	await page.evaluate(() => {
+		const snapshot = window.pages.snapshot;
+		window.pages.snapshot = async () => ({
+			...(await snapshot()),
+			tree: { pages: [], treeVersion: 2, undo: null },
+		});
+		window.publishLink();
+	});
+	await expect(page.locator("#page-1")).toHaveCount(0);
+	for (const [name, key] of [
+		["Unconfirmed", "key0"],
+		["Terminal", "key2"],
+	]) {
+		await page.keyboard.press("Control+k");
+		const query = page.locator(".finder input");
+		await query.fill(name);
+		await query.press("Enter");
+		await expect(page.locator(".jump-notice")).toContainText(`Refused ${key}`);
+		await page.getByRole("button", { name: "Dismiss" }).click();
+	}
+	assert.deepEqual(await page.evaluate(() => window.actions), [
+		{ action: "check", key: "key0", page: null },
+		{ action: "open", key: "key2", page: null },
+	]);
 });

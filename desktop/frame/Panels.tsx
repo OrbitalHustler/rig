@@ -53,30 +53,34 @@ type Hit = {
 	target?: Target;
 	heading?: string;
 	needs?: number;
+	number?: string;
 };
 function matches(items: readonly Hit[], q: string) {
 	const words = q.split(/\s+/);
-	return Array.from(
-		Map.groupBy(items, (h) => h.group),
-		([group, hits]) => {
-			const scope = group === "Spaces";
-			const found = q
-				? hits.filter(
-						(h) =>
-							(h.target && q === `#${h.target.id}`) ||
-							words.every((w) => h.name.toLowerCase().includes(w)),
-					)
-				: scope
-					? hits
-					: [];
-			const score = (h: Hit) =>
-				Number(q ? !scope && h.name.toLowerCase().startsWith(q) : !!h.needs);
-			found.sort((a, b) => score(b) - score(a));
-			return found
-				.slice(0, q ? 7 : undefined)
-				.map((h, i) => ({ ...h, heading: i ? undefined : group }));
-		},
-	).flat();
+	const digits = /^#?(\d+)$/.exec(q)?.[1];
+	function rank(h: Hit) {
+		if (!q) return h.target ? Infinity : h.needs ? 0 : 1;
+		const id = h.number;
+		if (digits && id === digits) return 0;
+		if (digits && id && h.target?.kind === "node") {
+			if (id.startsWith(digits)) return 1;
+			if (id.endsWith(digits)) return 2;
+			if (id.includes(digits)) return 3;
+		}
+		const name = h.name.toLowerCase();
+		if (!words.every((w) => name.includes(w))) return Infinity;
+		return h.target && name.startsWith(q) ? 4 : 5;
+	}
+	const found = items
+		.map((hit) => ({ hit, rank: rank(hit) }))
+		.filter((x) => Number.isFinite(x.rank));
+	const groups = Array.from(Map.groupBy(found, (x) => x.hit.group).values());
+	for (const group of groups) group.sort((a, b) => a.rank - b.rank);
+	// A number can put an exact node before a conversation that mentions it.
+	if (digits) groups.sort((a, b) => a[0].rank - b[0].rank);
+	return groups.flatMap((group) =>
+		group.map(({ hit }, i) => ({ ...hit, heading: i ? undefined : hit.group })),
+	);
 }
 export function Jump({
 	list,
@@ -85,7 +89,7 @@ export function Jump({
 	go,
 	close,
 }: {
-	list: Space[];
+	list: Membership[];
 	current: string;
 	open: Navigate;
 	go: (id: string) => void;
@@ -103,14 +107,21 @@ export function Jump({
 		})),
 		...all.rows.map((r) => ({
 			id: key(chat(r)),
+			number: r.number === undefined ? r.id : r.number?.toString(),
 			group: "Conversations",
 			target: chat(r),
 			name: r.name,
-			about: r.nodes[0]?.map((n) => n.name).join(" / ") ?? "On no node",
-			icon: <Badge row={r} />,
+			about:
+				r.bound === false
+					? "Check launch"
+					: r.agent === "claude"
+						? "Open in Herdr ↗"
+						: r.nodes[0]?.map((n) => n.name).join(" / ") || "On no node",
+			icon: <Badge row={{ ...r, id: r.number?.toString() ?? r.id }} />,
 		})),
-		...all.snapshot.tree.map((n) => ({
+		...all.tree.map((n) => ({
 			id: key(page(n)),
+			number: n.id,
 			group: "Nodes",
 			target: page(n),
 			name: n.name,
@@ -126,7 +137,7 @@ export function Jump({
 	return (
 		<Finder
 			title="Go to anything"
-			search="Go to a space, conversation, node or workspace"
+			search="Go to a space, conversation, node or #ID"
 			empty="Nothing is called that."
 			items={items}
 			getMatches={matches}
@@ -140,8 +151,13 @@ export function Jump({
 					{h.heading && <strong>{h.heading}</strong>}
 					<span className="hit">
 						<b>{h.icon}</b>
-						<span>{h.name}</span>
-						<small>{h.about}</small>
+						<span className="hit-title" title={h.name}>
+							{h.name}
+						</span>
+						<span className="hit-path" title={h.about}>
+							{h.about}
+						</span>
+						{h.number && <small>#{h.number}</small>}
 						{!!h.needs && <em>● {h.needs}</em>}
 					</span>
 				</>

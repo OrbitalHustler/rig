@@ -867,7 +867,7 @@ test("keyboard moves keep the focused row within the scrolling sidebar", async (
 	await close();
 });
 
-test("shrinking the window keeps the Quick open highlight and focused tree row visible", async (t) => {
+test("shrinking the window keeps the Go to anything highlight and focused tree row visible", async (t) => {
 	const d = desktop(t);
 	seedTree(
 		t,
@@ -885,6 +885,7 @@ test("shrinking the window keeps the Quick open highlight and focused tree row v
 	await expect(d.rows()).toHaveCount(39);
 	await win.keyboard.press("Control+k");
 	const results = win.locator(".matches button");
+	await win.locator(".finder input").fill("Note");
 	await expect(results).toHaveCount(39);
 	await win.keyboard.press("ArrowUp");
 	const highlight = win.locator(".matches .highlight");
@@ -1197,7 +1198,7 @@ test("page menu cannot target a pending deletion", async (t) => {
 	await close();
 });
 
-test("Quick open ranks exact and partial page numbers before matching titles", async (t) => {
+test("Go to anything ranks exact and partial page numbers before matching titles", async (t) => {
 	const { launch, profile, database, title, close, shot } = desktop(t);
 	seedTree(t, profile, database, [
 		[1, "a", "Release 17", "", null, 0],
@@ -1226,7 +1227,7 @@ test("Quick open ranks exact and partial page numbers before matching titles", a
 	await close();
 });
 
-test("tabs, quick open and history track moved descendants across restart and undo", async (t) => {
+test("tabs, Go to anything and history track moved descendants across restart and undo", async (t) => {
 	const { launch, profile, database, title, body, resize, shot, close } =
 		desktop(t);
 	const label = "Implementation and verification";
@@ -1261,7 +1262,7 @@ test("tabs, quick open and history track moved descendants across restart and un
 	await button("Collapse Workbench").click();
 	await body().focus();
 	await win.keyboard.press("Control+k");
-	const input = () => win.getByRole("textbox", { name: "Search node titles" });
+	const input = () => win.getByRole("textbox", { name: "Go to a space" });
 	await expect(input()).toBeFocused();
 	await input().fill("IMPLE");
 	const results = () => win.getByRole("dialog").locator(".matches button");
@@ -1303,7 +1304,7 @@ test("tabs, quick open and history track moved descendants across restart and un
 	await selected(2, "Tokens");
 	await shot("tabs-narrow");
 	await row(3).click();
-	await button("Quick open").click();
+	await button("Go to anything").click();
 	await input().fill("reading");
 	await expect(results()).toHaveCount(1);
 	await shot("search-narrow");
@@ -1327,7 +1328,7 @@ test("tabs, quick open and history track moved descendants across restart and un
 	await confirmDelete(win);
 	await expect(tabs()).toHaveText(["Atlas", label, "Workbench"]);
 	await selected(4, "Planning");
-	await button("Quick open").click();
+	await button("Go to anything").click();
 	await input().fill("Session reliability");
 	await expect(results()).toHaveCount(0);
 	await win.keyboard.press("Escape");
@@ -1686,7 +1687,9 @@ test("filtering scrolled results reveals the target and distinguishes long dupli
 	const win = await launch();
 	await win.locator("button.page").first().click();
 	await resize(560, 360);
-	await win.getByRole("button", { name: "Quick open" }).click();
+	await win
+		.getByRole("button", { name: "Go to anything", exact: true })
+		.click();
 	const matches = win.locator(".matches");
 	const current = matches.locator(".highlight");
 	await win.keyboard.type("No");
@@ -2602,7 +2605,7 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 			.filter((c) => !c.observer && c.method === "thread/read")
 			.map((c) => c.params.threadId);
 	const before = reads().length;
-	// The name covers Quick open at minimum size. Clicking it must not
+	// The name covers Go to anything at minimum size. Clicking it must not
 	// reach the toolbar underneath or activate the conversation.
 	const bounds = await hint.boundingBox();
 	await hint.click({ position: { x: bounds.width - 60, y: 10 } });
@@ -4187,7 +4190,7 @@ test("external saves refresh inactive notes without reviving stale history or re
 	);
 });
 
-test("external renames keep Quick open on a valid page", async (t) => {
+test("external renames keep Go to anything on a valid page", async (t) => {
 	const { home, profile, database, launch, title, close } = desktop(t);
 	seedTree(t, profile, database, [
 		[1, "a", "Root", "", null],
@@ -4204,9 +4207,11 @@ test("external renames keep Quick open on a valid page", async (t) => {
 			op: "save",
 			page: { id, title, body: "" },
 		});
-	await expect(win.getByRole("button", { name: "Quick open" })).toBeEnabled();
+	await expect(
+		win.getByRole("button", { name: "Go to anything", exact: true }),
+	).toBeEnabled();
 	await win.keyboard.press("Control+k");
-	const query = win.getByRole("textbox", { name: "Search node titles" });
+	const query = win.getByRole("textbox", { name: "Go to a space" });
 	const current = win.locator(".matches .highlight small");
 	await query.fill("Target");
 	await query.press("ArrowDown");
@@ -4223,7 +4228,7 @@ test("external renames keep Quick open on a valid page", async (t) => {
 	await query.fill("Renamed");
 	await expect(current).toHaveText("#3");
 	rename(3, "Gone");
-	await expect(win.getByText("No matching nodes")).toBeVisible();
+	await expect(win.getByText("Nothing is called that.")).toBeVisible();
 	await win.keyboard.press("Enter");
 	await expect(query).toBeFocused();
 	assert.deepEqual(errors, []);
@@ -8378,7 +8383,7 @@ test("frame buttons stay reachable with overflowing tabs and close still drains"
 	await d.close();
 });
 
-test("Quick open adds background tabs without changing the node or Forward", async (t) => {
+test("Go to anything adds background tabs without changing the node or Forward", async (t) => {
 	const d = desktop(t);
 	seedTree(
 		t,
@@ -8402,6 +8407,7 @@ test("Quick open adds background tabs without changing the node or Forward", asy
 		["Mountain", { button: "middle" }],
 	]) {
 		await win.keyboard.press("Control+k");
+		await win.locator(".finder input").fill(name);
 		await win
 			.locator(".matches button")
 			.filter({ hasText: name })
@@ -8584,6 +8590,7 @@ test("a space follows a moved branch, and an outside visit never adds it", async
 		.click();
 	await expect(d.rows()).toHaveText(["Island", "Bay"]);
 	await w.keyboard.press("Control+k");
+	await w.locator(".finder input").fill("Village");
 	await w.locator(".matches button").filter({ hasText: "Village" }).click();
 	await expect(d.title()).toHaveValue("Village");
 	await click("Nodes");
@@ -8810,3 +8817,48 @@ test("a node moves from middle to beside and held with one editor and one undo h
 	await expect(next.locator(".held .cm-content")).toContainText(" pier");
 	await d.close();
 });
+
+for (const volume of ["few", "many"])
+	test(`Go to anything across spaces with ${volume} records`, async (t) => {
+		const { d, win, button } = await seeDesktop(t, volume);
+		await button("New space").click();
+		const edit = win.getByRole("dialog");
+		await edit.getByLabel("Name of the space").fill("Walking routes");
+		await edit
+			.getByRole("checkbox", { name: "Coastal walks", exact: true })
+			.check();
+		await edit.getByRole("button", { name: "Done" }).click();
+		await win.locator("#page-1").click();
+		const dialog = win.locator(".finder");
+		const query = dialog.getByRole("textbox");
+		await button("Go to anything (+)").click();
+		await expect(dialog.locator(".hit-title")).toHaveText([
+			"All of this computer",
+			"Walking routes",
+		]);
+		for (const width of [1440, 1120, 760]) {
+			await d.resize(width, width === 1440 ? 900 : 760);
+			await query.fill("");
+			await d.shot(`${volume}-spaces-${width}`);
+			await query.fill("walk");
+			await expect(dialog.locator("strong")).toHaveText([
+				"Spaces",
+				"Conversations",
+				"Nodes",
+			]);
+			await d.shot(`${volume}-jump-${width}`);
+		}
+		await query.fill("#11");
+		await expect(dialog.locator(".highlight small")).toHaveText("#11");
+		await query.press("Enter");
+		await expect(win.locator(".document .read-log").last()).toContainText(
+			"25 miles",
+		);
+		await expect(button("Walking routes")).toHaveAttribute(
+			"aria-current",
+			"true",
+		);
+		await button("Back").click();
+		await expect(d.title()).toHaveValue("Coastal walks");
+		await d.close();
+	});

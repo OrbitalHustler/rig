@@ -509,3 +509,36 @@
 .matches .highlight .hit {
 	background: #769cff24;
 }
+.frame .matches .hit-title {
+	color: var(--ink);
+	font-size: 14px;
+	flex: 1;
+	min-width: 0;
+}
+.frame .matches .hit-path {
+	max-width: 43%;
+	color: var(--muted);
+	font-size: 12px;
+}
+.frame .hit b {
+	flex: none;
+}
+.frame .hit small {
+	margin-left: 0;
+}
+.jump-notice {
+	position: fixed;
+	inset: 52px 16px auto auto;
+	z-index: 12;
+	max-width: min(480px, 90vw);
+	padding: 10px 12px;
+	color: var(--ink);
+	background: #21242a;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	overflow-wrap: anywhere;
+}
+.desktop .jump-notice button {
+	color: #96bfff;
+	margin-left: 8px;
+}

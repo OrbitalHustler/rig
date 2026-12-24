@@ -16,7 +16,7 @@ export type Choice = {
 export function choice(id: string, name: string, roots: string[] = []): Choice {
 	return { id, name, roots, chats: [], pins: [] };
 }
-type Member = { number?: number | null } & Pick<
+type Member = { number?: number | null; bound?: boolean } & Pick<
 	Conversation,
 	"id" | "name" | "pilot" | "agent" | "nodes"
 > &

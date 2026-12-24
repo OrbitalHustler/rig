@@ -13,7 +13,7 @@
 	flex: none;
 	color: var(--muted);
 }
-.matches span,
+.matches :where(.thread, .thread span, small span),
 .matches small,
 .failed-page {
 	white-space: nowrap;
@@ -69,7 +69,7 @@
 	color: var(--muted);
 	font-size: 11px;
 }
-.matches span span {
+.matches .thread span {
 	display: block;
 	color: var(--muted);
 	font-size: 11px;
