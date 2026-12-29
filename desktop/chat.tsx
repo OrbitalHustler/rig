@@ -99,13 +99,17 @@ export function Chat({
 	}, [id, journal, log.page, log.error]);
 	// A Journal jump waits for Talk's fresh page, even if this window kept an
 	// older copy while the user read the journal.
-	const [jump, seek] = useState<{ turn: string; read: number }>();
+	const [jump, seek] = useState<{
+		turn: string;
+		item?: string;
+		read: number;
+	}>();
 	const [missing, report] = useState(false);
 
 	const findTurn = useCallback(
-		(turn: string) => {
+		(turn: string, item?: string) => {
 			report(false);
-			seek({ turn, read: reader.refresh() });
+			seek({ turn, item, read: reader.refresh() });
 		},
 		[reader],
 	);
@@ -113,7 +117,11 @@ export function Chat({
 	const target =
 		fresh &&
 		!log.error &&
-		log.page?.turns.some((t) => t.id === jump.turn && t.items.length)
+		log.page?.turns.some(
+			(t) =>
+				t.id === jump.turn &&
+				(jump.item ? t.items.some((i) => i.id === jump.item) : t.items.length),
+		)
 			? jump.turn
 			: undefined;
 	useEffect(() => {
@@ -269,8 +277,8 @@ export function Chat({
 					settings={settings}
 					number={row.number}
 					connected={see.available}
-					jump={(turn) => {
-						findTurn(turn);
+					jump={(turn, item) => {
+						findTurn(turn, item);
 						showJournal(false);
 					}}
 				/>
@@ -360,6 +368,7 @@ export function Chat({
 						/>
 					),
 					turn: target,
+					item: jump?.item,
 					found: () => seek(undefined),
 					target: writer.editor.target,
 					reached: () => {

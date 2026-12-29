@@ -481,7 +481,7 @@ fn write(db: &Connection, draft: Page, credit: Credit) -> Result<Page> {
             credit.author, credit.rig, credit.operation, credit.reason, credit.source,],
     )?;
     if changed > 0 {
-        credit.link(db, draft.id)?;
+        credit.record(db, draft.id)?;
     }
     read(db, draft.id)?.context("Missing saved page")
 }
@@ -506,7 +506,7 @@ fn create(
         params![token, parent, title, body,
             credit.author, credit.rig, credit.operation, credit.reason,],
     )?;
-    // A restore trigger can advance the inserted ID. Link the same page we return.
+    // A restore trigger can advance the inserted ID. Credit the same page we return.
     let created = db
         .query_row(
             "SELECT id,title,body,parent_id,revision FROM pages
@@ -517,7 +517,7 @@ fn create(
         .optional()?
         .ok_or(Stale)?;
     if inserted > 0 {
-        credit.link(db, created.id)?;
+        credit.record(db, created.id)?;
     }
     Ok(created)
 }

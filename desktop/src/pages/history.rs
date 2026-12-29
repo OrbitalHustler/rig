@@ -63,9 +63,9 @@ impl<'a> Credit<'a> {
         Ok(credit)
     }
 
-    pub fn link(&self, db: &Connection, id: i64) -> Result<()> {
+    pub fn record(&self, db: &Connection, id: i64) -> Result<()> {
         if let Some(rig) = self.rig {
-            crate::conversations::work::start(db, rig, id, self.turn)?;
+            db.execute("INSERT INTO publication(page,revision,rig,turn) SELECT id,revision,?,? FROM pages WHERE id=?",params![rig,self.turn,id])?;
         }
         Ok(())
     }
@@ -139,7 +139,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn agent_links_the_post_restore_id_and_replay_keeps_the_original() -> Result<()> {
+    fn agent_credits_the_post_restore_id_and_replay_keeps_the_original() -> Result<()> {
         let pages = Pages::initialize(Connection::open_in_memory()?)?;
         let db = &pages.0;
         db.execute_batch("INSERT INTO conversations(rig,cwd,account,root) VALUES('a','d','n','r');
@@ -156,9 +156,16 @@ mod tests {
         assert_eq!(saved.id, 5);
         assert_eq!(saved, pages.create("agent", None)?);
         assert_eq!(
-            db.query_one("SELECT node FROM links WHERE rig='a'", [], |row| row
-                .get::<_, i64>(0))?,
+            db.query_one(
+                "SELECT page FROM publication WHERE rig='a' AND turn='turn'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )?,
             saved.id
+        );
+        assert_eq!(
+            db.query_one("SELECT count(*) FROM links", [], |r| r.get::<_, i64>(0))?,
+            0
         );
         assert_eq!(journal(db, "a")?[0]["reason"], "Published");
         Ok(())

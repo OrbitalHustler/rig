@@ -37,7 +37,7 @@ printf '\n- Review\n' | "$rig" page append "$page" --profile "$profile"
 "$rig" page write "$page" --profile "$profile" --revision "$revision" < plan.md
 ```
 
-For create, append, write and revert, add `--reason "Correct the sailing times"`. A verified Rig Codex agent must supply a nonblank single line. Use the original working directory. The conversation is linked to the page in the same commit. A failed identity check stops the edit. Unidentified writers appear as Terminal.
+For create, append, write and revert, add `--reason "Correct the sailing times"`. A verified Rig Codex agent must supply a nonblank single line. Use the original working directory. The revision records the conversation and the current turn when available. Publishing alone leaves working links unchanged. A failed identity check stops the edit. Unidentified writers appear as Terminal.
 
 - `history ID` returns up to 50 entries, newest first. While `more` is true, use `--before REV` with the last returned revision.
 - `version ID --revision N` returns the exact retained page. Intermediate saves in one sitting can be unavailable.
@@ -117,7 +117,7 @@ Launch reservations and bindings require Core. The CLI proves read access to `pa
 
 ## Find a conversation
 
-In a Codex conversation, choose **Nodes** beside Chat to start or end work on a node. Several nodes can be active at once. Publishing to a former node opens another stretch. Done and mentions leave membership alone. Earlier visits remain searchable in All and appear on the node under **Moved elsewhere** or **Older**. Journal shows the available turn links. Node History includes entries whose whole turn range belongs to a visit. Existing links from before this release have unknown start dates.
+In a Codex conversation, choose **Nodes** beside Chat to start or end work on a node. Several nodes can be active at once. The bookkeeper can record a closed visit for a side discussion and open another stretch when work resumes. Manual choices take precedence. Done and mentions leave membership alone. Earlier visits remain searchable in All and appear on the node under **Moved elsewhere** or **Older**. Journal shows the available turn links. Node History includes entries whose whole turn range belongs to a visit. Existing links from before this release have unknown start dates.
 
 **All**, beside Nodes, finds conversations by name, #number, node or the latest stored reply excerpt. Last activity filters by local date, including both endpoints. Search everywhere includes other spaces without changing membership. The row menu offers Check and Open in Herdr. Journal includes recorded stops, interruptions, resumptions, Done and Undo even with automatic journaling off. Click a timed line to read that turn in Chat. A row opens the same chat and journal you see on the page. Following a link to a peer on a different page opens that view. Returning to the note restores its own panel. Drafts belong to the conversation in both places.
 

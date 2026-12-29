@@ -125,7 +125,7 @@ impl Live {
                         })
                     )
             }
-            Update::Checking => false,
+            Update::Checking | Update::Book { .. } => false,
         };
         interrupted && self.revoke(rig)
     }

@@ -558,6 +558,11 @@ test("Journal interleaves saved facts and notes, jumps across pages and reports 
 			},
 		],
 	}));
+	turns[0].items.unshift({
+		type: "agentMessage",
+		phase: "commentary",
+		text: "A side trip to the first island.",
+	});
 	thread.turns = turns;
 	const db = fixtureDatabase(d.database);
 	t.after(() => db.close());
@@ -566,7 +571,7 @@ test("Journal interleaves saved facts and notes, jumps across pages and reports 
 	prior.setDate(prior.getDate() - 2);
 	const at = prior.setHours(12, 0, 0, 0) / 1000;
 	db.prepare(
-		"INSERT INTO links(rig,node,initial,opened,first_turn,ended,last_turn) VALUES(?,1,0,?,?,?,?)",
+		"INSERT INTO links(rig,node,initial,opened,first_turn,ended,last_turn,last_item) VALUES(?,1,0,?,?,?,?,'0')",
 	).run(rig, at * 1000, turns[0].id, at * 1000 + 1, turns[0].id);
 	db.prepare("INSERT INTO journal VALUES(?,?,0,1,?,?,?, ?,?)").run(
 		rig,
@@ -579,7 +584,7 @@ test("Journal interleaves saved facts and notes, jumps across pages and reports 
 	);
 	db.prepare(
 		"INSERT INTO team_stop(subject,turn,reason,at,words) VALUES(1,?,'Finished',?,?)",
-	).run(turns[0].id, at, turns[0].items[0].text);
+	).run(turns[0].id, at, turns[0].items[1].text);
 	const add = (time, ...events) =>
 		db
 			.prepare(
@@ -653,7 +658,7 @@ test("Journal interleaves saved facts and notes, jumps across pages and reports 
 	);
 	await w.locator("button.work-event:focus").click();
 	await expect(w.locator(".read-entry:focus")).toContainText(
-		"The tide turns at noon.",
+		"A side trip to the first island.",
 	);
 	assert.equal(
 		daemon.calls.some((c) =>
