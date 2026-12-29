@@ -5,9 +5,16 @@ pub(super) struct Session {
     pub(super) client: Client,
     pub(super) binding: Binding,
     pub(super) budget: Budget,
+    folder: Option<String>,
 }
 
 impl Session {
+    pub(super) fn workspace(&mut self, db: &Connection, rig: &str) -> Result<()> {
+        if !self.binding.imported {
+            self.folder = crate::conversations::beginning::workspace(db, rig)?;
+        }
+        Ok(())
+    }
     pub(super) fn resume_for_delivery(
         &mut self,
         db: &Connection,
@@ -31,6 +38,7 @@ impl Session {
         let mut s = Self {
             client,
             binding,
+            folder: None,
             budget,
         };
         s.metadata()?;
@@ -53,6 +61,11 @@ impl Session {
     }
 
     pub(super) fn call(&mut self, method: &str, mut args: Value) -> Result<Value> {
+        if matches!(method, "thread/resume" | "turn/start")
+            && let Some(folder) = &self.folder
+        {
+            args["runtimeWorkspaceRoots"] = json!([self.binding.cwd, folder]);
+        }
         args["threadId"] = json!(self.binding.thread);
         self.budget.wait(self.client.call(method, args))
     }
@@ -93,7 +106,9 @@ impl Session {
     // Targeted actions must still match the turn on this connection.
     pub(super) fn prepare(&mut self, request: &Send, current: &mut Current) -> Result<()> {
         ensure!(current.binding == self.binding, "Binding changed");
-        if request.mode == Mode::Now {
+        if request.mode == Mode::Now
+            || (self.folder.is_some() && self.metadata()?["status"]["type"] == "notLoaded")
+        {
             self.call("thread/resume", json!({"excludeTurns":true}))?;
         }
         let metadata = self.metadata()?;

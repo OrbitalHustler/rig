@@ -3,13 +3,14 @@ import {
 	type ReactNode,
 	useEffect,
 	useLayoutEffect,
+	useMemo,
 	useRef,
 	useState,
 } from "react";
 import { Stamp } from "./date";
 import type { JournalEntry } from "./journal";
 import { Reference } from "./reference";
-import { Summary } from "./summary";
+
 import type { Page, Workspace } from "./workspace";
 import "./page-history.css";
 
@@ -33,6 +34,16 @@ type List = {
 	entries: Entry[];
 	more: boolean;
 };
+type Note = NonNullable<List["notes"]>[number];
+function timeline(list: List) {
+	// Core pages revisions separately and includes all notes on the first page.
+	// Sort a copy so the current revision and pagination cursor never move.
+	const rows: (Entry | Note)[] = [...list.entries, ...(list.notes ?? [])];
+	const when = (row: Entry | Note) =>
+		"entry" in row ? row.entry.timestampMs : (row.time ?? -Infinity);
+	return rows.sort((a, b) => when(b) - when(a));
+}
+
 export interface HistoryRequests {
 	(command: { History: { id: number; before?: number } }): Promise<List>;
 	(command: { Version: { id: number; revision: number } }): Promise<Page>;
@@ -41,12 +52,14 @@ export interface HistoryRequests {
 	}): Promise<Page | { status: "stale" }>;
 }
 
-function Modal({
+function HistoryDialog({
+	inline = false,
 	title,
 	close,
 	busy,
 	children,
 }: {
+	inline?: boolean;
 	title: string;
 	close: () => void;
 	busy?: boolean;
@@ -56,14 +69,39 @@ function Modal({
 	useLayoutEffect(() => {
 		const modal = ref.current;
 		if (!modal) return;
-		modal.showModal();
-		return () => modal.close();
-	}, []);
+		const pane = modal.parentElement;
+		if (!inline || !pane) {
+			modal.showModal();
+			return () => modal.close();
+		}
+		// Stacked chat may leave too little height for both revisions and diff.
+		function layout() {
+			if (!modal || !pane?.clientHeight) return;
+			const overlay = pane.clientHeight < 380 || pane.clientWidth < 300;
+			if (modal.open && modal.matches(":modal") === overlay) return;
+			modal.close();
+			if (overlay) modal.showModal();
+			else modal.show();
+		}
+		const observer = new ResizeObserver(layout);
+		observer.observe(pane);
+		layout();
+		return () => {
+			observer.disconnect();
+			modal.close();
+		};
+	}, [inline]);
 	return (
 		<dialog
 			className="page-history"
 			ref={ref}
 			aria-label={title}
+			onKeyDown={(e) => {
+				if (e.key === "Escape" && !e.currentTarget.matches(":modal")) {
+					e.stopPropagation();
+					if (!busy) close();
+				}
+			}}
 			onCancel={(event) => {
 				event.preventDefault();
 				if (!busy) close();
@@ -122,6 +160,13 @@ function Compare({
 		</div>
 	);
 }
+function HistoryTime({ at }: { at: number }) {
+	return (
+		<>
+			<Stamp at={at} mode="day" /> · <Stamp at={at} mode="clock" />
+		</>
+	);
+}
 function stamp(entry: Entry) {
 	return entry.time === null ? "Before history" : <Stamp at={entry.time} />;
 }
@@ -163,7 +208,7 @@ export function PageEdit({ edit }: { edit: Entry }) {
 				</small>
 			</button>
 			{open && (
-				<Modal
+				<HistoryDialog
 					title={`Edited #${id} · ${edit.reason}`}
 					close={() => setOpen(false)}
 				>
@@ -177,7 +222,7 @@ export function PageEdit({ edit }: { edit: Entry }) {
 					) : (
 						"Reading…"
 					)}
-				</Modal>
+				</HistoryDialog>
 			)}
 		</>
 	);
@@ -186,53 +231,41 @@ export function PageEdit({ edit }: { edit: Entry }) {
 export function PageHistory({
 	workspace,
 	page,
-}: {
-	workspace: Workspace;
-	page: Page;
-}) {
-	const [open, setOpen] = useState(false);
-	return (
-		<>
-			<button
-				type="button"
-				disabled={!workspace.canManage}
-				onClick={() => setOpen(true)}
-			>
-				History
-			</button>
-			{open && (
-				<History
-					workspace={workspace}
-					page={page}
-					close={() => setOpen(false)}
-				/>
-			)}
-		</>
-	);
-}
-
-function History({
-	workspace,
-	page,
 	close,
+	openJournal,
+	request = window.pages.pageHistory,
 }: {
-	workspace: Workspace;
+	workspace: Pick<Workspace, "canManage" | "bringBack"> & {
+		drafts: Pick<Workspace["drafts"], "offline" | "flush">;
+	};
+	openJournal?: (rig: string) => void;
+	request?: HistoryRequests;
 	page: Page;
 	close: () => void;
 }) {
 	const { id } = page;
 	const [list, setList] = useState<List>();
-	const [selected, select] = useState<number>();
+	const [choice, select] = useState<number | Note>();
+	const selected = typeof choice === "number" ? choice : undefined;
+	const note = typeof choice === "object" ? choice : undefined;
+	const rows = useMemo(() => (list ? timeline(list) : []), [list]);
 	const [preview, setPreview] = useState<Page>();
 	const [error, fail] = useState("");
 	const [busy, setBusy] = useState(false);
 	const current = list?.entries[0]?.revision;
+	const timelineRef = useRef<HTMLDivElement>(null);
+	useLayoutEffect(() => {
+		if (choice !== undefined)
+			timelineRef.current
+				?.querySelector('[aria-pressed="true"]')
+				?.scrollIntoView({ block: "nearest" });
+	}, [choice]);
 	useEffect(() => {
 		let active = true;
 		async function start() {
 			if (!(await workspace.drafts.flush()) || !workspace.canManage)
 				throw Error();
-			const result = await window.pages.pageHistory({ History: { id } });
+			const result = await request({ History: { id } });
 			if (!result.entries?.length) throw Error();
 			if (active) {
 				setList(result);
@@ -248,11 +281,11 @@ function History({
 		return () => {
 			active = false;
 		};
-	}, [workspace, id]);
+	}, [workspace, id, request]);
 	useEffect(() => {
 		if (selected === undefined) return;
 		let active = true;
-		version(id, selected)
+		request({ Version: { id, revision: selected } })
 			.then((result) => {
 				if (active) setPreview(result);
 			})
@@ -262,7 +295,7 @@ function History({
 		return () => {
 			active = false;
 		};
-	}, [id, selected]);
+	}, [id, selected, request]);
 	const stale =
 		current !== undefined &&
 		(current !== page.revision || workspace.drafts.offline);
@@ -270,7 +303,7 @@ function History({
 		if (!list) return;
 		setBusy(true);
 		try {
-			const next = await window.pages.pageHistory({
+			const next = await request({
 				History: { id, before: list.entries.at(-1)?.revision },
 			});
 			setList({
@@ -285,7 +318,12 @@ function History({
 		}
 	}
 	async function restore() {
-		if (!preview || current === undefined || preview.revision !== selected)
+		if (
+			selected === undefined ||
+			!preview ||
+			current === undefined ||
+			preview.revision !== selected
+		)
 			return;
 		setBusy(true);
 		if (await workspace.bringBack(id, current, selected)) close();
@@ -295,7 +333,12 @@ function History({
 	}
 	const ready = preview && preview.revision === selected && !error && !stale;
 	return (
-		<Modal title={`Page history · #${id}`} close={close} busy={busy}>
+		<HistoryDialog
+			inline
+			title="Revisions and journal"
+			close={close}
+			busy={busy}
+		>
 			{error || stale ? (
 				<p role="alert">
 					{error ||
@@ -305,60 +348,87 @@ function History({
 				<p>Saving and reading history…</p>
 			) : (
 				<div className="history-content">
-					<div className="history-list">
-						{list.notes?.length && (
-							<details className="history-notes">
-								<Summary>Journal · {list.notes.length}</Summary>
-								{list.notes.map(({ rig, name, number, entry }) => (
-									<button
-										type="button"
-										disabled={busy}
-										key={`${rig}/${entry.to}`}
-										onClick={() => {
-											close();
-											workspace.middle(rig);
-											workspace.journal(rig, true);
-										}}
-									>
-										<small>
-											<Stamp at={entry.timestampMs} /> ·{" "}
-											<Reference chat={{ name, number }} />
-										</small>
-										{entry.body}
-									</button>
-								))}
-							</details>
-						)}
-						{list.entries.map((e) => (
-							<button
-								type="button"
-								key={e.revision}
-								disabled={busy}
-								aria-pressed={selected === e.revision}
-								onClick={() => select(e.revision)}
-							>
-								<small>
-									{e.revision === current ? "Current · " : ""}
-									{stamp(e)}
-								</small>
-								{e.time !== null && (
-									<span>
-										{e.author} · {e.reason}
-										{e.source !== null && ` · v${e.source}`}
+					<div className="history-list" ref={timelineRef}>
+						{rows.map((e) =>
+							"entry" in e ? (
+								<button
+									type="button"
+									key={`${e.rig}/${e.entry.to}`}
+									className="history-journal"
+									disabled={busy}
+									aria-pressed={note === e}
+									onClick={() => select(e)}
+								>
+									<small>
+										Journal · <HistoryTime at={e.entry.timestampMs} />
+									</small>
+									<span className="journal-source">
+										{e.name || `Conversation #${e.number}`}
 									</span>
-								)}
-							</button>
-						))}
+									<span className="journal-summary">{e.entry.body}</span>
+								</button>
+							) : (
+								<button
+									type="button"
+									key={e.revision}
+									disabled={busy}
+									aria-pressed={selected === e.revision}
+									onClick={() => select(e.revision)}
+								>
+									<small>
+										{e.revision === current ? "Current · " : "Note · "}
+										{e.time === null ? (
+											"Before history"
+										) : (
+											<HistoryTime at={e.time} />
+										)}
+									</small>
+									{e.time !== null && (
+										<span>
+											{e.author} · {e.reason}
+											{e.source !== null && ` · v${e.source}`}
+										</span>
+									)}
+								</button>
+							),
+						)}
 						{list.more && (
 							<button type="button" disabled={busy} onClick={more}>
 								Earlier versions
 							</button>
 						)}
 					</div>
-					{ready ? (
+					{note ? (
+						<div
+							key={`${note.rig}/${note.entry.to}`}
+							className="journal-detail"
+						>
+							<Reference chat={{ name: note.name, number: note.number }} />
+							<p>{note.entry.body}</p>
+						</div>
+					) : ready ? (
 						<Compare key={selected} before={page} after={preview} />
 					) : (
 						<p>Reading…</p>
+					)}
+				</div>
+			)}
+			{note && !error && !stale && (
+				<div className="history-bottom">
+					<span>
+						<HistoryTime at={note.entry.timestampMs} />
+					</span>
+					{openJournal && (
+						<button
+							type="button"
+							disabled={busy}
+							onClick={() => {
+								close();
+								openJournal(note.rig);
+							}}
+						>
+							Open journal
+						</button>
 					)}
 				</div>
 			)}
@@ -384,6 +454,6 @@ function History({
 					)}
 				</div>
 			)}
-		</Modal>
+		</HistoryDialog>
 	);
 }

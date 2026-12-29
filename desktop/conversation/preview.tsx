@@ -155,8 +155,8 @@ if (root)
 	createRoot(root).render(
 		mode === "private" ? (
 			<Recorded />
-		) : mode === "team" || mode === "node" ? (
-			<TeamPreview inside={mode === "node"} />
+		) : mode === "team" || mode === "node" || mode === "files" ? (
+			<TeamPreview inside={mode !== "team"} files={mode === "files"} />
 		) : (
 			<Preview />
 		),

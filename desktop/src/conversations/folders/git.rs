@@ -128,6 +128,68 @@ pub(super) fn status(path: &str) -> Result<Value> {
     )
 }
 
+pub(super) fn changes(path: &str, committed: bool, file: Option<&str>) -> Result<Value> {
+    let b = budget()?;
+    ensure!(locate(&b, path)?.as_deref() == Some(path), "Checkout moved");
+    let base = if committed {
+        "refs/heads/main...HEAD"
+    } else {
+        "HEAD"
+    };
+    let diff = |format: &str, files: &[&str]| -> Result<Vec<u8>> {
+        let mut args = vec![
+            "--literal-pathspecs",
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--ignore-submodules=all",
+            "--no-renames",
+            format,
+            "-z",
+            base,
+            "--",
+        ];
+        args.extend_from_slice(files);
+        let out = run(&b, path, &args)?;
+        ensure!(out.status.success(), "Comparison unavailable");
+        Ok(out.stdout)
+    };
+    let names = diff("--name-status", &[])?;
+    let mut fields = names.split(|&c| c == 0);
+    let mut entries = Vec::new();
+    while let Some(code) = fields.next().filter(|s| !s.is_empty()) {
+        let name = fields.next().context("Missing path")?;
+        entries.push((std::str::from_utf8(code)?, std::str::from_utf8(name)?));
+    }
+    let others;
+    if !committed {
+        others = run(
+            &b,
+            path,
+            &["ls-files", "--others", "--exclude-standard", "-z"],
+        )?;
+        ensure!(others.status.success(), "Cannot list untracked files");
+        for name in others.stdout.split(|&c| c == 0).filter(|s| !s.is_empty()) {
+            entries.push(("?", std::str::from_utf8(name)?));
+        }
+    }
+    let limited = entries.len() > 500;
+    entries.truncate(500);
+    let patch = if let Some(name) = file {
+        ensure!(
+            entries.iter().any(|&(code, p)| p == name && code != "?"),
+            "Change unavailable"
+        );
+        let bytes = diff("--patch", &[name])?;
+        ensure!(bytes.len() <= 256 * 1024, "Large patch");
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    } else {
+        None
+    };
+    Ok(json!({"entries":entries,"limited":limited,"patch":patch}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,6 +237,25 @@ mod tests {
         assert_eq!(status(path)?["dirty"], true);
         cmd(&topic, &["commit", "-m", "two"]);
         assert_eq!(status(path)?["merged"], false);
+        fs::write(topic.join("note"), "revision")?;
+        fs::write(topic.join("extra"), "untracked")?;
+        assert_eq!(
+            changes(path, false, None)?["entries"],
+            json!([["M", "note"], ["?", "extra"]])
+        );
+        assert!(changes(path, false, Some("extra")).is_err());
+        assert!(changes(path, false, Some(":(glob)*")).is_err());
+        assert!(
+            changes(path, false, Some("note"))?["patch"]
+                .as_str()
+                .unwrap()
+                .contains("+revision")
+        );
+        let branch = changes(path, true, Some("note"))?;
+        assert_eq!(branch["entries"], json!([["A", "note"]]));
+        assert!(branch["patch"].as_str().unwrap().contains("+draft"));
+        fs::write(topic.join("note"), "draft")?;
+        fs::remove_file(topic.join("extra"))?;
         cmd(&repo, &["merge", "--ff-only", "test"]);
         assert_eq!(status(path)?, clean);
         cmd(&topic, &["checkout", "--detach"]);

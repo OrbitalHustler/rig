@@ -1,4 +1,7 @@
 const paths = {
+	git: "M6 8V16M6 16c0-7 12-1 12-8M3 5a3 3 0 1 0 6 0a3 3 0 1 0-6 0M3 19a3 3 0 1 0 6 0a3 3 0 1 0-6 0M15 5a3 3 0 1 0 6 0a3 3 0 1 0-6 0",
+	copy: "M8 8h12v13H8z M4 16H3V3h12v1",
+	history: "M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v6l3 2",
 	folder: "M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v11H3z M3 10h18",
 	pin: "M8 3h8m-6 0v6l-4 5h12l-4-5V3m-2 11v7",
 	hold: "M2 4h20v16H2zM10 4v16M6 7v10",

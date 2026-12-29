@@ -101,6 +101,8 @@ declare global {
 				action: "minimize" | "maximize" | "close" | "single" | "other",
 			): void;
 			act: import("./writing/session").ActBridge["act"];
+			nodeGit: import("./nodes/Git").ReadChanges;
+			nodeFiles: import("./nodes/files").ReadFiles;
 			pageHistory: import("./page-history").HistoryRequests;
 			workLink(change: import("./work-links").WorkChange): Promise<boolean>;
 			journalLinks(

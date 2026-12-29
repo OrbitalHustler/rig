@@ -136,6 +136,10 @@ export function FolderList({
 	workspace: Workspace;
 	roots: Root[];
 }) {
+	useFolderRefresh();
+	return <FolderButtons workspace={workspace} roots={roots} />;
+}
+export function useFolderRefresh() {
 	useEffect(() => {
 		let done = false;
 		let timer: number;
@@ -152,7 +156,6 @@ export function FolderList({
 			clearTimeout(timer);
 		};
 	}, []);
-	return <FolderButtons workspace={workspace} roots={roots} />;
 }
 
 function FolderButtons({

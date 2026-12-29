@@ -7,6 +7,7 @@ import type { Conversation, Navigate, Target } from "../dashboard/contract";
 import { urgency } from "../dashboard/generated";
 import { attention } from "../dashboard/groups";
 import { Open } from "../dashboard/TeamCard";
+import { FileExample } from "../nodes/files-example";
 import { page } from "../nodes/inside";
 import { type Launch, NodePage, type Start } from "../nodes/NodePage";
 import { Nodes } from "../nodes/Nodes";
@@ -173,7 +174,13 @@ const history = [
 		reason: "Done",
 	}),
 );
-export function TeamPreview({ inside = false }: { inside?: boolean }) {
+export function TeamPreview({
+	inside = false,
+	files = false,
+}: {
+	inside?: boolean;
+	files?: boolean;
+}) {
 	const initial = inside ? page(node) : chat(guide);
 	const [index, list] = useState(false);
 	const [starts, save] = useState<Start[]>([]);
@@ -305,7 +312,9 @@ export function TeamPreview({ inside = false }: { inside?: boolean }) {
 					open={open}
 					launch={middle ? launch : undefined}
 				>
-					{target.id === node.id ? (
+					{middle && files && target.id === node.id ? (
+						<FileExample />
+					) : target.id === node.id ? (
 						<>
 							<p>Six walks, a foldout map and the winter diversions.</p>
 							<p>

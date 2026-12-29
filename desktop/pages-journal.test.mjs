@@ -658,6 +658,12 @@ test("Page history compares saved text and refuses a displaced preview", async (
 	);
 	await expect(title()).toHaveValue("Saturday crossing");
 	await shot("page-wide");
+	await button("Preview").click();
+	await expect(win.locator(".document-preview h3").first()).toHaveText(
+		"Ferry crossing",
+	);
+	await button("Edit").click();
+	await expect(body()).toContainText("09:45");
 	await button("History").click();
 	const dialog = win.getByRole("dialog");
 	await expect(dialog.locator(".addition")).toContainText([

@@ -116,14 +116,12 @@
 	stroke-width: 1.6;
 }
 .work-action,
-.routine,
-.history-notes {
+.routine {
 	font-size: 13px;
 	margin-block: 5px;
 }
 .work-action summary,
-.routine summary,
-.history-notes summary {
+.routine summary {
 	cursor: pointer;
 	padding: 3px 0;
 	overflow-wrap: anywhere;
