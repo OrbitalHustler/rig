@@ -124,6 +124,14 @@ function boundedJob(binary, args, timeout, input, signal) {
 function openWindow(diagnostics) {
 	Menu.setApplicationMenu(null);
 	const state = windowState(directory, screen);
+	// Only the checkout's disposable desktop harness may run local bundles.
+	const fixture = process.env.RIG_APP_FIXTURE;
+	const appsEnabled =
+		fixture === join(directory, "apps") &&
+		process.env.RIG_PROFILE_DIR === directory &&
+		directory === join(process.env.HOME, "profile") &&
+		/^\/tmp\/rig-editor-[^/]+\/profile$/.test(directory) &&
+		fs.existsSync(join(__dirname, "../.git"));
 	const options = {
 		title: "Rig",
 		frame: false,
@@ -136,6 +144,7 @@ function openWindow(diagnostics) {
 			contextIsolation: true,
 			nodeIntegration: false,
 			spellcheck: false,
+			additionalArguments: appsEnabled ? ["--rig-app-fixture"] : [],
 		},
 	};
 	const win = new BrowserWindow(options);
@@ -262,6 +271,14 @@ function openWindow(diagnostics) {
 		}
 	}
 	const snapshot = () => readWindow({ op: "snapshot" });
+	const apps = appsEnabled
+		? require("./apps/host.cjs")({
+				root: fixture,
+				primary: win,
+				trusted,
+				snapshot,
+			})
+		: undefined;
 	ipcMain.handle("snapshot", (event) => {
 		if (trusted(event)) return snapshot();
 	});
@@ -620,12 +637,18 @@ function openWindow(diagnostics) {
 		stopping = true;
 		core.pause();
 		for (const reader of jobs.values()) reader?.kill("SIGKILL");
-		await Promise.allSettled([
+		const [appResult] = await Promise.allSettled([
+			apps?.close(),
 			core.current?.stop(),
 			conversation?.closed,
 			journal.stop(),
 			...jobs.keys(),
 		]);
+		if (appResult.status === "rejected") {
+			console.error("Could not stop local applications.", appResult.reason);
+			failed = true;
+			drained = false;
+		}
 		if (openFailed) diagnostics.fail("startup");
 		else diagnostics.stop();
 		if (drained) acknowledge?.("drained");

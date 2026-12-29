@@ -1,0 +1,6 @@
+{
+	"id": "counter",
+	"version": "1.0.0",
+	"format": 1,
+	"command": ["python3", "backend.py"]
+}

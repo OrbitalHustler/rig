@@ -12,6 +12,7 @@
 		"electron": "45.8.2",
 		"github-slugger": "2.0.0",
 		"marked": "18.4.1",
+		"serve-static": "2.2.1",
 		"typescript": "7.0.2",
 		"vite": "8.4.2"
 	},

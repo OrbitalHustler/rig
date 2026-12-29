@@ -48,3 +48,11 @@ run = "exec node_modules/electron/dist/electron desktop/dev.cjs"
 [tasks.desktop-e2e]
 depends = ["desktop-build"]
 run = "sh desktop/run-e2e.sh"
+
+[tasks.app-e2e]
+depends = ["desktop-build"]
+run = """
+export PATH="$PWD/.rig/venv/bin:$PATH"
+node examples/apps/sync.mjs --check
+node --test --test-concurrency=1 desktop/apps/*.test.mjs examples/apps/tests/*.test.mjs
+"""

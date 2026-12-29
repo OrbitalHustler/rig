@@ -62,3 +62,26 @@ contextBridge.exposeInMainWorld("pages", {
 		ipcRenderer.send("close-handler");
 	},
 });
+
+if (process.argv.includes("--rig-app-fixture")) {
+	contextBridge.exposeInMainWorld("localApps", {
+		lookup: (node) => ipcRenderer.sendSync("app:lookup", node),
+		mount: (node, visit, receive) => {
+			function update(_, token, message) {
+				if (token === visit) receive(message);
+			}
+			ipcRenderer.on("app:update", update);
+			ipcRenderer.send("app:mount", node, visit);
+			return () => {
+				ipcRenderer.off("app:update", update);
+				ipcRenderer.send("app:unmount", visit);
+			};
+		},
+		bounds: (visit, rect) => ipcRenderer.send("app:bounds", visit, rect),
+		focus: (visit) => ipcRenderer.send("app:focus", visit),
+		switchTo: (visit, version) =>
+			ipcRenderer.send("app:switch", visit, version),
+		claim: (visit, key, accepted) =>
+			ipcRenderer.sendSync("app:claim", visit, key, accepted),
+	});
+}

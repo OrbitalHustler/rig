@@ -2,6 +2,8 @@
 
 Use this map to distinguish implemented behavior from proposed boundaries. When a boundary lands, link its owner and the test that protects it. The [roadmap](PLAN.md) sets scope.
 
+See the [local application experiment](APPLICATIONS.md) for the disposable app host and its limits.
+
 ## What exists today
 
 Start with the [desktop](#desktop-beta-decision) for pages, the [profile runtime](#linux-profile-core) for background work, and the [CLI](CLI.md) for terminal access. All three use the same storage handlers.

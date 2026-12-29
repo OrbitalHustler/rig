@@ -1,0 +1,48 @@
+body {
+	max-width: 440px;
+	padding: clamp(12px, 6vw, 32px);
+	margin: 0 auto;
+	padding-top: clamp(12px, 18vh, 130px);
+}
+main {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 8px;
+	padding: 18px;
+	border-radius: 16px;
+	background: #131417;
+	border: 1px solid var(--edge);
+}
+main button {
+	font-size: 26px;
+	line-height: 1;
+	width: 44px;
+	height: 44px;
+	border-radius: 50%;
+}
+main button:last-child {
+	background: var(--accent);
+	color: #0b0c0e;
+}
+main button:last-child:enabled:hover {
+	background: #bed5ff;
+}
+output {
+	font-size: clamp(32px, 12vw, 52px);
+	font-weight: 550;
+	text-align: center;
+	font-variant-numeric: tabular-nums;
+	overflow-wrap: anywhere;
+}
+footer div {
+	justify-content: center;
+}
+@media (height < 320px) {
+	body {
+		padding-block: 8px;
+	}
+	main {
+		padding-block: 10px;
+	}
+}

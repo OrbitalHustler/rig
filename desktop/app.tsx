@@ -14,6 +14,7 @@ import { tags } from "@lezer/highlight";
 import { useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
+import { Work } from "./apps/Work";
 import { key as targetKey } from "./beside/related";
 import { Conversations } from "./conversations";
 import type { Target } from "./dashboard/contract";
@@ -372,7 +373,17 @@ function NodeBody({
 						</div>
 					}
 				>
-					<div className="editor" ref={host} />
+					{flank || !window.localApps ? (
+						<div className="editor" ref={host} />
+					) : (
+						<Work
+							node={page.id}
+							workspace={workspace}
+							focusNotes={() => view.current?.focus()}
+						>
+							<div className="editor" ref={host} />
+						</Work>
+					)}
 				</NodePage>
 			</div>
 		</>

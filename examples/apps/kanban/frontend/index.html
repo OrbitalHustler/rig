@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width,initial-scale=1">
+	<title>Kanban</title>
+	<link rel="stylesheet" href="base.css">
+	<link rel="stylesheet" href="board.css">
+	<script type="module" src="board.js"></script>
+</head>
+<body>
+	<div id="error" role="alert" hidden></div>
+	<main aria-label="Kanban"></main>
+	<footer></footer>
+	<dialog aria-labelledby="rename-title">
+		<form>
+			<h3 id="rename-title">Rename column</h3>
+			<label>Column name<input required maxlength="60" autocomplete="off"></label>
+			<p hidden>Disconnected. <button type="button">Reconnect</button></p>
+			<div>
+				<button type="button">Cancel</button>
+				<button type="submit">Save</button>
+			</div>
+		</form>
+	</dialog>
+	<template>
+		<article draggable="true">
+			<button type="button"></button>
+			<div><small></small><select></select></div>
+		</article>
+	</template>
+</body>
+</html>

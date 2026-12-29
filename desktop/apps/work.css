@@ -1,0 +1,53 @@
+.app-controls {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	margin: 0 12px 8px;
+	font-size: 13px;
+	color: #bdb4a8;
+}
+.app-controls button {
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	border-radius: 7px;
+	padding-inline: 10px;
+}
+.app-controls button[aria-pressed="true"] {
+	background: #ffffff13;
+	color: #f6eee3;
+}
+.app-controls select {
+	margin-left: auto;
+	background: #231f1a;
+	border: 1px solid #ffffff20;
+	border-radius: 6px;
+	font: inherit;
+	color: inherit;
+	padding: 3px;
+}
+.app-stage {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+}
+.app-notes {
+	display: flex;
+	height: 100%;
+}
+.app-notes[inert] {
+	visibility: hidden;
+}
+.app-slot {
+	position: absolute;
+	inset: 0;
+	display: grid;
+	place-items: center;
+	color: #bdb4a8;
+	font-size: 14px;
+}
+.app-notice {
+	color: #ffbd79;
+	padding: 0 16px 6px;
+	font-size: 13px;
+}
