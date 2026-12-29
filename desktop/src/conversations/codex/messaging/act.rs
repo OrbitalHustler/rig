@@ -424,3 +424,81 @@ fn record(
     tx.commit()?;
     Ok(refresh)
 }
+
+pub(crate) fn claim_claude(
+    db: &mut Connection,
+    live: &mut Live,
+    rig: &str,
+) -> Result<Option<Value>> {
+    // An idle mod with no outstanding submission has already sent its receipt.
+    // A lost HTTP response is ambiguous. Never replay the claim automatically.
+    let mut stale = db.prepare_cached(
+        "UPDATE attempt SET evidence='unknown' WHERE rig=? AND evidence='pending' RETURNING client",
+    )?;
+    for client in stale.query_map([rig], |r| r.get::<_, String>(0))? {
+        live.submissions.remove(&client?);
+    }
+    drop(stale);
+    let Some(wake) = delivery::ready(db, rig)? else {
+        return Ok(None);
+    };
+    let send = Send {
+        rig: rig.to_owned(),
+        client: crate::uuid()?,
+        reply_to: None,
+        source: Source::Wake {
+            request: wake.request.clone(),
+            news: None,
+        },
+        mode: Mode::Later,
+        text: String::new(),
+    };
+    let permit = claim(
+        live,
+        db,
+        send,
+        now_ms()?,
+        |tx, _, _| {
+            ensure!(
+                delivery::ready(tx, rig)?.as_ref() == Some(&wake),
+                "Wait changed"
+            );
+            Ok(())
+        },
+        |tx| Ok(lane::observed(tx, rig)?.current),
+    )?
+    .context("Claim reused")?;
+    let r = permit.request;
+    Ok(Some(
+        json!({"client":r.client,"text":r.text,"personal":matches!(r.source,Source::Window)}),
+    ))
+}
+
+pub(crate) fn acknowledge_claude(
+    db: &mut Connection,
+    live: &mut Live,
+    rig: &str,
+    receipt: &Value,
+) -> Result<()> {
+    let client = receipt["client"].as_str().context("Missing client")?;
+    let tx = db.transaction_with_behavior(Immediate)?;
+    let turn = receipt["turn"].as_str().filter(|s| valid_uuid(s));
+    if receipt["ok"] == true && turn.is_some() {
+        if tx.execute(
+            "UPDATE attempt SET evidence='read',read_turn=?,item=client
+             WHERE rig=? AND client=? AND evidence IN ('pending','unknown')",
+            params![turn, rig, client],
+        )? == 1
+        {
+            delivery::entered(&tx, client)?;
+        }
+    } else {
+        tx.execute(
+            "UPDATE attempt SET evidence='unknown' WHERE rig=? AND client=? AND evidence='pending'",
+            params![rig, client],
+        )?;
+    }
+    tx.commit()?;
+    live.submissions.remove(client);
+    Ok(())
+}

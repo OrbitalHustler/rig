@@ -9,14 +9,26 @@ pub(super) fn launch(
     key: String,
     text: String,
     acknowledged: Vec<String>,
+    choice: bridge::Choice,
 ) -> Result<Launch> {
     if !lowercase_uuid(&key) || text.trim().is_empty() || text.len() > cli::MAX_INPUT {
         return Ok(Launch::Refused("Enter a message of at most 64 KiB.".into()));
     }
-    let Ok(root) = codex::home() else {
-        return Ok(Launch::Refused(
-            "Check the local Codex installation and home.".into(),
-        ));
+    choice.validate()?;
+    let profile = if choice.provider == "claude" {
+        let parent = store.path.join("conversations");
+        ensure_directory(&parent)?;
+        let Ok(p) = claude::resolve(budget, parent.to_str().context("Invalid path")?, None) else {
+            return Ok(Launch::Refused("Check CCAM and Claude Code.".into()));
+        };
+        Profile::Claude(p)
+    } else {
+        let Ok(root) = codex::home() else {
+            return Ok(Launch::Refused(
+                "Check the local Codex installation and home.".into(),
+            ));
+        };
+        Profile::Codex { root }
     };
     store.visible(Some(node))?;
     let folder = store.path.join("nodes").join(node.to_string());
@@ -25,7 +37,7 @@ pub(super) fn launch(
             "Cannot prepare the node folder. Nothing was sent.".into(),
         ));
     }
-    let preview = Preview::new(store, key, vec![node], Profile::Codex { root })?;
+    let preview = Preview::new(store, key, vec![node], profile)?;
     start(
         store,
         budget,
@@ -33,6 +45,7 @@ pub(super) fn launch(
         Origin::Desktop {
             acknowledged,
             first: Some(text),
+            choice,
         },
     )
 }

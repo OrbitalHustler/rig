@@ -20,8 +20,8 @@ import { Summary } from "./summary";
 import type { Conversation, Provider, Reply, Workspace } from "./workspace";
 import "./conversations.css";
 
-function boundCodex(row: Conversation) {
-	return row.bound && row.provider === "codex";
+function boundConversation(row: Conversation) {
+	return row.bound;
 }
 
 function relative(updated: number | null) {
@@ -88,7 +88,7 @@ export function Conversations({
 				);
 	const [actions, setActions] = useState<string>();
 	// Folding affects browsing and new recipients, never a saved relationship.
-	const peers = workspace.conversations.filter(boundCodex);
+	const peers = workspace.conversations.filter(boundConversation);
 	const chat = peers.find((row) => row.key === selected);
 	const target = workspace.canManage && rows.find((row) => row.key === actions);
 	// Losing eligibility ends the interaction, even if a save retry restores it.
@@ -251,7 +251,7 @@ export function Conversations({
 			page !== null && !state && typeof done === "number"
 				? "Done"
 				: activity(row);
-		const codex = row.provider === "codex";
+
 		const local = page !== null;
 		const expanded = local && chat?.key === row.key;
 		const actionable = workspace.canManage;
@@ -300,7 +300,6 @@ export function Conversations({
 								? "Close conversation"
 								: local
 									? [
-											!codex && "Herdr",
 											row.name,
 											identity,
 											row.provider === "claude" && row.profile,
@@ -311,23 +310,13 @@ export function Conversations({
 											.join(" ")
 									: undefined
 						}
-						aria-expanded={codex ? row.key === selected : undefined}
-						disabled={
-							!row.bound ||
-							!(codex ? workspace.canNavigate : workspace.canManage)
-						}
-						title={
-							row.provider === "codex"
-								? local
-									? (row.name ?? identity)
-									: `Read in Rig · ${row.name ? `${row.name} · ` : ""}${row.cwd}`
-								: `Open in Herdr App · ${row.cwd}. A simultaneous stop can cause native attach to restart Claude.`
-						}
+						aria-expanded={row.key === selected}
+						disabled={!row.bound || !workspace.canNavigate}
+						title={local ? (row.name ?? identity) : `Read in Rig · ${row.cwd}`}
 						onAuxClick={(e) => {
-							if (e.button === 1 && codex) workspace.middle(row.key, true);
+							if (e.button === 1) workspace.middle(row.key, true);
 						}}
 						onClick={(e) => {
-							if (!codex) return act({ action: "open", key: row.key });
 							if (e.ctrlKey || e.metaKey || e.altKey)
 								return workspace.middle(row.key, e.ctrlKey || e.metaKey);
 							if (!expanded && visit?.ended != null)
@@ -360,7 +349,6 @@ export function Conversations({
 								{state?.reason === "Starting" ? "Starting" : "Uncertain"}
 							</span>
 						) : (
-							codex &&
 							(local ||
 								(status &&
 									["Working", "Asleep", "Asks permission", "Checking"].includes(
@@ -381,7 +369,7 @@ export function Conversations({
 							data-name={row.name}
 						/>
 					)}
-					{codex && !member && <Marks target={chatTarget(row)} where="card" />}
+					{!member && <Marks target={chatTarget(row)} where="card" />}
 					{undo && (
 						<AwayUndo key={JSON.stringify(undo)} see={see} click={undo} />
 					)}
@@ -628,8 +616,7 @@ export function Conversations({
 					{form.provider === "codex" && form.key && (
 						<div>
 							The shared daemon saves an empty thread with a generated Rig name.
-							Herdr uses the thread ID as its terminal title. No note text is
-							sent.
+							No note text is sent.
 						</div>
 					)}
 					{form.trustRoot && (
@@ -722,7 +709,6 @@ export function Conversations({
 					}}
 					key={target.key}
 					marks={
-						target.provider === "codex" &&
 						selectedCard?.lines.some((l) => l.member === target) && (
 							<Marks target={chatTarget(target)} where="card" />
 						)
@@ -732,6 +718,10 @@ export function Conversations({
 					read={(key) => {
 						setActions(undefined);
 						toggle(key);
+					}}
+					restart={() => {
+						setActions(undefined);
+						void act({ action: "restart", key: target.key });
 					}}
 					herdr={() => {
 						setActions(undefined);

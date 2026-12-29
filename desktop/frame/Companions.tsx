@@ -21,10 +21,7 @@ export function chatTarget(row: Conversation): Target {
 function linked(w: Workspace, t: Target): Target[] {
 	if (t.kind === "node")
 		return w.conversations
-			.filter(
-				(r) =>
-					r.bound && r.provider === "codex" && r.nodes.includes(Number(t.id)),
-			)
+			.filter((r) => r.bound && r.nodes.includes(Number(t.id)))
 			.map(chatTarget);
 	const nodes = w.rowFor(t)?.nodes ?? [];
 	return w.pages
@@ -91,7 +88,7 @@ export function CompanionChat({
 				inline={!held}
 				middle={false}
 				row={row}
-				rows={w.conversations.filter((r) => r.bound && r.provider === "codex")}
+				rows={w.conversations.filter((r) => r.bound)}
 				settings={w.journals}
 				places={w.navigation.reading}
 				see={w.see}

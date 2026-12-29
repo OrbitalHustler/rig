@@ -194,6 +194,8 @@ struct Request {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 enum Command {
     New {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        choice: Option<super::bridge::Choice>,
         name: String,
         why: String,
     },
@@ -235,8 +237,14 @@ pub(crate) fn number(db: &Connection, who: &str) -> Result<Id> {
     let (id, provider, bound) =
         binding.context(Refusal("That conversation isn’t in this profile.".into()))?;
     ensure!(
-        provider == "codex",
-        Refusal("Rig can open Claude but cannot tell when it finishes.".into())
+        provider == "codex"
+            || (provider == "claude"
+                && db
+                    .prepare_cached(
+                        "SELECT 1 FROM see JOIN conversations USING(rig) WHERE number=?"
+                    )?
+                    .exists([id])?),
+        Refusal("Reconnect this Claude conversation with Rig before sending.".into())
     );
     ensure!(bound, Refusal("Conversation has not started yet".into()));
     Ok(id)

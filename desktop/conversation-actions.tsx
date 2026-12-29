@@ -43,6 +43,7 @@ export function ConversationActions({
 	close,
 	read,
 	herdr,
+	restart,
 	check,
 }: {
 	row: Conversation;
@@ -50,6 +51,7 @@ export function ConversationActions({
 	close: () => void;
 	read: (key: string) => void;
 	herdr: () => void;
+	restart?: () => void;
 	check?: () => void;
 }) {
 	const dialog = useDialog();
@@ -104,6 +106,18 @@ export function ConversationActions({
 							<button type="button" onClick={() => read(row.key)}>
 								Read in Rig
 							</button>
+						</>
+					)}
+					{row.bound && row.provider === "claude" && (
+						<>
+							<button type="button" onClick={() => read(row.key)}>
+								Read in Rig
+							</button>
+							{restart && (
+								<button type="button" onClick={restart}>
+									Restart Claude
+								</button>
+							)}
 						</>
 					)}
 					{check && (

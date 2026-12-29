@@ -152,7 +152,11 @@ pub(super) fn dashboard(
         let number = r.get::<_, u64>("number")?;
         let id = number.to_string();
         let name = r.get::<_, Option<String>>("name")?;
-        if r.get_ref("provider")?.as_str()? == "claude" {
+        let claude = r.get_ref("provider")?.as_str()? == "claude";
+        if claude
+            && r.get_ref("enrolled")?.as_str_or_null()?.is_none()
+            && r.get_ref("session")?.as_str_or_null()?.is_some()
+        {
             if !hidden {
                 view.dashboard.terminal.push(Named {
                     id,
@@ -240,6 +244,11 @@ pub(super) fn dashboard(
             None
         };
         let mut details = Details {
+            agent: if claude {
+                rig_rules::dashboard::Agent::Claude
+            } else {
+                rig_rules::dashboard::Agent::Codex
+            },
             pilot: r.get("pilot")?,
             reported: tx
                 .prepare_cached(
@@ -266,7 +275,9 @@ pub(super) fn dashboard(
             waiting_for,
             put_away: hidden,
             order: indices.first().copied().unwrap_or(usize::MAX),
-            name: name.unwrap_or_else(|| format!("Codex #{number}")),
+            name: name.unwrap_or_else(|| {
+                format!("{} #{number}", if claude { "Claude" } else { "Codex" })
+            }),
             nodes: indices.into_iter().map(path).collect(),
             line: record.line.map(Into::into),
             started: record.started,

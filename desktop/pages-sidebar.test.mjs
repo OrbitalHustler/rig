@@ -352,8 +352,8 @@ test("See dashboard follows Core through lost replies, navigation and put-away U
 	});
 	await reopened.getByRole("link", { name: "Open Pack a lunch" }).click();
 	const creates = join(d.home, "creates");
-	await expect.poll(() => existsSync(creates)).toBe(true);
-	assert.equal(readFileSync(creates, "utf8").trim().split("\n").length, 1);
+	await expect(reopened.locator(".chat")).toBeVisible();
+	assert.equal(existsSync(creates), false);
 	await d.close();
 });
 

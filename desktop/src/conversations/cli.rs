@@ -15,7 +15,7 @@ use std::{
 };
 
 pub const USAGE: &str =
-    "rig conversation add (WHO | --name NAME) --why TEXT --request-id UUID [--profile DIR]
+    "rig conversation add (WHO | --name NAME [--provider codex|claude] [--model MODEL] [--effort LEVEL]) --why TEXT --request-id UUID [--profile DIR]
 rig conversation send WHO|up|user [TEXT] --why TEXT --request-id UUID [--profile DIR]
 rig conversation wait [WHO...] [--in 20m] [--profile DIR] [--request-id UUID]
 rig conversation read [WHO] [--profile DIR] [--request-id UUID]
@@ -26,7 +26,7 @@ rig conversation range WHO --profile DIR --from FIRST --through LAST [--fingerpr
 rig conversation create --profile DIR [--node ID]... --request-id UUID [--name NAME]
 
 WHO is a Rig UUID, number or rig:conversation/NUMBER.
-From your active Codex turn in its original folder, add a new worker by name or take on WHO.
+From your active Rig turn in its original folder, add a new worker by name or take on WHO.
 Add assigns future stops to you. Replacing another pilot needs confirmation in Rig.
 Send reads stdin if TEXT is omitted. Up reaches your pilot or the user. User reaches the user now.
 Accepted means saved in Rig. Agents read without WHO to see delivery. Never repeat with a new ID.
@@ -75,6 +75,15 @@ fn whoami_daemon_error(error: anyhow::Error) -> anyhow::Error {
 }
 
 pub(super) fn unique_binding(db: &Connection, root: &str, thread: &str) -> Result<Option<String>> {
+    if let Some(root) = root.strip_prefix("claude:") {
+        return Ok(db
+            .query_one(
+                "SELECT rig FROM conversations WHERE provider='claude' AND root=? AND session=?",
+                [root, thread],
+                |r| r.get(0),
+            )
+            .optional()?);
+    }
     Ok(db.query_one(
         "SELECT rig FROM conversations WHERE provider='codex' AND root=? AND session=? COLLATE NOCASE",
         [root, thread], |r| r.get(0)
@@ -95,7 +104,19 @@ fn whoami(explicit: Option<&Path>) -> Result<Outcome> {
     let store = Store::open(&caller_profile(explicit)?)?;
     let (caller, link) = origin(&store, Access::AllowOffline)?
         .with_context(|| Refusal("Expected one matching Rig conversation".into()))?;
-    verify_caller(&link)?;
+    if !link.root.starts_with("claude:") {
+        verify_caller(&link)?;
+    } else {
+        ensure!(
+            store
+                .path
+                .join("claude-mods")
+                .join(&caller.id)
+                .join("token")
+                .is_file(),
+            "Missing Claude integration"
+        );
+    }
     Ok(with_wait_hint(Outcome::Success(serde_json::to_value(
         caller,
     )?)))
@@ -121,12 +142,24 @@ pub(super) fn caller_profile(explicit: Option<&Path>) -> Result<std::path::PathB
 }
 
 pub(crate) fn page_author(store: &Store) -> Result<Option<(String, Bound, Option<String>)>> {
-    if env::var_os("CODEX_THREAD_ID").is_none() {
+    if env::var_os("CODEX_THREAD_ID").is_none() && env::var_os("CLAUDE_CODE_SESSION_ID").is_none() {
         return Ok(None);
     }
     let Some((caller, link)) = origin(store, Access::CoreRequired)? else {
         return Ok(None);
     };
+    if link.root.starts_with("claude:") {
+        ensure!(
+            store
+                .path
+                .join("claude-mods")
+                .join(&caller.id)
+                .join("token")
+                .is_file(),
+            "Missing Claude integration"
+        );
+        return Ok(Some((caller.id, link, None)));
+    }
     let (mut client, b) = verify_caller(&link)?;
     let turn = client
         .latest_turn(&b, &link.thread)?
@@ -136,6 +169,20 @@ pub(crate) fn page_author(store: &Store) -> Result<Option<(String, Bound, Option
 }
 
 pub(super) fn native_caller() -> Result<(String, String)> {
+    if let Ok(thread) = env::var("CLAUDE_CODE_SESSION_ID") {
+        ensure!(
+            valid_uuid(&thread) && env::var_os("CODEX_THREAD_ID").is_none(),
+            "Ambiguous Claude identity"
+        );
+        let path = std::fs::canonicalize(env::var("CLAUDE_CONFIG_DIR")?)?;
+        return Ok((
+            format!(
+                "claude:{}",
+                path.to_str().context("Invalid Claude account")?
+            ),
+            thread,
+        ));
+    }
     let thread = env::var("CODEX_THREAD_ID").context("Run inside a Rig Codex thread")?;
     ensure!(
         valid_uuid(&thread) && env::var("CODEX_SESSION_ID").as_ref() == Ok(&thread),
@@ -165,7 +212,7 @@ fn origin(store: &Store, access: Access) -> Result<Option<(Caller, Bound)>> {
     link.check(&store.path, &id)?;
     ensure!(
         link.root == root && link.thread == thread && Path::new(&link.cwd) == env::current_dir()?,
-        "Invalid Codex link"
+        "Invalid conversation link"
     );
     Ok(Some((
         Caller {
@@ -219,7 +266,7 @@ pub fn conversation_cli(
             .into_iter()
             .find(|row| row.number == number)
             .map(|row| row.id)
-            .context("No bound Codex conversation with that number")
+            .context("No bound conversation with that number")
     };
     if let Some(reply) = super::together::door::command(args, resolve)? {
         return Ok(reply);
@@ -299,6 +346,32 @@ pub fn conversation_cli(
         matches!(op, Operation::Status | Operation::Read),
     )?;
     link.check(&store.path, &id)?;
+    if link.root.starts_with("claude:") {
+        let reader = super::RollbackReader::open(&store.path)?;
+        let db = reader.connection()?;
+        let mut value = match op {
+            Operation::Read => super::bridge::history(super::load(&db, &id)?, None)?,
+            Operation::Status => db
+                .query_row("SELECT phase FROM see WHERE rig=?", [&id], |r| {
+                    r.get::<_, Option<String>>(0)
+                })
+                .optional()?
+                .flatten()
+                .map(|v| serde_json::from_str(&v))
+                .transpose()?
+                .map_or(
+                    json!({}),
+                    |phase: serde_json::Value| json!({"status":phase}),
+                ),
+            _ => bail!("This operation requires a Codex conversation"),
+        };
+        value["id"] = json!(id);
+        value["threadId"] = json!(link.thread);
+        if !messages.is_empty() {
+            value["terminalMessages"] = json!(messages)
+        }
+        return Ok(Outcome::Success(value));
+    }
     let mut outcome = codex::execute(&link.root, &link.cwd, &id, &link.thread, link.kind(), op)?;
     if !messages.is_empty()
         && let Outcome::Success(reply) = &mut outcome
@@ -334,7 +407,7 @@ pub(super) fn terminal(
         transport::Failure,
     };
     let store = Store::open(profile)?;
-    if env::var_os("CODEX_THREAD_ID").is_some() {
+    if env::var_os("CODEX_THREAD_ID").is_some() || env::var_os("CLAUDE_CODE_SESSION_ID").is_some() {
         ensure!(
             origin(&store, Access::CoreRequired)?.is_none(),
             "From a Rig conversation use send WHO --why TEXT --request-id UUID"
@@ -381,8 +454,10 @@ impl Bound {
 
 pub(crate) fn saved_bound(tx: &Connection, id: &str) -> Result<Bound> {
     let link = load(tx, id)?;
-    let (Profile::Codex { root }, Some(thread)) = (link.profile, link.session) else {
-        bail!(Refusal("Expected a bound Codex conversation".into()));
+    let thread = link.session.context("Expected a bound conversation")?;
+    let root = match link.profile {
+        Profile::Codex { root } => root,
+        Profile::Claude(p) => format!("claude:{}", p.root),
     };
     Ok(Bound {
         cwd: link.cwd,
@@ -472,7 +547,7 @@ impl super::RollbackReader {
         let source = super::NAMED_ROWS;
         let mut query = tx.prepare(&format!(
             "SELECT rig,number,name,pilot FROM {source}
-         WHERE provider='codex' AND session IS NOT NULL ORDER BY number"
+         WHERE session IS NOT NULL AND (provider='codex' OR rig IN (SELECT rig FROM see)) ORDER BY number"
         ))?;
         let mut rows = query.query([])?;
         let mut conversations = Vec::new();

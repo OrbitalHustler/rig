@@ -200,16 +200,16 @@ An agent message can wake a waiting chat. Several messages can share one turn. A
 
 ## Delegate to another conversation
 
-From a running Codex turn in its original directory, use `add` to start a team. Choose one form per request. Save a fresh lowercase UUID first.
+From an active Codex or Rig-managed Claude turn in its original directory, use `add` to start a team. New workers inherit the pilot’s provider. With `--name`, you can set `--provider codex` or `--provider claude` and optionally choose a model and effort. For example, use `--provider claude --model sonnet --effort medium`. Choose one form per request. Save a fresh lowercase UUID first.
 
 ```sh
 "$rig" conversation add --name "Trace" --why "Measure the slow frames" --request-id "$request"
 "$rig" conversation add 3 --why "Coordinate the existing trace" --request-id "$other_request"
 ```
 
-A new worker has its own folder and no page. Send its first assignment with `send`. Commands that require a fresh observation wait up to three seconds for Rig to catch up. If Rig replies `Still checking`, wait until the conversation is visible and try with a new request UUID. A confirmed refusal stays attached to its original UUID. Adding an existing Codex conversation leaves it running where it is. The name and reason each fit on one line of up to 96 characters. Cycles are refused. If another pilot is already responsible, `approvalRequired` means Mathieu must decide in the dashboard. Check `conversation list` for the current numeric `pilot`. Without one the result goes to Mathieu.
+A new worker has its own folder and no page. Send its first assignment with `send`. Commands that require a fresh observation wait up to three seconds for Rig to catch up. If Rig replies `Still checking`, wait until the conversation is visible and try with a new request UUID. A confirmed refusal stays attached to its original UUID. Adding an existing conversation leaves it running where it is. The name and reason each fit on one line of up to 96 characters. Cycles are refused. If another pilot is already responsible, `approvalRequired` means Mathieu must decide in the dashboard. Check `conversation list` for the current numeric `pilot`. Without one the result goes to Mathieu.
 
-Repeat a lost request exactly, including its UUID. A replay returns the original answer even after a pilot change. If launch is uncertain, inspect the saved conversation and Codex before doing anything else. Never issue another launch to recover the first.
+Repeat a lost request exactly, including its UUID. A replay returns the original answer even after a pilot change. If launch is uncertain, inspect the saved conversation and its native session before doing anything else. Never issue another launch to recover the first.
 
 A worker’s future stops [report to its pilot](WAKE.md#team-reports) even without a wait. A regular `create`, a send or a wait alone leaves reporting unchanged. To wait for named conversations or a deadline, use different request UUIDs for the message and the wait.
 

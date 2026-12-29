@@ -74,7 +74,6 @@ export function linked(workspace: Workspace, page: number) {
 	const selected = rows.find(
 		(r) =>
 			r.bound &&
-			r.provider === "codex" &&
 			(panel ? r.key === panel.key : open === `conversation/${r.number}`),
 	)?.key;
 	return { page, groups, rows, selected };

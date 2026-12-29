@@ -43,7 +43,7 @@ pub(super) fn binding(db: &Connection, rig: &str) -> Result<Binding> {
     let (root, cwd, thread, imported): (String, String, String, bool) = db.query_one(
         &format!(
             "SELECT root,cwd,session,{IMPORTED} FROM conversations
-        WHERE rig=? AND provider='codex' AND session IS NOT NULL"
+        WHERE rig=? AND session IS NOT NULL"
         ),
         [rig],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
@@ -111,6 +111,31 @@ pub(super) fn submit(
     }
     if let Source::Again { view, .. } = &request.source {
         ensure!(view == &state.view, "Conversation changed");
+    }
+    // Resume, explicit retries and a new message after Stop must bypass the
+    // paused mailbox. Only the in-memory permit can dispatch this exact claim.
+    if crate::conversations::bridge::is_claude(db, &rig)? {
+        return see.deciding(|live| {
+            let bridge = live.claude.get(&rig).context("Claude disconnected")?;
+            ensure!(
+                bridge.connected() && bridge.direct.is_none() && !state.running,
+                "Wait for Claude to be idle"
+            );
+            let permit = claim(
+                live,
+                db,
+                request,
+                now_ms()?,
+                |_, _, _| Ok(()),
+                |tx| Ok(observed(tx, &rig)?.current),
+            )?
+            .context("Claim reused")?;
+            let r = permit.request;
+            live.claude.get_mut(&rig).unwrap().direct = Some(json!({
+                "client":r.client,"text":r.text,"personal":true
+            }));
+            Ok(())
+        });
     }
     let mut s = session(&state.binding)?;
     s.workspace(db, &rig)?;

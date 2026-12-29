@@ -83,14 +83,21 @@ export type Reply = {
 	profile?: string;
 };
 type Request =
-	| { action: "write"; key: string; text: string; acknowledged: string[] }
+	| {
+			action: "write";
+			choice?: import("./nodes/Models").Choice;
+			key: string;
+			text: string;
+			acknowledged: string[];
+	  }
 	| { action: "preview"; provider: Provider }
 	| { action: "list" | "browse" }
-	| { action: "open" | "check" | "link"; key: string }
+	| { action: "open" | "check" | "link" | "restart"; key: string }
 	| { action: "start"; key: string; acknowledged: string[] };
 declare global {
 	interface Window {
 		pages: SeeBridge & {
+			models?(): Promise<import("./nodes/Models").Model[]>;
 			copyFolder(path: string): Promise<void>;
 			workspaces(refresh: boolean): Promise<boolean | undefined>;
 			screenshot(op: "save", value: Uint8Array): Promise<string>;
@@ -212,13 +219,19 @@ export class Workspace {
 			};
 		const reply = await this.conversation(
 			page,
-			check ? { action: "list" } : { action: "write", key, text, acknowledged },
+			check
+				? { action: "list" }
+				: { action: "write", key, text, acknowledged, choice: request.choice },
 		);
 		const row = reply?.rows?.find((r) => r.key === key);
 		if (row) draft.key = undefined;
 		if (row?.bound)
 			return {
-				started: { kind: "conversation", id: key, name: row.name ?? "Codex" },
+				started: {
+					kind: "conversation",
+					id: key,
+					name: row.name ?? (row.provider === "claude" ? "Claude" : "Codex"),
+				},
 			};
 		if (!reply || (check && !reply.rows) || reply.interrupted) return null;
 		return {
@@ -377,7 +390,7 @@ export class Workspace {
 			...snapshot,
 			checkedIds,
 			checked: checkedIds.length,
-			total: members.filter((r) => r.bound && r.provider === "codex").length,
+			total: members.filter((r) => r.bound).length,
 			rows: snapshot.rows.filter(visible).map((r) => ({
 				...r,
 				nodes: r.nodes.filter((path) => nodes.has(path.at(-1)?.id ?? "")),
@@ -475,8 +488,7 @@ export class Workspace {
 	}
 	rowFor(target: Target) {
 		return this.conversations.find(
-			(r) =>
-				r.bound && r.provider === "codex" && String(r.number) === target.id,
+			(r) => r.bound && String(r.number) === target.id,
 		);
 	}
 	resolveTarget(t: Target) {
@@ -814,9 +826,7 @@ export class Workspace {
 	middle(key: string, background = false, visit?: number) {
 		if (
 			!this.canNavigate ||
-			!this.conversations.some(
-				(row) => row.key === key && row.bound && row.provider === "codex",
-			)
+			!this.conversations.some((row) => row.key === key && row.bound)
 		)
 			return;
 		this.departure = visit === undefined ? undefined : { key, visit };

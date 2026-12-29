@@ -96,3 +96,34 @@
 	color: #ffe5b4;
 	border-radius: 4px;
 }
+.node-start textarea {
+	flex-basis: 100%;
+}
+.model-options {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	align-self: center;
+	flex: 1;
+}
+.model-options select {
+	font: inherit;
+	font-size: 12px;
+	max-width: 170px;
+	background: transparent;
+	color: #c9c4bc;
+	border: 1px solid transparent;
+	border-radius: 6px;
+	padding: 5px;
+	cursor: pointer;
+	color-scheme: dark;
+}
+.model-options select:is(:hover, :focus-visible) {
+	background: #ffffff0a;
+	border-color: #ffffff22;
+	color: white;
+}
+.model-options option,
+.model-options optgroup {
+	background: #252320;
+}

@@ -1167,12 +1167,10 @@ test("Go to anything includes Done, uncertain launches and terminals outside a s
 	await expect(page.locator(".frame-brand")).toContainText("Quiet");
 	await page.getByRole("button", { name: "Back", exact: true }).click();
 	await expect(page.locator("#page-1")).toHaveAttribute("aria-current", "page");
-	for (const [i, name] of ["Unconfirmed", "Put away", "Terminal"].entries()) {
+	for (const [i, name] of ["Unconfirmed", "Put away"].entries()) {
 		await open();
 		await query.fill(name);
-		await expect(hits).toContainText([
-			i === 2 ? "Open in Herdr" : "Check launch",
-		]);
+		await expect(hits).toContainText(["Check launch"]);
 		await query.press("Enter");
 		await expect(page.locator(".jump-notice")).toContainText(`Refused key${i}`);
 		await page.getByRole("button", { name: "Dismiss" }).click();
@@ -1180,8 +1178,8 @@ test("Go to anything includes Done, uncertain launches and terminals outside a s
 	}
 	assert.deepEqual(
 		await page.evaluate(() => window.actions),
-		[0, 1, 2].map((i) => ({
-			action: i === 2 ? "open" : "check",
+		[0, 1].map((i) => ({
+			action: "check",
 			key: `key${i}`,
 			page: 1,
 		})),
@@ -1223,10 +1221,7 @@ test("Go to anything checks the same key after the last node disappears", async 
 		window.publishLink();
 	});
 	await expect(page.locator("#page-1")).toHaveCount(0);
-	for (const [name, key] of [
-		["Unconfirmed", "key0"],
-		["Terminal", "key2"],
-	]) {
+	for (const [name, key] of [["Unconfirmed", "key0"]]) {
 		await page.keyboard.press("Control+k");
 		const query = page.locator(".finder input");
 		await query.fill(name);
@@ -1234,8 +1229,11 @@ test("Go to anything checks the same key after the last node disappears", async 
 		await expect(page.locator(".jump-notice")).toContainText(`Refused ${key}`);
 		await page.getByRole("button", { name: "Dismiss" }).click();
 	}
+	await page.keyboard.press("Control+k");
+	await page.locator(".finder input").fill("Terminal");
+	await page.locator(".finder input").press("Enter");
+	await expect(page.locator(".chat")).toBeVisible();
 	assert.deepEqual(await page.evaluate(() => window.actions), [
 		{ action: "check", key: "key0", page: null },
-		{ action: "open", key: "key2", page: null },
 	]);
 });

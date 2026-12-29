@@ -311,8 +311,7 @@ export function TabBar({
 							return workspace.select(Number(target.id), background);
 						const row = chats.get(target.id);
 						if (!row) return;
-						if (row.bound && row.provider === "codex")
-							return workspace.middle(row.key, background);
+						if (row.bound) return workspace.middle(row.key, background);
 						if (background) return;
 						const reply = await workspace.conversation(
 							workspace.active?.id ?? null,

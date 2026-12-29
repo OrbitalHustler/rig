@@ -16,6 +16,7 @@ export type User = {
 	source?: "Window" | "Command" | "Wake";
 };
 type Page = {
+	stream?: string | null;
 	turns: Saved.Turn[];
 	users: User[];
 	before: string | null;
@@ -422,6 +423,16 @@ export function project(
 				atMs: null,
 				from: "agent",
 				parts: [{ kind: "text", text: partial.text }],
+				writing: true,
+			});
+		}
+		if (page.stream && t === page.turns.at(-1)) {
+			items.push({
+				kind: "message",
+				id: `stream-${t.id}`,
+				atMs: null,
+				from: "agent",
+				parts: [{ kind: "text", text: page.stream }],
 				writing: true,
 			});
 		}

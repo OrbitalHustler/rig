@@ -112,9 +112,7 @@ export function Jump({
 			about:
 				r.bound === false
 					? "Check launch"
-					: r.agent === "claude"
-						? "Open in Herdr ↗"
-						: r.nodes[0]?.map((n) => n.name).join(" / ") || "On no node",
+					: r.nodes[0]?.map((n) => n.name).join(" / ") || "On no node",
 			icon: <Badge row={{ ...r, id: r.number?.toString() ?? r.id }} />,
 		})),
 		...all.tree.map((n) => ({

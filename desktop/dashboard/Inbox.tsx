@@ -57,20 +57,10 @@ export function Inbox({ workspace, see }: { workspace: Workspace; see: See }) {
 			setNotice("Conversation unavailable. Check All conversations.");
 			return;
 		}
-		if (row.provider === "codex") {
-			if ("attempt" in target && typeof target.attempt === "string")
-				writing.for(row.key).target = target.attempt;
-			workspace.middle(row.key, mode === "background");
-			if (!workspace.navigation.dashboard) origin.current = from;
-		} else {
-			const reply = await workspace.conversation(null, {
-				action: "open",
-				key: row.key,
-			});
-			setNotice(
-				reply?.message ?? (reply ? "" : "Could not open the terminal."),
-			);
-		}
+		if ("attempt" in target && typeof target.attempt === "string")
+			writing.for(row.key).target = target.attempt;
+		workspace.middle(row.key, mode === "background");
+		if (!workspace.navigation.dashboard) origin.current = from;
 	};
 	return (
 		<div className="see-dashboard" hidden={!visible}>
@@ -127,7 +117,9 @@ export function Inbox({ workspace, see }: { workspace: Workspace; see: See }) {
 										open({
 											kind: "conversation",
 											id,
-											name: sender.name ?? "Codex",
+											name:
+												sender.name ??
+												(sender.provider === "claude" ? "Claude" : "Codex"),
 										});
 									}}
 								/>

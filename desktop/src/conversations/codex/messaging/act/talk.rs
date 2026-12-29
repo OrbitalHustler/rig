@@ -78,6 +78,34 @@ impl Window {
         request: Request,
     ) -> Result<Value> {
         let _foreground = store.folders.foreground();
+        {
+            let pages = store.writer()?;
+            let db = &pages.0;
+            if crate::conversations::bridge::is_claude(db, rig)? {
+                return match request {
+                    Request::Page { before, .. } => {
+                        let link = crate::conversations::load(db, rig)?;
+                        drop(pages);
+                        let mut page =
+                            crate::conversations::bridge::history(link, before.as_deref())?;
+                        if before.is_none() {
+                            page["stream"] = store.see.observing(|live| {
+                                Ok(json!(
+                                    live.claude
+                                        .get(rig)
+                                        .filter(|s| s.connected() && !s.partial.is_empty())
+                                        .map(|s| &s.partial)
+                                ))
+                            })?;
+                        }
+                        Ok(page)
+                    }
+                    Request::Receipts { .. } => Ok(json!([])),
+                    Request::Follow { .. } => Ok(json!(true)),
+                    Request::Detail { .. } => Ok(Value::Null),
+                };
+            }
+        }
         if let Request::Follow { view, turn } = request {
             let mut selected = self.select(rig, seq)?;
             let Some(turn) = turn else {

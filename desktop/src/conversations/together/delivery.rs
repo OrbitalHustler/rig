@@ -121,7 +121,7 @@ pub(crate) fn freeze(tx: &Transaction<'_>, rig: &str, request: Option<&str>) -> 
     }
     let mut lines = Vec::new();
     let mut name = tx.prepare_cached(
-        "SELECT coalesce(name,'Codex #'||number) FROM conversations LEFT JOIN conversation_names USING(rig) WHERE number=?",
+        "SELECT coalesce(name,CASE provider WHEN 'claude' THEN 'Claude #' ELSE 'Codex #' END||number) FROM conversations LEFT JOIN conversation_names USING(rig) WHERE number=?",
     )?;
     for m in &mail {
         let from = match &m.sender {
@@ -418,7 +418,7 @@ pub(crate) fn due(store: &Arc<CoreStore>, db: &mut Connection, at: Time) -> Resu
         let mut work = Vec::new();
         {
             let mut q = tx.prepare_cached(
-                "SELECT rig FROM conversations WHERE session IS NOT NULL AND number IN (
+                "SELECT rig FROM conversations WHERE provider='codex' AND session IS NOT NULL AND number IN (
                    SELECT caller FROM team_wait WHERE notice IS NOT NULL AND client IS NULL AND NOT withdrawn
                    UNION SELECT pilot FROM team_stop WHERE pilot IS NOT NULL AND NOT seen AND client IS NULL
                    UNION SELECT recipient FROM mail_waiting)",

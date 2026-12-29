@@ -108,7 +108,7 @@ export function Letter({
 							<bdi>{from.name}</bdi>
 						</Open>
 					) : (
-						`Codex #${m.sender}`
+						`Conversation #${m.sender}`
 					)}
 				</div>
 			)}
@@ -144,7 +144,9 @@ export function Delivered({
 			))}
 			<details>
 				<Summary>
-					{count || cards?.reason ? "What Codex received" : "Rig delivery"}
+					{count || cards?.reason
+						? "What the recipient received"
+						: "Rig delivery"}
 				</Summary>
 				<pre>{raw}</pre>
 			</details>

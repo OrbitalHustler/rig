@@ -190,6 +190,11 @@ impl Request {
                 let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                 let result = reserve(&tx, &preview, acknowledged, name, None)?;
                 if matches!(result, Reservation::Fresh)
+                    && let Origin::Desktop { choice, .. } = &origin
+                {
+                    choice.save(&tx, &preview.key)?;
+                }
+                if matches!(result, Reservation::Fresh)
                     && let Origin::Desktop {
                         first: Some(text), ..
                     } = origin

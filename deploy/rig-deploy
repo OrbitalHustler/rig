@@ -190,7 +190,7 @@ def reserve_database(profile):
 
 
 def app_generation(db, version):
-    if version < 22:
+    if version < 23:
         return None
     generation, = db.execute("SELECT generation FROM app_catalog").fetchone()
     return generation

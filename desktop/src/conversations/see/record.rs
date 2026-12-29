@@ -147,12 +147,12 @@ fn event(change: &Change) -> Value {
     json!({"event":event,"turn":turn.to_string()})
 }
 
-pub(super) struct Observation {
+pub(crate) struct Observation {
     pub state: bool,
     pub activity: bool,
 }
 
-pub(super) fn observe(
+pub(crate) fn observe(
     db: &mut Connection,
     target: &Target,
     mut reading: Reading,
@@ -166,9 +166,7 @@ pub(super) fn observe(
         reading.line = None;
     }
     let (number, mut record) = {
-        let mut stmt = tx.prepare_cached(&format!(
-            "{SOURCE} AND c.rig=? AND c.session=? AND c.provider='codex'"
-        ))?;
+        let mut stmt = tx.prepare_cached(&format!("{SOURCE} AND c.rig=? AND c.session=?"))?;
         let mut rows = stmt.query([&target.key, &target.thread])?;
         let row = rows.next()?.context("Binding unavailable")?;
         (row.get::<_, Id>("number")?, Record::read(row)?)
@@ -275,7 +273,9 @@ pub(super) fn observe(
             record.line = line;
             record.started = None;
             record.save(&tx, &target.key, now, "Observed", &changes)?;
-            super::super::summary::observe(&tx, &target.key, &record.rows, prior, now)?;
+            if !super::super::bridge::is_claude(&tx, &target.key)? {
+                super::super::summary::observe(&tx, &target.key, &record.rows, prior, now)?;
+            }
         }
         // A paused completion can be either the sleeping turn or a wake
         // awaiting continuation. Only the former asked to sleep.
@@ -363,7 +363,7 @@ pub(super) fn act(
     };
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (key, mut record) = {
-        let mut stmt = tx.prepare(&format!("{SOURCE} AND c.number=? AND c.provider='codex'"))?;
+        let mut stmt = tx.prepare(&format!("{SOURCE} AND c.number=?"))?;
         let mut rows = stmt.query([number])?;
         let Some(row) = rows.next()? else {
             return Ok(false);

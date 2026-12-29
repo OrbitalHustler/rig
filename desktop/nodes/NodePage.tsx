@@ -3,8 +3,10 @@ import type { Navigate, Target } from "../dashboard/contract";
 import { Marks } from "../marks";
 import { useScreenshots } from "../Screenshots";
 import "./page.css";
+import { type Choice, Models, selection } from "./Models";
 
 export type Start = {
+	choice?: Choice;
 	key: string;
 	node: string;
 	text: string;
@@ -18,6 +20,7 @@ export type Result =
 export type Launch = (request: Start, check: boolean) => Promise<Result>;
 
 export type Draft = {
+	choice?: Choice;
 	key?: string;
 	edit?: (text: string) => void;
 	uncertain?: Start;
@@ -41,6 +44,7 @@ export function Starter({
 	const [, refresh] = useReducer((n) => n + 1, 0);
 	const [local] = useState<Draft>(() => ({ text: "", changed: refresh }));
 	const form = draft ?? local;
+	form.choice ??= form.uncertain?.choice ?? selection(node.id);
 	const { text, error, busy, uncertain, pending = [] } = form;
 	const shots = useScreenshots(
 		node.id,
@@ -57,6 +61,7 @@ export function Starter({
 	async function send() {
 		if (busy || shots.pending || !text.trim()) return;
 		const request = uncertain ?? {
+			choice: form.choice,
 			key: form.key ?? crypto.randomUUID(),
 			text,
 			node: node.id,
@@ -76,7 +81,10 @@ export function Starter({
 		else if ("pending" in result)
 			form.error =
 				"An earlier launch is still pending. Start another conversation?";
-		else form.text = "";
+		else {
+			form.text = "";
+			localStorage.removeItem(`rig.model.${node.id}`);
+		}
 		form.changed();
 		if (result && "started" in result) open(result.started);
 	}
@@ -110,6 +118,15 @@ export function Starter({
 					}
 				}}
 			/>
+			<Models
+				initial={form.choice}
+				onChoice={(c) => {
+					form.choice = c;
+				}}
+				key={node.id}
+				node={node.id}
+				disabled={!!busy || !!uncertain}
+			/>{" "}
 			<button
 				type="submit"
 				aria-label={
