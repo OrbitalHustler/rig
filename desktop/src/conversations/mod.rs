@@ -3,6 +3,7 @@ mod claude;
 pub(crate) mod cli;
 pub(crate) mod codex;
 mod command;
+pub(crate) mod node_files;
 pub(crate) mod reads;
 pub(crate) use reads::sidebar;
 pub(crate) mod folders;
@@ -448,8 +449,8 @@ impl PreparedCodex {
         Ok(Self(client, guidance))
     }
 
-    fn launch(self, b: &Budget, p: &Preview) -> Launch {
-        match b.wait(self.0.start(&p.cwd, &p.key, self.1)) {
+    fn launch(self, b: &Budget, p: &Preview, folder: Option<String>) -> Launch {
+        match b.wait(self.0.start(&p.cwd, &p.key, self.1, folder)) {
             Ok(id) => Launch::Bound(id),
             Err(_) => Launch::Uncertain(
                 "Codex launch uncertain. Inspect Codex before starting another conversation. No automatic retry.",
@@ -498,6 +499,14 @@ fn start(store: &Store, b: &Budget, p: &Preview, origin: Origin) -> Result<Launc
             Err(error) => return refuse(&error.to_string()),
         },
     };
+    let folder = if matches!(&origin, Origin::Desktop { first: Some(_), .. }) {
+        Some(beginning::folder(
+            &store.path,
+            *p.nodes.first().context("Missing launch node")?,
+        )?)
+    } else {
+        None
+    };
     let reservation = State::Reserve {
         preview: p.clone(),
         origin,
@@ -511,7 +520,7 @@ fn start(store: &Store, b: &Budget, p: &Preview, origin: Origin) -> Result<Launc
     // Only the winner of the durable insert may cross the launch boundary.
     let outcome = match prepared {
         Prepared::Claude(profile, cmd) => claude::start(b, &p.cwd, &p.key, profile, *cmd),
-        Prepared::Codex(launch) => launch.launch(b, p),
+        Prepared::Codex(launch) => launch.launch(b, p, folder),
     };
     match outcome {
         Launch::Bound(session) => {

@@ -35,3 +35,9 @@ Open `/conversation/?scene=node`. The path leads to a two-node example of Nodes 
 The host passes ancestors, the node and conversation IDs with recorded ended links to `inside`. It supplies the current rows plus history in the same Conversation shape. For history, activity is Done and since is the time of Done, even outside the dashboard and Undo windows. A current link wins over a past one. No workspaces are inferred from folders.
 
 Send passes the first message and the node to read under one key. The host supplies a user-owned conversation. This example names it from up to six words. Append `#deleted`, `#refused`, `#pending` or `#lost` before Send to exercise each outcome. Check launch looks up the existing key only. A pending launch needs explicit confirmation for the IDs the host returned. The conversation Chromium suite checks both widths, the three-day boundary, links, drafts, refusal and lost replies.
+
+## Node files preview
+
+Open `/conversation/?scene=files` in the desktop Vite preview. This scene supplies invented files, an in-memory document and two sample versions. It never opens a node folder. Use the folder button in a narrow pane, switch between files and History, and return to the draft. Run `RIG_CHROMIUM=/usr/sbin/chromium node desktop/conversation/check.mjs` for both layouts.
+
+The desktop editor uses the same Documents view with its existing CodeMirror instance and saved revisions. Note is the SQLite document. The desktop reads the selected node folder through Core, including any real README.md. The tree appears with the first file or on request. Opening Files alone never creates a folder. History measures its own pane so a short stacked layout can open the comparison in a dialog.

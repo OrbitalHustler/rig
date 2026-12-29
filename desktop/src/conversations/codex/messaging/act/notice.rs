@@ -146,6 +146,7 @@ pub(crate) fn send(
         "Turn changed"
     );
     let mut s = lane::session(&current.binding)?;
+    s.workspace(db, rig)?;
     let check = |s: &mut Session| -> Result<Value> {
         ensure!(
             s.latest(true)? == (wake.turn.clone(), false),

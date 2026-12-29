@@ -8,7 +8,7 @@ import type { Item, Part, ReaderProps, Message as Speech } from "./contract";
 import { peer } from "./contract";
 
 type Links = Pick<ReaderProps, "links" | "open">;
-const Markdown = memo(function Markdown({
+export const Markdown = memo(function Markdown({
 	text,
 	links,
 	open,
@@ -105,7 +105,12 @@ const Markdown = memo(function Markdown({
 				return t.raw;
 		}
 	}
-	return render(marked.lexer(text, { breaks: true, gfm: true }));
+	// A deeply nested file must not take down the editor that opened it.
+	try {
+		return render(marked.lexer(text, { breaks: true, gfm: true }));
+	} catch {
+		return <pre>{text}</pre>;
+	}
 });
 
 export function Attachment({

@@ -66,7 +66,7 @@ impl Request {
             Ok(())
         })?;
         publish(store, db);
-        let Launch::Bound(session) = prepared.launch(&budget, &preview) else {
+        let Launch::Bound(session) = prepared.launch(&budget, &preview, None) else {
             return Ok(answer);
         };
         answer["threadId"] = json!(session);

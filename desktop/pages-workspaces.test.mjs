@@ -136,8 +136,8 @@ test("Working nodes keep overlapping stretches, return visits and a worker journ
 	await expect(w.locator(".here .session-open .db-badge")).toBeVisible();
 	await d.shot("work-older");
 	await click("History");
-	await w.locator(".history-notes summary").click();
-	await expect(w.locator(".history-notes")).toContainText(
+	await w.locator(".history-journal").click();
+	await expect(w.locator(".journal-detail")).toContainText(
 		"Allow an hour for the crossing.",
 	);
 	await d.shot("work-history");
@@ -499,6 +499,16 @@ test("node Send preserves the editor and gives Codex one first assignment", asyn
 	const { rig } = db.prepare("SELECT rig FROM conversations").get();
 	db.close();
 	assert.ok(instructions.includes(rig));
+	for (const method of ["thread/start", "thread/resume"]) {
+		const call = daemon.calls.find(
+			(c) => c.method === method && c.params.developerInstructions,
+		);
+		assert.ok(call.params.runtimeWorkspaceRoots, method);
+		assert.deepEqual(call.params.runtimeWorkspaceRoots, [
+			join(d.profile, "conversations", rig),
+			join(folder, "2"),
+		]);
+	}
 	const again = await win.evaluate((r) => window.pages.conversation(r), {
 		page: 2,
 		action: "write",
@@ -597,6 +607,7 @@ test("retry of a node assignment restores the original node on a fresh connectio
 			.some(
 				(c) =>
 					c.method === "thread/resume" &&
+					c.params.runtimeWorkspaceRoots?.[1] === join(d.profile, "nodes/1") &&
 					c.params.developerInstructions?.includes("page read 1 --profile"),
 			),
 	);
@@ -704,5 +715,166 @@ test("node start shows a failed preflight until the first delivery", {
 	});
 	assert.equal(adds.length, 1);
 	assert.equal(adds[0].input[0].text, words);
+	await d.close();
+});
+
+test("History interleaves linked journal entries once across revision pages", async (t) => {
+	const d = desktop(t);
+	const db = seedTree(t, d.profile, d.database, [
+		[1, "a", "Sea routes", "Today", null],
+	]);
+	const rig = crypto.randomUUID();
+	db.prepare(
+		"INSERT INTO conversations(rig,cwd,provider,root,session,account) VALUES(?,'nodes/1','codex','fixture',?,'Local')",
+	).run(rig, rig);
+	db.prepare("INSERT INTO conversation_names VALUES(?,?)").run(
+		rig,
+		"Ferry log",
+	);
+	const at = Date.UTC(2026, 10, 1);
+	db.prepare(
+		"UPDATE pages SET revision=52,edited=?,reason='Latest' WHERE id=1",
+	).run(at + 52000);
+	const insert = db.prepare(
+		"INSERT INTO page_versions(page,revision,title,body,author,edited,operation,reason) VALUES(1,?,'Sea routes',?,'You',?,'edit',?)",
+	);
+	for (let i = 1; i < 52; i++)
+		insert.run(i, `Old note ${i}`, at + i * 1000, `Edit ${i}`);
+	for (const stop of [1, 2, 3]) {
+		db.prepare("INSERT INTO journal VALUES(?,?,?,?,?,?,?,?,?)").run(
+			rig,
+			rig,
+			stop - 1,
+			stop,
+			`turn-${stop}`,
+			`turn-${stop}`,
+			"fixture",
+			at + [0, 1500, 51500, 51700][stop],
+			`Report ${stop}`,
+		);
+		if (stop !== 3)
+			db.prepare("INSERT INTO journal_pages VALUES(1,?,?)").run(rig, stop);
+	}
+	db.prepare(
+		"INSERT INTO links(rig,node,opened,first_turn,ended,last_turn) VALUES(?,1,?,'turn-2',?,'turn-2')",
+	).run(rig, at, at + 52000);
+	const w = await d.launch();
+	await w.locator("#page-1").click();
+	const btn = (name) => w.getByRole("button", { name, exact: true });
+	await btn("History").click();
+	const rows = w.locator(".history-list button");
+	await expect(rows.nth(0)).toContainText("Latest");
+	await expect(rows.nth(1)).toContainText("Report 2");
+	await expect(rows.nth(2)).toContainText("Edit 51");
+	await expect(w.locator(".history-journal")).toHaveCount(2);
+	await rows.nth(1).click();
+	await expect(w.locator(".journal-detail")).toContainText("Report 2");
+	await expect(btn("Bring back")).toHaveCount(0);
+	await btn("Earlier versions").click();
+	await expect(rows).toHaveCount(54);
+	await expect(rows.nth(51)).toContainText("Edit 2");
+	await expect(rows.nth(52)).toContainText("Report 1");
+	await expect(rows.last()).toContainText("Edit 1");
+	await rows.last().click();
+	await expect(w.locator(".history-diff")).toContainText("Old note 1");
+	await rows.nth(1).click();
+	await d.shot("combined-history");
+	await btn("Open journal").click();
+	await expect(w.locator(".page-history")).toHaveCount(0);
+	await expect(w.locator(".journal")).toContainText("Report 2");
+	await d.close();
+});
+
+test("Node Git separates local edits and branch work and rejects unrelated nodes", async (t) => {
+	const d = desktop(t);
+	const db = seedTree(t, d.profile, d.database, [
+		[1, "guide", "Coastal walks", "Trail notes", null],
+		[2, "tides", "Tides", "", null],
+	]);
+	const rig = crypto.randomUUID(),
+		turn = "019abc00-0000-7000-8000-000000000001";
+	const path = join(d.home, "coastal-guide");
+	mkdirSync(path);
+	function git(...args) {
+		execFileSync(
+			"/usr/bin/git",
+			[
+				"-c",
+				"user.name=Fixture",
+				"-c",
+				"user.email=test@example.invalid",
+				...args,
+			],
+			{ cwd: path, env: { HOME: d.home } },
+		);
+	}
+	git("init", "-q", "-b", "main");
+	git("commit", "--allow-empty", "-qm", "Base");
+	git("switch", "-qc", "coast-path");
+	writeFileSync(join(path, "route.md"), "Start at the harbour.\n");
+	git("add", "route.md");
+	git("commit", "-qm", "Add directions");
+	writeFileSync(
+		join(path, "route.md"),
+		"Start at the harbour.\nFollow the cliffs to the lighthouse.\n",
+	);
+	writeFileSync(join(path, "map.txt"), "draft");
+	db.prepare(
+		"INSERT INTO conversations(rig,cwd,provider,root,session,account) VALUES(?,'nodes/1','codex','fixture',?,'Local')",
+	).run(rig, rig);
+	db.prepare("INSERT INTO links(rig,node,first_turn) VALUES(?,1,?)").run(
+		rig,
+		turn,
+	);
+	db.prepare("INSERT INTO folder_scan VALUES(?,?,?,1,1)").run(rig, rig, turn);
+	db.prepare("INSERT INTO folder_state VALUES(?,?,?)").run(
+		path,
+		Math.floor(Date.now() / 1000),
+		JSON.stringify({
+			branch: "coast-path",
+			repo: "coastal-guide",
+			dirty: true,
+			merged: false,
+		}),
+	);
+	db.prepare("INSERT INTO folder_use VALUES(?,?,?,?,?)").run(
+		rig,
+		rig,
+		turn,
+		path,
+		path,
+	);
+	const w = await d.launch(d.profile, undefined, [1500, 900]);
+	await w.locator("#page-1").click();
+	const button = (name) => w.getByRole("button", { name, exact: true });
+	await button("Show files").click();
+	await button("Git").click();
+	const panel = w.locator(".node-git");
+	await expect(panel).toContainText("map.txt");
+	await panel.getByText("route.md", { exact: true }).click();
+	await expect(panel.locator("pre")).toContainText("+Follow the cliffs");
+	if (process.env.RIG_GIT_PREVIEW)
+		await w.screenshot({ path: process.env.RIG_GIT_PREVIEW });
+	await button("Commits since main").click();
+	await expect(panel).not.toContainText("map.txt");
+	await panel.getByText("route.md", { exact: true }).click();
+	await expect(panel.locator("pre")).toContainText("+Start at the harbour");
+	await expect(panel.locator("pre")).not.toContainText("cliffs");
+	await panel.getByRole("button", { name: "Refresh" }).click();
+	await expect(panel.locator("pre")).toContainText("+Start at the harbour");
+	await assert.rejects(
+		w.evaluate(
+			(checkout) =>
+				window.pages.nodeGit({
+					node: 2,
+					checkout,
+					committed: false,
+					file: null,
+				}),
+			path,
+		),
+	);
+	await button("Note").click();
+	await expect(d.body()).toContainText("Trail notes");
 	await d.close();
 });

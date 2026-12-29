@@ -135,7 +135,7 @@ impl Client {
             };
             let mut params =
                 json!({"clientInfo":{"name":"rig","version":env!("CARGO_PKG_VERSION")}});
-            if matches!(purpose, Purpose::Messaging) {
+            if matches!(purpose, Purpose::Messaging | Purpose::Interactive) {
                 params["capabilities"] = json!({"experimentalApi":true});
             }
             let init = client.call("initialize", params).await?;
@@ -193,13 +193,18 @@ impl Client {
 
     // Confirm identity first. Even a named thread can still be memory-only.
     // The caller commits the ID before attempting to materialize history.
-    pub async fn start(mut self, cwd: &str, key: &str, guidance: String) -> Result<String> {
-        let result = self
-            .call(
-                "thread/start",
-                json!({"cwd":cwd,"developerInstructions":guidance}),
-            )
-            .await?;
+    pub async fn start(
+        mut self,
+        cwd: &str,
+        key: &str,
+        guidance: String,
+        folder: Option<String>,
+    ) -> Result<String> {
+        let mut args = json!({"cwd":cwd,"developerInstructions":guidance});
+        if let Some(folder) = folder {
+            args["runtimeWorkspaceRoots"] = json!([cwd, folder]);
+        }
+        let result = self.call("thread/start", args).await?;
         let id = ThreadKind::Managed.validate(&result["thread"], cwd)?;
         ensure!(id != key, "Unexpected thread");
         let name = format!("rig-{key}");

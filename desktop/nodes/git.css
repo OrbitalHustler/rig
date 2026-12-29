@@ -1,0 +1,78 @@
+.node-git {
+	overflow: auto;
+	padding: 16px clamp(14px, 5cqw, 30px);
+	overflow-wrap: anywhere;
+}
+.git-controls,
+.git-chats {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 5px;
+	font-size: 13px;
+}
+.git-controls {
+	border-top: var(--divider);
+	padding: 14px 0 10px;
+	margin-top: 10px;
+}
+.git-controls:first-child {
+	justify-content: space-between;
+	border: 0;
+	margin: 0;
+	padding: 0;
+	font-size: 15px;
+}
+.git-controls select {
+	max-width: 70%;
+	background: #27241f;
+	color: inherit;
+	font: inherit;
+	padding: 5px;
+	border: var(--divider);
+	border-radius: 6px;
+}
+.git-path,
+.node-git small,
+.git-chats,
+.node-git p {
+	color: #bdb4aa;
+	font-size: 13px;
+}
+.git-path {
+	margin: 4px 0 12px;
+}
+.git-chats button,
+.git-controls:first-child button {
+	color: var(--gold);
+	font-size: 13px;
+}
+.node-git .git-entry {
+	width: 100%;
+	white-space: normal;
+	height: auto;
+	text-align: left;
+	min-height: 32px;
+}
+.git-entry b {
+	color: var(--gold);
+	min-width: 34px;
+	font-size: 12px;
+}
+.node-git pre {
+	font: 13px / 1.6 monospace;
+	white-space: pre-wrap;
+	background: #0003;
+	padding: 12px;
+	border-radius: 6px;
+	user-select: text;
+}
+.node-git pre .added {
+	color: #9bd3aa;
+}
+.node-git pre .removed {
+	color: #f0a699;
+}
+.node-git pre .hunk {
+	color: #94bfdc;
+}

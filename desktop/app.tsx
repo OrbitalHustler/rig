@@ -29,6 +29,8 @@ import { JournalRecovery } from "./journal-auto";
 import { Actions, Marks } from "./marks";
 import type { ShowMenu } from "./node-tree";
 import { revealPage } from "./node-tree";
+import { Documents } from "./nodes/Documents";
+import { Git } from "./nodes/Git";
 import { type Linked, linked } from "./nodes/linked";
 import { NodePage } from "./nodes/NodePage";
 import { PageHistory } from "./page-history";
@@ -157,6 +159,7 @@ function NodeBody({
 	const initial = useRef(page);
 	const reset = workspace.resets.get(page.id);
 	const applied = useRef(reset);
+	const startEditing = useRef<(() => void) | null>(null);
 	const host = useRef<HTMLDivElement>(null);
 	const title = useRef<HTMLInputElement>(null);
 	const titleSelection = useRef<
@@ -361,18 +364,35 @@ function NodeBody({
 								onKeyDown={(event) => {
 									if (event.key === "Enter" && !event.nativeEvent.isComposing) {
 										event.preventDefault();
-										view.current?.focus();
+										startEditing.current?.();
 									}
 								}}
 							/>
 							<Marks target={target} />
-							{!flank && !passive && (
-								<PageHistory workspace={workspace} page={page} />
-							)}
 						</div>
 					}
 				>
-					<div className="editor" ref={host} />
+					<Documents
+						git={<Git workspace={workspace} node={page.id} />}
+						startEditing={startEditing}
+						node={page.id}
+						body={page.body}
+						disabled={!workspace.canManage || !!flank || passive}
+						focus={() => view.current?.focus()}
+						history={(close) => (
+							<PageHistory
+								openJournal={(rig) => {
+									workspace.middle(rig);
+									workspace.journal(rig, true);
+								}}
+								workspace={workspace}
+								page={page}
+								close={close}
+							/>
+						)}
+					>
+						<div className="editor" ref={host} />
+					</Documents>
 				</NodePage>
 			</div>
 		</>
