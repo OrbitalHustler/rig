@@ -518,3 +518,13 @@
 		}
 	}
 }
+.desktop .rail-chat .rail-row:has(.team-total) {
+	height: 44px;
+}
+.desktop .rail-chat small.team-total {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	color: var(--muted);
+	font-size: 12px;
+}

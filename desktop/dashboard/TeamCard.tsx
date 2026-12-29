@@ -18,6 +18,7 @@ import {
 	personal,
 	reasonText,
 	type Team,
+	teamView,
 	waitingText,
 } from "./groups";
 import "./team.css";
@@ -330,12 +331,7 @@ export function TeamCard({
 	...actions
 }: { team: Team; tops: NodeRef[] } & Actions) {
 	const [all, setAll] = useState(false);
-	const keep = new Set(
-		team.lines.filter((l) => attention(l.row)).flatMap((l) => l.ancestors),
-	);
-	const compact = team.lines.filter(
-		({ row }, i) => i <= 4 || attention(row) || keep.has(row.id),
-	);
+	const { compact, summary } = teamView(team.lines);
 	const more = team.lines.length - compact.length;
 	const context = workerAttention(team.root, team.lines);
 	return (
@@ -356,7 +352,7 @@ export function TeamCard({
 					onClick={() => setAll(!all)}
 					aria-expanded={all}
 				>
-					{all ? "Show fewer" : `${more} more`}
+					{all ? "Show fewer" : summary}
 				</button>
 			)}
 		</article>

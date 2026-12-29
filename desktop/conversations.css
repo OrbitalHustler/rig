@@ -443,3 +443,16 @@
 	pointer-events: auto;
 	margin-left: auto;
 }
+.here .team-toggle,
+.here .team-history {
+	font-size: 12px;
+	color: var(--accent);
+	padding: 4px 6px;
+}
+.here .team-history {
+	width: 100%;
+	justify-content: flex-start;
+	margin-top: 5px;
+	border-top: 1px solid var(--line);
+	border-radius: 0;
+}

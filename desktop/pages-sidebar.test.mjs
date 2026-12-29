@@ -11,7 +11,7 @@ import {
 	sharedDaemon,
 } from "./fixture-pages.mjs";
 
-test("a team folds without hiding its count and wait links open the named worker", async (t) => {
+test("a team starts folded and counts once and wait links open the named worker", async (t) => {
 	const { d, win, button, publish, initial, rows } = await seeDesktop(t);
 	const team = rows.slice(0, 3).map((row, i) => ({
 		...row,
@@ -26,10 +26,12 @@ test("a team folds without hiding its count and wait links open the named worker
 	await expect(win.locator(".db-index")).toHaveCount(0);
 	await expect(button("All conversations")).toBeVisible();
 	const chats = win.locator(".rail-chat");
+	await expect(chats).toHaveCount(1);
+	await button("Show workers of Map the cliffs #1").click();
 	await expect(chats).toHaveCount(3);
 	await button("Hide workers of Map the cliffs #1").click();
 	await expect(chats).toHaveCount(1);
-	await expect(button("Fill sidebar with Conversations")).toContainText("3");
+	await expect(button("Fill sidebar with Conversations")).toContainText("1");
 	await button("Show workers of Map the cliffs #1").click();
 	await expect(chats).toHaveCount(3);
 	const link = win.locator('.db-row[data-id="1"] .wait-links a');

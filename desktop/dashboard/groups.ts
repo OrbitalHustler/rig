@@ -102,11 +102,13 @@ export function groups(
 		teams.push({
 			root,
 			lines,
-			count: lines.reduce((n, { row }) => {
-				if (row.section !== section) return n;
-				const extra = decisions.get(row.id) ?? 0;
-				return n + (personal(row) ? Math.max(1, extra) : 1 + extra);
-			}, 0),
+			count: !attention({ section })
+				? 1
+				: lines.reduce((n, { row }) => {
+						if (row.section !== section) return n;
+						const extra = decisions.get(row.id) ?? 0;
+						return n + (personal(row) ? Math.max(1, extra) : 1 + extra);
+					}, 0),
 			since,
 		});
 		bySection.set(section, teams);
@@ -156,4 +158,45 @@ export function reasonText(
 	if (!count) return row.reason;
 	const words = `${count} question${count === 1 ? "" : "s"}`;
 	return row.reason === "Needs an answer" ? words : `${words} · ${row.reason}`;
+}
+
+// Membership survives a report. Only a successful return to the pilot belongs
+// in history. Keep the path to every visible worker, including deep requests.
+export function teamView<T extends Line>(lines: T[], selected?: string) {
+	const workers = lines.slice(1);
+	const finished = new Set(
+		workers
+			.filter(
+				({ row }) =>
+					row.section === "Member" &&
+					row.activity === "Finished" &&
+					row.reason === "Finished",
+			)
+			.map((l) => l.row.id),
+	);
+	function keep(test: (l: T) => boolean) {
+		const ids = new Set<string>();
+		for (const l of workers)
+			if (test(l) || attention(l.row) || l.row.id === selected) {
+				ids.add(l.row.id);
+				for (const id of l.ancestors) ids.add(id);
+			}
+		return lines.filter((l) => !l.depth || ids.has(l.row.id));
+	}
+	const compact = keep(() => false);
+	const current = keep((l) => !finished.has(l.row.id));
+	const needs = workers.filter(({ row }) => attention(row)).length;
+	const counts = new Map<string, number>([
+		["for you", 0],
+		["working", 0],
+	]);
+	for (const { row } of workers) {
+		const label = attention(row) ? "for you" : row.activity.toLowerCase();
+		counts.set(label, (counts.get(label) ?? 0) + 1);
+	}
+	const summary = [...counts]
+		.filter(([, n]) => n > 0)
+		.map(([label, n]) => `${n} ${label}`)
+		.join(" · ");
+	return { compact, current, summary, needs };
 }
