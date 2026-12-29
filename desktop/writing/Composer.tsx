@@ -1,7 +1,8 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import type { Conversation } from "../dashboard/contract";
 import { RowAction } from "../RowAction";
-import type { Action, Attempt, Mode, Request, Writing } from "./contract";
+import { withinPanel } from "../reveal";
+import type { Action, Attempt, Request, Writing } from "./contract";
 import "./writing.css";
 
 type Props = {
@@ -164,8 +165,7 @@ export function Composer(
 	},
 ) {
 	const { conversation, writing, revision } = props;
-	const { work, draft, requests } = writing;
-	const [mode, setMode] = useState<Mode>("Now");
+	const { work, draft, requests, mode } = writing;
 	const field = useRef<HTMLTextAreaElement>(null);
 	useLayoutEffect(() => {
 		if (props.focus && !props.loading) {
@@ -190,7 +190,6 @@ export function Composer(
 			return;
 		}
 		act({ kind: "send", turn, text: draft, mode });
-		setMode("Now");
 		field.current?.focus();
 	}
 	return (
@@ -224,6 +223,13 @@ export function Composer(
 			<textarea
 				rows={1}
 				ref={field}
+				onFocus={(event) => {
+					// A short node panel can scroll the whole composer below the history.
+
+					event.currentTarget
+						.closest(".here .write-box")
+						?.scrollIntoView(withinPanel);
+				}}
 				aria-label="Message"
 				readOnly={props.loading}
 				placeholder={`Write to ${conversation.name}`}
@@ -249,7 +255,7 @@ export function Composer(
 							key={label}
 							aria-pressed={mode === label}
 							onClick={() => {
-								setMode(label);
+								writing.chooseMode(label);
 								field.current?.focus();
 							}}
 						>

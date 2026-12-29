@@ -11,10 +11,15 @@ export function revealOnResize(selector: string) {
 	};
 }
 
-export function revealTab(node: HTMLDivElement | null) {
+// Keep the outer card still while its tree or composer scrolls.
+export const withinPanel = { block: "nearest", container: "nearest" } as const;
+
+export function revealTab(
+	node: HTMLDivElement | null,
+	options: ScrollIntoViewOptions = { block: "nearest", inline: "nearest" },
+) {
 	if (!node?.parentElement) return;
-	const reveal = () =>
-		node.scrollIntoView({ block: "nearest", inline: "nearest" });
+	const reveal = () => node.scrollIntoView(options);
 	reveal();
 	const observer = new ResizeObserver(reveal);
 	observer.observe(node);

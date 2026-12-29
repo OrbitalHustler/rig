@@ -52,14 +52,31 @@ export function linked(workspace: Workspace, page: number) {
 			});
 		}
 	}
-	return inside({ node, ended }, projected, Date.now() / 1000).map((group) => ({
-		...group,
-		entries: group.cards.flatMap((card, index) =>
-			card.lines.map(({ row, depth }) => ({
-				row: byId.get(row.id) as Conversation,
-				depth,
-				index,
+	// Side links and promoted tabs need the whole membership, including folded cards.
+	const rows: Conversation[] = [];
+	const groups = inside({ node, ended }, projected, Date.now() / 1000).map(
+		(group) => ({
+			...group,
+			cards: group.cards.map((card) => ({
+				lines: card.lines.map((line) => {
+					const member = byId.get(line.row.id) as Conversation;
+					rows.push(member);
+					return { ...line, member };
+				}),
 			})),
-		),
-	}));
+		}),
+	);
+	// A saved panel can outlive inherited membership. Only suppress Hold
+	// when a reader on this node actually takes its place.
+	const { panels, sides } = workspace.navigation;
+	const panel = panels.get(page);
+	const open = sides.get(`node/${page}`)?.open;
+	const selected = rows.find(
+		(r) =>
+			r.bound &&
+			r.provider === "codex" &&
+			(panel ? r.key === panel.key : open === `conversation/${r.number}`),
+	)?.key;
+	return { page, groups, rows, selected };
 }
+export type Linked = ReturnType<typeof linked>;

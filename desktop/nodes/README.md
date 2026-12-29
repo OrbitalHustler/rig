@@ -12,6 +12,12 @@ One handler takes kind, ID and origin. Recorded links in either column open besi
 
 **Contract and proof.** Core supplies ordered nodes with parent, title and saved Markdown task count, cwd and link history where recorded. Generate types and fixtures alongside dashboard rows with ts-rs. Rules supplies Conversation, open question counts and active wait target IDs. Reverse those edges for watchers, separate from pilot and freshness. Include history summaries past the dashboard’s 24-hour cutoff. Reuse Badge, TeamCard and reader. At 1440 and 760 fold House move over a deep permission and twice-linked worker. Expect one chip each. Follow Move pilot’s watchers and back. Compare headings, draft, selection and scroll. Delete before Send or lose the reply. Expect intact text and at most one launch.
 
+## Desktop team cards
+
+Open a member to read it below its team. Choose another member to switch in place, or choose the selected member to fold the card. The tree scrolls independently when tall. The selected conversation owns the reply, delivery choice, history and permission controls. A member with its own ended visit still opens that visit in the middle.
+
+Run `RIG_CHROMIUM=/usr/sbin/chromium node --test desktop/journal.test.mjs` for the production renderer and `mise run desktop-e2e` for real Electron with disposable profiles.
+
 ## Nodes preview
 
 Open `/nodes/` for the synthetic 63-node tree. Links and New conversation report their destination in the preview. The host supplies the actual tab and composer. For a working example of that handoff, follow Nodes in the path of the node preview.

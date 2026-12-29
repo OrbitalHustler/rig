@@ -5,7 +5,15 @@ import test from "node:test";
 import { expect } from "@playwright/test";
 import { openRenderer } from "./renderer-fixture.mjs";
 
-function fixture({ inside, dashboard, extra = 0, reader, large }) {
+function fixture({
+	unnamed,
+	teams,
+	inside,
+	dashboard,
+	extra = 0,
+	reader,
+	large,
+}) {
 	if (reader)
 		dashboard.reader = {
 			enabled: true,
@@ -275,6 +283,107 @@ function fixture({ inside, dashboard, extra = 0, reader, large }) {
 			return { outcome: window.result };
 		},
 	};
+	if (teams) {
+		pages[0].title = "Live pages";
+		pages[0].body = "Check the page sequence and migration tests.";
+		const talk = window.pages.talk;
+		window.pages.talk = async (id, request) => {
+			const log = await talk(id, request);
+			const [question, answer] = log.turns.at(-1).items;
+			question.parts[0].text = "Can we verify the saved drafts?";
+			answer.parts[0].text =
+				id === "a"
+					? "I’ll check the page sequence first."
+					: "I’m checking the migration on a copy.";
+			return log;
+		};
+
+		const names = [
+			"Rig pilot",
+			"Live page sequence",
+			"Migration tests",
+			"Editor drafts",
+		];
+		dashboard.rows = rows.map((row, i) => {
+			const id = String(row.number);
+			const parent =
+				i > 3 ? rows[1] : i === 1 || i === 2 ? rows[i - 1] : undefined;
+			row.name = names[i] ?? `Review ${id}`;
+			row.nodes = i === 2 ? [2] : i === 0 ? [1, 2] : [1];
+			row.pilot = parent?.key;
+			return {
+				id,
+				name: row.name,
+				pilot: parent && String(parent.number),
+				turn: "current",
+				agent: "codex",
+				section: i === 2 ? "Your turn" : "Working",
+				activity: i === 2 ? "Waiting" : "Working",
+				reason: i === 2 ? "Asks permission" : "Working",
+				questions: 0,
+				watches: [],
+				nodes: [],
+				mail: [],
+				watch: "current",
+				action: null,
+				since: null,
+				line: {
+					kind: "task",
+					text:
+						[
+							"Reviewing the page sequence corrections",
+							"Applying the approved corrections",
+							"Run the migration checks",
+							"Checking saved text",
+						][i] ?? "Reviewing the changes",
+				},
+			};
+		});
+		dashboard.checkedIds = dashboard.rows.map((r) => r.id);
+		if (unnamed)
+			for (const i of [2, 3]) {
+				rows[i].name = null;
+				rows[i].pilot = rows[1].key;
+				Object.assign(dashboard.rows[i], {
+					...dashboard.rows[2],
+					id: String(i + 1),
+					name: `Codex #${i + 1}`,
+					since: Date.now() / 1000 - 300,
+				});
+			}
+		window.move = (sequence, index, pilot) => {
+			dashboard.rows[index].pilot = pilot;
+			window.publish();
+			window.pages.snapshot = async () => ({
+				...(await window.pages.list()),
+				sequence,
+			});
+			window.refreshList(sequence);
+		};
+		const act = window.pages.act;
+		window.pages.act = async (id, r) => {
+			const reply = await act(id, r);
+			if (id === rows[2].key || (unnamed && id === rows[3].key)) {
+				reply.snapshot.permission = true;
+				if (r.kind === "inspect")
+					reply.snapshot.requests = [
+						{
+							kind: "command",
+							key: "migration",
+							command: "cargo test",
+							cwd: "/example",
+							accept: true,
+						},
+					];
+			}
+			if (r.kind === "answer") window.answer = { id, ...r };
+			return reply;
+		};
+		window.pages.workLink = () =>
+			new Promise((_, reject) => {
+				window.loseLink = () => reject(Error());
+			});
+	}
 	if (inside) {
 		pages[0].title = "Coastal walks";
 		pages[0].body =
@@ -2051,6 +2160,11 @@ for (const width of [1440, 760])
 		assert.equal(await p.evaluate(() => window.writes), 1);
 		await list.evaluate((el) => (el.scrollTop = 0));
 		await shot("groups");
+		await list
+			.getByRole("searchbox", { name: "Search older conversations" })
+			.fill("harbour");
+		await expect(list.locator(".session-open")).toHaveCount(6);
+		await expect(list.getByText("Harbour map", { exact: true })).toHaveCount(1);
 		await list.locator(".older button").click();
 		const moved = list.locator("h2").filter({ hasText: "Moved elsewhere" });
 		const firstMoved = list
@@ -2072,25 +2186,36 @@ for (const width of [1440, 760])
 		await expect(latest).toHaveCount(0);
 		await expect(list.locator(".older button")).toHaveText(/Older · 3/);
 
-		// Return the worker, then move its pilot. The new link wins over the old visit.
-		for (const pilotHere of [true, false]) {
-			await p.evaluate(async (here) => {
-				const snapshot = await window.pages.list();
-				const pilot = snapshot.rows.find((r) => r.number === 102);
-				const worker = snapshot.rows.find((r) => r.number === 106);
-				worker.nodes = [1];
-				if (!here) {
-					pilot.nodes = [2];
-					pilot.stretches = [{ node: 1, ended: Date.now() }];
-				}
-				const sequence = here ? 2 : 3;
-				window.pages.snapshot = async () => ({ ...snapshot, sequence });
-				window.refreshList(sequence);
-			}, pilotHere);
+		// Return the worker, move its pilot, then end both visits together.
+		for (const [sequence, pilotHere, workerHere] of [
+			[2, true, true],
+			[3, false, true],
+			[4, false, false],
+		]) {
+			await p.evaluate(
+				async ([sequence, here, workerHere]) => {
+					const snapshot = await window.pages.list();
+					const pilot = snapshot.rows.find((r) => r.number === 102);
+					const worker = snapshot.rows.find((r) => r.number === 106);
+					worker.nodes = workerHere ? [1] : [2];
+					if (!here) {
+						pilot.nodes = [2];
+						pilot.stretches = [{ node: 1, ended: Date.now() }];
+					}
+
+					window.pages.snapshot = async () => ({ ...snapshot, sequence });
+					window.refreshList(sequence);
+				},
+				[sequence, pilotHere, workerHere],
+			);
 			await expect(moved).toHaveCount(pilotHere ? 0 : 1);
 			await expect(
 				list.getByRole("group", { name: "Codex #106", exact: true }),
 			).toHaveCount(1);
+			if (!workerHere)
+				await expect(
+					moved.locator("+ .conversation-item .side-tree"),
+				).toContainText("Island guide");
 			if (!pilotHere)
 				await expect(moved.locator("+ .conversation-item")).toContainText(
 					"Check the winter ferry timetable",
@@ -2183,4 +2308,318 @@ test("an unsaved node draft blocks close and retries the latest edit", async (t)
 		await p.evaluate(() => window.savedStart.text),
 		"Check the return route on Sunday.",
 	);
+});
+for (const width of [760, 1440])
+	test(`Team selection follows the worker across regrouping at ${width}`, async (t) => {
+		const { page: p, errors } = await openRenderer(
+			t,
+			{ width, height: 900 },
+			fixture,
+			{ teams: true, extra: 2, reader: true },
+		);
+		const list = p.locator(".here");
+		const team = list.getByRole("group", { name: "Team", exact: true });
+		const row = (n) =>
+			list
+				.getByRole("group", { name: `Codex #${n}`, exact: true })
+				.locator(".session-open");
+		const shot = async (name) => {
+			await p.evaluate(() => document.fonts.ready);
+			await p.screenshot({ path: resolve(dir, `${name}-${width}.png`) });
+		};
+		mkdirSync("artifacts", { recursive: true });
+		const dir = mkdtempSync(resolve("artifacts/teams-"));
+		console.log(dir);
+		await p.locator("#page-1").click();
+		await expect(team.locator(".session-open")).toHaveCount(3);
+		await expect(row(3)).toContainText("Asks permission");
+		await shot("folded");
+		await row(1).click();
+		await expect(list.locator(".read-log")).toContainText(
+			"page sequence first",
+		);
+		const draft = list.getByRole("textbox", { name: "Message" });
+		await draft.fill("Pilot only");
+		await shot("pilot");
+		const y = (await team.boundingBox()).y;
+		await list.locator(".neighbors").getByText("Overview").click();
+		await p
+			.locator(".companions .neighbors")
+			.getByText("Migration tests")
+			.click();
+		await expect(p.locator(".chat")).toHaveCount(1);
+		await expect(team.locator("[aria-current=true]")).toContainText(
+			"Migration tests",
+		);
+		await p
+			.locator(".companions")
+			.getByRole("button", { name: "Close all" })
+			.click();
+		await expect(list.locator(".permission")).toContainText("cargo test");
+		await expect(draft).toHaveValue("");
+		await expect(list.locator(".read-log")).toContainText(
+			"migration on a copy",
+		);
+		await expect(list.getByRole("button", { name: "Deny" })).toBeInViewport({
+			ratio: 1,
+		});
+		await shot("worker");
+		assert.equal((await team.boundingBox()).y, y);
+		await list.getByRole("button", { name: "Deny" }).click();
+		await expect
+			.poll(() => p.evaluate(() => window.answer))
+			.toMatchObject({ id: "0", decision: "decline", key: "migration" });
+		await row(2).click();
+		await expect(list.locator(".permission")).toHaveCount(0);
+		await draft.fill("Worker draft");
+		await draft.press("Home");
+		// Split the worker into a fresh team while typing.
+		await p.evaluate(() => window.move(1, 1, undefined));
+		await expect(team.locator(".session-open")).toHaveCount(2);
+		await expect(draft).toBeFocused();
+		await p.keyboard.insertText("Keep ");
+		await expect(draft).toHaveValue("Keep Worker draft");
+		await list.getByRole("button", { name: "Working nodes" }).click();
+		const dialog = p.getByRole("dialog", { name: "Working nodes" });
+		await dialog
+			.getByRole("button", { name: /Work on/ })
+			.first()
+			.click();
+		await p.evaluate(() => window.move(2, 1, "1"));
+		await expect(team.locator(".session-open")).toHaveCount(3);
+		await p.evaluate(() => window.loseLink());
+		await expect(dialog).toContainText("Change unconfirmed");
+		await dialog.getByRole("button", { name: "Done" }).click();
+		await row(3).click();
+		await draft.fill("Tst");
+		await list.getByRole("button", { name: "Open in middle" }).click();
+		await draft.press("Home");
+		await draft.press("ArrowRight");
+		await p.evaluate(() => window.move(3, 2, undefined));
+		await expect(list.locator(".side-tree .session-open")).toHaveCount(2);
+		await expect(draft).toBeFocused();
+		await p.keyboard.insertText("e");
+		await expect(draft).toHaveValue("Test");
+		await list.getByRole("button", { name: "Working nodes" }).click();
+		await dialog
+			.getByRole("button", { name: /Work on/ })
+			.first()
+			.click();
+		await p.evaluate(() => window.move(4, 2, "2"));
+		await expect(list.locator(".side-tree .session-open")).toHaveCount(3);
+		await p.evaluate(() => window.loseLink());
+		await expect(dialog).toContainText("Change unconfirmed");
+		await dialog.getByRole("button", { name: "Done" }).click();
+		await p.evaluate(() => window.move(5, 2, undefined));
+		await p.getByRole("button", { name: "Back", exact: true }).click();
+		await expect(row(3)).toHaveCount(0);
+		await p.getByRole("button", { name: "Forward", exact: true }).click();
+		await expect(p.locator(".composer textarea")).toHaveValue("Test");
+		assert.deepEqual(errors, []);
+	});
+
+test("A tall team scrolls separately and opens its last worker first", async (t) => {
+	const { page, errors } = await openRenderer(
+		t,
+		{ width: 560, height: 360 },
+		fixture,
+		{ teams: true, extra: 12, reader: true },
+	);
+	await page.locator("#page-1").click();
+	const team = page
+		.locator(".here")
+		.getByRole("group", { name: "Team", exact: true });
+	const rows = team.locator(".session-open");
+	await rows.last().click();
+	await expect(rows.last()).toBeInViewport({ ratio: 1 });
+	await expect(rows.last()).toBeFocused();
+	await expect(team.locator("[aria-current=true]")).toContainText("Review 14");
+	const top = (await team.boundingBox()).y;
+	await rows.first().click();
+	await expect(rows.first()).toBeInViewport({ ratio: 1 });
+	assert.equal((await team.boundingBox()).y, top);
+	await expect(page.locator(".here .read-log")).toBeInViewport();
+	const reply = page.locator(".here .composer textarea");
+	await reply.fill("Pilot text");
+	await expect(reply).toBeInViewport({ ratio: 1 });
+	await expect(rows.first()).toBeInViewport({ ratio: 1 });
+	await page.screenshot({ path: "artifacts/tall-team.png" });
+	await rows.last().click();
+	await rows.last().press("Enter");
+	await expect(rows.last()).toBeInViewport({ ratio: 1 });
+	await expect(rows.last()).toBeFocused();
+	await expect(page.locator(".here .chat")).toHaveCount(0);
+	assert.deepEqual(errors, []);
+});
+
+test("A held worker stays visible when it leaves and rejoins the team", async (t) => {
+	const { page: p, errors } = await openRenderer(
+		t,
+		{ width: 1440, height: 900 },
+		fixture,
+		{ teams: true, extra: 2, reader: true },
+	);
+	await p.locator("#page-1").click();
+	const list = p.locator(".here");
+	await list.getByText("Rig pilot", { exact: true }).click();
+	await list.locator(".neighbors").getByText("Overview").click();
+	await p
+		.locator(".companions .neighbors")
+		.getByText("Migration tests")
+		.click();
+	await list.locator(".chat-bar.session").hover();
+	await list.getByRole("button", { name: "Hold Migration tests" }).click();
+	await list.locator(".composer textarea").fill("Keep me");
+	await expect(p.locator(".chat")).toHaveCount(1);
+	await p.evaluate(() => window.move(1, 2, undefined));
+	await expect(p.locator(".held .composer textarea")).toHaveValue("Keep me");
+	await expect(p.locator(".chat")).toHaveCount(1);
+	await p.evaluate(() => window.move(2, 2, "2"));
+	await expect(list.locator(".composer textarea")).toHaveValue("Keep me");
+	await expect(p.locator(".chat")).toHaveCount(1);
+	assert.deepEqual(errors, []);
+});
+
+test("Folding a filtered team hands focus back once", async (t) => {
+	const { page: p } = await openRenderer(
+		t,
+		{ width: 1440, height: 900 },
+		fixture,
+		{ teams: true, extra: 6, reader: true },
+	);
+	await p.evaluate(() => {
+		for (const row of window.board.rows.slice(4))
+			row.pilot = row.id === "8" ? "7" : undefined;
+		window.publish();
+	});
+	await p.locator("#page-1").click();
+	const list = p.locator(".here");
+	const more = list.locator(".more-here");
+	const pilot = list.locator('[aria-label="Codex #7"] .session-open');
+	await more.click();
+	await pilot.press("Shift+F10");
+	await p.keyboard.press("Escape");
+	await expect(pilot).toBeFocused();
+	await expect(list.locator(".chat")).toHaveCount(0);
+	await pilot.press("Shift+F10");
+	await p.getByRole("button", { name: "Read in Rig" }).press("Enter");
+	await expect(pilot).toBeFocused();
+	await p.keyboard.press("Enter");
+	await expect(list.locator(".chat")).toHaveCount(0);
+	for (const index of [7, 6]) {
+		await pilot.click();
+		await more.click();
+		await pilot.click();
+		await expect(pilot).toHaveCount(0);
+		await expect(more).toBeFocused();
+		const editor = p.locator(".cm-content").first();
+		await editor.click();
+		await p.evaluate((i) => {
+			Object.assign(window.board.rows[i], {
+				section: "Your turn",
+				reason: "Asks permission",
+				activity: "Waiting",
+			});
+			window.publish();
+		}, index);
+		await expect(pilot).toBeVisible();
+		await expect(editor).toBeFocused();
+		await p.keyboard.insertText("Keep typing");
+		await expect(editor).toContainText("Keep typing");
+		await p.evaluate((i) => {
+			Object.assign(window.board.rows[i], {
+				section: "Working",
+				reason: "Working",
+				activity: "Working",
+			});
+			window.publish();
+		}, index);
+		await expect(pilot).toHaveCount(0);
+		await more.click();
+	}
+});
+
+test("Another team's priority preserves the visible reader", async (t) => {
+	const { page: p } = await openRenderer(
+		t,
+		{ width: 760, height: 820 },
+		fixture,
+		{ teams: true, extra: 6, reader: true },
+	);
+	await p.evaluate(() => {
+		Object.assign(window.board.rows[2], {
+			section: "Working",
+			reason: "Working",
+			activity: "Working",
+		});
+		for (const row of window.board.rows.slice(4)) row.pilot = "4";
+		window.publish();
+	});
+	await p.locator("#page-1").click();
+	const list = p.locator(".here");
+	const member = (n) =>
+		list.locator(`[aria-label="Codex #${n}"] .session-open`);
+	await member(2).click();
+	const draft = list.locator(".composer textarea");
+	const log = list.locator(".read-log");
+	await expect(log).toContainText("Panel 15");
+	await draft.fill("Worker only");
+	await log.evaluate((e) => {
+		e.scrollTop = 60;
+		e.dispatchEvent(new Event("scroll"));
+	});
+	for (const urgent of [true, false]) {
+		await p.evaluate((u) => {
+			Object.assign(
+				window.board.rows[4],
+				u
+					? {
+							section: "Your turn",
+							reason: "Asks permission",
+							activity: "Waiting",
+						}
+					: { section: "Working", reason: "Working", activity: "Working" },
+			);
+			window.publish();
+		}, urgent);
+		await expect(list.locator(".session-open").first()).toContainText(
+			urgent ? "Editor drafts" : "Rig pilot",
+		);
+		await expect(draft).toBeFocused();
+		await expect(draft).toHaveValue("Worker only");
+		await expect.poll(() => log.evaluate((e) => e.scrollTop)).toBe(60);
+		for (const el of [draft, log, member(2)])
+			await expect(el).toBeInViewport({ ratio: 0.98 });
+	}
+	await member(1).click();
+	await expect(log).toBeInViewport({ ratio: 0.98 });
+	await member(2).click();
+	await expect(draft).toHaveValue("Worker only");
+});
+
+test("Unnamed workers keep their numbers and own approval at split width", async (t) => {
+	const { page: p } = await openRenderer(
+		t,
+		{ width: 960, height: 760 },
+		fixture,
+		{ teams: true, extra: 2, reader: true, unnamed: true },
+	);
+	await p.locator("#page-1").click();
+	const list = p.locator(".here");
+	for (const n of [0, 3, 4]) {
+		if (n)
+			await list.locator(`[aria-label="Codex #${n}"] .session-open`).click();
+		for (const id of [3, 4]) {
+			const label = list.locator(`[aria-label="Codex #${id}"] .reference bdi`);
+			await expect(label).toHaveText(`#${id}`);
+			assert.ok(await label.evaluate((e) => e.clientWidth >= e.scrollWidth));
+		}
+		if (n) {
+			await expect(list.locator("[aria-current=true]")).toContainText(`#${n}`);
+			await list.getByRole("button", { name: "Deny" }).click();
+			await expect
+				.poll(() => p.evaluate(() => window.answer?.id))
+				.toBe(String(n - 3));
+		}
+	}
 });

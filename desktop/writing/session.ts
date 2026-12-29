@@ -1,5 +1,5 @@
 import { historyReader } from "../conversation/talk";
-import type { Action } from "./contract";
+import type { Action, Mode } from "./contract";
 import type {
 	ActReply,
 	ActRequest,
@@ -80,6 +80,11 @@ export class Writer {
 	failed = false;
 	busy = false;
 	warning = "";
+	mode: Mode = "Now";
+	chooseMode(mode: Mode) {
+		this.mode = mode;
+		publish();
+	}
 	draft = "";
 	private saved = "";
 	revision?: Revision;
@@ -366,6 +371,7 @@ export class Writer {
 				const client = crypto.randomUUID();
 				if (action.text !== this.draft) return;
 				this.pending = { client, text: action.text, reply: this.reply };
+				this.mode = "Now";
 				this.draft = "";
 				this.reply = undefined;
 				request = {

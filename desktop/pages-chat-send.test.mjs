@@ -691,3 +691,98 @@ test("A quiet working chat stays put and clears its mark on activity within the 
 	await expect(row).toHaveAttribute("data-section", "Working");
 	await d.close();
 });
+for (const width of [760, 1120])
+	test(`A long pilot and nested worker share one card and keep separate replies at ${width}`, async (t) => {
+		const d = desktop(t);
+		const daemon = await sharedDaemon(t, d.home);
+		let win = await d.launch();
+		await d.create();
+		await d.title().fill("Live pages");
+		for (let i = 0; i < 4; i++) await seedChat(win);
+		await d.close();
+		await stopTrial(d.profile);
+		const db = fixtureDatabase(d.database);
+		db.exec("UPDATE conversations SET pilot=number-1 WHERE number IN (2,3)");
+		db.close();
+		const [pilot, , worker] = daemon.threads.values();
+		pilot.turns = [
+			{
+				...assignmentTurn(crypto.randomUUID(), "Check the sequence"),
+				completedAt: Math.floor(Date.now() / 1000),
+				items: Array.from({ length: 150 }, (_, i) => ({
+					type: "agentMessage",
+					text: `Checking step ${i}`,
+				})),
+			},
+		];
+		fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
+		win = await reopenTab(await d.launch(), 0);
+		await (await d.native(win)).evaluate(
+			(w, width) => w.setSize(width, 760),
+			width,
+		);
+		const list = win.locator(".here");
+		const member = (n) =>
+			list
+				.getByRole("group", { name: `Codex #${n}`, exact: true })
+				.locator(".session-open");
+		const tree = list.getByRole("group", { name: "Team", exact: true });
+		await expect(tree.locator(".session-open")).toHaveCount(3);
+		await expect(list.locator(".conversation-item")).toHaveCount(2);
+		await member(1).click();
+		const log = list.locator(".read-log");
+		await expect(log).toContainText("Checking step 149");
+		const draft = list.getByRole("textbox", { name: "Message" });
+		const later = list.getByRole("button", { name: "When it has time" });
+		await draft.fill("For the pilot");
+		await later.click();
+		const top = (await tree.boundingBox()).y;
+		const bottom = await member(3).boundingBox();
+		assert.ok(bottom.y + bottom.height <= (await log.boundingBox()).y);
+		const marker = log.getByText("Checking step 136", { exact: true });
+		await marker.evaluate((el) => {
+			const box = el.closest(".read-log");
+			box.scrollTop +=
+				el.getBoundingClientRect().top - box.getBoundingClientRect().top;
+			box.dispatchEvent(new Event("scroll"));
+		});
+		const offset = () =>
+			marker.evaluate(
+				(el) =>
+					el.getBoundingClientRect().top -
+					el.closest(".read-log").getBoundingClientRect().top,
+			);
+		await expect.poll(offset).toBeCloseTo(0, 0);
+		await d.shot("pilot");
+		await member(3).press("Enter");
+		await expect(member(3)).toBeFocused();
+		await expect(tree.locator("[aria-current=true]")).toContainText("#3");
+		await expect(draft).toBeEditable();
+		await expect(draft).toHaveValue("");
+		await expect(later).toHaveAttribute("aria-pressed", "false");
+		await draft.fill("For the worker");
+		await d.shot("worker");
+		assert.equal((await tree.boundingBox()).y, top);
+		const sent = [];
+		daemon.add = (p, reply) => {
+			sent.push([p.threadId, p.input[0].text]);
+			reply({ queuedSubmission: { ...p, id: crypto.randomUUID() } });
+		};
+		await later.click();
+		await draft.press("Enter");
+		await expect.poll(() => sent).toEqual([[worker.id, "For the worker"]]);
+		await expect(later).toHaveAttribute("aria-pressed", "false");
+		await member(1).click();
+		await expect(draft).toHaveValue("For the pilot");
+		await expect(later).toHaveAttribute("aria-pressed", "true");
+		await expect.poll(offset).toBeCloseTo(0, 0);
+		await draft.press("Enter");
+		await expect
+			.poll(() => sent)
+			.toEqual([
+				[worker.id, "For the worker"],
+				[pilot.id, "For the pilot"],
+			]);
+		assert.ok(!daemon.calls.some((c) => c.method === "turn/steer"));
+		await d.close();
+	});

@@ -20,8 +20,10 @@ import {
 	priority,
 	related,
 } from "./related";
+import { TeamTree } from "./TeamTree";
 import "./beside.css";
 
+export type Approvals = Pick<Writing, "work" | "requests" | "act">;
 export type Selection = { target: Target; group?: string; root?: string };
 type Props = {
 	right?: { selection?: Selection; select: (value?: Selection) => void };
@@ -35,7 +37,7 @@ type Props = {
 		replace?: boolean,
 	) => void;
 	render: (target: Target, open: Navigate, middle?: boolean) => ReactNode;
-	writing: (id: string) => Writing | undefined;
+	writing: (id: string) => Approvals | undefined;
 };
 
 function Name({
@@ -58,7 +60,13 @@ function Name({
 		</>
 	);
 }
-function Requests({ row, writing }: { row: Conversation; writing?: Writing }) {
+function Requests({
+	row,
+	writing,
+}: {
+	row: Conversation;
+	writing?: Approvals;
+}) {
 	return writing?.requests.map((request) => (
 		<Permission
 			key={request.key}
@@ -356,9 +364,6 @@ export function Beside({
 			"[data-expanded=true]",
 		);
 		active?.scrollIntoView({ block: "nearest" });
-		active
-			?.querySelector('[aria-current="true"]')
-			?.scrollIntoView({ block: "nearest" });
 		const saved = positions.current.get(key(selected));
 		const log = active?.querySelector<HTMLElement>(".read-log,.node-copy");
 		if (saved !== undefined && log) log.scrollTop = saved;
@@ -528,21 +533,11 @@ export function Beside({
 										{active ? (
 											<div className="side-inside">
 												{card.lines.length > 1 && (
-													<fieldset className="side-tree" aria-label="Team">
-														{card.lines.map(({ row, depth }) => (
-															<div
-																key={row.id}
-																className={depth ? "side-worker" : undefined}
-																aria-current={row.id === active.id}
-																style={{
-																	marginInlineStart:
-																		6 + Math.min(depth, 5) * 12,
-																}}
-															>
-																<Name row={row} open={here} now={now} />
-															</div>
-														))}
-													</fieldset>
+													<TeamTree lines={card.lines} active={active.id}>
+														{({ row }) => (
+															<Name row={row} open={here} now={now} />
+														)}
+													</TeamTree>
 												)}
 												<div
 													key={key(active)}

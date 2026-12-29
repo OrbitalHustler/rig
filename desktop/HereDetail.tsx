@@ -23,12 +23,16 @@ export function HereDetail({
 	line?: string;
 	until?: number;
 }) {
-	const identity = label(row);
+	const name = row.name && row.name !== label(row) ? row.name : null;
 	return (
-		<span className="here-detail" id={details}>
+		<span
+			className="here-detail"
+			id={details}
+			data-unnamed={!name || undefined}
+		>
 			<Reference
 				chat={{
-					name: row.name && row.name !== identity ? row.name : null,
+					name,
 					number: row.number,
 					agent: row.provider,
 					key: row.key,

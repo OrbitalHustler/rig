@@ -29,6 +29,7 @@ import { JournalRecovery } from "./journal-auto";
 import { Actions, Marks } from "./marks";
 import type { ShowMenu } from "./node-tree";
 import { revealPage } from "./node-tree";
+import { type Linked, linked } from "./nodes/linked";
 import { NodePage } from "./nodes/NodePage";
 import { PageHistory } from "./page-history";
 import { TabBar } from "./tab-bar";
@@ -103,11 +104,13 @@ function Editor({
 	page,
 	sessions,
 	flank,
+	node,
 	extra,
 }: {
 	page: Page;
 	sessions: EditorSessions;
 	flank?: "held" | "right";
+	node?: Linked;
 	extra?: React.ReactNode;
 }) {
 	const target: Target = {
@@ -129,7 +132,7 @@ function Editor({
 			) : (
 				<div className="node-related">
 					{extra}
-					<Conversations workspace={workspace} page={page.id} />
+					<Conversations workspace={workspace} node={node} />
 				</div>
 			)}
 		</div>
@@ -613,10 +616,11 @@ function App() {
 
 	const { active, loaded, failure, busy } = workspace;
 	const documentPage = active ?? workspace.navigation.behindChat;
+	const node = documentPage && linked(workspace, documentPage.id);
 	const { navigation, owner } = workspace;
 	const space = workspace.current.choice;
 	const held = space.held && workspace.resolveTarget(space.held);
-	const panel = navigation.panels.get(active?.id ?? null);
+	const panel = active ? node?.selected : navigation.panels.get(null)?.key;
 	const side = owner && navigation.sides.get(targetKey(owner));
 	const heldVisible =
 		held &&
@@ -625,7 +629,7 @@ function App() {
 		!(
 			held.kind === "conversation" &&
 			(active || navigation.selected === "all") &&
-			panel?.key === workspace.rowFor(held)?.key
+			panel === workspace.rowFor(held)?.key
 		) &&
 		!(held.kind === "node" && String(active?.id) === held.id);
 	function flank(t: Target, place: "held" | "right") {
@@ -654,6 +658,7 @@ function App() {
 		<Companions
 			key={space.id + targetKey(owner)}
 			owner={owner}
+			node={active ? node : undefined}
 			workspace={workspace}
 			render={(t) => flank(t, "right")}
 		/>
@@ -747,13 +752,13 @@ function App() {
 										key={`${workspace.current.choice.id}/${documentPage.id}`}
 										page={documentPage}
 										sessions={sessions}
+										node={node}
 										extra={active && companions}
 									/>
 								) : workspace.navigation.all ? (
 									<Conversations
 										key={workspace.current.choice.id}
 										workspace={workspace}
-										page={null}
 									/>
 								) : (
 									<div className="empty">

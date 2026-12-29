@@ -374,14 +374,24 @@
 .node-related .chat {
 	overflow: auto;
 }
-.node-related .chat .reader {
-	min-height: 65px;
+.node-related .chat:has(.write-box) .reader {
+	min-height: min-content;
+}
+.node-related .chat .read-viewport {
+	contain: size;
 }
 
 .session-open:focus-visible + .session-hint {
 	z-index: 3;
 }
 @media (max-width: 950px) and (min-height: 621px) {
+	.desktop
+		.node-work:not([data-flank]):has(
+			.side-tree[data-active="true"],
+			.handover
+		) {
+		grid-template-rows: 32px minmax(0, 1fr) minmax(0, 1.7fr);
+	}
 	.here .conversation-item[data-open="true"] {
 		height: 100%;
 	}

@@ -11,9 +11,9 @@ import { page } from "../nodes/inside";
 import { type Launch, NodePage, type Start } from "../nodes/NodePage";
 import { Nodes } from "../nodes/Nodes";
 import { Permission } from "../writing/Composer";
-import type { Request, Writing } from "../writing/contract";
+import type { Request } from "../writing/contract";
 import { useExample } from "../writing/example";
-import { Beside } from "./Beside";
+import { type Approvals, Beside } from "./Beside";
 import { chat, key } from "./related";
 
 const node = { id: "walks", name: "Coastal walks" };
@@ -272,14 +272,12 @@ export function TeamPreview({ inside = false }: { inside?: boolean }) {
 	];
 	const targets = peopleLinks(rows);
 	targets["rig:node/walks"] = { kind: "node", ...node };
-	function writing(id: string): Writing | undefined {
+	function writing(id: string): Approvals | undefined {
 		if (id === guide.id) return demo.writing;
 		if (id !== "maps" || !request) return;
 		return {
 			requests: [request],
 			work: { kind: "running", turn: "t" },
-			draft: "",
-			queued: 0,
 			act(who, action) {
 				if (who !== id || action.kind !== "answer") return;
 				setRequest((current) =>

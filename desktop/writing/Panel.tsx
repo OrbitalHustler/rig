@@ -39,6 +39,8 @@ export function useWriting(id: string, name: string, connected: boolean) {
 	const canSend = connected && editor.ready;
 	const current = canSend && s?.current;
 	const controls: Writing = {
+		mode: editor.mode,
+		chooseMode: (mode) => editor.chooseMode(mode),
 		draft: editor.revision?.text ?? editor.draft,
 		canSend,
 		sending: !!editor.sending,

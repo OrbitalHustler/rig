@@ -55,11 +55,7 @@
 	padding-left: 4px;
 	font-size: 11px;
 }
-@media (max-width: 950px) and (min-height: 621px) {
-	.node-work:has(.handover) {
-		grid-template-rows: 32px minmax(0, 1fr) minmax(0, 1.7fr);
-	}
-	.here .conversation-item[data-open="true"]:has(.handover) {
-		height: calc(100% - 34px);
-	}
+.here .handover:has(> span:only-child) {
+	height: auto;
+	padding-block: 6px;
 }

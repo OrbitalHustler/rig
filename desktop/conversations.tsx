@@ -1,4 +1,5 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
+import { TeamTree } from "./beside/TeamTree";
 import { Chat } from "./chat";
 import { ConversationActions } from "./conversation-actions";
 import { attention } from "./dashboard/groups";
@@ -13,7 +14,7 @@ import { Icon } from "./icon";
 import { LinkAction } from "./journal";
 import { useJournalLinks } from "./journal-links";
 import { Marks } from "./marks";
-import { linked } from "./nodes/linked";
+import type { Linked } from "./nodes/linked";
 import { Summary } from "./summary";
 
 import type { Conversation, Provider, Reply, Workspace } from "./workspace";
@@ -38,11 +39,12 @@ function relative(updated: number | null) {
 
 export function Conversations({
 	workspace,
-	page,
+	node,
 }: {
+	node?: Linked;
 	workspace: Workspace;
-	page: number | null;
 }) {
+	const page = node?.page ?? null;
 	const [form, setForm] = useState<Reply & { provider: Provider }>();
 	const [picker, setPicker] = useState<Reply>();
 	async function browse() {
@@ -62,8 +64,8 @@ export function Conversations({
 		page === null && !query.everywhere
 			? workspace.directory
 			: workspace.conversations;
-	const groups = page === null ? undefined : linked(workspace, page);
-	const rows = groups?.flatMap((g) => g.entries.map((e) => e.row)) ?? scope;
+	const groups = node?.groups;
+	const rows = node?.rows ?? scope;
 	const [older, fold] = useState(false);
 	const [search, find] = useState("");
 	const [more, show] = useState<string[]>([]);
@@ -76,15 +78,7 @@ export function Conversations({
 	const middle = workspace.navigation.middle;
 	const panel = workspace.navigation.panels.get(page);
 	const { journals } = workspace.navigation;
-	// A newly published link can move the open card into the normal list.
-	const open =
-		page !== null && workspace.navigation.sides.get(`node/${page}`)?.open;
-	const selected =
-		middle ??
-		panel?.key ??
-		(open
-			? rows.find((r) => `conversation/${r.number}` === open)?.key
-			: undefined);
+	const selected = middle ?? (node ? node.selected : panel?.key);
 	const select = (key?: string) =>
 		middle && key
 			? workspace.middle(key)
@@ -95,10 +89,7 @@ export function Conversations({
 	const [actions, setActions] = useState<string>();
 	// Folding affects browsing and new recipients, never a saved relationship.
 	const peers = workspace.conversations.filter(boundCodex);
-	const here = rows.filter(boundCodex);
-	const chat = (page === null ? peers : here).find(
-		(row) => row.key === selected,
-	);
+	const chat = peers.find((row) => row.key === selected);
 	const target = workspace.canManage && rows.find((row) => row.key === actions);
 	// Losing eligibility ends the interaction, even if a save retry restores it.
 	if (actions && !target) setActions(undefined);
@@ -139,14 +130,40 @@ export function Conversations({
 		);
 	}
 	const links = useJournalLinks(workspace, page, chat?.key);
-	const reveal = useCallback(
-		(item: HTMLDivElement | null) => {
-			if (!middle) item?.scrollIntoView({ block: "nearest" });
-		},
-		[middle],
-	);
+	const opened = useRef<HTMLDivElement>(null);
+	const selectedCard = groups
+		?.flatMap((g) => g.cards)
+		.find((c) => c.lines.some((l) => l.member === chat));
+	const root = selectedCard?.lines[0].member.key;
+	// Follow the open card through priority changes until the user scrolls away.
+	const anchor = useRef<{ root: string; top: number } | undefined>(undefined);
+	function remember() {
+		const card = opened.current;
+		const list = card?.parentElement;
+		anchor.current = undefined;
+		if (!root || middle || !card || !list) return;
+		const top =
+			card.getBoundingClientRect().top - list.getBoundingClientRect().top;
+		if (top >= -1 && top + card.offsetHeight <= list.clientHeight + 1)
+			anchor.current = { root, top };
+	}
+	useLayoutEffect(() => {
+		if (root && !middle) opened.current?.scrollIntoView({ block: "nearest" });
+	}, [middle, root]);
+	useLayoutEffect(() => {
+		const card = opened.current;
+		const list = card?.parentElement;
+		const before = anchor.current;
+		if (card && list && root && !middle && before?.root === root)
+			list.scrollTop +=
+				card.getBoundingClientRect().top -
+				list.getBoundingClientRect().top -
+				before.top;
+		remember();
+	});
+
 	const reader = chat && (
-		<LinkAction value={links.action}>
+		<LinkAction key={chat.key} value={links.action}>
 			<Chat
 				workspace={workspace}
 				inline={page !== null}
@@ -169,7 +186,6 @@ export function Conversations({
 						? workspace.journal(middle, value)
 						: workspace.panel(page, chat.key, value)
 				}
-				key={chat.key}
 				rows={peers}
 				row={chat}
 				openPeer={(key, where) =>
@@ -211,8 +227,18 @@ export function Conversations({
 			{links.button}
 		</div>
 	);
-	function render(row: Conversation, index: number, depth = 0) {
-		const item = past?.[index];
+	const refocus = useRef<string | undefined>(undefined);
+	useLayoutEffect(() => {
+		refocus.current = undefined;
+	});
+	function toggle(key: string, close = false) {
+		if (node && !middle && workspace.canNavigate) refocus.current = key;
+		select(close ? undefined : key);
+	}
+	function render(
+		row: Conversation,
+		item?: ReturnType<typeof directory>[number],
+	) {
 		const visit =
 			page !== null && !row.nodes.includes(page)
 				? row.stretches?.find((s) => s.node === page)
@@ -236,17 +262,7 @@ export function Conversations({
 			);
 		const details = `conversation-${row.key}`;
 		return (
-			<div
-				key={row.key}
-				style={{ marginLeft: Math.min(2, depth) * 16 }}
-				className="conversation-item"
-				hidden={!!form && !expanded}
-				data-open={expanded}
-				ref={expanded ? reveal : null}
-			>
-				{item && item.heading !== past?.[index - 1]?.heading && (
-					<h3>{item.heading}</h3>
-				)}
+			<>
 				<fieldset
 					className={expanded && !middle ? "session chat-bar" : "session"}
 					aria-label={identity}
@@ -262,6 +278,12 @@ export function Conversations({
 					<button
 						type="button"
 						className="session-open"
+						ref={(button) => {
+							if (button && refocus.current === row.key) {
+								refocus.current = undefined;
+								button.focus({ preventScroll: expanded });
+							}
+						}}
 						aria-label={
 							expanded && !middle
 								? "Close conversation"
@@ -272,7 +294,7 @@ export function Conversations({
 											identity,
 											row.provider === "claude" && row.profile,
 											row.imported && "Linked",
-											row.bound ? activity(row) : "Uncertain",
+											row.bound ? status : "Uncertain",
 										]
 											.filter(Boolean)
 											.join(" ")
@@ -297,10 +319,10 @@ export function Conversations({
 							if (!codex) return act({ action: "open", key: row.key });
 							if (e.ctrlKey || e.metaKey || e.altKey)
 								return workspace.middle(row.key, e.ctrlKey || e.metaKey);
-							if (visit?.ended != null)
+							if (!expanded && visit?.ended != null)
 								return workspace.middle(row.key, false, visit.id);
 							if (e.detail === 1) first.current = row.key;
-							select(expanded ? undefined : row.key);
+							toggle(row.key, expanded);
 						}}
 					>
 						{local ? (
@@ -310,7 +332,7 @@ export function Conversations({
 								state={state}
 								details={details}
 								until={visit?.ended ?? undefined}
-								line={expanded ? undefined : line}
+								line={line}
 							/>
 						) : (
 							item && (
@@ -380,12 +402,118 @@ export function Conversations({
 						<p>{row.unsent}</p>
 					</details>
 				)}
-				{expanded && reader}
-			</div>
+			</>
 		);
 	}
+	function section(group: Linked["groups"][number]) {
+		const { name, cards, limit } = group;
+		const history = group.form === "older";
+		const chosen = !!selectedCard && cards.includes(selectedCard);
+		const expanded = more.includes(name);
+		const filter = search.trim().toLowerCase();
+		const visible = cards.filter((card, index) =>
+			card.lines.some(({ row, member: r }) => {
+				if (!r.bound || r === chat) return true;
+				if (history)
+					return (
+						(older || chosen) &&
+						[r.name, label(r), r.cwd].some((s) =>
+							s?.toLowerCase().includes(filter),
+						)
+					);
+				return expanded || index < limit || attention(row);
+			}),
+		);
+		return [
+			history ? (
+				<div className="older" key={name}>
+					<button
+						type="button"
+						aria-expanded={older || chosen}
+						onClick={() => {
+							if (chosen) select(undefined);
+							fold(!(older || chosen));
+							find("");
+						}}
+					>
+						{older || chosen ? "⌄" : "›"} Older · {cards.length}
+					</button>
+					{(older || chosen) && (
+						<input
+							aria-label="Search older conversations"
+							type="search"
+							value={search}
+							onChange={(e) => find(e.target.value)}
+							placeholder="Search older conversations"
+						/>
+					)}
+					{(older || chosen) && !visible.length && (
+						<p>No conversations found</p>
+					)}
+				</div>
+			) : (
+				<h2 key={name}>{name}</h2>
+			),
+			...visible.map((card) => {
+				const { lines } = card;
+				const active =
+					card === selectedCard && chat
+						? String(chat.number ?? chat.key)
+						: undefined;
+				// Keep the selected reader mounted when its pilot or section changes.
+				return (
+					<div
+						key={active ? "open" : lines[0].member.key}
+						className="conversation-item"
+						data-open={!!active}
+						hidden={!!form && !active}
+						ref={active ? opened : null}
+					>
+						{lines.length > 1 ? (
+							<TeamTree lines={lines} active={active}>
+								{({ member }) => render(member)}
+							</TeamTree>
+						) : (
+							render(lines[0].member)
+						)}
+						{active && reader}
+					</div>
+				);
+			}),
+			!history && (expanded || visible.length < cards.length) && (
+				<button
+					className="more-here"
+					ref={(button) => {
+						if (
+							button &&
+							refocus.current &&
+							cards.some(
+								(card) =>
+									!visible.includes(card) &&
+									card.lines.some((l) => l.member.key === refocus.current),
+							)
+						)
+							button.focus();
+					}}
+					type="button"
+					key={`${name}more`}
+					onClick={() =>
+						show(expanded ? more.filter((n) => n !== name) : [...more, name])
+					}
+				>
+					{expanded ? "Show fewer" : `${cards.length - visible.length} more`}
+				</button>
+			),
+		];
+	}
+	// Move siblings around a fixed reader slot. Moving the reader itself in
+	// the DOM closes native dialogs and resets scroll during a live reorder.
+	const items = groups?.flatMap(section) ?? [];
+	const index = items.findIndex((item) => item && item.key === "open");
+	const slot = index < 0 ? items.length : index;
 	const list = (
 		<div
+			onScroll={remember}
 			onClickCapture={(e) => {
 				// Unfolding a lower row can put its reader under the second click.
 				const key = first.current;
@@ -536,77 +664,20 @@ export function Conversations({
 					space={workspace.all ? undefined : workspace.current.choice.name}
 				/>
 			)}
-			{past?.map((item, i) => render(item.row, i))}
-			{groups?.flatMap((group) => {
-				const { name, entries, limit } = group;
-				const history = group.form === "older";
-				const chosen = entries.some((e) => e.row.key === chat?.key);
-				const expanded = more.includes(name);
-				const filter = search.trim().toLowerCase();
-				const visible = entries.filter(({ row, index }) => {
-					if (!row.bound || row.key === chat?.key) return true;
-					if (history)
-						return (
-							(older || chosen) &&
-							[row.name, label(row), row.cwd].some((s) =>
-								s?.toLowerCase().includes(filter),
-							)
-						);
-					return (
-						expanded ||
-						index < limit ||
-						group.cards[index].lines.some((l) => attention(l.row))
-					);
-				});
-				return [
-					history ? (
-						<div className="older" key={name}>
-							<button
-								type="button"
-								aria-expanded={older || chosen}
-								onClick={() => {
-									if (chosen) select(undefined);
-									fold(!(older || chosen));
-									find("");
-								}}
-							>
-								{older || chosen ? "⌄" : "›"} Older · {entries.length}
-							</button>
-							{(older || chosen) && (
-								<input
-									aria-label="Search older conversations"
-									type="search"
-									value={search}
-									onChange={(e) => find(e.target.value)}
-									placeholder="Search older conversations"
-								/>
-							)}
-							{(older || chosen) && !visible.length && (
-								<p>No conversations found</p>
-							)}
-						</div>
-					) : (
-						<h2 key={name}>{name}</h2>
-					),
-					...visible.map((e) => render(e.row, e.index, e.depth)),
-					!history && (expanded || visible.length < entries.length) && (
-						<button
-							className="more-here"
-							type="button"
-							key={`${name}more`}
-							onClick={() =>
-								show(
-									expanded ? more.filter((n) => n !== name) : [...more, name],
-								)
-							}
-						>
-							{expanded
-								? "Show fewer"
-								: `${entries.length - visible.length} more`}
-						</button>
-					),
-				];
-			})}
+			{past?.map((item, i) => (
+				<div key={item.row.key} hidden={!!form} className="conversation-item">
+					{item.heading !== past[i - 1]?.heading && <h3>{item.heading}</h3>}
+					{render(item.row, item)}
+				</div>
+			))}
+			{items.slice(0, slot)}
+			{items[slot] ??
+				(node && middle && chat && (
+					<div key="open" className="conversation-item" data-open="true">
+						{reader}
+					</div>
+				))}
+			{items.slice(slot + 1)}
 			{!form && !past && actionsBar}
 			{notice && (
 				<div ref={message} className="conversation-notice" aria-live="polite">
@@ -633,7 +704,7 @@ export function Conversations({
 					close={() => setActions(undefined)}
 					read={(key) => {
 						setActions(undefined);
-						select(key);
+						toggle(key);
 					}}
 					herdr={() => {
 						setActions(undefined);

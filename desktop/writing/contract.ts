@@ -40,6 +40,8 @@ export type Action =
 	| { kind: "answer"; key: string; decision: "accept" | "decline" };
 
 export type Writing = {
+	mode: Mode;
+	chooseMode: (mode: Mode) => void;
 	change?: string;
 	draft: string;
 	canSend?: boolean;

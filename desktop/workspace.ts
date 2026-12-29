@@ -15,6 +15,7 @@ import {
 	type Tab,
 } from "./navigation";
 import { NodeDraft } from "./nodes/draft";
+import { linked } from "./nodes/linked";
 import { type Change, indexTree, nameOf, type Tree } from "./tree";
 import { writing as replies } from "./writing/session";
 
@@ -443,7 +444,7 @@ export class Workspace {
 		if (t && targetKey(t) === id) t = undefined;
 		if (this.active) {
 			const row = t?.kind === "conversation" ? this.rowFor(t) : undefined;
-			if (row?.nodes.includes(this.active.id))
+			if (row && linked(this, this.active.id).rows.includes(row))
 				return this.panel(this.active.id, row.key);
 			this.navigation.panels.delete(this.active.id);
 		}

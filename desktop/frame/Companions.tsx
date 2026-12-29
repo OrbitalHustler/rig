@@ -6,6 +6,7 @@ import { HereDetail } from "../HereDetail";
 import { LinkAction } from "../journal";
 import { useJournalLinks } from "../journal-links";
 import { Marks } from "../marks";
+import type { Linked } from "../nodes/linked";
 import { RowAction } from "../RowAction";
 import { nameOf } from "../tree";
 import type { Conversation, Workspace } from "../workspace";
@@ -111,15 +112,17 @@ export function CompanionChat({
 export function Companions({
 	workspace: w,
 	owner,
+	node,
 	render,
 }: {
 	workspace: Workspace;
 	owner: Target;
+	node?: Linked;
 	render: (t: Target) => ReactNode;
 }) {
 	const [more, show] = useState(false);
 	const state = w.navigation.sides.get(key(owner));
-	const related = linked(w, owner);
+	const related = node ? node.rows.map(chatTarget) : linked(w, owner);
 	const known = new Set(related.map(key));
 	const extra = (state?.extra ?? []).filter(
 		(x) => !known.has(key(x.target)) && w.resolveTarget(x.target),

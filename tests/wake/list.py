@@ -1041,8 +1041,9 @@ class Listing(unittest.TestCase):
                 return state("Claim", nonce=nonce, previous=previous, session=THREAD, pin=encode(pin))
 
             def enrich(original, evidence=selector, recovery=None):
+                # Match the required Codex write during startup contention. Only optional Claude metadata uses zero wait.
                 return state("Enrich", nonce=nonce, original=original, selector=evidence,
-                             ticket=recovery, wait=dict(secs=0, nanos=0))
+                             ticket=recovery, wait=dict(secs=1, nanos=0))
 
             bridge.symlink_to(sys.executable)
             with self.core(binary) as self.pid:

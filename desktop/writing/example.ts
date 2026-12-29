@@ -252,6 +252,7 @@ export function apply(
 export function useExample(scene: string) {
 	const [state, set] = useState(() => start(scene));
 	const [draft, edit] = useState("");
+	const [mode, chooseMode] = useState<Writing["mode"]>("Now");
 	const [savingError, storageError] = useState("");
 	const [event, change] = useState("");
 	const turn = state.turns.at(-1)?.id ?? "notes";
@@ -366,6 +367,8 @@ export function useExample(scene: string) {
 		since: now,
 	};
 	const writing: Writing = {
+		mode,
+		chooseMode,
 		draft,
 		requests: state.requests,
 		work,
@@ -378,6 +381,7 @@ export function useExample(scene: string) {
 			}
 			if (action.kind === "send") {
 				edit("");
+				chooseMode("Now");
 				if (state.cards && action.mode === "When it has time") {
 					const result = applyCard(
 						state.cards,
