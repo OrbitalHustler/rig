@@ -4,7 +4,7 @@ import { Chat } from "./chat";
 import { ConversationActions } from "./conversation-actions";
 import { attention } from "./dashboard/groups";
 import { AwayUndo } from "./dashboard/Inbox";
-import { excerpt } from "./dashboard/TeamCard";
+import { excerpt, workerAttention } from "./dashboard/TeamCard";
 import { directory, emptySearch, PastDetail, SearchBar } from "./directory";
 import { Finder } from "./finder";
 import { FolderChips } from "./folders";
@@ -238,6 +238,7 @@ export function Conversations({
 	function render(
 		row: Conversation,
 		item?: ReturnType<typeof directory>[number],
+		part?: "member" | "heading",
 	) {
 		const visit =
 			page !== null && !row.nodes.includes(page)
@@ -260,12 +261,22 @@ export function Conversations({
 			see.snapshot?.putAwayUndo.find(
 				(click) => click.id === String(row.number),
 			);
-		const details = `conversation-${row.key}`;
+		const member = part === "member";
+		const heading = part === "heading";
+		const root = selectedCard?.lines[0];
+		const waiting =
+			heading &&
+			root?.member === row &&
+			selectedCard &&
+			workerAttention(root.row, selectedCard.lines);
+		const details = `conversation-${row.key}${heading ? "-heading" : ""}`;
 		return (
 			<>
 				<fieldset
-					className={expanded && !middle ? "session chat-bar" : "session"}
-					aria-label={identity}
+					className={
+						expanded && !middle && !member ? "session chat-bar" : "session"
+					}
+					aria-label={heading ? "Selected conversation" : identity}
 					onContextMenu={(e) => {
 						if (!actionable) return;
 						e.preventDefault();
@@ -279,13 +290,13 @@ export function Conversations({
 						type="button"
 						className="session-open"
 						ref={(button) => {
-							if (button && refocus.current === row.key) {
+							if (button && !heading && refocus.current === row.key) {
 								refocus.current = undefined;
 								button.focus({ preventScroll: expanded });
 							}
 						}}
 						aria-label={
-							expanded && !middle
+							expanded && !middle && !member
 								? "Close conversation"
 								: local
 									? [
@@ -332,7 +343,7 @@ export function Conversations({
 								state={state}
 								details={details}
 								until={visit?.ended ?? undefined}
-								line={line}
+								line={member ? undefined : line}
 							/>
 						) : (
 							item && (
@@ -360,6 +371,7 @@ export function Conversations({
 								</small>
 							)
 						)}
+						{waiting && <span className="team-attention">{waiting}</span>}
 					</button>
 
 					{row.name && (
@@ -369,11 +381,11 @@ export function Conversations({
 							data-name={row.name}
 						/>
 					)}
-					{codex && <Marks target={chatTarget(row)} where="card" />}
+					{codex && !member && <Marks target={chatTarget(row)} where="card" />}
 					{undo && (
 						<AwayUndo key={JSON.stringify(undo)} see={see} click={undo} />
 					)}
-					{expanded && (
+					{expanded && !member && (
 						<button
 							type="button"
 							className="chat-expand"
@@ -383,20 +395,22 @@ export function Conversations({
 							↗
 						</button>
 					)}
-					<button
-						type="button"
-						aria-label="Conversation actions"
-						className="session-more"
-						aria-describedby={details}
-						title="Conversation actions (Shift+F10)"
-						aria-haspopup="dialog"
-						disabled={!workspace.canManage}
-						onClick={() => setActions(row.key)}
-					>
-						•••
-					</button>
+					{!(member && expanded) && (
+						<button
+							type="button"
+							aria-label="Conversation actions"
+							className="session-more"
+							aria-describedby={details}
+							title="Conversation actions (Shift+F10)"
+							aria-haspopup="dialog"
+							disabled={!workspace.canManage}
+							onClick={() => setActions(row.key)}
+						>
+							•••
+						</button>
+					)}
 				</fieldset>
-				{row.unsent && (
+				{row.unsent && !heading && (
 					<details className="unsent-first">
 						<Summary>First message · Not sent</Summary>
 						<p>{row.unsent}</p>
@@ -471,10 +485,17 @@ export function Conversations({
 					>
 						{lines.length > 1 ? (
 							<TeamTree lines={lines} active={active}>
-								{({ member }) => render(member)}
+								{({ member }) =>
+									render(member, undefined, active ? "member" : undefined)
+								}
 							</TeamTree>
 						) : (
 							render(lines[0].member)
+						)}
+						{active && chat && lines.length > 1 && (
+							<div className="team-heading">
+								{render(chat, undefined, "heading")}
+							</div>
 						)}
 						{active && reader}
 					</div>
@@ -700,6 +721,12 @@ export function Conversations({
 						void act({ action: "check", key: target.key });
 					}}
 					key={target.key}
+					marks={
+						target.provider === "codex" &&
+						selectedCard?.lines.some((l) => l.member === target) && (
+							<Marks target={chatTarget(target)} where="card" />
+						)
+					}
 					row={target}
 					close={() => setActions(undefined)}
 					read={(key) => {

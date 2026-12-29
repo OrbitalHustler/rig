@@ -737,8 +737,12 @@ for (const width of [760, 1120])
 		await draft.fill("For the pilot");
 		await later.click();
 		const top = (await tree.boundingBox()).y;
-		const bottom = await member(3).boundingBox();
-		assert.ok(bottom.y + bottom.height <= (await log.boundingBox()).y);
+		const rail = await tree.boundingBox();
+		const chat = await list.locator(".chat").boundingBox();
+		assert.ok(rail.x >= chat.x + chat.width - 1);
+		assert.ok(
+			rail.y < chat.y && rail.y + rail.height >= chat.y + chat.height - 1,
+		);
 		const marker = log.getByText("Checking step 136", { exact: true });
 		await marker.evaluate((el) => {
 			const box = el.closest(".read-log");

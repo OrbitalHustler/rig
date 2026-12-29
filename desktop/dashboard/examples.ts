@@ -416,6 +416,8 @@ function examples(mode: string | null): Row[] {
 			}));
 		case "empty":
 			return [];
+		case "pilot":
+			return scene.filter((r) => r.id === "pilot");
 		case "one":
 			return scene.filter((r) => r.id === "quick");
 		case "delegated":

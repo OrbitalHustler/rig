@@ -14,7 +14,7 @@ One handler takes kind, ID and origin. Recorded links in either column open besi
 
 ## Desktop team cards
 
-Open a member to read it below its team. Choose another member to switch in place, or choose the selected member to fold the card. The tree scrolls independently when tall. The selected conversation owns the reply, delivery choice, history and permission controls. A member with its own ended visit still opens that visit in the middle.
+Open a member to read on the left and switch members in the team tree on the right. Choose another member to switch in place, or choose the selected member to fold the card. The tree scrolls independently when tall. The selected conversation owns the reply, delivery choice, history and permission controls. A member with its own ended visit still opens that visit in the middle.
 
 Run `RIG_CHROMIUM=/usr/sbin/chromium node --test desktop/journal.test.mjs` for the production renderer and `mise run desktop-e2e` for real Electron with disposable profiles.
 

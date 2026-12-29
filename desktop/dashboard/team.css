@@ -91,6 +91,7 @@
 }
 .db-row:is([data-reason="Asks permission"], [data-reason="Needs an answer"])
 	.db-reason,
+.team-attention,
 .here
 	.activity:is([data-state="Asks permission"], [data-state="Needs an answer"]),
 .db-stale {

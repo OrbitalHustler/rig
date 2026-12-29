@@ -1,5 +1,5 @@
 import "./conversation-actions.css";
-import { useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "./icon";
 import type { Conversation, Usage } from "./workspace";
 
@@ -39,12 +39,14 @@ function TokenDetails({ usage }: { usage: Usage }) {
 
 export function ConversationActions({
 	row,
+	marks,
 	close,
 	read,
 	herdr,
 	check,
 }: {
 	row: Conversation;
+	marks?: ReactNode;
 	close: () => void;
 	read: (key: string) => void;
 	herdr: () => void;
@@ -82,6 +84,7 @@ export function ConversationActions({
 							</>
 						)}
 					</strong>
+					{marks}
 					<button type="button" aria-label="Close actions" onClick={close}>
 						<Icon name="close" />
 					</button>

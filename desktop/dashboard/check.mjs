@@ -82,6 +82,10 @@ try {
 		await expect(row(7)).toBeInViewport();
 		await expect(row(7).getByRole("link")).toHaveCount(0);
 	}
+	await scene("pilot");
+	await expect(row("pilot").locator(".db-words")).toHaveText(
+		"Goal: Finish the live page corrections.",
+	);
 	await scene();
 	await picture("mix");
 	await expect(page.locator(".db-index h2")).toHaveText("For you 12");
@@ -112,8 +116,9 @@ try {
 		"Local time or UTC?",
 	);
 	await expect(row("tokens")).toHaveAttribute("data-reason", "Finished");
-	await expect(row("pilot").locator(".db-words")).toHaveText(
-		"Goal: Finish the live page corrections.",
+	await expect(row("pilot").locator(".db-words")).toHaveCount(0);
+	await expect(row("pilot").locator(".db-context")).toHaveText(
+		"Migration tests needs you",
 	);
 	await expect(row("runner").locator(".db-words")).toHaveText(
 		"Live page sequence asked: Run the migration tests.",

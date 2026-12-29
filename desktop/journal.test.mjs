@@ -2340,8 +2340,34 @@ for (const width of [760, 1440])
 		);
 		const draft = list.getByRole("textbox", { name: "Message" });
 		await draft.fill("Pilot only");
+		const heading = list.getByRole("group", { name: "Selected conversation" });
+		const geometry = async () => {
+			const rail = await team.boundingBox();
+			const title = await heading.boundingBox();
+			const reader = await list.locator(".chat").boundingBox();
+			const reply = await draft.boundingBox();
+			assert.ok(rail.x >= reader.x + reader.width - 1);
+			assert.ok(
+				rail.y <= title.y && rail.y + rail.height >= reply.y + reply.height,
+			);
+			assert.ok(rail.width < reader.width);
+			return rail;
+		};
+		await expect(heading).toContainText("Migration tests needs you");
+		await p.mouse.move(5, 5);
 		await shot("pilot");
-		const y = (await team.boundingBox()).y;
+		const rail = await geometry();
+		await row(2).press("Shift+F10");
+		const actions = p.getByRole("dialog", { name: "Codex #2 actions" });
+		const pin = actions.getByRole("button", { name: "Pin Live page sequence" });
+		await pin.click();
+		await expect(actions).toHaveCount(0);
+		await row(2).press("Shift+F10");
+		await actions
+			.getByRole("button", { name: "Unpin Live page sequence" })
+			.click();
+		await expect(actions).toHaveCount(0);
+		await expect(draft).toHaveValue("Pilot only");
 		await list.locator(".neighbors").getByText("Overview").click();
 		await p
 			.locator(".companions .neighbors")
@@ -2363,8 +2389,11 @@ for (const width of [760, 1440])
 		await expect(list.getByRole("button", { name: "Deny" })).toBeInViewport({
 			ratio: 1,
 		});
+		await expect(heading).toContainText("Migration tests");
+		await expect(heading).toContainText("Asks permission");
+		await p.mouse.move(5, 5);
 		await shot("worker");
-		assert.equal((await team.boundingBox()).y, y);
+		assert.deepEqual(await geometry(), rail);
 		await list.getByRole("button", { name: "Deny" }).click();
 		await expect
 			.poll(() => p.evaluate(() => window.answer))
@@ -2443,6 +2472,7 @@ test("A tall team scrolls separately and opens its last worker first", async (t)
 	await reply.fill("Pilot text");
 	await expect(reply).toBeInViewport({ ratio: 1 });
 	await expect(rows.first()).toBeInViewport({ ratio: 1 });
+	await expect(page.locator(".here .write-send")).toBeInViewport({ ratio: 1 });
 	await page.screenshot({ path: "artifacts/tall-team.png" });
 	await rows.last().click();
 	await rows.last().press("Enter");
@@ -2623,3 +2653,69 @@ test("Unnamed workers keep their numbers and own approval at split width", async
 		}
 	}
 });
+
+for (const height of [900, 360])
+	test(`Hold leaves the team and permission usable at 560 by ${height}`, async (t) => {
+		const { page: p, errors } = await openRenderer(
+			t,
+			{ width: 1440, height: 900 },
+			fixture,
+			{ teams: true, extra: 2, reader: true },
+		);
+		await p.locator("#page-1").click();
+		const list = p.locator(".here");
+		const row = (n) =>
+			list
+				.getByRole("group", { name: `Codex #${n}`, exact: true })
+				.locator(".session-open");
+		await row(1).click();
+		const draft = list.locator(".composer textarea");
+		await draft.fill("Preserve pilot");
+		if (height === 900) {
+			await row(2).press("Shift+F10");
+			await p
+				.getByRole("dialog")
+				.getByRole("button", { name: "Hold Live page sequence" })
+				.click();
+		} else {
+			await row(4).hover();
+			await list.getByRole("button", { name: "Hold Editor drafts" }).click();
+		}
+		const heldDraft = p.locator(".held .composer textarea");
+		await heldDraft.fill("Held draft");
+		await row(3).click();
+		const deny = list.getByRole("button", { name: "Deny" });
+		await expect(deny).toBeVisible();
+		await p.setViewportSize({ width: 560, height });
+		const chat = await list.locator(".chat").boundingBox();
+		const heading = await list.locator(".team-heading").boundingBox();
+		const tree = await list.locator(".side-tree").boundingBox();
+		const held = await p.locator(".held").boundingBox();
+		assert.ok(chat.width > 190 && held.y + held.height <= heading.y);
+		assert.ok(
+			tree.x >= heading.x + heading.width - 1 &&
+				tree.x >= chat.x + chat.width - 1,
+		);
+		await expect(list.locator(".permission")).toContainText("cargo test");
+		await deny.click();
+		await expect
+			.poll(() => p.evaluate(() => window.answer))
+			.toMatchObject({ id: "0", decision: "decline", key: "migration" });
+		await draft.focus();
+		await p.keyboard.insertText("Worker");
+		await expect(draft).toHaveValue("Worker");
+		await list
+			.getByRole("button", { name: "Send", exact: true })
+			.click({ trial: true });
+		await row(1).press("Enter");
+		await expect(draft).toHaveValue("Preserve pilot");
+		await p.setViewportSize({ width: 1440, height: 900 });
+		await expect(row(1)).toBeFocused();
+		await expect(list.locator("[aria-current=true]")).toContainText(
+			"Rig pilot",
+		);
+		await expect(heldDraft).toHaveValue("Held draft");
+		await row(3).click();
+		await expect(draft).toHaveValue("Worker");
+		assert.deepEqual(errors, []);
+	});

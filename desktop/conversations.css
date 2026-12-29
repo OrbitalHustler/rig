@@ -294,16 +294,8 @@
 	top: 4px;
 	height: 13px;
 }
-.here .side-tree[data-active="true"] {
-	scrollbar-width: thin;
-	border-bottom: 1px solid var(--line);
-	padding: 3px;
-}
 .here .side-tree .session-open {
 	grid-template-columns: minmax(0, 1fr) fit-content(45%);
-}
-.here .side-tree[data-active="true"] .session-open {
-	padding-block: 3px;
 }
 .here .side-tree .here-detail {
 	container-type: inline-size;
@@ -331,9 +323,6 @@
 	padding: 3px;
 	margin-bottom: 6px;
 }
-.here .side-tree .chat-expand {
-	padding-block: 0;
-}
 
 .here .side-tree .here-detail > small {
 	flex: none;
@@ -347,6 +336,110 @@
 .here .conversation-item[data-open="true"] .here-line {
 	display: none;
 }
+
+.here .conversation-item[data-open="true"]:has(> .side-tree) {
+	display: grid;
+	grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) clamp(132px, 30%, 230px);
+	padding: 0;
+}
+.here .team-heading {
+	min-width: 0;
+	padding: 5px 6px 0;
+}
+.here .team-heading .session-open {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-start;
+	row-gap: 4px;
+}
+.here .team-heading .here-detail {
+	max-width: 100%;
+}
+.here .team-heading .team-attention {
+	max-width: 100%;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.here .team-heading .activity {
+	margin-top: 0;
+	align-self: center;
+}
+.here .side-tree[data-active="true"] {
+	grid-area: 1 / 2 / -1;
+	scroll-padding-block: 4px;
+	min-height: 0;
+	max-height: none;
+	scrollbar-width: thin;
+	border-left: 1px solid var(--line);
+	padding: 7px;
+	border-radius: 0 10px 10px 0;
+	background: #17181b;
+}
+.here .side-tree[data-active="true"] > div[aria-current="true"] {
+	background: #2a2c33;
+}
+.here .side-tree[data-active="true"] > .side-worker {
+	padding-left: 5px;
+}
+.here .side-tree[data-active="true"] > .side-worker::before {
+	left: -7px;
+	top: 0;
+	width: 8px;
+	height: 15px;
+}
+.here .side-tree[data-active="true"] .session {
+	position: relative;
+	min-height: 29px;
+	padding: 0;
+}
+.here .side-tree[data-active="true"] .session-open {
+	display: block;
+	padding: 5px;
+	font-size: 13px;
+}
+.here .side-tree[data-active="true"] .reference {
+	--size: 19px;
+	gap: 6px;
+}
+@container (max-width: 110px) {
+	.here .side-tree[data-active="true"] .reference {
+		--size: 16px;
+		gap: 4px;
+		font-size: 12px;
+	}
+}
+.here .side-tree[data-active="true"] bdi {
+	line-height: 16px;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+}
+.here .side-tree[data-active="true"] :is(.here-detail small, .activity) {
+	display: none;
+}
+.here .side-tree[data-active="true"] .session-more {
+	position: absolute;
+	right: 0;
+	background: #23252a;
+	height: 24px;
+	width: 22px;
+	padding: 0;
+	justify-content: center;
+}
+.here
+	.side-tree[data-active="true"]
+	.session:not(:hover, :focus-within)
+	.session-more {
+	pointer-events: none;
+}
 .here .side-tree .here-detail[data-unnamed] .reference {
 	flex: none;
+}
+.desktop .conversation-actions .frame-marks {
+	opacity: 1;
+	pointer-events: auto;
+	margin-left: auto;
 }

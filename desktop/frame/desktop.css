@@ -4,6 +4,7 @@
 	text-overflow: ellipsis;
 }
 .desktop main {
+	container: stage / inline-size;
 	min-width: 0;
 	position: relative;
 }
@@ -374,10 +375,10 @@
 .node-related .chat {
 	overflow: auto;
 }
-.node-related .chat:has(.write-box) .reader {
+:is(.node-related, .held) .chat:has(.write-box) .reader {
 	min-height: min-content;
 }
-.node-related .chat .read-viewport {
+:is(.node-related, .held) .chat .read-viewport {
 	contain: size;
 }
 
@@ -499,4 +500,18 @@
 	text-overflow: ellipsis;
 	white-space: nowrap;
 	flex: none;
+}
+
+@media (min-width: 951px) {
+	@container (min-width: 681px) {
+		.desktop .node-work:not([data-flank]):has(.side-tree[data-active="true"]) {
+			grid-template-columns: minmax(0, 1fr) clamp(50%, 850px, 65%);
+		}
+	}
+}
+.node-related
+	.conversation-item:has(> .side-tree)
+	> .chat[data-middle="false"] {
+	min-width: 0;
+	border-bottom-right-radius: 0;
 }

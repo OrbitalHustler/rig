@@ -337,13 +337,7 @@ export function TeamCard({
 		({ row }, i) => i <= 4 || attention(row) || keep.has(row.id),
 	);
 	const more = team.lines.length - compact.length;
-	const waiting = team.lines.filter((l) => l.depth && attention(l.row));
-	const context =
-		waiting.length && !attention(team.root)
-			? waiting.length === 1
-				? `${waiting[0].row.name} needs you`
-				: `${waiting.length} workers need you`
-			: undefined;
+	const context = workerAttention(team.root, team.lines);
 	return (
 		<article className="db-team" aria-label={team.root.name}>
 			{(all ? team.lines : compact).map((line) => (
@@ -367,4 +361,13 @@ export function TeamCard({
 			)}
 		</article>
 	);
+}
+
+export function workerAttention(root: Conversation, lines: Line[]) {
+	const waiting = lines.filter((l) => l.depth && attention(l.row));
+	return waiting.length && !attention(root)
+		? waiting.length === 1
+			? `${waiting[0].row.name} needs you`
+			: `${waiting.length} workers need you`
+		: undefined;
 }
