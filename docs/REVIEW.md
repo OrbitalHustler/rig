@@ -2,11 +2,11 @@
 
 Apply the [supported-use contract](../AGENTS.md#supported-use-contract) and [blocking bar](../AGENTS.md#blocking-bar-and-review-policy) to every review.
 
-For a full review, use the [shared analysis questions](ANALYSIS.md) to derive independent invariants before assessing the solution. The [review skill](../.agents/skills/rig-review/SKILL.md) assigns that work to a fresh behavior specialist and the comparison to the coordinator. For corrections, follow the [focused review rules](#when-to-repeat-a-review).
+Choose coverage using the [review levels](../AGENTS.md#review-checkpoints). A [single reviewer](../.agents/skills/rig-review/SKILL.md#single-reviewer) covers the five questions directly. For a team review, use the [shared analysis questions](ANALYSIS.md) to derive independent invariants before assessing the solution. The [review skill](../.agents/skills/rig-review/SKILL.md) assigns that work to a fresh behavior specialist and the comparison to the coordinator. For corrections, follow the [focused review rules](#when-to-repeat-a-review).
 
 ## One review, five questions
 
-Cover these questions across the review team. Each specialist concentrates on the assigned perspective. Carry evidence between questions. Return one prioritized report and combine findings with the same cause.
+When using a team, divide these questions among the specialists. Carry evidence between questions. Return one prioritized report and combine findings with the same cause.
 
 | Perspective | Question |
 | --- | --- |
@@ -69,7 +69,7 @@ At milestone close, compare with the previous milestone and sample paths beyond 
 Look for evidence beyond previous review reports. A bug discovered after a clean review, a recurring workaround, a flaky test that passed on retry or a measurable regression can expose a gap. An empty log by itself says little about quality.
 
 1. On the first material miss, the implementer records the affected guarantee, evidence, which check missed it and why, and a corrective action in the [review history](PLAN.md#review-history). Mark uncertain causes as hypotheses.
-2. After independent analysis, the coordinator checks relevant entries for the same mechanism across different symptoms. The developer groups recurrences and competing owners by cause on the ticket for the next cumulative review. Link the incidents and checks to revisit. Address current blockers immediately. A recurrence alone does not start another review.
+2. After independent analysis, the reviewer or coordinator checks relevant entries for the same mechanism across different symptoms. The developer groups recurrences and competing owners by cause on the ticket for the next cumulative review. Link the incidents and checks to revisit. Address current blockers immediately. A recurrence alone does not start another review.
 3. Prefer a change that prevents recurrence through ownership or types, then a reproducible test or mechanical check. Adjust the review questions when the gap genuinely needs judgment.
 4. At cumulative review, sample a previously clean path and inspect recent fixes, retries, weakened assertions and benchmark changes independently of the log. Verify earlier remedies by showing the old failure is detected and the fix passes, or explain the evidence still needed. Keep unverified items open.
 
@@ -84,10 +84,10 @@ Report scope, evidence and gaps. A clean verdict is valid.
 
 ## When to repeat a review
 
-Self-check documentation and mechanical edits. For independent checkpoints use a fresh coordinator per pass and preserve the baseline, target and open IDs. A clean pass ends the checkpoint. Suggestions never trigger a round.
+At independent checkpoints preserve the baseline, target and open IDs. Each pass starts fresh at the [required level](../AGENTS.md#review-checkpoints). A clean pass ends the checkpoint. Suggestions never trigger a round.
 
-1. **Full review.** Cover the proposal or change with multiple specialists. Correct supported blockers together and rerun affected checks.
-2. **Focused verification.** Compare the correction delta with the reviewed snapshot. Verify the fixes and their effects on callers. Use a specialist only to fill a specific gap.
+1. **Initial review.** Cover the entire proposal or change with the assigned reviewer or team. Correct supported blockers together and rerun affected checks.
+2. **Focused verification.** Compare the correction delta with the reviewed snapshot. Verify the fixes and their effects on callers. In a team review, use a specialist only to fill a specific gap.
 
 Cap each checkpoint at two rounds. If focused verification exposes a supported blocker, fix it and verify that fix alone. Ask Mathieu before starting any third round. Do not reset the count for ordinary corrections or interrupted work.
 

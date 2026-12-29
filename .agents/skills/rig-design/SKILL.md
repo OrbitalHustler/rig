@@ -1,11 +1,13 @@
 ---
 name: rig-design
-description: Develop a concrete Rig proposal before coding a feature, significant change or nontrivial fix. Use for explicit design requests and repository design checkpoints. Skip routine edits, exploratory brainstorming and independent review assignments.
+description: Develop a Rig proposal for critical changes or explicit design requests. Optional for functional changes. Skip visual edits, exploratory brainstorming and independent reviews.
 ---
 
 # Design a Rig change
 
 Include the [contract and blocking bar](../../../AGENTS.md#supported-use-contract) verbatim in every brief. State that removing an out-of-scope protection with its tests is intended and is not a weakened check. Follow the [engineering guide](../../../docs/ENGINEERING.md).
+
+Follow the [review levels](../../../AGENTS.md#review-checkpoints). For functional work, a short design in the work note is sufficient when helpful. Proceed to the [preview](../../../docs/ENGINEERING.md#preview-first) without an independent design checkpoint. Use the proposal process below for critical changes and requested design work.
 
 ## Establish the problem before choosing a mechanism
 
@@ -21,6 +23,6 @@ Produce a neutral proposal containing the change, affected boundaries, assumptio
 
 ## Hand off
 
-Stop after design-only requests unless review was requested. For a [checkpoint](../../../AGENTS.md#review-checkpoints), [reserve the round](../rig-review/references/reports.md), write its neutral `design.md` and dispatch [Rig Review](../rig-review/SKILL.md). Respect no-write requests.
+Stop after design-only requests unless review was requested. For a critical design checkpoint or an explicitly requested proposal review, [reserve the round](../rig-review/references/reports.md), write its neutral `design.md` and dispatch [Rig Review](../rig-review/SKILL.md). Respect no-write requests.
 
 Follow the [round policy](../../../docs/REVIEW.md#when-to-repeat-a-review) to resolve findings before coding. Preserve revised proposals for focused verification under the same scope. Carry the accepted guarantees into tests and give the implementation coordinator the accepted proposal's location for comparison after independent analysis.

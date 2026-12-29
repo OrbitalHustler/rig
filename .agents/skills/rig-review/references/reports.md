@@ -18,7 +18,7 @@ Write one neutral `scope.md` with the policy, mode, requirements, baseline, scop
 
 For design review, the developer writes the current neutral proposal only in `round-N/design.md` before dispatch. Use the supplied proposal for a standalone review, including a chat-only proposal. Keep the proposal out of `scope.md`. Supply it separately by message in no-write mode. Never reuse an earlier draft after revision.
 
-Pass the absolute round path, stage and target revision to the coordinator. For uncommitted work preserve a reproducible snapshot including staged, unstaged and relevant untracked files. Identify the base commit and changed paths. Flag any mid-review edits and verify the delta before clearance. For focused verification supply the reviewed snapshot, correction delta and neutral finding IDs with expected outcomes. Keep earlier verdicts out of the briefing.
+Pass the absolute round path, stage and target revision to the single reviewer or coordinator. For uncommitted work preserve a reproducible snapshot including staged, unstaged and relevant untracked files. Identify the base commit and changed paths. Flag any mid-review edits and verify the delta before clearance. For focused verification supply the reviewed snapshot, correction delta and neutral finding IDs with expected outcomes. Keep earlier verdicts out of the briefing.
 
 ## Assigned reports
 
@@ -27,7 +27,7 @@ Use Markdown with a short header identifying the author role, round, target and 
 | Writer | File within the round | Required contents |
 | --- | --- | --- |
 | Each specialist | Unique role name such as `architecture.md` or `behavior.md` | Scope, investigation, findings with stable local IDs and evidence, uncertainties and coverage gaps, even when clean |
-| Coordinator | `verdict.md` | Specialist roster and relative links, coverage, prioritized verdict, disposition of supported findings and disagreements |
+| Single reviewer or coordinator | `verdict.md` | Specialist roster and relative links when used, coverage, prioritized verdict, disposition of supported findings and disagreements |
 | Developer | `resolution.md` | Map verdict IDs to decisions, reasons, corrections, verification and remaining work. Record clean outcomes too. |
 
 Keep standalone reviews at the verdict. Keep the verdict independent of later fixes. On handoff, provide the checkpoint path and outstanding items to the next developer. Before deleting a temporary worktree, preserve its reports under the main checkout's ignored review directory and verify the copy. Stop cleanup if the destination collides or verification fails.

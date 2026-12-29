@@ -13,6 +13,14 @@ For conversation experiments, simulate time, agent events, provider responses an
 > [!IMPORTANT]
 > Keep development runs independent of real profiles, credentials and workspaces. Pass only the environment needed by the simulator. An isolated data directory alone cannot contain arbitrary code. Use trusted fixtures and make live provider runs explicit.
 
+## Preview first
+
+Use the [review levels](../AGENTS.md#review-checkpoints) before starting. For exploratory UI, build the smallest usable interaction in a worktree with an isolated profile and invented data. Use fixtures for any critical boundary until its proposal clears review. Keep the preview separate from the installed app.
+
+Exercise the interaction in Playwright at wide and narrow widths. Compare the screenshots with the requested reference, including placement and scrolling. Resolve visible differences early. If the reference and brief disagree on a material choice, show Mathieu the discrepancy. With an agreed reference, proceed autonomously.
+
+For an open design choice, show the running preview and the specific decision while changes are cheap. Iterate with focused checks. If asked for a preview only, stop there. Once the interaction is settled, verify the final change and complete the required reviews. Reuse check results for the exact same candidate.
+
 ## Preserve architecture and ownership
 
 Check the [architecture map](ARCHITECTURE.md) when changing ownership, interfaces, persistence, process lifetimes or failure handling. Compare it with the code and tests. If a change deliberately moves a boundary, update the map and explain why in the same change. Investigate accidental drift before editing the map to match it.
@@ -90,4 +98,4 @@ These are proposed command names. Document actual prerequisites and runnable exa
 
 Add named scenarios as features arrive. Share setup across manual exploration, browser tests and benchmarks. Preserve sanitized ACP recordings when replay helps reproduce provider behavior. Add inspection commands, snapshots, network fault simulation or a separate agent tool interface only when repeated tasks justify them.
 
-Use [Rig Review](../.agents/skills/rig-review/SKILL.md) to challenge significant proposals and inspect the resulting implementation. A useful review identifies a concrete failure or maintenance cost, a simpler correction and a way to verify it.
+Use [Rig Review](../.agents/skills/rig-review/SKILL.md) at the [required checkpoints](../AGENTS.md#review-checkpoints). A useful review identifies a concrete failure or maintenance cost, a simpler correction and a way to verify it.

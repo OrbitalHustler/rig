@@ -37,18 +37,26 @@ This contract is the scope for all implementation, review and testing. Step 1 ma
 
 - A finding blocks only with a reproduction, or a precise call path through current code, that starts from a supported action and ends in a user-visible consequence. "Another process could replace the file" is not a path.
 - A finding whose only path needs an out-of-scope precondition is closed as out of scope. It gets no follow-up item, no test and no doc note.
-- Rounds: one full review, then one focused verification of the corrections. If focused verification finds a new blocker that meets the bar, fix it and verify that fix alone. Never start a third round of any checkpoint without asking Mathieu. Suggestions never trigger a round.
+- Allow one initial review at the required level, then one focused verification if corrections are needed. If focused verification finds a new blocker that meets the bar, fix it and verify that fix alone. Never start a third round of any checkpoint without asking Mathieu. Suggestions never trigger a round.
 - Every review brief you write must include this contract and blocking bar verbatim. It must also state that removing a protection for an out-of-scope scenario, together with its tests, is intended and is not a "weakened check". Reviewers who lack the contract will try to restore the guards.
 - Keep work proportional. A doc-only or mechanical change needs a self-check, not an independent review.
 
 ## Review checkpoints
 
-Self-check routine edits, documentation, mechanical changes and disposable mockups. Exercise mockup interactions and inspect visuals. For production changes, group related edits into one [review](.agents/skills/rig-review/SKILL.md) per checkpoint.
+Choose the level by what the change can break. Give a one-line reason before implementation. Group related changes. Use different levels for independent parts only when each can ship separately. Use the highest applicable level for shared behavior and reclassify if the scope grows.
 
-- For features, nontrivial fixes and changes to ownership, lifecycle, protocol, persistence, permissions or component boundaries, use [rig-design](.agents/skills/rig-design/SKILL.md) and independently review the proposal before coding.
-- Verify and independently review the complete significant change, including tests and checks, before committing. Developers own fixes and [verification](docs/ENGINEERING.md#check-edits-and-commits). Reviewers write only assigned [reports](.agents/skills/rig-review/references/reports.md) unless asked for no writes.
-- At milestone close, revisit the [friction log](docs/FRICTION.md), review accumulated changes and record the outcome in the roadmap. Apply the [feedback procedure](docs/REVIEW.md#detect-what-reviews-miss) to missed supported failures.
+| Level | Examples and boundaries | Required review |
+| --- | --- | --- |
+| Visual | Spacing, styling or layout with unchanged interactions and state | Self-check the affected controls and layout. |
+| Functional | Navigation, selection, focus, shortcuts or a file tree using existing access rules | One independent reviewer checks the implementation and tests before commit. Write a design only when useful. |
+| Critical | Changes to access, permissions, persistence, recovery, concurrency, process lifetime, agent execution, delivery, protocols or ownership across components | Use [Rig Design](.agents/skills/rig-design/SKILL.md) and independently review the proposal before coding. Independently review the implementation and tests before commit. Use a coordinator and specialists at both checkpoints. |
 
-Start each pass with a fresh coordinator (`fork_turns="none"`). Give every worker and reviewer the [contract](#supported-use-contract) and [blocking bar](#blocking-bar-and-review-policy) verbatim, including the instruction about intentional removals. Supply original requirements, mode, checkout, scope, baseline, target and verification instructions. Keep proposals separate. Withhold prior verdicts and rationale on the first pass. The coordinator briefs specialists and combines evidence.
+Moving a panel becomes functional if it changes keyboard focus. Changing which agent receives a reply is critical. A new filesystem access boundary is critical even when the visible change is a file tree. If a risk emerges during implementation, pause the affected work and cover the missing checkpoint before proceeding.
 
-For corrections send the reviewed snapshot, exact delta, finding IDs and expected outcomes. Apply the [round cap](docs/REVIEW.md#when-to-repeat-a-review). Keep work uncommitted until required coverage and review clear.
+For exploratory UI, follow [preview first](docs/ENGINEERING.md#preview-first). Exercise changed UI and inspect wide and narrow screenshots at every level. Every level requires targeted checks and the same [commit and release checks](docs/ENGINEERING.md#check-edits-and-commits). Self-check documentation, mechanical edits and disposable mockups. Exercise mockup interactions and inspect visuals.
+
+Use [Rig Review](.agents/skills/rig-review/SKILL.md) for independent checkpoints. Start each pass with a fresh reviewer or coordinator (`fork_turns="none"`). Give every worker and reviewer the [contract](#supported-use-contract) and [blocking bar](#blocking-bar-and-review-policy) verbatim, including the instruction about intentional removals. Supply original requirements, level, mode, checkout, scope, baseline, target and verification instructions. Keep proposals separate. Withhold prior verdicts and rationale on the first pass.
+
+Developers own fixes and verification. Reviewers write only assigned [reports](.agents/skills/rig-review/references/reports.md) unless asked for no writes. For corrections send the reviewed snapshot, exact delta, finding IDs and expected outcomes. Apply the [round cap](docs/REVIEW.md#when-to-repeat-a-review). Keep work uncommitted until required coverage and review clear.
+
+At milestone close, revisit the [friction log](docs/FRICTION.md), review accumulated changes with the full team and record the outcome in the roadmap. Apply the [feedback procedure](docs/REVIEW.md#detect-what-reviews-miss) to missed supported failures.

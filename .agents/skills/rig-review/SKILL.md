@@ -9,7 +9,11 @@ Include the [contract and blocking bar](../../../AGENTS.md#supported-use-contrac
 
 ## Developer
 
-[Reserve the round](references/reports.md) once or reuse the one reserved by [Rig Design](../rig-design/SKILL.md). Send a fresh [coordinator](../../../AGENTS.md#review-checkpoints) the absolute round path and target. Record the resolution for development checkpoints. Return standalone verdicts directly.
+Follow the [review levels](../../../AGENTS.md#review-checkpoints). Visual changes need only a self-check unless an independent review is requested. For independent work, [reserve the round](references/reports.md) once or reuse the one reserved by [Rig Design](../rig-design/SKILL.md). Send the absolute round path and target to a fresh coordinator for critical and cumulative reviews, or one fresh reviewer otherwise. Honor explicit review scope. Record the resolution for development checkpoints. Return standalone verdicts directly.
+
+## Single reviewer
+
+Work independently without dispatching specialists. Before reading tests, derive a normal case and a plausible failure from the user request. Inspect the complete change and its callers, apply the [five questions](../../../docs/REVIEW.md#one-review-five-questions) and verify the interaction and tests against those cases. If the change crosses an unreviewed critical boundary, report the gap to the developer before granting clearance. For corrections, verify only the supplied delta and affected behavior under the [round cap](../../../docs/REVIEW.md#when-to-repeat-a-review). [Deliver the verdict](#deliver-the-verdict) directly and stop here.
 
 ## Coordinator
 
