@@ -48,6 +48,7 @@ pub(crate) struct See {
     bindings: AtomicBool,
     changed: watch::Sender<()>,
     activity: watch::Sender<()>,
+    pub(super) book: std::sync::OnceLock<std::thread::Thread>,
 }
 
 impl Default for See {
@@ -58,6 +59,7 @@ impl Default for See {
             bindings: AtomicBool::new(true),
             changed: watch::channel(()).0,
             activity: watch::channel(()).0,
+            book: Default::default(),
         }
     }
 }
@@ -76,6 +78,11 @@ impl CoreStore {
     /// spans provider I/O. An unavailable provider never stops the editor.
     pub fn start_observers(self: &std::sync::Arc<Self>) -> Result<()> {
         self.folders.start(self);
+        let worker = self.clone();
+        let handle = std::thread::Builder::new()
+            .name("bookkeeper".into())
+            .spawn(move || super::bookkeeper::run(worker))?;
+        self.see.book.set(handle.thread().clone()).ok();
         let store = self.clone();
         std::thread::Builder::new()
             .name("observer".into())
@@ -240,6 +247,15 @@ impl See {
     }
 
     fn receive(&self, db: &mut Connection, target: &Target, update: Update) -> bool {
+        if let Update::Book { compact, window } = update {
+            if let Err(e) = super::bookkeeper::schedule(db, &target.key, now(), compact, window) {
+                eprintln!("Cannot schedule bookkeeper: {e}");
+            }
+            if compact && let Some(worker) = self.book.get() {
+                worker.unpark();
+            }
+            return false;
+        }
         let mut live = self.live.lock().unwrap();
         // A receipt arrived during this poll. Discard the older read even
         // if the matching notification has not arrived on this connection.

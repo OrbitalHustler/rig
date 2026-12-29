@@ -53,6 +53,11 @@
 	border-top: 1px solid var(--line);
 	padding: 5px 0;
 }
+.work-picker small {
+	display: block;
+	color: var(--muted);
+	margin-top: 3px;
+}
 .work-picker p {
 	color: var(--muted);
 	font-size: 13px;

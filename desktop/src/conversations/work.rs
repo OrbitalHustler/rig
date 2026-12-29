@@ -49,7 +49,7 @@ pub(crate) fn change(
         start(&tx, rig, node, turn.as_deref())?;
     } else {
         tx.execute(
-            "UPDATE links SET ended=CAST(unixepoch('subsec')*1000 AS INTEGER),
+            "UPDATE links SET source='manual',reason=NULL,ended=CAST(unixepoch('subsec')*1000 AS INTEGER),
             last_turn=(SELECT turn FROM see WHERE rig=links.rig AND ?) WHERE id=?",
             params![current, previous],
         )?;
@@ -60,8 +60,8 @@ pub(crate) fn change(
 
 pub(crate) fn start(db: &Connection, rig: &str, node: i64, turn: Option<&str>) -> Result<()> {
     db.execute(
-        "INSERT INTO links(rig,node,initial,first_turn)
-         VALUES(?,?,0,?) ON CONFLICT DO NOTHING",
+        "INSERT INTO links(rig,node,initial,first_turn,source)
+         VALUES(?,?,0,?,'manual') ON CONFLICT DO NOTHING",
         params![rig, node, turn],
     )?;
     Ok(())
@@ -69,14 +69,25 @@ pub(crate) fn start(db: &Connection, rig: &str, node: i64, turn: Option<&str>) -
 
 pub(super) fn stretches(db: &Connection, rig: &str) -> rusqlite::Result<Vec<Value>> {
     db.prepare_cached(
-        "SELECT id,node,opened,first_turn,ended,last_turn FROM links WHERE rig=? ORDER BY id DESC",
+        "SELECT id,node,opened,first_turn,ended,last_turn,first_item,last_item,reason,
+          (SELECT line FROM node_status WHERE node=links.node AND rig=links.rig)
+          FROM links WHERE rig=? ORDER BY id DESC",
     )?
     .query_map([rig], |r| {
-        Ok(json!({
+        let mut visit = json!({
             "id":r.get::<_,i64>(0)?, "node":r.get::<_,i64>(1)?,
             "opened":r.get::<_,Option<i64>>(2)?, "first":r.get::<_,Option<String>>(3)?,
-            "ended":r.get::<_,Option<i64>>(4)?, "last":r.get::<_,Option<String>>(5)?
-        }))
+            "ended":r.get::<_,Option<i64>>(4)?, "last":r.get::<_,Option<String>>(5)?,
+        });
+        for (offset, key) in ["firstItem", "lastItem", "reason", "status"]
+            .iter()
+            .enumerate()
+        {
+            if let Some(value) = r.get_ref(6 + offset)?.as_str_or_null()? {
+                visit[*key] = json!(value);
+            }
+        }
+        Ok(visit)
     })?
     .collect()
 }

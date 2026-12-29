@@ -27,6 +27,8 @@ struct TokenCount<'a> {
 
 #[derive(Deserialize)]
 struct Info {
+    model_context_window: Option<u64>,
+    last_token_usage: Option<LastUsage>,
     total_token_usage: Counts,
 }
 
@@ -39,7 +41,27 @@ struct Counts {
     total_tokens: u64,
 }
 
-pub(super) fn snapshot(file: &File) -> Result<Value> {
+#[derive(Deserialize)]
+struct LastUsage {
+    total_tokens: Option<u64>,
+}
+
+pub(in crate::conversations::codex) fn context(
+    path: &std::path::Path,
+) -> Result<(Option<u64>, Option<u64>)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let info = latest(&file)?;
+    Ok((
+        info.model_context_window,
+        info.last_token_usage.and_then(|c| c.total_tokens),
+    ))
+}
+
+fn latest(file: &File) -> Result<Info> {
     let end = file.metadata()?.len();
     let start = end.saturating_sub(LIMIT);
     let mut tail = vec![0; (end - start) as usize];
@@ -64,22 +86,26 @@ pub(super) fn snapshot(file: &File) -> Result<Value> {
         let Some(info) = serde_json::from_str::<Option<Info>>(token.info.get())? else {
             continue; // Rate limits alone carry no new measurement.
         };
-        let c = info.total_token_usage;
-        ensure!(
-            c.total_tokens < 1 << 53
-                && c.input_tokens.checked_add(c.output_tokens) == Some(c.total_tokens)
-                && c.cached_input_tokens.is_none_or(|v| v <= c.input_tokens)
-                && c.reasoning_output_tokens
-                    .is_none_or(|v| v <= c.output_tokens),
-            "Invalid token counts"
-        );
-        return Ok(json!({
-            "input": c.input_tokens, "cached": c.cached_input_tokens,
-            "output": c.output_tokens, "reasoning": c.reasoning_output_tokens,
-            "total": c.total_tokens
-        }));
+        return Ok(info);
     }
     bail!("No saved measurement")
+}
+
+pub(super) fn snapshot(file: &File) -> Result<Value> {
+    let c = latest(file)?.total_token_usage;
+    ensure!(
+        c.total_tokens < 1 << 53
+            && c.input_tokens.checked_add(c.output_tokens) == Some(c.total_tokens)
+            && c.cached_input_tokens.is_none_or(|v| v <= c.input_tokens)
+            && c.reasoning_output_tokens
+                .is_none_or(|v| v <= c.output_tokens),
+        "Invalid token counts"
+    );
+    Ok(json!({
+        "input": c.input_tokens, "cached": c.cached_input_tokens,
+        "output": c.output_tokens, "reasoning": c.reasoning_output_tokens,
+        "total": c.total_tokens
+    }))
 }
 
 #[cfg(test)]

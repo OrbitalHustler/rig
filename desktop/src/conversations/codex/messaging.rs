@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 pub(crate) mod act;
 mod history;
 
-mod usage;
+pub(super) mod usage;
 
 pub enum Operation<'a> {
     Status,

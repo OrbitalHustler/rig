@@ -14,6 +14,10 @@ export type Stretch = {
 	first: string | null;
 	ended: number | null;
 	last: string | null;
+	firstItem?: string | null;
+	lastItem?: string | null;
+	reason?: string | null;
+	status?: string | null;
 };
 export type WorkChange = {
 	rig: string;
@@ -69,7 +73,12 @@ function Picker({
 				.filter((p) => p !== undefined)
 				.map(nameOf)
 				.join(" › ");
-			return { page, path, active: row.nodes.includes(page.id) };
+			return {
+				page,
+				path,
+				status: row.stretches?.find((s) => s.node === page.id)?.status,
+				active: row.nodes.includes(page.id),
+			};
 		})
 		.filter(({ path }) =>
 			path.toLowerCase().includes(text.trim().toLowerCase()),
@@ -120,9 +129,12 @@ function Picker({
 			{error && <p role="alert">{error}</p>}
 			<section>
 				{!visible.length && <p>No matching nodes</p>}
-				{visible.map(({ page, path, active }) => (
+				{visible.map(({ page, path, active, status }) => (
 					<div key={page.id}>
-						<Reference node={{ title: path, id: page.id }} />
+						<span>
+							<Reference node={{ title: path, id: page.id }} />
+							{status && <small>{status}</small>}
+						</span>
 						<button
 							type="button"
 							disabled={busy || !workspace.canManage}
