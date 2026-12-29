@@ -31,6 +31,7 @@ pub(crate) use record::Selection;
 
 #[derive(Default)]
 pub(crate) struct Live {
+    pub(super) claude: HashMap<String, super::bridge::Session>,
     pub(super) start_failures: std::collections::HashSet<String>,
     watches: HashMap<String, Watch>,
     // No proof on disk. None while submitting, otherwise the unsaved outcome.
@@ -165,6 +166,11 @@ impl See {
 
     fn expire(&self) {
         let mut live = self.live.lock().unwrap();
+        let n = live.claude.len();
+        live.claude.retain(|_, s| s.connected());
+        if n != live.claude.len() {
+            self.changed.send_replace(());
+        }
         if live.deadline.is_some_and(|at| now() >= at) {
             live.deadline = None;
             self.changed.send_replace(());
@@ -181,14 +187,22 @@ impl See {
         // As for clicks and snapshots, take the watch lock before SQLite.
         let mut live = self.live.lock().unwrap();
         let mut query = db.prepare(&format!(
-            "SELECT c.rig,c.session,c.cwd,c.{IMPORTED},c.root,s.rig,s.turn FROM conversations c
-             LEFT JOIN see s ON s.rig=c.rig WHERE c.provider='codex' AND c.session IS NOT NULL"
+            "SELECT c.rig,c.session,c.cwd,c.{IMPORTED},c.root,s.rig,s.turn,c.provider FROM conversations c
+             LEFT JOIN see s ON s.rig=c.rig WHERE c.session IS NOT NULL"
         ))?;
         let mut rows = query.query([])?;
         while let Some(row) = rows.next()? {
             let key: String = row.get(0)?;
             let imported = row.get(3)?;
             let cwd = working_directory(db, row.get_ref(2)?.as_str()?, imported)?;
+            if row.get_ref(7)?.as_str()? == "claude" {
+                if let Some(m) = &mut mail
+                    && let Err(e) = m.add(&key, std::path::Path::new(&cwd))
+                {
+                    eprintln!("Cannot watch Claude folder: {e}");
+                }
+                continue;
+            }
             let root = row.get_ref(4)?.as_str()?;
             // A historical folder need not still exist. The listener compares
             // the recorded cwd to the metadata without ever entering it.
@@ -344,6 +358,13 @@ impl Live {
         }
     }
     pub(crate) fn watch(&self, key: &str) -> Watch {
+        if let Some(s) = self.claude.get(key) {
+            return if s.connected() {
+                Watch::Current
+            } else {
+                Watch::default()
+            };
+        }
         self.watches.get(key).copied().unwrap_or_default()
     }
 }

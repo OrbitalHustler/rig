@@ -251,9 +251,7 @@ export function PastDetail({
 					{row.imported && <span>Linked</span>}
 					<bdi>{nodes}</bdi>
 				</span>
-				<span className="past-words">
-					{row.provider === "claude" ? `Herdr ↗ · ${row.profile}` : reply}
-				</span>
+				<span className="past-words">{reply}</span>
 			</span>
 			{when && <Stamp at={when.getTime()} />}
 		</>

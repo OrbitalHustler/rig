@@ -219,6 +219,43 @@ pub fn live(b: &Budget, cwd: &str, profile: &Profile, full: &str) -> Result<Sele
     }
     select(&agents, full, cwd)
 }
+// --bg --resume can fork even a stopped job. Only respawn a unique,
+// confirmed stopped background job, then recheck its full native identity.
+pub(super) fn restart(
+    b: &Budget,
+    cwd: &str,
+    profile: &Profile,
+    session: &str,
+) -> Result<&'static str> {
+    let agents = inventory(b, cwd, profile)?;
+    let mut matching = agents
+        .iter()
+        .filter(|a| a.session_id.as_deref() == Some(session));
+    let job = matching.next().context("Missing original session")?;
+    let id = job.id.as_deref().context("Missing selector")?;
+    ensure!(
+        matching.next().is_none()
+            && job.cwd.as_deref() == Some(cwd)
+            && job.kind == "background"
+            && Selector::valid_id(id)
+            && agents
+                .iter()
+                .filter(|a| a.id.as_deref() == Some(id))
+                .count()
+                == 1
+            && !agents.iter().any(|a| a
+                .name
+                .as_ref()
+                .is_some_and(|n| n.to_ascii_lowercase().contains(id))),
+        "Ambiguous Claude job"
+    );
+    if job.state.as_deref() != Some("stopped") || job.pid.is_some_and(|p| p > 0) {
+        return Ok("Claude is not confirmed stopped. The session was left alone.");
+    }
+    ccam(b, cwd, &["run", &profile.name, "respawn", id])?;
+    live(b, cwd, profile, session)?;
+    Ok("Claude restarted. Waiting for it to connect.")
+}
 fn select(agents: &[Agent], full: &str, cwd: &str) -> Result<Selector> {
     let mut found = agents
         .iter()

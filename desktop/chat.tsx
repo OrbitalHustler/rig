@@ -10,6 +10,7 @@ import { FolderChips } from "./folders";
 import { Handover } from "./handover";
 import { Icon } from "./icon";
 import { Marks } from "./marks";
+import { Models } from "./nodes/Models";
 import { WorkNodes } from "./work-links";
 import type { Conversation, Workspace } from "./workspace";
 import "./chat.css";
@@ -27,7 +28,7 @@ export function Chat({
 	middle,
 	expand,
 	settings,
-	journal,
+	journal: requestedJournal,
 	showJournal,
 	rows,
 	row,
@@ -52,10 +53,12 @@ export function Chat({
 	see: See;
 	close: () => void;
 }) {
+	const journal = requestedJournal && row.provider === "codex";
 	const id = row.key;
+	const provider = row.provider === "claude" ? "Claude" : "Codex";
 	const writer = useWriting(
 		id,
-		row.firstWords ? "Codex" : (row.name ?? "Codex"),
+		row.firstWords ? provider : (row.name ?? provider),
 		see?.available ?? false,
 	);
 	const links = rows.flatMap((peer) => {
@@ -68,6 +71,25 @@ export function Chat({
 	});
 	const reader = writer.editor.reader(places, String(row.number));
 	const log = useLog(reader, !journal && see.available, writer.history);
+	useEffect(() => {
+		if (
+			row.provider !== "claude" ||
+			journal ||
+			!see.available ||
+			!writer.editor.snapshot?.work?.turn
+		)
+			return;
+		const timer = setInterval(() => {
+			if (!document.hidden) reader.refresh();
+		}, 450);
+		return () => clearInterval(timer);
+	}, [
+		reader,
+		row.provider,
+		journal,
+		see.available,
+		writer.editor.snapshot?.work?.turn,
+	]);
 	const [waiting, wait] = useState("");
 	useEffect(() => {
 		wait("");
@@ -122,8 +144,10 @@ export function Chat({
 		const contact = (chat: Conversation): Row =>
 			all.get(String(chat.number)) ?? {
 				id: String(chat.number),
-				name: chat.name ?? `Codex #${chat.number}`,
-				agent: "codex",
+				name:
+					chat.name ??
+					`${chat.provider === "claude" ? "Claude" : "Codex"} #${chat.number}`,
+				agent: chat.provider,
 				activity: "Idle",
 				section: "Member",
 				reason: "Earlier result",
@@ -171,9 +195,9 @@ export function Chat({
 					>
 						<Badge row={badge} />
 						<span>
-							<strong title={row.name}>{row.name ?? "Codex"}</strong>
+							<strong title={row.name}>{row.name ?? provider}</strong>
 							<span>
-								Codex #{row.number} · {activity ?? "Unavailable"}
+								{provider} #{row.number} · {activity ?? "Unavailable"}
 							</span>
 						</span>
 					</button>
@@ -202,25 +226,29 @@ export function Chat({
 			)}
 			{neighbors}
 			<div className="chat-views">
-				<button
-					type="button"
-					aria-pressed={journal}
-					onClick={() => {
-						seek(undefined);
-						report(false);
-						showJournal(true);
-					}}
-				>
-					<Icon name="page" />
-					Journal
-				</button>
-				<button
-					type="button"
-					aria-pressed={!journal}
-					onClick={() => showJournal(false)}
-				>
-					Chat
-				</button>
+				{row.provider === "codex" && (
+					<>
+						<button
+							type="button"
+							aria-pressed={journal}
+							onClick={() => {
+								seek(undefined);
+								report(false);
+								showJournal(true);
+							}}
+						>
+							<Icon name="page" />
+							Journal
+						</button>
+						<button
+							type="button"
+							aria-pressed={!journal}
+							onClick={() => showJournal(false)}
+						>
+							Chat
+						</button>
+					</>
+				)}
 				<WorkNodes workspace={workspace} row={row} />
 			</div>
 			{silence && <small className="quiet-time">{silence}</small>}
@@ -277,7 +305,11 @@ export function Chat({
 							<div key={direction + peer.key}>
 								Delegated {direction}{" "}
 								<button type="button" onClick={() => openPeer(peer.key)}>
-									#{peer.number} · <bdi>{peer.name ?? "Codex"}</bdi>
+									#{peer.number} ·{" "}
+									<bdi>
+										{peer.name ??
+											(peer.provider === "claude" ? "Claude" : "Codex")}
+									</bdi>
 								</button>
 								<div>
 									Queued · Last saved client ID <code>{client}</code>
@@ -296,7 +328,7 @@ export function Chat({
 	);
 	return (
 		<section
-			aria-label="Codex conversation"
+			aria-label={`${provider} conversation`}
 			className="chat"
 			data-middle={middle}
 		>
@@ -343,6 +375,19 @@ export function Chat({
 							: "",
 				}}
 			/>
+			{!journal && writer.editor.snapshot && (
+				<Models
+					node={id}
+					disabled={
+						!writer.editor.snapshot.current || !!writer.editor.snapshot.work
+					}
+					saved={{
+						provider: row.provider,
+						model: writer.editor.snapshot.model ?? "",
+						effort: writer.editor.snapshot.effort ?? "",
+					}}
+				/>
+			)}
 			{!journal && <WriteBox panel={writer} />}
 		</section>
 	);

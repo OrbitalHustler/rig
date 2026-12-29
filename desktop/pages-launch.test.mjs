@@ -85,11 +85,11 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 	const more = (row) =>
 		row.getByRole("button", { name: "Conversation actions" });
 	await expect(rows.locator(".activity")).toHaveText(
-		Array(4).fill("Not checked"),
+		Array(5).fill("Not checked"),
 	);
 	await expect(
-		rows.last().getByRole("button", { name: /Herdr Claude #5 personal/ }),
-	).toHaveAttribute("title", /restart Claude/);
+		rows.last().getByRole("button", { name: /Claude #5 personal/ }),
+	).toHaveAttribute("title", /Claude #5/);
 	await expect(rows).toHaveCount(5);
 	await expect(win.locator(".here")).not.toContainText(folder);
 	await expect(win.locator(".here")).not.toContainText("Herdr ↗");
@@ -160,7 +160,7 @@ test("conversation rows keep names, activity and actions distinct at minimum wid
 	assert.deepEqual(reads().slice(before), [threads[2].id]);
 	daemon.fault = "id";
 	await expect(rows.locator(".activity")).toHaveText(
-		Array(4).fill("Not checked"),
+		Array(5).fill("Not checked"),
 	);
 	await assertFits();
 	await second.focus();
@@ -634,16 +634,10 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 	await resize(560, 360);
 	await shot("claude-narrow");
 	flag("remap");
-	await win
-		.getByRole("group", { name: "Claude #2", exact: true })
-		.locator(".session-open")
-		.click();
+	await rowAction(win, "Claude #2", "Open in Herdr ↗");
 	await expect(win.getByText(/Session unavailable/)).toBeVisible();
 	flag("remap", false);
-	await win
-		.getByRole("group", { name: "Claude #2", exact: true })
-		.locator(".session-open")
-		.click();
+	await rowAction(win, "Claude #2", "Open in Herdr ↗");
 	await expect(win.getByText(/Herdr App unavailable/)).toBeVisible();
 	const fourth = (
 		await seedChat(win, "claude", (p) =>

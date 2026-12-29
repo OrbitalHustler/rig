@@ -474,9 +474,31 @@ function openWindow(diagnostics) {
 
 	// Only main may supply a path or the frozen profile to the Rust child.
 	const forms = new WeakMap();
+	ipcMain.handle("models", async (event) => {
+		if (!trusted(event)) return [];
+		try {
+			const source = JSON.parse(
+				await fs.promises.readFile(
+					join(app.getPath("home"), ".codex", "models_cache.json"),
+					"utf8",
+				),
+			);
+			return source.models
+				.filter(
+					(m) => m.visibility === "list" && /^gpt-[a-z0-9.-]+$/.test(m.slug),
+				)
+				.map((m) => ({
+					name: m.display_name || m.slug,
+					id: m.slug,
+					efforts: m.supported_reasoning_levels.map((e) => e.effort),
+				}));
+		} catch {
+			return [];
+		}
+	});
 	handle(
 		"conversation",
-		({ page, action, key, acknowledged, provider, text }, sender) => {
+		({ page, action, key, acknowledged, provider, text, choice }, sender) => {
 			if (page !== null && !validPage(page)) throw new Error("Missing page");
 			let request;
 			const { preview, inventory: snapshot } = forms.get(sender) ?? {};
@@ -490,7 +512,7 @@ function openWindow(diagnostics) {
 						!acknowledged.every((id) => valid(id))
 					)
 						throw new Error("Invalid start");
-					request = { action, key, text, acknowledged };
+					request = { action, key, text, acknowledged, choice };
 					break;
 				case "browse":
 					request = { action };
@@ -531,6 +553,7 @@ function openWindow(diagnostics) {
 					request = { action };
 					break;
 				case "open":
+				case "restart":
 				case "check":
 					if (typeof key !== "string") throw new Error("Missing conversation");
 					request = { action, key };
@@ -785,6 +808,8 @@ function validAction(r) {
 	const number = (v) => typeof v === "string" && /^\d+$/.test(v);
 	const token = (v) => typeof v === "string" && !!v;
 	switch (r?.kind) {
+		case "configure":
+			return words(r.model) && words(r.effort);
 		case "read":
 			return r.client === null || valid(r.client);
 		case "edit":

@@ -86,7 +86,7 @@ fn metadata(r: &Row<'_>) -> rusqlite::Result<Value> {
 
 pub(super) fn list(db: &Connection, id: i64, before: Option<i64>) -> Result<Value> {
     let mut stmt = db.prepare(
-        "SELECT h.page,h.revision,coalesce(nullif(n.name,''),'Codex #'||c.number,h.author),
+        "SELECT h.page,h.revision,coalesce(nullif(n.name,''),CASE c.provider WHEN 'claude' THEN 'Claude #' ELSE 'Codex #' END||c.number,h.author),
         h.author_rig,h.edited,h.operation,h.reason,h.source_revision FROM page_history h
         LEFT JOIN conversations c ON c.rig=h.author_rig LEFT JOIN conversation_names n ON n.rig=c.rig
         WHERE h.page=?1 AND h.revision<?2 ORDER BY h.revision DESC LIMIT 51",

@@ -22,6 +22,7 @@ impl Session {
         beginning: Option<i64>,
     ) -> Result<()> {
         let mut params = json!({"excludeTurns":true});
+        crate::conversations::bridge::Choice::read(db, rig)?.codex(&mut params);
         if let Some(node) = beginning {
             let guidance = self.client.guidance(&self.budget, &self.binding.cwd)?;
             params["developerInstructions"] = json!(crate::conversations::beginning::instructions(

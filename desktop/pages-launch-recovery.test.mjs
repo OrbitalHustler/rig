@@ -56,11 +56,7 @@ esac
 	}
 	const name = String.raw`Renderer "alpha" $x \path`;
 	await title().fill(name);
-	const open = () =>
-		win
-			.getByRole("group", { name: "Claude #2", exact: true })
-			.locator(".session-open")
-			.click();
+	const open = () => rowAction(win, "Claude #2", "Open in Herdr ↗");
 	await open();
 	await expect.poll(() => existsSync(join(home, "creates"))).toBe(true);
 	const db = fixtureDatabase(database);
@@ -163,11 +159,7 @@ esac
 			let win = await launch();
 			await create();
 			await seedChat(win, "claude");
-			const open = () =>
-				win
-					.getByRole("group", { name: "Claude #1", exact: true })
-					.locator(".session-open")
-					.click();
+			const open = () => rowAction(win, "Claude #1", "Open in Herdr ↗");
 			await open();
 			await expect(win.getByText(/Open again to retry/)).toBeVisible();
 			const db = fixtureDatabase(database);

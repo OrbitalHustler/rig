@@ -216,6 +216,14 @@ async fn run_executor(
     // the last admitted click and never delays shutdown for a provider reply.
     if !trial {
         store.start_observers()?;
+        let path = owner.profile.path.clone();
+        let core = store.clone();
+        let cancelled = stop.clone();
+        tokio::spawn(async move {
+            if let Err(e) = claude_bridge(&path, core, cancelled).await {
+                tracing::warn!("Claude bridge unavailable: {e}");
+            }
+        });
     }
     let background = async {
         let result = tokio::join!(shutdown, run(&stop, listen(listener, &owner, &stop)), jobs,);
@@ -229,4 +237,60 @@ async fn run_executor(
     accepted.and(listed).and(polled).context(crate::Unconfirmed(
         "Core stopped after startup. Check pending work before retrying",
     ))
+}
+
+async fn claude_bridge(
+    root: &std::path::Path,
+    store: Arc<CoreStore>,
+    stop: CancellationToken,
+) -> Result<()> {
+    use axum::{Json, Router, http::StatusCode, routing::post};
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    let path = root.join("claude.sock");
+    if let Ok(m) = path.symlink_metadata() {
+        anyhow::ensure!(m.file_type().is_socket(), "Unexpected Claude socket path");
+        fs::remove_file(&path)?;
+    }
+    let listener = UnixListener::bind(&path)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    let app = Router::new().route(
+        "/claude",
+        post(move |Json(mut input): Json<serde_json::Value>| {
+            let store = store.clone();
+            async move {
+                let mut changes = store.dashboard_changes();
+                for index in 0..2 {
+                    let core = store.clone();
+                    let (input2, reply) = tokio::task::spawn_blocking(move || {
+                        let r = core.claude_poll(&input);
+                        (input, r)
+                    })
+                    .await
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                    input = input2;
+                    let reply = reply.map_err(|_| StatusCode::CONFLICT)?;
+                    if index > 0
+                        || !reply["client"].is_null()
+                        || !input["receipt"].is_null()
+                        || !input["permission"].is_null()
+                        || (!input["turn"].is_null() && input["turn"]["reason"].is_null())
+                        || input["sending"] == true
+                    {
+                        return Ok::<_, StatusCode>(Json(reply));
+                    }
+                    if tokio::time::timeout(Duration::from_secs(4), changes.changed())
+                        .await
+                        .is_err()
+                    {
+                        return Ok(Json(reply));
+                    }
+                }
+                unreachable!()
+            }
+        }),
+    );
+    axum::serve(listener, app)
+        .with_graceful_shutdown(stop.cancelled_owned())
+        .await?;
+    Ok(())
 }

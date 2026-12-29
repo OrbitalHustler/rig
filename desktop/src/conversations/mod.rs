@@ -1,4 +1,5 @@
 mod beginning;
+mod bridge;
 mod claude;
 pub(crate) mod cli;
 pub(crate) mod codex;
@@ -65,6 +66,8 @@ pub enum Action {
         provider: Provider,
     },
     Write {
+        #[serde(default)]
+        choice: bridge::Choice,
         key: String,
         text: String,
         acknowledged: Vec<String>,
@@ -73,6 +76,9 @@ pub enum Action {
         preview: Preview,
         #[serde(default)]
         acknowledged: Vec<String>,
+    },
+    Restart {
+        key: String,
     },
     Check {
         key: String,
@@ -384,7 +390,7 @@ fn bind_and_enroll(
     // Enroll only on a first binding. Imports own their baseline separately.
     db.execute(
         "INSERT INTO see(rig) SELECT rig FROM conversations
-         WHERE rig=? AND provider='codex' AND session IS NULL",
+         WHERE rig=? AND session IS NULL",
         [key],
     )?;
     bind(db, provider, key, session)
@@ -421,6 +427,8 @@ pub enum Origin {
     Desktop {
         acknowledged: Vec<String>,
         first: Option<String>,
+        #[serde(default)]
+        choice: bridge::Choice,
     },
     Cli {
         name: Option<String>,
@@ -449,8 +457,14 @@ impl PreparedCodex {
         Ok(Self(client, guidance))
     }
 
-    fn launch(self, b: &Budget, p: &Preview, folder: Option<String>) -> Launch {
-        match b.wait(self.0.start(&p.cwd, &p.key, self.1, folder)) {
+    fn launch_with(
+        self,
+        b: &Budget,
+        p: &Preview,
+        choice: &bridge::Choice,
+        folder: Option<String>,
+    ) -> Launch {
+        match b.wait(self.0.start(&p.cwd, &p.key, self.1, folder, choice)) {
             Ok(id) => Launch::Bound(id),
             Err(_) => Launch::Uncertain(
                 "Codex launch uncertain. Inspect Codex before starting another conversation. No automatic retry.",
@@ -460,6 +474,10 @@ impl PreparedCodex {
 }
 
 fn start(store: &Store, b: &Budget, p: &Preview, origin: Origin) -> Result<Launch> {
+    let choice = match &origin {
+        Origin::Desktop { choice, .. } => choice.clone(),
+        _ => Default::default(),
+    };
     let refuse = |message: &str| Ok(Launch::Refused(message.into()));
     let existing = || match p.profile {
         Profile::Codex { .. } => codex_receipt(store, b, p),
@@ -519,8 +537,14 @@ fn start(store: &Store, b: &Budget, p: &Preview, origin: Origin) -> Result<Launc
     }
     // Only the winner of the durable insert may cross the launch boundary.
     let outcome = match prepared {
-        Prepared::Claude(profile, cmd) => claude::start(b, &p.cwd, &p.key, profile, *cmd),
-        Prepared::Codex(launch) => launch.launch(b, p, folder),
+        Prepared::Claude(profile, mut cmd) => {
+            if let Err(e) = bridge::install(&store.path, p, &choice, &mut cmd) {
+                Launch::Refused(format!("Cannot prepare Claude integration: {e}"))
+            } else {
+                claude::start(b, &p.cwd, &p.key, profile, *cmd)
+            }
+        }
+        Prepared::Codex(launch) => launch.launch_with(b, p, &choice, folder),
     };
     match outcome {
         Launch::Bound(session) => {
@@ -646,6 +670,12 @@ enum Launch {
 }
 
 fn discard_unbound(db: &Connection, key: &str) -> Result<()> {
+    if db
+        .prepare("SELECT 1 FROM team_mail WHERE request=?")?
+        .exists([key])?
+    {
+        return Ok(());
+    }
     ensure!(
         db.execute(
             "DELETE FROM conversations WHERE rig=? AND provider='claude' AND session IS NULL",
@@ -727,8 +757,8 @@ fn visit(store: &Store, b: &Budget, key: &str, open: bool) -> Result<&'static st
     };
     if !open && row.nonce.is_none() {
         return Ok(match selector {
-            Selector::Claude(_) => "Live session found. Open in Herdr App.",
-            Selector::Codex(_) => "Codex thread found. Open in Herdr App.",
+            Selector::Claude(_) => "Live session found.",
+            Selector::Codex(_) => "Codex thread found.",
         });
     }
     let database = store.path.join("pages.sqlite");
@@ -899,30 +929,44 @@ pub fn handle(store: &Store, page: Option<i64>, action: Action) -> Result<Value>
 
             return Ok(json!({"preview":Preview::new(store,uuid()?,page.into_iter().collect(),profile)?}));
         }
-        Action::Write { key, text, acknowledged } => {
+        Action::Write { key, text, acknowledged, choice } => {
             let node = page.context("Missing node")?;
-            match beginning::launch(store, &b, node, key, text, acknowledged)? {
+            match beginning::launch(store, &b, node, key, text, acknowledged, choice)? {
                 Launch::Bound(_) => String::new(),
                 Launch::Refused(reason) => return Ok(json!({"message":reason})),
                 Launch::Uncertain(message) => message.into(),
-                Launch::BindingUnconfirmed(_) => "Codex launch unconfirmed. Check before starting another conversation.".into(),
+                Launch::BindingUnconfirmed(_) => "Launch unconfirmed. Check before starting another conversation.".into(),
             }
         }
         Action::Start {
             preview,
             acknowledged,
-        } => match start(store, &b, &preview, Origin::Desktop { acknowledged, first: None })? {
+        } => match start(store, &b, &preview, Origin::Desktop { acknowledged, first: None, choice: Default::default() })? {
             Launch::Bound(_) if matches!(preview.profile, Profile::Codex { .. }) => {
                 added_codex = true;
                 "Conversation added.".into()
             }
-            Launch::Bound(_) => "Conversation added. Open it in Herdr App.".into(),
+            Launch::Bound(_) => "Conversation added.".into(),
             Launch::BindingUnconfirmed(session) => format!(
                 "Session {session} started. Rig could not confirm saving its ID. Check before starting another conversation."
             ),
             Launch::Uncertain(message) => message.into(),
             Launch::Refused(message) => message,
         },
+        Action::Restart { key } => {
+            let link = store.link(&key)?;
+            store.check(&link)?;
+            let (Profile::Claude(profile), Some(session)) = (&link.profile, &link.session) else {
+                anyhow::bail!("Expected Claude")
+            };
+            if !store.path.join("claude-mods").join(&key).join("token").is_file() {
+                "This conversation predates the Rig integration. Its saved history is available here.".into()
+            } else {
+                claude::restart(&b, &link.cwd, profile, session)
+                    .unwrap_or("Restart unconfirmed. Check the original session before retrying.")
+                    .into()
+            }
+        }
         Action::Check { key } => visit(store, &b, &key, false)?.into(),
         Action::Open { key } => visit(store, &b, &key, true)?.into(),
     };

@@ -20,6 +20,10 @@ pub struct Revision {
 #[derive(Deserialize, Serialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ActRequest {
+    Configure {
+        model: String,
+        effort: String,
+    },
     // With a client ID, check that submission even after it left the queue.
     Read {
         client: Option<String>,
@@ -145,6 +149,12 @@ enum Work {
 #[derive(Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 struct ActSnapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    effort: Option<String>,
     change: String,
     draft: String,
     revision: Option<Revision>,
@@ -294,8 +304,8 @@ impl ActRequest {
             }
             let c = view.current;
             let stopping = lane.stopping.lock().unwrap().as_ref() == Some(&c.view);
-            let attempts = outgoing(&tx,live,rig, c.view.turn.as_deref())?;
-            let who=together::number(&tx,rig)?;
+            let attempts = outgoing(&tx,live,rig, if crate::conversations::bridge::is_claude(&tx,rig)?{None}else{c.view.turn.as_deref()})?;
+            let who=tx.query_one("SELECT number FROM conversations WHERE rig=?",[rig],|r|r.get::<_,u64>(0))?;
             let (question,revision):(Option<String>,Option<String>)=tx.query_row("SELECT reply_to,revision FROM draft WHERE rig=?", [rig],|r|Ok((r.get(0)?,r.get(1)?))).optional()?.unwrap_or_default();
             let work = c.view.turn.and_then(|turn| {
                 if c.running {
@@ -310,7 +320,10 @@ impl ActRequest {
                     None
                 }
             });
+            let settings = crate::conversations::bridge::Choice::read(&tx,rig)?;
             let snapshot = ActSnapshot {
+                model: (!settings.model.is_empty()).then_some(settings.model),
+                effort: (!settings.effort.is_empty()).then_some(settings.effort),
                 change: c.view.change.to_string(),
                 draft: draft(&tx, rig)?,
                 revision:revision.as_deref().map(serde_json::from_str).transpose()?,
@@ -325,9 +338,18 @@ impl ActRequest {
                 messages: mail::in_chat(&tx,who)?,
                 permission,
                 requests,
-                warning: tx.query_row("SELECT 1 FROM team_delivery w JOIN conversations c ON c.number=w.caller
+                warning: if settings.provider == "claude" && watch != Watch::Current {
+                    let managed = crate::conversations::profile_directory(&tx)?
+                        .join("claude-mods").join(rig).join("token").is_file();
+                    Some(if managed {
+                        "Claude is disconnected. Use Restart Claude in the actions menu if it stopped."
+                    } else {
+                        "Saved history only. This session predates the Rig integration."
+                    }.into())
+                } else {
+                    tx.query_row("SELECT 1 FROM team_delivery w JOIN conversations c ON c.number=w.caller
                      JOIN attempt a ON a.client=w.client WHERE c.rig=? AND a.removal='deleted'", [rig], |_| Ok(
-                       format!("Wake removed. Ask the pilot to run rig conversation read for the saved result. {}", crate::conversations::together::IMPORT_HINT))).optional()?,
+                       format!("Wake removed. Ask the pilot to run rig conversation read for the saved result. {}", crate::conversations::together::IMPORT_HINT))).optional()?},
             };
             Ok(serde_json::to_value(ActReply {
                 outcome,
@@ -347,6 +369,73 @@ impl ActRequest {
         requests: &mut Vec<Permission>,
     ) -> anyhow::Result<Outcome> {
         let c = &state.current;
+        let claude = crate::conversations::bridge::is_claude(db, rig)?;
+        if claude {
+            match &self {
+                Self::Inspect { .. } => {
+                    return see.observing(|live| {
+                        let s = live.claude.get(rig).context("Claude disconnected")?;
+                        let p = &s.permission;
+                        requests.push(Permission::Command {
+                            key: p["key"].as_str().context("Permission changed")?.into(),
+                            command: format!(
+                                "{} {}",
+                                p["tool"].as_str().unwrap_or("Tool"),
+                                p["input"]
+                            ),
+                            cwd: c.binding.cwd.clone(),
+                            environment_id: None,
+                            reason: Some("Claude requests permission for this tool call.".into()),
+                            network: None,
+                            additional: None,
+                            accept: true,
+                            answering: s.decision.is_some(),
+                        });
+                        Ok(Outcome::Applied)
+                    });
+                }
+                Self::Answer { key, decision } => {
+                    return see.deciding(|live| {
+                        let s = live.claude.get_mut(rig).context("Claude disconnected")?;
+                        ensure!(
+                            s.connected() && s.permission["key"] == *key && s.decision.is_none(),
+                            "Permission changed"
+                        );
+                        s.decision = Some(if *decision == approval::Choice::Accept {
+                            "allow"
+                        } else {
+                            "deny"
+                        });
+                        Ok(Outcome::Applied)
+                    });
+                }
+                Self::Stop { turn, change } => {
+                    return see.deciding(|live| {
+                        let s = live.claude.get_mut(rig).context("Claude disconnected")?;
+                        ensure!(
+                            s.connected()
+                                && s.turn["id"] == *turn
+                                && c.running
+                                && *change == c.view.change.to_string(),
+                            "Turn changed"
+                        );
+                        s.stop = Some(turn.clone());
+                        Ok(Outcome::Applied)
+                    });
+                }
+                Self::Send { .. } => see.observing(|live| {
+                    ensure!(
+                        live.watch(rig) == Watch::Current,
+                        "Claude is offline. Reconnect before sending."
+                    );
+                    Ok(())
+                })?,
+                Self::Remove { .. } | Self::ContinueGoal { .. } => {
+                    anyhow::bail!("This action is unavailable for Claude")
+                }
+                _ => (),
+            }
+        }
         let send = |client, text, mode, source| Send {
             rig: rig.into(),
             client,
@@ -362,6 +451,26 @@ impl ActRequest {
             })
         };
         match self {
+            Self::Configure { model, effort } => {
+                ensure!(!c.running, "Wait for the current turn to finish.");
+                let mut choice = crate::conversations::bridge::Choice::read(db, rig)?;
+                choice.model = model;
+                choice.effort = effort;
+                choice.validate()?;
+                if !claude {
+                    let mut s = lane::session(&c.binding)?;
+                    s.metadata()?;
+                    let mut overrides = json!({});
+                    if !choice.model.is_empty() {
+                        overrides["model"] = json!(choice.model)
+                    }
+                    if !choice.effort.is_empty() {
+                        overrides["effort"] = json!(choice.effort)
+                    }
+                    s.call("thread/settings/update", overrides)?;
+                }
+                choice.save(db, rig)?;
+            }
             Self::Inspect { change } => {
                 ensure!(
                     state.need == Some(Need::Permission) && c.view.change.to_string() == change,
@@ -406,6 +515,7 @@ impl ActRequest {
                 reply_to,
             } => {
                 let mode = match mode {
+                    SendMode::Now if claude && !c.held => Mode::Later,
                     SendMode::Now => Mode::Now,
                     SendMode::Later => Mode::Later,
                 };

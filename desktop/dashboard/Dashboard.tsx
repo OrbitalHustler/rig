@@ -108,7 +108,7 @@ function Names({
 	open: DashboardProps["open"];
 	terminal?: boolean;
 }) {
-	const heading = terminal ? "In a terminal" : "Not checked";
+	const heading = terminal ? "Saved Claude chats" : "Not checked";
 	return (
 		<section aria-label={heading} className="db-names">
 			<h2>
@@ -120,7 +120,7 @@ function Names({
 					key={id}
 					target={{ id, name, kind: "conversation" }}
 					open={open}
-					tip={terminal ? "Terminal only · status unknown" : undefined}
+					tip={terminal ? "Read saved history in Rig" : undefined}
 				>
 					<Badge row={{ id, agent: terminal ? "claude" : "codex" }} />
 					<span>{name}</span>

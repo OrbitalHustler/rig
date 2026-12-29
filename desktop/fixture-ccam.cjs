@@ -25,7 +25,11 @@ else if (args[1] === "--dry-run") {
 else if (args[2] === "agents") {
 	if (flag("no-inventory")) process.exit(1);
 	console.log(JSON.stringify(flag("hidden") ? [] : rows));
-} else if (args[2] === "--bg" && args[3] === "--name" && args.length === 5) {
+} else if (
+	args[2] === "--bg" &&
+	args[3] === "--name" &&
+	args.includes("--plugin-dir")
+) {
 	writeFileSync(join(home, "dispatched"), "bg\n", { flag: "a" });
 	const legacy = join(dir, ".config.json");
 	const settings = JSON.parse(

@@ -196,7 +196,12 @@ impl Client {
         };
         Ok(format!(
             "{existing}\n\n{}",
-            include_str!("codex/guidance.md").replace("{rig}", &rig)
+            concat!(
+                include_str!("codex/guidance.md"),
+                "\n",
+                include_str!("coordination.md")
+            )
+            .replace("{rig}", &rig)
         ))
     }
 
@@ -208,11 +213,13 @@ impl Client {
         key: &str,
         guidance: String,
         folder: Option<String>,
+        choice: &super::bridge::Choice,
     ) -> Result<String> {
         let mut args = json!({"cwd":cwd,"developerInstructions":guidance});
         if let Some(folder) = folder {
             args["runtimeWorkspaceRoots"] = json!([cwd, folder]);
         }
+        choice.codex(&mut args);
         let result = self.call("thread/start", args).await?;
         let id = ThreadKind::Managed.validate(&result["thread"], cwd)?;
         ensure!(id != key, "Unexpected thread");

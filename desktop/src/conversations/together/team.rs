@@ -25,22 +25,43 @@ impl Request {
         turn: TurnId,
         name: &str,
     ) -> Result<Value> {
-        let root = codex::home()?;
+        let Command::New { choice, .. } = &self.command else {
+            anyhow::bail!("Expected worker")
+        };
+        let mut choice = choice.clone().unwrap_or_default();
+        if choice.provider.is_empty() {
+            choice.provider = db.query_one(
+                "SELECT provider FROM conversations WHERE number=?",
+                [pilot],
+                |r| r.get(0),
+            )?;
+        }
+        choice.validate()?;
+        let budget = Budget::new()?;
+        let dir = profile_directory(db)?.to_path_buf();
+        let cwd = dir
+            .join(managed_folder(&self.id))
+            .to_str()
+            .context("Invalid path")?
+            .to_owned();
+        prepare_folder(&cwd)?;
+        let profile = if choice.provider == "claude" {
+            Profile::Claude(super::super::claude::resolve(&budget, &cwd, None)?)
+        } else {
+            Profile::Codex {
+                root: codex::home()?,
+            }
+        };
         let preview = Preview {
             key: self.id.clone(),
             nodes: vec![],
-            cwd: profile_directory(db)?
-                .join(managed_folder(&self.id))
-                .to_str()
-                .context("Invalid profile path")?
-                .to_owned(),
-            profile: Profile::Codex { root: root.clone() },
+            cwd,
+            profile,
         };
-        prepare_folder(&preview.cwd).context(Refusal(
-            "Could not prepare the worker folder. No launch attempted.".into(),
-        ))?;
-        let budget = Budget::new()?;
-        let prepared = PreparedCodex::prepare(&budget, &root, &preview.cwd)?;
+        let prepared = match &preview.profile {
+            Profile::Codex { root } => Some(PreparedCodex::prepare(&budget, root, &preview.cwd)?),
+            _ => None,
+        };
         let mut answer = json!({
             "requestId": self.id, "id": self.id, "pilot": pilot, "pending": true
         });
@@ -48,7 +69,7 @@ impl Request {
             let tx = db.transaction_with_behavior(Immediate)?;
             self.begin(&tx, live, pilot, turn)?;
             match state::reserve(&tx, &preview, &[], Some(name), Some(pilot))? {
-                Reservation::Fresh => (),
+                Reservation::Fresh => choice.save(&tx, &preview.key)?,
                 Reservation::Existing => {
                     return Err(
                         Refusal("That request ID already names a conversation.".into()).into(),
@@ -66,21 +87,37 @@ impl Request {
             Ok(())
         })?;
         publish(store, db);
-        let Launch::Bound(session) = prepared.launch(&budget, &preview, None) else {
+        let (provider, outcome) = match (&preview.profile, prepared) {
+            (Profile::Claude(profile), None) => {
+                let mut cmd =
+                    super::super::claude::prepare(&budget, &preview.cwd, profile, &self.id)?;
+                super::super::bridge::install(&dir, &preview, &choice, &mut cmd)?;
+                (
+                    Provider::Claude,
+                    super::super::claude::start(&budget, &preview.cwd, &self.id, profile, cmd),
+                )
+            }
+            (_, Some(prepared)) => (
+                Provider::Codex,
+                prepared.launch_with(&budget, &preview, &choice, None),
+            ),
+            _ => anyhow::bail!("Missing launch"),
+        };
+        let Launch::Bound(session) = outcome else {
             return Ok(answer);
         };
         answer["threadId"] = json!(session);
         answer["message"] = json!(super::super::HISTORY_UNVERIFIED);
         let bound = (|| -> Result<()> {
             let tx = db.transaction_with_behavior(Immediate)?;
-            bind_and_enroll(&tx, Provider::Codex, &self.id, &session)?;
+            bind_and_enroll(&tx, provider, &self.id, &session)?;
             self.save(&tx, &answer)?;
             tx.commit()?;
             Ok(())
         })();
         if let Err(e) = bound {
             answer["message"] = json!(format!(
-                "Codex started the worker. Saving its ID was not confirmed ({e}). Do not start another."
+                "Rig started the worker. Saving its ID was not confirmed ({e}). Do not start another."
             ));
             return Ok(answer);
         }
@@ -90,7 +127,9 @@ impl Request {
         // recording the final receipt fails.
         let verified = (|| -> Result<Value> {
             let link = load(db, &self.id)?;
-            codex::lookup(&budget, &root, &link, &session, Lookup::Verify)?;
+            if let Profile::Codex { root } = &preview.profile {
+                codex::lookup(&budget, root, &link, &session, Lookup::Verify)?;
+            }
             let mut receipt = answer.clone();
             receipt.as_object_mut().unwrap().remove("pending");
             receipt.as_object_mut().unwrap().remove("message");
@@ -113,9 +152,7 @@ fn assign(
     at: Time,
 ) -> Result<bool> {
     let parents = tx
-        .prepare(
-            "SELECT number,pilot FROM conversations WHERE provider='codex' AND session IS NOT NULL",
-        )?
+        .prepare("SELECT number,pilot FROM conversations WHERE session IS NOT NULL")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<BTreeMap<Id, Party>>>()?;
     match check_pilot(worker, Some(pilot), approved, |id| {
@@ -125,7 +162,7 @@ fn assign(
         Err(Rule::Cycle(_)) => {
             return Err(Refusal("That reporting link would create a cycle.".into()).into());
         }
-        Err(_) => return Err(Refusal("Expected two bound Codex conversations.".into()).into()),
+        Err(_) => return Err(Refusal("Expected two bound conversations.".into()).into()),
         Ok(()) => (),
     }
     let (rig, rows) = subject(tx, worker)?;
@@ -227,7 +264,7 @@ pub(crate) struct Change {
 
 pub(crate) fn changes(db: &Connection) -> Result<Vec<Change>> {
     let mut q = db.prepare(
-        "WITH named AS (SELECT number, pilot, coalesce(name,'Codex #'||number) AS name
+        "WITH named AS (SELECT number, pilot, coalesce(name,CASE provider WHEN 'claude' THEN 'Claude #' ELSE 'Codex #' END||number) AS name
             FROM conversations LEFT JOIN conversation_names USING(rig))
          SELECT r.id, json_extract(r.command,'$.Add.why'), w.number,w.name,p.number,p.name,n.number,n.name
          FROM team_change c JOIN team_request r ON r.id=c.request

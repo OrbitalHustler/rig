@@ -67,6 +67,7 @@ pub(crate) fn command(
     let mut inline = None;
     let mut after = None;
     let mut name = None;
+    let mut choice = super::super::bridge::Choice::default();
     let mut why = None;
     let mut targets = vec![];
     let mut id = None;
@@ -75,6 +76,20 @@ pub(crate) fn command(
     while let [word, more @ ..] = rest {
         rest = more;
         match *word {
+            "--provider" | "--model" | "--effort" if *verb == "add" => {
+                let (value, next) = more.split_first().context("Expected a worker option")?;
+                let slot = match *word {
+                    "--provider" => &mut choice.provider,
+                    "--model" => &mut choice.model,
+                    _ => &mut choice.effort,
+                };
+                ensure!(
+                    slot.is_empty() && !value.is_empty(),
+                    "Invalid worker option"
+                );
+                *slot = (*value).to_owned();
+                rest = next;
+            }
             "--name" if *verb == "add" && name.is_none() => {
                 let (s, next) = more.split_first().context("Expected a worker name")?;
                 name = Some(super::super::SavedName::cli(s)?.0.to_owned());
@@ -154,6 +169,13 @@ pub(crate) fn command(
             "Save a lowercase UUID first and supply it with --request-id"
         );
         let why = why.context("Give a short reason with --why")?;
+        let choice =
+            (!choice.provider.is_empty() || !choice.model.is_empty() || !choice.effort.is_empty())
+                .then_some(choice);
+        ensure!(
+            choice.is_none() || name.is_some(),
+            "Worker options require --name"
+        );
         match (name, targets.as_slice()) {
             (None, [target]) if *verb == "send" => Command::Send {
                 target: target.clone(),
@@ -161,7 +183,7 @@ pub(crate) fn command(
                 text: super::super::cli::message(inline)?,
             },
             _ if *verb == "send" => anyhow::bail!("Supply one conversation, up or user"),
-            (Some(name), []) => Command::New { name, why },
+            (Some(name), []) => Command::New { name, why, choice },
             (None, [target]) => Command::Add {
                 target: target.clone(),
                 why,
@@ -347,26 +369,56 @@ impl Request {
         if let Command::Read { target: Some(name) } = &self.command {
             let (rig, _) = subject(db, number(db, name)?)?;
             let binding = load(db, &rig)?;
-            let (crate::conversations::Profile::Codex { root }, Some(session)) =
-                (binding.profile, binding.session)
-            else {
-                anyhow::bail!("Unbound conversation")
-            };
-            let Outcome::Success(v) = codex::execute(
-                &root,
-                &binding.cwd,
-                &rig,
-                &session,
-                codex::ThreadKind::for_link(binding.imported),
-                Operation::Read,
-            )
-            .context(Refusal(
-                "Cannot read the conversation yet. Check Codex and try again.".into(),
-            ))?
-            else {
-                unreachable!()
-            };
-            transcript = v;
+            if super::super::bridge::is_claude(db, &rig)? {
+                transcript = super::super::bridge::history(binding, None)?;
+            } else {
+                let (crate::conversations::Profile::Codex { root }, Some(session)) =
+                    (binding.profile, binding.session)
+                else {
+                    anyhow::bail!("Unbound conversation")
+                };
+                let Outcome::Success(v) = codex::execute(
+                    &root,
+                    &binding.cwd,
+                    &rig,
+                    &session,
+                    codex::ThreadKind::for_link(binding.imported),
+                    Operation::Read,
+                )
+                .context(Refusal(
+                    "Cannot read the conversation yet. Check Codex and try again.".into(),
+                ))?
+                else {
+                    unreachable!()
+                };
+                transcript = v;
+            }
+        }
+        if super::super::bridge::is_claude(db, &self.rig)? {
+            let turn = store.see.observing(|live| {
+                let session = live
+                    .claude
+                    .get(&self.rig)
+                    .filter(|s| {
+                        s.connected()
+                            && s.turn["reason"].is_null()
+                            && s.turn["at"].as_u64().is_some_and(|t| t <= self.created)
+                    })
+                    .ok_or_else(|| anyhow::anyhow!(Checking(caller)))?;
+                Ok(TurnId::parse_str(
+                    session.turn["id"]
+                        .as_str()
+                        .ok_or_else(|| anyhow::anyhow!(Checking(caller)))?,
+                )?)
+            })?;
+            if let Command::New { name, .. } = &self.command {
+                return self.launch(store, db, caller, turn, name);
+            }
+            let reply = store
+                .see
+                .deciding(|live| self.decide(db, live, turn, false, transcript, now()))?;
+            team::publish(store, db);
+            return Ok(reply);
         }
         let needs_goal = matches!(self.command, Command::Wait { .. });
         let actor = codex::act::notice::Actor::open(db, &self.rig, self.created, needs_goal)

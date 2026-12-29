@@ -25,7 +25,7 @@ pub(crate) fn change(
     let tx = db.transaction_with_behavior(Immediate)?;
     ensure!(visible(&tx, node)?, "Node unavailable");
     tx.query_one(
-        "SELECT 1 FROM conversations WHERE rig=? AND provider='codex' AND session IS NOT NULL",
+        "SELECT 1 FROM conversations WHERE rig=? AND session IS NOT NULL",
         [&rig],
         |_| Ok(()),
     )?;
