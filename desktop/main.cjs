@@ -123,7 +123,35 @@ function boundedJob(binary, args, timeout, input, signal) {
 	return { child, closed };
 }
 
+// A fixed document, never a filesystem or network proxy. Its opaque origin
+// cannot share the editor's storage. Keep demo state only until the frame closes.
+function installPreview(protocol) {
+	protocol.handle(
+		"rig-preview",
+		() =>
+			new Response(
+				`<!doctype html><script>
+ addEventListener("message", event => {
+   if (event.source !== parent || typeof event.data !== "string") return;
+   Object.defineProperty(window, "localStorage", {value: Object.create(null)});
+   document.open();
+   document.write(event.data);
+   document.close();
+ }, {once:true});
+ </script>`,
+				{
+					headers: {
+						"Content-Type": "text/html; charset=utf-8",
+						"Content-Security-Policy":
+							"sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'",
+						"Cache-Control": "no-store",
+					},
+				},
+			),
+	);
+}
 function openWindow(diagnostics) {
+	installPreview(require("electron").protocol);
 	Menu.setApplicationMenu(null);
 	const state = windowState(directory, screen);
 	// Only the checkout's disposable desktop harness may run local bundles.
@@ -159,6 +187,16 @@ function openWindow(diagnostics) {
 	};
 	const win = new BrowserWindow(options);
 	const contents = win.webContents;
+	// Block child links, redirects and script-driven frame navigation.
+	function guardFrames(event) {
+		if (
+			!event.isMainFrame &&
+			event.url !== "rig-preview://document/" &&
+			event.url !== "about:srcdoc"
+		)
+			event.preventDefault();
+	}
+	contents.on("will-frame-navigate", guardFrames);
 	const file = join(__dirname, "../target/desktop/index.html");
 	let second;
 	let bounds;
@@ -181,6 +219,7 @@ function openWindow(diagnostics) {
 	});
 	contents.on("did-create-window", (child) => {
 		second = child;
+		child.webContents.on("will-frame-navigate", guardFrames);
 		// Chromium sizes a popup after construction. Apply the saved bounds at first paint.
 		child.once("ready-to-show", () => {
 			if (!child.isMaximized()) child.setBounds(bounds.options);
@@ -510,7 +549,7 @@ function openWindow(diagnostics) {
 			throw new Error("Invalid comparison");
 		return { op: "nodeGit", request: { node, checkout, committed, file } };
 	});
-	handle("nodeFiles", ({ node, expanded, selected, prepare }) => {
+	handle("nodeFiles", ({ node, expanded, selected, prepare, known }) => {
 		const path = (value) => typeof value === "string" && value.length <= 4095;
 		if (
 			!validPage(node) ||
@@ -518,10 +557,15 @@ function openWindow(diagnostics) {
 			expanded.length > 32 ||
 			!expanded.every(path) ||
 			(selected !== null && !path(selected)) ||
+			(known !== undefined &&
+				(typeof known !== "string" || known.length > 128)) ||
 			typeof prepare !== "boolean"
 		)
 			throw new Error("Invalid file request");
-		return { op: "nodeFiles", request: { node, expanded, selected, prepare } };
+		return {
+			op: "nodeFiles",
+			request: { node, expanded, selected, prepare, known },
+		};
 	});
 	handle("pageHistory", (command) => ({ op: "pageHistory", command }));
 	handle("save", ({ id, parent, title, body, revision }) => ({

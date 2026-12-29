@@ -8,7 +8,11 @@ These are interaction ideas to try. The [roadmap](PLAN.md) sets implementation s
 
 Show files opens the node folder. If it does not exist, choose Create folder. Use the copy icon beside Files to copy its path. Moving or renaming the node leaves that path intact. Note remains the editable SQLite document even if the folder contains README.md.
 
-Expand a folder and select a file for a read-only preview. Text and Markdown refresh while open and on return. Links and special files stay unavailable. The preview limit is 256 KiB. Listings examine at most 512 entries per directory and 2,048 overall, with 32 expanded folders and up to 32 path components. A partial listing says so.
+Expand a folder and select a file for a read-only preview. Previews refresh while open and on return. Text, Markdown and HTML have a 256 KiB limit. PNG, JPEG, GIF, WebP, BMP and AVIF images can be up to 4 MiB. Links and special files stay unavailable.
+
+HTML opens with scripts off. **Source** shows the markup. For a trusted, self-contained prototype, choose **Run scripts** to run inline JavaScript in a sandbox. External resources and neighboring files are unavailable. Changes inside the preview are temporary. Editing the HTML file or leaving the preview turns scripts off again.
+
+Listings examine at most 512 entries per directory and 2,048 overall, with 32 expanded folders and up to 32 path components. A partial listing says so.
 
 Starting a Codex conversation from a node includes its folder in the conversation’s workspace. With workspace-write enabled, the agent can save shared files there. Its original working directory stays the same. Linking a conversation later does not add access.
 

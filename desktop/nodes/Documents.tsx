@@ -1,5 +1,4 @@
 import {
-	memo,
 	type ReactNode,
 	useImperativeHandle,
 	useLayoutEffect,
@@ -7,9 +6,10 @@ import {
 	useState,
 } from "react";
 import { flushSync } from "react-dom";
-import { Markdown } from "../conversation/Message";
+
 import { Icon } from "../icon";
 import { Summary } from "../summary";
+import { FilePreview, MarkdownPreview } from "./FilePreview";
 import { useNodeFiles } from "./files";
 import "./documents.css";
 
@@ -99,34 +99,6 @@ function fileAt(items: Item[], path: string): Item | undefined {
 	if (!parts.length) return item;
 	if (item && "items" in item) return fileAt(item.items, parts.join("/"));
 }
-// GFM tables pad even a sparse row to the full header width. Bound
-// potential expansion before marked allocates any of those cells.
-function plainText(text: string) {
-	if (text.length > 65536) return true;
-	const lines = text.split(/\r\n?|\n/);
-	return (
-		lines.length > 2000 ||
-		lines.some((line) => (line.split("|").length - 1) * lines.length > 4096)
-	);
-}
-const Preview = memo(function Preview({ text }: { text: string }) {
-	if (plainText(text))
-		return (
-			<article className="document-preview">
-				<small>Showing Markdown source for a large document</small>
-				<pre>{text}</pre>
-			</article>
-		);
-	return (
-		<article className="document-preview">
-			{text ? (
-				<Markdown text={text} links={{}} open={() => {}} />
-			) : (
-				<small>Empty document</small>
-			)}
-		</article>
-	);
-});
 export function Documents({
 	application,
 	git,
@@ -414,19 +386,15 @@ export function Documents({
 					</div>
 					{app && application?.view}
 				</div>
-				{note && !editing && <Preview text={body} />}
+				{note && !editing && <MarkdownPreview text={body} />}
 				{selection === "git" && git}
 				{past && history(() => select("note"))}
 				{path && (
 					<div className="file-view" key={path}>
 						{!file || "items" in file ? (
 							<p>{node ? (files.message ?? "Reading…") : "File unavailable"}</p>
-						) : "unavailable" in file ? (
-							<p>{file.unavailable}</p>
-						) : /\.md$/i.test(path) ? (
-							<Preview text={file.text ?? ""} />
 						) : (
-							<pre>{file.text || "Empty file"}</pre>
+							<FilePreview path={path} file={file} />
 						)}
 					</div>
 				)}

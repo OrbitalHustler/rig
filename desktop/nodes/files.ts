@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Item } from "./Documents";
 
-type Preview = { text: string } | { unavailable: string };
+type ImagePreview = { image: string; version: string };
+export type Preview = ImagePreview | { text: string } | { unavailable: string };
 type Folder = {
 	path: string;
 	entries: { name: string; directory: boolean }[];
@@ -19,7 +20,10 @@ export type ReadFiles = (request: {
 	expanded: string[];
 	selected: string | null;
 	prepare: boolean;
-}) => Promise<Snapshot>;
+	known?: string;
+}) => Promise<
+	Omit<Snapshot, "preview"> & { preview?: Preview | { unchanged: true } }
+>;
 
 function tree(folders: Folder[], prefix = ""): Item[] {
 	const list = folders.find((f) => f.path === prefix);
@@ -41,7 +45,7 @@ function notice(folder: Folder) {
 
 // Only a complete parent listing proves removal. A denied or truncated
 // directory can recover on the next refresh.
-function stillPresent(data: Snapshot, path: string) {
+function stillPresent(data: Omit<Snapshot, "preview">, path: string) {
 	if (data.missing) return false;
 	let parent = "";
 	for (const name of path.split("/")) {
@@ -66,6 +70,7 @@ export function useNodeFiles(
 		let active = true,
 			busy = false;
 		let timer: number;
+		let image: ImagePreview | undefined;
 		async function refresh() {
 			if (
 				!active ||
@@ -82,9 +87,13 @@ export function useNodeFiles(
 					expanded,
 					selected: selected ?? null,
 					prepare,
+					known: image?.version,
 				});
 				if (active) {
-					update({ data, selected });
+					const preview: Preview | undefined =
+						data.preview && "unchanged" in data.preview ? image : data.preview;
+					image = preview && "image" in preview ? preview : undefined;
+					update({ data: { ...data, preview }, selected });
 					const retained = expanded.filter((path) => stillPresent(data, path));
 					if (retained.length < expanded.length) set(retained);
 					if (prepare) fail(false);

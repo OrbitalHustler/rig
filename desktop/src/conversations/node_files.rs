@@ -2,6 +2,8 @@
 //! conversation cwd, a Git association or a renderer-provided absolute root.
 use super::RollbackReader;
 use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use image::ImageFormat;
 use rustix::{
     fs::{Dir, FileType, Mode, OFlags, ResolveFlags, mkdirat, openat2},
     io::Errno,
@@ -30,6 +32,7 @@ pub struct Request {
     expanded: Vec<String>,
     selected: Option<String>,
     prepare: bool,
+    known: Option<String>,
 }
 
 fn relative(path: &str) -> bool {
@@ -105,7 +108,7 @@ impl Request {
             ));
         }
         let preview = self.selected.map(|path| {
-            preview(&root, &path)
+            preview(&root, &path, self.known.as_deref())
                 .unwrap_or_else(|_| json!({"unavailable":"File unavailable. Retrying…"}))
         });
         Ok(json!({"path":path,"folders":folders,"preview":preview}))
@@ -147,23 +150,62 @@ fn listing(dir: &File, path: &str, remaining: &mut usize) -> Result<Value> {
     Ok(json!({"path":path,"entries":rows,"partial":partial}))
 }
 
-fn preview(root: &File, path: &str) -> Result<Value> {
+fn preview(root: &File, path: &str, known: Option<&str>) -> Result<Value> {
     // Pin and check type before any open that could talk to a device or pipe.
     let pinned = beneath(root, path, OFlags::PATH)?;
     let meta = pinned.metadata()?;
     ensure!(meta.is_file() && meta.nlink() == 1, "Expected regular file");
-    let large = || json!({"unavailable":"File exceeds the 256 KiB preview limit."});
-    if meta.len() > PREVIEW {
-        return Ok(large());
+    // Polls still check visibility, containment and the pinned file on each read.
+    let version = format!(
+        "{}:{}:{}:{}",
+        meta.ino(),
+        meta.ctime(),
+        meta.ctime_nsec(),
+        meta.len()
+    );
+    if known == Some(&version) {
+        return Ok(json!({"unchanged":true}));
     }
-    let file = File::options()
+    let mut file = File::options()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(format!("/proc/self/fd/{}", pinned.as_raw_fd()))?;
+    // Inspect only the signature before granting the larger raster budget.
     let mut bytes = Vec::new();
-    file.take(PREVIEW + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > PREVIEW {
+    file.by_ref().take(32).read_to_end(&mut bytes)?;
+    let image = image::guess_format(&bytes).ok().filter(|format| {
+        // A two-byte BM prefix alone also matches ordinary text.
+        if *format == ImageFormat::Bmp {
+            return bytes.get(6..10) == Some(&[0; 4]);
+        }
+        matches!(
+            format,
+            ImageFormat::Png
+                | ImageFormat::Jpeg
+                | ImageFormat::Gif
+                | ImageFormat::WebP
+                | ImageFormat::Avif
+        )
+    });
+    let limit = if image.is_some() {
+        4 * 1024 * 1024
+    } else {
+        PREVIEW
+    };
+    let large =
+        || json!({"unavailable":format!("File exceeds the {} KiB preview limit.",limit/1024)});
+    if meta.len() > limit {
         return Ok(large());
+    }
+    file.take(limit + 1 - bytes.len() as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Ok(large());
+    }
+    if let Some(format) = image {
+        return Ok(
+            json!({"image":format!("data:{};base64,{}",format.to_mime_type(),STANDARD.encode(bytes)), "version":version}),
+        );
     }
     Ok(match String::from_utf8(bytes) {
         Ok(text) if !text.contains('\0') => json!({"text":text}),
@@ -186,6 +228,7 @@ mod tests {
         let call = |role, node, prepare| {
             PageOperation::NodeFiles {
                 request: Request {
+                    known: None,
                     node,
                     prepare,
                     expanded: vec![],
@@ -240,7 +283,7 @@ mod tests {
             assert!(!relative(path));
         }
         fs::write(root.join("docs/a.md"), "## One")?;
-        assert_eq!(preview(&dir, "docs/a.md")?["text"], "## One");
+        assert_eq!(preview(&dir, "docs/a.md", None)?["text"], "## One");
         let outside = tmp.path().join("private");
         fs::write(&outside, "outside")?;
         symlink(&outside, root.join("link"))?;
@@ -255,15 +298,38 @@ mod tests {
             "../private",
             "docs",
         ] {
-            assert!(preview(&dir, name).is_err(), "{name}");
+            assert!(preview(&dir, name, None).is_err(), "{name}");
         }
         assert!(beneath(&dir, "parent", DIRECTORY).is_err());
         fs::write(root.join("bin"), [0, 1, 2])?;
-        assert!(preview(&dir, "bin")?["unavailable"].is_string());
+        assert!(preview(&dir, "bin", None)?["unavailable"].is_string());
+        fs::write(root.join("notes"), "BMP file notes")?;
+        assert_eq!(preview(&dir, "notes", None)?["text"], "BMP file notes");
+        let png = root.join("photo");
+        fs::write(&png, b"\x89PNG\r\n\x1a\n")?;
+        File::options()
+            .write(true)
+            .open(&png)?
+            .set_len(PREVIEW + 1)?;
+        let first = preview(&dir, "photo", None)?;
+        assert!(
+            first["image"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/png;base64,")
+        );
+        let known = first["version"].as_str();
+        assert_eq!(preview(&dir, "photo", known)?["unchanged"], true);
+        fs::write(png, "changed")?;
+        assert_eq!(preview(&dir, "photo", known)?["text"], "changed");
+        let oversized = File::create(root.join("large.png"))?;
+        std::io::Write::write_all(&mut &oversized, b"\x89PNG\r\n\x1a\n")?;
+        oversized.set_len(4 * 1024 * 1024 + 1)?;
+        assert!(preview(&dir, "large.png", None)?["unavailable"].is_string());
         let big = File::create(root.join("big"))?;
         big.set_len(PREVIEW + 1)?;
         assert!(
-            preview(&dir, "big")?["unavailable"]
+            preview(&dir, "big", None)?["unavailable"]
                 .as_str()
                 .unwrap()
                 .contains("256")

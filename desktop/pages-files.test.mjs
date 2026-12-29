@@ -211,3 +211,60 @@ test("folder refresh releases missing paths and title Enter always edits the not
 	await expect(w.locator(".file-view")).toHaveText("ready");
 	await d.close();
 });
+
+test("Files rich previews", async (t) => {
+	const d = desktop(t);
+	const w = await d.launch(d.profile, undefined, [1600, 900]);
+	const button = (name) => w.getByRole("button", { name, exact: true });
+	await d.create();
+	await d.title().fill("Prototype");
+	await d.saved();
+	const folder = join(d.profile, "nodes/1");
+	mkdirSync(folder, { recursive: true });
+	writeFileSync(
+		join(folder, "page.HTML"),
+		`<!doctype html><main>Static</main><script>
+localStorage.note="Temporary";
+document.querySelector("main").textContent=[localStorage.note,typeof window.pages,window.origin].join(" ");
+</script>`,
+	);
+	writeFileSync(
+		join(folder, "image.png"),
+		await w.screenshot({
+			clip: { x: 0, y: 0, width: 100, height: 64 },
+			scale: "css",
+		}),
+	);
+	await button("Show files").click();
+	await button("page.HTML").click();
+	const frame = w.frameLocator(".file-view iframe");
+	const main = frame.locator("main");
+	await expect(main).toHaveText("Static");
+	await button("Source").click();
+	await expect(w.locator(".file-view pre")).toContainText(
+		"<main>Static</main>",
+	);
+	await button("Preview").click();
+	await button("Run scripts").click();
+	await expect(main).toHaveText("Temporary undefined null");
+	assert.equal(await w.evaluate(() => localStorage.note), undefined);
+	await button("Stop scripts").click();
+	await expect(main).toHaveText("Static");
+	await button("Run scripts").click();
+	await expect(main).toHaveText("Temporary undefined null");
+	writeFileSync(
+		join(folder, "page.HTML"),
+		"<main>Changed</main><script>document.querySelector('main').remove()</script>",
+	);
+	await expect(main).toHaveText("Changed");
+	await expect(button("Run scripts")).toBeVisible();
+	await button("image.png").click();
+	await expect(w.locator(".file-image")).toHaveJSProperty("naturalWidth", 100);
+	writeFileSync(
+		join(folder, "image.png"),
+		Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+	);
+	await expect(w.locator(".file-view")).toContainText(
+		"Cannot display this image",
+	);
+});
