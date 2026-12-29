@@ -460,7 +460,16 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 		.entries()) {
 		const { developerInstructions } = call.params;
 		assert.match(developerInstructions, /rig.* whoami/);
-		assert.deepEqual(call.params, { cwd: folders[i], developerInstructions });
+		// Only the three personal node starts after the two seeded Codex chats
+		// receive a second workspace, even though all five link to this node.
+		const cwd = folders[i];
+		assert.deepEqual(call.params, {
+			cwd,
+			developerInstructions,
+			...(i >= 2
+				? { runtimeWorkspaceRoots: [cwd, join(profile, "nodes/2")] }
+				: {}),
+		});
 	}
 	await close();
 });

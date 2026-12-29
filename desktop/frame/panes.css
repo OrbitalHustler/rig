@@ -220,7 +220,7 @@
 }
 @container (max-width: 680px) {
 	.desktop .node-work:not([data-flank]) {
-		grid-template: 32px minmax(0, 1fr) minmax(0, 1fr) / minmax(0, 1fr);
+		grid-template: 32px minmax(230px, 1fr) minmax(120px, 1fr) / minmax(0, 1fr);
 		padding: 0 6px;
 	}
 }

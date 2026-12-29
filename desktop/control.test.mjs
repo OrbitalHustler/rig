@@ -166,6 +166,7 @@ test("only a live matching renderer can authorize a drain", async (t) => {
 
 	db.exec("BEGIN IMMEDIATE");
 	const note = "Exact **draft** Ω";
+	await expect(win.locator(".document-editor")).toBeInViewport();
 	await win.locator(".cm-content").click();
 	await win.keyboard.insertText(note);
 	const exited = exit();
