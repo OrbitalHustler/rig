@@ -1,12 +1,8 @@
 # Reviewing Rig
 
-Apply the [supported-use contract](../AGENTS.md#supported-use-contract) and [blocking bar](../AGENTS.md#blocking-bar-and-review-policy) to every review.
-
-Choose coverage using the [review levels](../AGENTS.md#review-checkpoints). A [single reviewer](../.agents/skills/rig-review/SKILL.md#single-reviewer) covers the five questions directly. For a team review, use the [shared analysis questions](ANALYSIS.md) to derive independent invariants before assessing the solution. The [review skill](../.agents/skills/rig-review/SKILL.md) assigns that work to a fresh behavior specialist and the comparison to the coordinator. For corrections, follow the [focused review rules](#when-to-repeat-a-review).
+Use these questions as needed. Focus on the requested scope and [supported behavior](ENGINEERING.md#supported-use-contract).
 
 ## One review, five questions
-
-When using a team, divide these questions among the specialists. Carry evidence between questions. Return one prioritized report and combine findings with the same cause.
 
 | Perspective | Question |
 | --- | --- |
@@ -60,35 +56,10 @@ Removing an out-of-scope protection together with its tests is intended and is n
 | Documentation inflation | Stale parallel descriptions or comments restating code | Which source owns the decision and why? |
 | Inconsistent conventions | Competing names, error types or state management patterns | Are the concepts actually different? |
 
-## Review the accumulated system
+## Decide what must change
 
-At milestone close, compare with the previous milestone and sample paths beyond the diff. Trace repeated edits, scattered rules, elaborate fixtures and state with competing owners. Distinguish supported defects from optional redesigns. Record scope, baseline, evidence and outcome in the [roadmap](PLAN.md). Standalone reviews end at [reports](../.agents/skills/rig-review/references/reports.md).
+Show a reproduction or trace a supported action through the code to a user-visible failure. Distinguish observed failures from untested possibilities. Report suggestions separately. For corrections, check the fix and its effects on callers.
 
 ## Detect what reviews miss
 
-Look for evidence beyond previous review reports. A bug discovered after a clean review, a recurring workaround, a flaky test that passed on retry or a measurable regression can expose a gap. An empty log by itself says little about quality.
-
-1. On the first material miss, the implementer records the affected guarantee, evidence, which check missed it and why, and a corrective action in the [review history](PLAN.md#review-history). Mark uncertain causes as hypotheses.
-2. After independent analysis, the reviewer or coordinator checks relevant entries for the same mechanism across different symptoms. The developer groups recurrences and competing owners by cause on the ticket for the next cumulative review. Link the incidents and checks to revisit. Address current blockers immediately. A recurrence alone does not start another review.
-3. Prefer a change that prevents recurrence through ownership or types, then a reproducible test or mechanical check. Adjust the review questions when the gap genuinely needs judgment.
-4. At cumulative review, sample a previously clean path and inspect recent fixes, retries, weakened assertions and benchmark changes independently of the log. Verify earlier remedies by showing the old failure is detected and the fix passes, or explain the evidence still needed. Keep unverified items open.
-
-## Decide what must change
-
-Apply the [blocking bar](../AGENTS.md#blocking-bar-and-review-policy) first. Close any finding that requires an excluded precondition as out of scope. Record nothing for it.
-
-- **Blocker**. Show a reproduction or trace a supported action through current callers to a user-visible consequence. Distinguish observations from static evidence. Include rare failures within the contract.
-- **Suggestion**. Explain the concrete benefit and smallest change. Design preferences and potential maintenance costs alone cannot hold delivery.
-
-Report scope, evidence and gaps. A clean verdict is valid.
-
-## When to repeat a review
-
-At independent checkpoints preserve the baseline, target and open IDs. Each pass starts fresh at the [required level](../AGENTS.md#review-checkpoints). A clean pass ends the checkpoint. Suggestions never trigger a round.
-
-1. **Initial review.** Cover the entire proposal or change with the assigned reviewer or team. Correct supported blockers together and rerun affected checks.
-2. **Focused verification.** Compare the correction delta with the reviewed snapshot. Verify the fixes and their effects on callers. In a team review, use a specialist only to fill a specific gap.
-
-Cap each checkpoint at two rounds. If focused verification exposes a supported blocker, fix it and verify that fix alone. Ask Mathieu before starting any third round. Do not reset the count for ordinary corrections or interrupted work.
-
-Keep independent coverage intact. Preserve incomplete reports and resume only missing work. Record decisions and evidence for supported findings in the resolution. A standalone review ends with its verdict.
+When a defect escapes a check, identify why it passed. Prefer a change that prevents the failure or a test that reproduces it. The [review history](PLAN.md#review-history) can help identify recurring problems.

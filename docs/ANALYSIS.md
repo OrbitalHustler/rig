@@ -2,11 +2,9 @@
 
 An invariant is a promise that holds across every allowed operation. State it in terms someone could observe. For example, a checksum can show that two copies match. It cannot establish that the original was complete.
 
-The developer and the independent behavior reviewer each read this whole guide and derive their own answers from the user goal. Share the questions. Keep the answers separate until review.
-
 ## Look for counterexamples
 
-Scan every category. For each relevant example, identify why the failure is possible and construct a different scenario in the system under consideration. Look for risks the examples miss. Pursue those that could change the design or reveal a material failure.
+Use the questions that fit the change. For each relevant example, identify why the failure is possible and construct a different scenario in the system under consideration. Look for risks the examples miss. Pursue those that could change the design or reveal a material failure.
 
 | Category | Question | Example from another domain |
 | --- | --- | --- |
@@ -21,4 +19,4 @@ For each material guarantee, identify the actors and starting state, the shortes
 
 ## Extend the analysis
 
-When a failure exposes a missing category, add a reusable question and a concrete analogy from a different domain. Keep product decisions in the architecture map, actual incidents in the roadmap and reproductions in regression tests. Both roles consume the complete table without maintaining their own lists.
+When a failure exposes a missing category, add a reusable question and a concrete analogy from a different domain. Keep product decisions in the architecture map, actual incidents in the roadmap and reproductions in regression tests.
