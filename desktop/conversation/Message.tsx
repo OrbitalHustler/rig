@@ -8,7 +8,7 @@ import type { Item, Part, ReaderProps, Message as Speech } from "./contract";
 import { peer } from "./contract";
 
 type Links = Pick<ReaderProps, "links" | "open">;
-const Markdown = memo(function Markdown({
+export const Markdown = memo(function Markdown({
 	text,
 	links,
 	open,
@@ -105,7 +105,12 @@ const Markdown = memo(function Markdown({
 				return t.raw;
 		}
 	}
-	return render(marked.lexer(text, { breaks: true, gfm: true }));
+	// A deeply nested file must not take down the editor that opened it.
+	try {
+		return render(marked.lexer(text, { breaks: true, gfm: true }));
+	} catch {
+		return <pre>{text}</pre>;
+	}
 });
 
 export function Attachment({
@@ -147,7 +152,16 @@ export function Message({
 	const { parts } = item;
 	if (item.cards || item.provisional) {
 		const raw = parts.map((p) => (p.kind === "text" ? p.text : "")).join("\n");
-		return <Delivered cards={item.cards} raw={raw} links={links} open={open} />;
+		return (
+			<>
+				<Delivered cards={item.cards} raw={raw} links={links} open={open} />
+				{Array.from(
+					parts.entries(),
+					([i, part]) =>
+						part.kind === "image" && <Attachment key={i} part={part} />,
+				)}
+			</>
+		);
 	}
 	const from =
 		typeof item.from === "string" ? undefined : peer(links, item.from.id);

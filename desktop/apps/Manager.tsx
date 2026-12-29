@@ -161,7 +161,7 @@ function Manager({ catalog, node, close }: Props & { close: () => void }) {
 			<div className="app-settings">
 				{!catalog ? (
 					<div role="status">
-						App catalog unavailable. You can keep editing Notes.
+						App catalog unavailable. You can keep editing the note.
 					</div>
 				) : (
 					<>
@@ -250,7 +250,7 @@ function Settings({
 						{current.app} · v{current.version}
 					</strong>
 					<span>
-						Opens {current.default === "app" ? "the app" : "Notes"} by default
+						Opens {current.default === "app" ? "the app" : "Note"} by default
 					</span>
 					{!pending && (
 						<div className="app-actions">
@@ -259,7 +259,7 @@ function Settings({
 								disabled={disabled}
 								onClick={() => request("default", current)}
 							>
-								Open {current.default === "app" ? "Notes" : "app"} by default
+								Open {current.default === "app" ? "Note" : "app"} by default
 							</button>
 							<button
 								type="button"
@@ -276,7 +276,7 @@ function Settings({
 			{pending && (
 				<div role="status">
 					Pending {pending.kind} · {pending.app} v{pending.version} · Opens{" "}
-					{pending.default === "app" ? "the app" : "Notes"} by default
+					{pending.default === "app" ? "the app" : "Note"} by default
 				</div>
 			)}
 			{!pending && (

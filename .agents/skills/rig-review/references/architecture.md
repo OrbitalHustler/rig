@@ -1,7 +1,5 @@
 # Architecture and refactoring investigation
 
-Include the [contract and blocking bar](../../../../AGENTS.md#supported-use-contract) verbatim in every brief. State that removing an out-of-scope protection with its tests is intended and is not a weakened check.
-
 ## Investigate before recommending a refactor
 
 1. **Trace ownership.** Follow a changed operation from its callers through the code that owns each decision, state transition and side effect. Check at least one relevant failure or interruption path. Compare the actual boundaries with the [architecture map](../../../../docs/ARCHITECTURE.md).

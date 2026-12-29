@@ -92,6 +92,9 @@
 	font-size: 12px;
 	margin-bottom: 4px;
 }
+.history-list .history-journal small {
+	color: #91dbb4;
+}
 .history-list button[aria-pressed="true"] small {
 	color: var(--accent);
 }
@@ -155,4 +158,27 @@
 		gap: 8px;
 		padding: 8px;
 	}
+}
+.journal-summary {
+	display: -webkit-box;
+	-webkit-line-clamp: 1;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+	color: #c5bdb2;
+	margin-top: 3px;
+}
+.journal-source {
+	font-weight: 600;
+}
+.journal-detail {
+	overflow: auto;
+	padding: 18px;
+	--size: 20px;
+}
+.page-history .journal-detail p {
+	margin: 12px 0;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	line-height: 1.65;
+	font-size: 15px;
 }

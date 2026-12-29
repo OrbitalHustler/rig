@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { expect } from "@playwright/test";
 import { desktop, seedTree } from "../fixture-pages.mjs";
-import { guest } from "./fixture.mjs";
+import { guest, selectDocument } from "./fixture.mjs";
 
 const button = (page, name) => page.getByRole("button", { name, exact: true });
-async function setup(t) {
+async function setup(t, files = false) {
 	const d = desktop(t);
 	const db = seedTree(t, d.profile, d.database, [
 		[1, "a", "Work", "First line\nSelect me", null],
@@ -28,6 +29,13 @@ async function setup(t) {
 		"examples/apps/kanban",
 		bundle,
 	]);
+	if (files) {
+		const folder = join(d.profile, "nodes/1");
+		mkdirSync(folder, { recursive: true });
+		writeFileSync(join(folder, "README.md"), "## Folder introduction");
+		for (let i = 1; i <= 12; i++)
+			writeFileSync(join(folder, `release-${i}.txt`), "Release notes");
+	}
 	const w = await d.launch();
 	await w.locator("#page-1").click();
 	execFileSync(
@@ -41,7 +49,7 @@ async function setup(t) {
 	await expect(button(w, "Detach")).toBeVisible();
 	await button(w, "Close").click();
 	const open = async () => {
-		await button(w, "Kanban").click();
+		await selectDocument(w, "Kanban");
 		await expect.poll(async () => !!(await guest(d, w))).toBe(true);
 		const board = await guest(d, w);
 		board.setDefaultTimeout(4000);
@@ -137,3 +145,64 @@ for (const [width, height, compact] of [
 		await d.close();
 	});
 }
+
+test("Files pins a board alongside Note and History, separate from a real README.md", async (t) => {
+	const { d, w, open } = await setup(t, true);
+	await d.resize(1640, 900);
+	const tree = w.locator(".document-tree");
+	const pin = tree.locator(".application-entry");
+	await expect(pin).toBeVisible();
+	await expect(pin).toHaveAccessibleName("Kanban");
+	await expect(pin).toHaveAttribute("aria-current", "false");
+	await expect(button(tree, "README.md")).toBeVisible();
+	await expect(button(tree, "Note")).toHaveAttribute("aria-current", "true");
+	const board = await open();
+	await expect(pin).toHaveAttribute("aria-current", "true");
+	await expect(w.locator(".app-pin")).toHaveText("v1.0.0");
+	await w.mouse.move(5, 5);
+	await d.shot("wide-files");
+	await d.windowShot(board, "wide-board");
+	await button(board, "Rename Done").click();
+	await board.getByLabel("Column name").fill("Parked in Files");
+	await button(tree, "README.md").click();
+	await expect(w.locator(".file-view")).toContainText("Folder introduction");
+	await selectDocument(w, "History");
+	await expect(w.locator(".page-history")).toBeVisible();
+	await d.shot("wide-history");
+	await selectDocument(w, "Note");
+	await expect(d.body()).toBeFocused();
+	await expect(d.body()).toHaveText("First lineSelect me");
+	const again = await open();
+	await expect(again.getByLabel("Column name")).toHaveValue("Parked in Files");
+	await d.resize(560, 360);
+	await button(w, "Show files").click();
+	await expect(pin).toBeInViewport({ ratio: 1 });
+	const win = await d.native(w);
+	const shown = () =>
+		win.evaluate((w) => w.contentView.children[0]?.getVisible());
+	await expect.poll(shown).toBe(false);
+	await w.mouse.move(5, 5);
+	await d.shot("compact-files");
+	const before = await pin.boundingBox();
+	const scroll = tree.locator(".folder-scroll");
+	assert(
+		await scroll.evaluate((el) => {
+			el.scrollTop = el.scrollHeight;
+			return el.scrollTop > 0;
+		}),
+	);
+	assert.deepEqual(await pin.boundingBox(), before);
+	await w.keyboard.press("Escape");
+	await expect.poll(shown).toBe(true);
+	await expect(again.getByLabel("Column name")).toHaveValue("Parked in Files");
+	await button(w, "Show files").click();
+	await pin.click();
+	await expect.poll(shown).toBe(true);
+	await expect
+		.poll(() =>
+			win.evaluate((w) => w.contentView.children[0].webContents.isFocused()),
+		)
+		.toBe(true);
+	await button(again, "Cancel").click();
+	await d.close();
+});

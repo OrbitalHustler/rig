@@ -8,9 +8,11 @@ Only install local code you trust. The desktop asks for approval of an exact rel
 
 Installing a release makes it available for selection. Existing boards keep their pins. Try a new version on Kitchen, check it and then update Work separately. A compatible rollback keeps the latest board edits. An incompatible storage format requires a migration outside this workflow.
 
-A command issued while the desktop is closed can remain pending. On startup Rig opens Notes and restores the confirmed catalog while it processes pending changes. If Core cannot confirm a switch or detach, the affected app stays unavailable until Rig reconciles the request. Other boards keep working. The desktop coordinates both windows before changing an attachment. Resolve open dialogs and outstanding saves first. If a switch reports an uncertain result, restart Rig before editing. Do not delete a pin to reset an instance.
+A command issued while the desktop is closed can remain pending. On startup Rig opens the note and restores the confirmed catalog while it processes pending changes. If Core cannot confirm a switch or detach, the affected app stays unavailable until Rig reconciles the request. Other boards keep working. The desktop coordinates both windows before changing an attachment. Resolve open dialogs and outstanding saves first. If a switch reports an uncertain result, restart Rig before editing. Do not delete a pin to reset an instance.
 
 ## Manage a node
+
+The file browser lists the attached app alongside **Note** and **History**. You can switch between the board, files and the note without closing your board draft.
 
 Use **Apps** in the node heading to approve a release, attach it, set the opening view, switch versions or detach. Check the version on the intended node before switching. Selecting a previously installed version rolls back that instance. The release list is shared by the profile.
 

@@ -43,3 +43,13 @@ export async function otherWindow(d) {
 	await expect(w.locator("[data-pages-loaded=true]")).toBeVisible();
 	return w;
 }
+
+export async function selectDocument(page, name) {
+	const tree = page.locator(".document-tree");
+	if (!(await tree.isVisible()))
+		await page.getByRole("button", { name: "Show files", exact: true }).click();
+	await tree
+		.locator(":scope > button")
+		.and(page.getByRole("button", { name, exact: true }))
+		.click();
+}

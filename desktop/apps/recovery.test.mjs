@@ -10,7 +10,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { expect } from "@playwright/test";
 import { desktop, seedTree } from "../fixture-pages.mjs";
-import { appDesktop, guest, otherWindow } from "./fixture.mjs";
+import { appDesktop, guest, otherWindow, selectDocument } from "./fixture.mjs";
 
 async function setup(t, app = "kanban") {
 	const source = resolve("examples/apps", app);
@@ -70,8 +70,8 @@ for (const [from, to] of changes)
 		await input.fill("Ready for release");
 		const veto = async () => {
 			if (await a.getByRole("alert").count()) {
-				await button(a, "Notes").click();
-				await button(a, "Board").click();
+				await selectDocument(a, "Note");
+				await selectDocument(a, "Board");
 				await expect(a.getByRole("alert")).toHaveCount(0);
 				await expect(version(a)).toHaveValue(from);
 			}
@@ -106,10 +106,10 @@ for (const [from, to] of changes)
 				await expect(board.getByRole("alert")).toContainText("Unconfirmed", {
 					timeout: 15000,
 				});
-			await button(b, "Notes").click();
+			await selectDocument(b, "Note");
 			await expect.poll(() => board.isClosed()).toBe(true);
 			await veto();
-			await button(b, "Board").click();
+			await selectDocument(b, "Board");
 			board = await open(b);
 			await expect(board.getByRole("alert")).toContainText("Ready for release");
 			expect(
@@ -138,8 +138,8 @@ for (const [from, to] of changes)
 				async () => (await (await fetch("/api/state")).json()).revision,
 			),
 		).toBe(1);
-		await button(b, "Notes").click();
-		await button(b, "Board").click();
+		await selectDocument(b, "Note");
+		await selectDocument(b, "Board");
 		board = await open(b);
 		await expect(board.getByRole("alert")).toContainText("Ship Friday");
 		await button(board, "Retry").click();
@@ -179,7 +179,7 @@ for (const app of ["counter", "kanban"])
 		await expect(
 			button(board, app === "kanban" ? "Rename Done" : "Increment"),
 		).toBeEnabled();
-		await button(a, "Notes").click();
+		await selectDocument(a, "Note");
 		await expect(d.body()).toHaveText("Notes stay");
 		await d.close();
 	});
@@ -237,7 +237,7 @@ for (const [from, to] of changes)
 		await expect(button(b, "Retry")).toHaveCount(0);
 		await expect(a.getByRole("alert")).toContainText("Restart Rig");
 		await expect(button(a, "Retry")).toHaveCount(0);
-		await button(a, "Notes").click();
+		await selectDocument(a, "Note");
 		await expect(d.body()).toHaveText("Notes stay");
 		await d.close();
 		const w = await d.launch();
@@ -325,7 +325,7 @@ test("a disconnected rename survives Notes and navigation at its original revisi
 	process.kill(Number(backend), "SIGKILL");
 	const dialog = first.getByRole("dialog");
 	await expect(dialog).toContainText("Disconnected");
-	await button(a, "Notes").click();
+	await selectDocument(a, "Note");
 	await expect(d.body()).toBeFocused();
 	await d.body().press("Control+End");
 	await a.keyboard.insertText(" here");
@@ -370,7 +370,7 @@ test("a disconnected rename survives Notes and navigation at its original revisi
 	await expect(button(first, "Rename From other window")).toBeEnabled();
 	await button(first, "Rename From other window").click();
 	await button(first, "Cancel").click();
-	await button(a, "Notes").click();
+	await selectDocument(a, "Note");
 	await expect.poll(() => first.isClosed()).toBe(true);
 	await expect(d.body()).toHaveText("Notes stay here");
 	await d.close();
@@ -390,7 +390,7 @@ test("normal quit and launcher drain protect a failed second-window edit on Note
 	await expect(board.getByRole("alert")).toContainText(
 		"Could not save locally",
 	);
-	await button(b, "Notes").click();
+	await selectDocument(b, "Note");
 	await expect.poll(() => board.isClosed()).toBe(true);
 	await d.requestClose();
 	expect((await warning()).detail).toContain("second window");
@@ -401,7 +401,7 @@ test("normal quit and launcher drain protect a failed second-window edit on Note
 	await button(b, "Edit here").click();
 	await b.getByLabel("Node title").fill("Still editable");
 	await d.saved();
-	await button(b, "Board").click();
+	await selectDocument(b, "Board");
 	const restored = await open(b);
 	await expect(restored.getByRole("alert")).toContainText("Send once Ω");
 	expect(await restored.evaluate(() => window.rigPendingCommand)).toEqual(
@@ -500,11 +500,11 @@ test("a failed handoff keeps the live guest and vetoes closure until inspection 
 			return inspect(code, ...args);
 		};
 	});
-	await button(a, "Notes").click();
+	await selectDocument(a, "Note");
 	await expect.poll(() => win.evaluate((w) => w.inspectCount)).toBe(1);
 	expect(d.probe(d.probe().instance).status).toBe("veto");
 	expect((await warning()).detail).toContain("Could not check");
-	await button(a, "Board").click();
+	await selectDocument(a, "Board");
 	expect((await open(a)).url()).toBe(board.url());
 	await expect(board.getByLabel("Column name")).toHaveValue(
 		"Still in the dialog",
@@ -559,15 +559,15 @@ test("a CLI detach cannot retire a parked production app until the draft is reso
 		),
 	).toEqual({});
 	await change("attach", "applied", "checklist", "1.0.0");
-	const app = button(a, "Release checklist");
-	await app.click();
+	const app = a.locator(".application-entry");
+	await selectDocument(a, "Release checklist");
 	await expect.poll(async () => !!(await guest(d, a))).toBe(true);
 	const form = await guest(d, a);
 	await form.getByLabel("Draft").fill("Still typing");
-	await button(a, "Notes").click();
+	await selectDocument(a, "Note");
 	await change("detach", "rejected");
 	await expect(d.body()).toHaveText("Keep this");
-	await app.click();
+	await selectDocument(a, "Release checklist");
 	await expect(form.getByLabel("Draft")).toHaveValue("Still typing");
 	await form.getByLabel("Draft").fill("");
 	await change("detach", "applied");

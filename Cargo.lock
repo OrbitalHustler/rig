@@ -1213,6 +1213,7 @@ dependencies = [
  "base64",
  "fastrand",
  "futures-util",
+ "image",
  "libc",
  "rig-rules",
  "rusqlite",

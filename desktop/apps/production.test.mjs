@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { expect } from "@playwright/test";
 import { desktop, seedTree } from "../fixture-pages.mjs";
-import { guest } from "./fixture.mjs";
+import { guest, selectDocument } from "./fixture.mjs";
 
 test("an installed release requires approval, retains edits and pins only the chosen node", async (t) => {
 	const d = desktop(t);
@@ -33,7 +33,10 @@ test("an installed release requires approval, retains edits and pins only the ch
 		external || "examples/apps/kanban",
 		board,
 	]);
-	let w = await d.launch();
+	const folder = join(d.profile, "nodes/1");
+	mkdirSync(folder, { recursive: true });
+	writeFileSync(join(folder, "plan.md"), "# Release plan");
+	let w = await d.launch(d.profile, undefined, [1600, 900]);
 	await w.locator("#page-1").click();
 	const catalog = () => w.evaluate(() => window.localApps.catalog());
 	const manage = async (operation) => {
@@ -59,9 +62,7 @@ test("an installed release requires approval, retains edits and pins only the ch
 	}
 	async function open(node, name = "Kanban") {
 		await w.locator(`#page-${node}`).click();
-		const button = w.getByRole("button", { name, exact: true });
-		await expect(button).toBeVisible();
-		await button.click();
+		await selectDocument(w, name);
 		await expect.poll(async () => !!(await guest(d, w))).toBe(true);
 		const page = await guest(d, w);
 		page.setDefaultTimeout(5000);
@@ -94,6 +95,22 @@ test("an installed release requires approval, retains edits and pins only the ch
 		checklist.getByRole("heading", { name: "Release checklist" }),
 	).toBeVisible();
 	let work = await open(1);
+	// A real file, History and a parked board edit share one document pane.
+	const pin = (name) => w.getByRole("button", { name, exact: true });
+	await work.getByRole("button", { name: "Rename Done" }).click();
+	await work.getByLabel("Column name").fill("Review later");
+	await pin("plan.md").click();
+	await expect(w.locator(".file-view")).toContainText("Release plan");
+	await expect.poll(async () => !!(await guest(d, w))).toBe(false);
+	await pin("History").click();
+	await expect(pin("History")).toHaveAttribute("aria-current", "true");
+	await selectDocument(w, "Kanban");
+	await expect.poll(async () => !!(await guest(d, w))).toBe(true);
+	work = await guest(d, w);
+	await expect(work.getByLabel("Column name")).toHaveValue("Review later");
+	await work.getByRole("button", { name: "Cancel" }).click();
+	await d.shot("files-with-app");
+	await d.windowShot(work, "board-in-files");
 	await work.getByLabel("Move #3").selectOption({ label: "Done" });
 	const done = (page) =>
 		page

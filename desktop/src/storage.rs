@@ -63,6 +63,12 @@ pub enum PageOperation {
         command: PageCommand,
         publication: Publication,
     },
+    NodeGit {
+        request: conversations::folders::Changes,
+    },
+    NodeFiles {
+        request: conversations::node_files::Request,
+    },
     PageHistory {
         command: PageCommand,
     },
@@ -118,6 +124,8 @@ impl PageOperation {
             Self::SeeHistory { .. } => "seeHistory",
             Self::Snapshot => "snapshot",
             Self::Command { .. } => "command",
+            Self::NodeGit { .. } => "nodeGit",
+            Self::NodeFiles { .. } => "nodeFiles",
             Self::PageHistory { .. } => "pageHistory",
             Self::NodeDraft { .. } => "nodeDraft",
             Self::Remember { .. } => "remember",
@@ -184,7 +192,9 @@ impl PageOperation {
                                 | PageCommand::Version { .. }
                                 | PageCommand::Revert { .. }
                         ),
-                Self::List
+                Self::NodeGit { .. }
+                | Self::NodeFiles { .. }
+                | Self::List
                 | Self::Snapshot
                 | Self::Dashboard
                 | Self::Workspaces { .. }
@@ -207,6 +217,12 @@ impl PageOperation {
         if role == StoragePeer::Window {
             self.validate_input()?;
         }
+        if let Self::NodeGit { request } = self {
+            return request.read(&store.reader);
+        }
+        if let Self::NodeFiles { request } = self {
+            return request.read(&store.reader);
+        }
         let _foreground = matches!(
             &self,
             Self::Act { .. }
@@ -225,6 +241,7 @@ impl PageOperation {
         })?;
         let value = match self {
             Self::App(request) => request.execute(&mut pages.0)?,
+            Self::NodeGit { .. } | Self::NodeFiles { .. } => unreachable!(),
             Self::Team { request, from } => return request.execute(store, &mut pages.0, from),
             Self::Deliver(delivery) => delivery.execute(store, &mut pages.0)?,
             Self::Act { rig, request } => return request.execute(&store.see, &mut pages.0, &rig),

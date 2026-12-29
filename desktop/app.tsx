@@ -14,8 +14,8 @@ import { tags } from "@lezer/highlight";
 import { useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { AppAction, useCatalog } from "./apps/Manager";
-import { Work } from "./apps/Work";
+import { AppAction, appError, useCatalog } from "./apps/Manager";
+import { useApplication } from "./apps/Work";
 import { key as targetKey } from "./beside/related";
 import { Conversations } from "./conversations";
 import type { Target } from "./dashboard/contract";
@@ -31,6 +31,8 @@ import { JournalRecovery } from "./journal-auto";
 import { Actions, Marks } from "./marks";
 import type { ShowMenu } from "./node-tree";
 import { revealPage } from "./node-tree";
+import { Documents } from "./nodes/Documents";
+import { Git } from "./nodes/Git";
 import { type Linked, linked } from "./nodes/linked";
 import { NodePage } from "./nodes/NodePage";
 import { PageHistory } from "./page-history";
@@ -160,22 +162,23 @@ function NodeBody({
 	const initial = useRef(page);
 	const reset = workspace.resets.get(page.id);
 	const applied = useRef(reset);
+	const startEditing = useRef<(() => void) | null>(null);
 	const host = useRef<HTMLDivElement>(null);
 	const title = useRef<HTMLInputElement>(null);
 	const titleSelection = useRef<
 		[number, number, "forward" | "backward" | "none"] | null
 	>(null);
 	const view = useRef<EditorView | null>(null);
-	const selectNotes = useRef<(() => void) | null>(null);
-	function focusNotes() {
-		// Remove inert before focusing, in the same event as the title's
-		// Enter. The next keystroke can arrive before the next frame.
-		if (selectNotes.current) {
-			flushSync(selectNotes.current);
-			// Chromium can clear a hidden selection without notifying CodeMirror.
-			// Let it read the DOM before restoring its retained range on focus.
-			document.dispatchEvent(new Event("selectionchange"));
-		}
+	const application = useApplication(
+		flank ? undefined : page.id,
+		catalog,
+		workspace,
+	);
+	const issue = appError(catalog, page.id);
+	function focusNote() {
+		// Chromium can clear the hidden selection without notifying CodeMirror.
+		// Refresh its DOM cache before restoring the retained range on focus.
+		document.dispatchEvent(new Event("selectionchange"));
 		view.current?.focus();
 	}
 	useLayoutEffect(() => {
@@ -376,7 +379,7 @@ function NodeBody({
 								onKeyDown={(event) => {
 									if (event.key === "Enter" && !event.nativeEvent.isComposing) {
 										event.preventDefault();
-										focusNotes();
+										startEditing.current?.();
 									}
 								}}
 							/>
@@ -384,25 +387,36 @@ function NodeBody({
 							{catalog !== undefined && (
 								<AppAction node={page.id} catalog={catalog} />
 							)}
-							{!flank && !passive && (
-								<PageHistory workspace={workspace} page={page} />
-							)}
 						</div>
 					}
 				>
-					{flank || !window.localApps ? (
-						<div className="editor" ref={host} />
-					) : (
-						<Work
-							catalog={catalog}
-							node={page.id}
-							workspace={workspace}
-							selectNotes={selectNotes}
-							focusNotes={focusNotes}
-						>
-							<div className="editor" ref={host} />
-						</Work>
+					{issue && (
+						<div role="alert" className="app-notice">
+							{issue}
+						</div>
 					)}
+					<Documents
+						application={application}
+						git={<Git workspace={workspace} node={page.id} />}
+						startEditing={startEditing}
+						node={page.id}
+						body={page.body}
+						disabled={!workspace.canManage || !!flank || passive}
+						focus={focusNote}
+						history={(close) => (
+							<PageHistory
+								openJournal={(rig) => {
+									workspace.middle(rig);
+									workspace.journal(rig, true);
+								}}
+								workspace={workspace}
+								page={page}
+								close={close}
+							/>
+						)}
+					>
+						<div className="editor" ref={host} />
+					</Documents>
 				</NodePage>
 			</div>
 		</>

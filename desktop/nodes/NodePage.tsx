@@ -1,6 +1,7 @@
 import { type ReactNode, useReducer, useState } from "react";
 import type { Navigate, Target } from "../dashboard/contract";
 import { Marks } from "../marks";
+import { useScreenshots } from "../Screenshots";
 import "./page.css";
 
 export type Start = {
@@ -41,8 +42,20 @@ export function Starter({
 	const [local] = useState<Draft>(() => ({ text: "", changed: refresh }));
 	const form = draft ?? local;
 	const { text, error, busy, uncertain, pending = [] } = form;
+	const shots = useScreenshots(
+		node.id,
+		text,
+		(value) => {
+			if (form.edit) form.edit(value);
+			else form.text = value;
+			form.error = undefined;
+			form.pending = undefined;
+			form.changed();
+		},
+		!!busy || !!uncertain,
+	);
 	async function send() {
-		if (busy || !text.trim()) return;
+		if (busy || shots.pending || !text.trim()) return;
 		const request = uncertain ?? {
 			key: form.key ?? crypto.randomUUID(),
 			text,
@@ -76,6 +89,7 @@ export function Starter({
 			}}
 		>
 			{error && <div role="status">{error}</div>}
+			{shots.tray}
 			<textarea
 				aria-label={
 					node.name
@@ -88,15 +102,7 @@ export function Starter({
 						: "Start a conversation"
 				}
 				rows={1}
-				readOnly={!!busy || !!uncertain}
-				value={text}
-				onChange={(e) => {
-					if (form.edit) form.edit(e.target.value);
-					else form.text = e.target.value;
-					form.error = undefined;
-					form.pending = undefined;
-					form.changed();
-				}}
+				{...shots.field}
 				onKeyDown={(e) => {
 					if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
 						e.preventDefault();
@@ -109,7 +115,7 @@ export function Starter({
 				aria-label={
 					pending.length || uncertain || busy ? undefined : "Send first message"
 				}
-				disabled={!!busy || !text.trim()}
+				disabled={!!busy || shots.pending || !text.trim()}
 			>
 				{busy
 					? "Checking…"

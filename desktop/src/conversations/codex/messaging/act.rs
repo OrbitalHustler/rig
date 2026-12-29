@@ -23,6 +23,7 @@ mod adapter;
 mod approval;
 mod lane;
 pub(crate) mod legacy;
+pub(crate) mod screenshots;
 pub mod talk;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -226,6 +227,8 @@ impl Saved {
 
 // Deliberately not Clone, persisted or reconstructed by recovery.
 struct Permit {
+    expected: Vec<Value>,
+    input: Vec<Value>,
     request: Send,
     current: Current,
 }
@@ -321,9 +324,13 @@ fn claim(
             &request.client,
         )?;
     }
+    let expected = screenshots::input(&tx, &request)?;
+    let input = screenshots::inline(&expected)?;
     tx.commit()?;
     live.submissions.insert(request.client.clone(), None);
     Ok(Some(Permit {
+        expected,
+        input,
         request,
         current: state,
     }))

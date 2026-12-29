@@ -5,8 +5,15 @@ use ts_rs::TS;
 #[derive(Serialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Part {
-    Text { text: String },
-    Image { label: String },
+    Text {
+        text: String,
+    },
+    Image {
+        label: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        source: Option<String>,
+    },
 }
 
 #[derive(Serialize, TS)]

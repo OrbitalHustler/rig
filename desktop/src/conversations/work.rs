@@ -88,10 +88,12 @@ pub(crate) fn notes(db: &Connection, node: i64) -> Result<Vec<Value>> {
         "SELECT j.*, c.number, n.name
         FROM journal j JOIN conversations c ON c.rig=j.rig AND c.session=j.thread
         LEFT JOIN conversation_names n ON n.rig=c.rig
-        WHERE j.body IS NOT NULL AND EXISTS(
-            SELECT 1 FROM links l WHERE l.rig=j.rig AND l.node=? AND j.first_turn_id>=l.first_turn
-               AND (l.ended IS NULL OR j.last_turn_id<=l.last_turn))
-        ORDER BY j.timestamp_ms DESC, j.stop DESC",
+        WHERE j.body IS NOT NULL AND (EXISTS(
+            SELECT 1 FROM journal_pages p WHERE p.page=?1 AND p.rig=j.rig AND p.stop=j.stop)
+        OR EXISTS(
+            SELECT 1 FROM links l WHERE l.rig=j.rig AND l.node=?1 AND j.first_turn_id>=l.first_turn
+               AND (l.ended IS NULL OR j.last_turn_id<=l.last_turn)))
+        ORDER BY j.timestamp_ms DESC, j.stop DESC, j.rig",
     )?;
     Ok(stmt
         .query_map([node], |r| {

@@ -3,6 +3,8 @@ const {
 	app,
 	BrowserWindow,
 	clipboard,
+	ClipboardItem,
+	nativeImage,
 	Menu,
 	ipcMain,
 	screen,
@@ -257,6 +259,23 @@ function openWindow(diagnostics) {
 		});
 	}
 	let stopping = false;
+	const shots = require("./screenshots.cjs")(directory, nativeImage);
+	const clean = () =>
+		shots.clean().catch(() => console.warn("Screenshot cleanup deferred"));
+	void clean();
+	setInterval(clean, 3600000).unref();
+	ipcMain.handle("screenshot", async (event, op, value) => {
+		if (!trusted(event) || stopping || closing) throw Error("Unavailable");
+		if (op === "save") return shots.save(value);
+		if (op === "preview") return shots.preview(value);
+		if (op === "copy")
+			return clipboard.write([
+				new ClipboardItem({
+					"image/png": await shots.original(value),
+				}),
+			]);
+		throw Error("Invalid screenshot operation");
+	});
 	function announce(name, value) {
 		if (stopping) return;
 		if (!contents.isDestroyed()) contents.send(name, value);
@@ -478,6 +497,31 @@ function openWindow(diagnostics) {
 		)
 			throw new Error("Invalid working link");
 		return { op: "workLink", rig, node, previous, open };
+	});
+	handle("nodeGit", ({ node, checkout, committed, file }) => {
+		const path = (v) =>
+			typeof v === "string" && v.length <= 4095 && !v.includes("\0");
+		if (
+			!validPage(node) ||
+			!path(checkout) ||
+			typeof committed !== "boolean" ||
+			(file !== null && !path(file))
+		)
+			throw new Error("Invalid comparison");
+		return { op: "nodeGit", request: { node, checkout, committed, file } };
+	});
+	handle("nodeFiles", ({ node, expanded, selected, prepare }) => {
+		const path = (value) => typeof value === "string" && value.length <= 4095;
+		if (
+			!validPage(node) ||
+			!Array.isArray(expanded) ||
+			expanded.length > 32 ||
+			!expanded.every(path) ||
+			(selected !== null && !path(selected)) ||
+			typeof prepare !== "boolean"
+		)
+			throw new Error("Invalid file request");
+		return { op: "nodeFiles", request: { node, expanded, selected, prepare } };
 	});
 	handle("pageHistory", (command) => ({ op: "pageHistory", command }));
 	handle("save", ({ id, parent, title, body, revision }) => ({

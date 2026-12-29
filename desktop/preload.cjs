@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld("diagnostics", {
 contextBridge.exposeInMainWorld("pages", {
 	workspaces: (refresh) => ipcRenderer.invoke("workspaces", refresh),
 	copyFolder: (path) => ipcRenderer.invoke("copyFolder", path),
+	screenshot: (op, value) => ipcRenderer.invoke("screenshot", op, value),
 	copyNodeNumber: (id) => ipcRenderer.invoke("copyNodeNumber", id),
 	frame: (action) => ipcRenderer.send("frame", action),
 	conversation: (request) => ipcRenderer.invoke("conversation", request),
@@ -53,6 +54,8 @@ contextBridge.exposeInMainWorld("pages", {
 	remember: (layout) => ipcRenderer.invoke("remember", layout),
 	change: (request) => ipcRenderer.invoke("change", request),
 	create: (request) => ipcRenderer.invoke("create", request),
+	nodeGit: (request) => ipcRenderer.invoke("nodeGit", request),
+	nodeFiles: (request) => ipcRenderer.invoke("nodeFiles", request),
 	pageHistory: (command) => ipcRenderer.invoke("pageHistory", command),
 	save: (page) => ipcRenderer.invoke("save", page),
 	onClose: (drain) => {

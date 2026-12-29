@@ -421,6 +421,8 @@ async function sharedDaemon(t, home) {
 					}
 					return send(result);
 				}
+				case "thread/images/read":
+					return fixture.image(params, send);
 				case "thread/items/read":
 				case "thread/items/list": {
 					if (params.itemIds && !params.deferOutput) {

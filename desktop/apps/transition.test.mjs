@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { expect } from "@playwright/test";
 import { desktop, seedTree, stopTrial, trial } from "../fixture-pages.mjs";
-import { guest } from "./fixture.mjs";
+import { guest, selectDocument } from "./fixture.mjs";
 
 const first = "1.0.0";
 const next = "2.0.0";
@@ -133,7 +133,7 @@ else:
 	async function open(win, node, version = first) {
 		await win.locator(`#page-${node}`).click();
 		await expect(pin(win)).toHaveText(`v${version}`);
-		await appButton(win).click();
+		await selectDocument(win, "Counter");
 		await expect.poll(async () => !!(await guest(d, win))).toBe(true);
 		const page = await guest(d, win);
 		await expect(page).toHaveTitle(`Counter ${version}`);
@@ -208,7 +208,7 @@ for (const kind of ["switch", "detach"])
 		await expect(win.getByRole("alert")).toHaveCount(0);
 		if (kind === "switch") {
 			await open(win, 1, next);
-			await win.getByRole("button", { name: "Notes", exact: true }).click();
+			await selectDocument(win, "Note");
 		} else {
 			await expect(appButton(win)).toHaveCount(0);
 			await expect(pin(win)).toHaveCount(0);
@@ -273,7 +273,7 @@ test("pending worker health checks do not delay the startup probe or Notes", asy
 		"desktop exceeded the launcher deadline",
 	);
 	await win.locator("#page-3").click();
-	await win.getByRole("button", { name: "Notes", exact: true }).click();
+	await selectDocument(win, "Note");
 	await editNotes(d, 3);
 	assert.equal(status(requests[2]), "pending");
 	await expect

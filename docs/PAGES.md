@@ -4,9 +4,21 @@ Start with a blank Markdown page. Write a thought, delegate a paragraph and put 
 
 These are interaction ideas to try. The [roadmap](PLAN.md) sets implementation scope. The [conversation design](CONVERSATIONS.md) explains how agents work together.
 
+## Files
+
+Show files opens the node folder. If it does not exist, choose Create folder. Use the copy icon beside Files to copy its path. Moving or renaming the node leaves that path intact. Note remains the editable SQLite document even if the folder contains README.md.
+
+Expand a folder and select a file for a read-only preview. Text and Markdown refresh while open and on return. Links and special files stay unavailable. The preview limit is 256 KiB. Listings examine at most 512 entries per directory and 2,048 overall, with 32 expanded folders and up to 32 path components. A partial listing says so.
+
+Starting a Codex conversation from a node includes its folder in the conversation’s workspace. With workspace-write enabled, the agent can save shared files there. Its original working directory stays the same. Linking a conversation later does not add access.
+
+Choose **Show files → Git** to inspect checkouts recorded during work on this node. Select a conversation number to open its chat. **Local vs HEAD** shows staged and unstaged changes together and lists untracked files by name. **Commits since main** compares the branch tip with its common ancestor with local main. Select a tracked path to read its patch. **Refresh** checks again. The view shows up to 500 paths and 256 KiB per patch. It skips submodule changes.
+
 ## Markdown editing history
 
-**History** beside the title saves pending edits and compares a selected version with Current. Red lines go away and green lines come back. **Bring back** restores the title and Markdown together. To undo it, bring back the version it replaced. If the page changes while you compare, reopen History before deciding.
+**History** saves pending edits and shows note revisions and journal entries together, newest first. It includes entries from work on the node and entries linked to it directly. An entry that qualifies both ways appears once. Select an entry to read it, then choose **Open journal** to visit the source conversation. **Earlier versions** loads more revisions into the same timeline.
+
+Select a revision to compare it with Current. Red lines go away and green lines come back. **Bring back** restores the title and Markdown together. To undo it, bring back the version it replaced. If the page changes while you compare, reopen History before deciding.
 
 History keeps the last edit of each sitting. Edits less than 15 minutes apart stay together across restarts. Creation, copies, command publications and restorations each stand alone. Older pages start with **Before history**. Deleting a page keeps its history. Restore the page in the tree to open it again.
 

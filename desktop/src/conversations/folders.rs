@@ -407,6 +407,38 @@ pub(crate) fn list(db: &Connection) -> Result<Vec<Value>> {
     Ok(out.into_values().collect())
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Changes {
+    node: i64,
+    checkout: String,
+    committed: bool,
+    file: Option<String>,
+}
+impl Changes {
+    pub(crate) fn read(self, reader: &super::RollbackReader) -> Result<Value> {
+        let db = reader.connection()?;
+        ensure!(crate::pages::visible(&db, self.node)?, "Missing node");
+        ensure!(
+            db.query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM folder_use u JOIN folder_state s ON s.path=u.path
+                    JOIN conversations c ON u.rig=c.rig AND u.thread=c.session
+                    JOIN links l ON l.rig=u.rig AND u.turn>=l.first_turn
+                    AND (l.ended IS NULL OR u.turn<=l.last_turn)
+                    WHERE l.node=? AND u.path=? AND s.info IS NOT NULL
+                )",
+                params![self.node, self.checkout],
+                |r| r.get::<_, bool>(0)
+            )?,
+            "Unknown workspace"
+        );
+        drop(db);
+        ensure!(crate::profile::directory(&self.checkout), "Checkout moved");
+        git::changes(&self.checkout, self.committed, self.file.as_deref())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -344,8 +344,9 @@ impl Reader<'_> {
     pub(in crate::conversations::codex) fn read(
         &self,
         earlier: Option<&Edge>,
-        call: impl FnMut(&str, Value) -> Result<Value>,
+        mut call: impl FnMut(&str, Value) -> Result<Value>,
     ) -> Result<Page> {
+        let mut images = vec![];
         let mut folders = vec![];
         let mut users = Vec::new();
         let mut running = None;
@@ -353,7 +354,7 @@ impl Reader<'_> {
         let slice = slice(
             self.thread,
             earlier,
-            call,
+            &mut call,
             |header, entries, latest, at_end, complete| {
                 let turn = id(header)?;
                 let phase = facts::turn(header, None)?.phase;
@@ -368,6 +369,23 @@ impl Reader<'_> {
                     let item = &entry["item"];
                     let key = id(item)?;
                     if item["type"] == "userMessage" {
+                        for (index, part) in item["content"]
+                            .as_array()
+                            .context("Missing content")?
+                            .iter()
+                            .enumerate()
+                        {
+                            if part["type"] == "image"
+                                && let Some(reference) = part.get("imageRef")
+                            {
+                                images.push((
+                                    turns.len(),
+                                    items.len(),
+                                    index,
+                                    reference["sourceKey"].clone(),
+                                ));
+                            }
+                        }
                         users.push(json!({"turn":turn,"item":key,"client":item["clientId"],
                          "texts":item["content"].as_array().context("Invalid input")?.iter()
                            .filter(|p|p["type"]=="text").map(|p| &p["text"]).collect::<Vec<_>>()}));
@@ -413,6 +431,22 @@ impl Reader<'_> {
                 Ok(())
             },
         )?;
+        // Keep the page request small. Fetch only the saved user images on
+        // this page, using trusted turn and item IDs. A missing image must
+        // not prevent the rest of the transcript from being read.
+        for (t, i, index, source_key) in images {
+            let turn = &mut turns[t];
+            let item = &mut turn.items[i];
+            if let Body::Message { parts, .. } = &mut item.body
+                && let Some(Part::Image { source, .. }) = parts.get_mut(index)
+                && let Ok(reply) = call(
+                    "thread/images/read",
+                    json!({"threadId":self.thread,"turnId":turn.id,"itemId":item.id,"index":index,"sourceKey":source_key}),
+                )
+            {
+                *source = reply["url"].as_str().and_then(project::preview);
+            }
+        }
         Ok(Page {
             folders,
             turns,

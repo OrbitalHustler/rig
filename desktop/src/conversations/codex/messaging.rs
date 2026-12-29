@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 pub(crate) mod act;
 mod history;
+
 mod usage;
 
 pub enum Operation<'a> {
@@ -105,13 +106,11 @@ pub(crate) fn execute(
     Ok(Outcome::Success(output))
 }
 
-fn receipt(reply: Value, client: &str, text: &str) -> Result<String> {
+fn receipt(reply: Value, client: &str, expected: &[Value]) -> Result<String> {
     let q = &reply["queuedSubmission"];
     ensure!(
         q["clientUserMessageId"] == client
-            && q["input"]
-                .as_array()
-                .is_some_and(|v| v.len() == 1 && v[0]["type"] == "text" && v[0]["text"] == text),
+            && act::screenshots::matches(&q["input"], expected, None),
         "Mismatched receipt"
     );
     Ok(q["id"]
@@ -243,7 +242,13 @@ mod tests {
     #[test]
     fn receipt_matches_the_submission() {
         let q = json!({"id":"queue","clientUserMessageId":"key","input":[{"type":"text","text":"hello"}]});
-        let check = |entry: Value| receipt(json!({"queuedSubmission":entry}), "key", "hello");
+        let check = |entry: Value| {
+            receipt(
+                json!({"queuedSubmission":entry}),
+                "key",
+                &[json!({"type":"text","text":"hello"})],
+            )
+        };
         assert_eq!(check(q.clone()).unwrap(), "queue");
         for field in ["id", "clientUserMessageId", "input"] {
             let mut changed = q.clone();

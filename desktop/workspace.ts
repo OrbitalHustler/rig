@@ -93,11 +93,16 @@ declare global {
 		pages: SeeBridge & {
 			copyFolder(path: string): Promise<void>;
 			workspaces(refresh: boolean): Promise<boolean | undefined>;
+			screenshot(op: "save", value: Uint8Array): Promise<string>;
+			screenshot(op: "preview", id: string): Promise<string>;
+			screenshot(op: "copy", id: string): Promise<void>;
 			copyNodeNumber(id: number): Promise<void>;
 			frame(
 				action: "minimize" | "maximize" | "close" | "single" | "other",
 			): void;
 			act: import("./writing/session").ActBridge["act"];
+			nodeGit: import("./nodes/Git").ReadChanges;
+			nodeFiles: import("./nodes/files").ReadFiles;
 			pageHistory: import("./page-history").HistoryRequests;
 			workLink(change: import("./work-links").WorkChange): Promise<boolean>;
 			journalLinks(

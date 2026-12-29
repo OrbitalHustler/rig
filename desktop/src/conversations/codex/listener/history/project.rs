@@ -17,13 +17,39 @@ fn text(s: &str) -> Part {
 fn image() -> Part {
     Part::Image {
         label: "Image".into(),
+        source: None,
     }
+}
+// Never fetch remote URLs or expose local paths. Bound both the decoder
+// and the serialized preview returned with the conversation page.
+pub(super) fn preview(url: &str) -> Option<String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use image::{ImageFormat, ImageReader, Limits};
+    use std::io::Cursor;
+    const PREFIX: &str = "data:image/png;base64,";
+    let data = url.strip_prefix(PREFIX)?;
+    if data.len() > 24 * 1024 * 1024 {
+        return None;
+    }
+    let mut reader =
+        ImageReader::with_format(Cursor::new(STANDARD.decode(data).ok()?), ImageFormat::Png);
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let img = reader.decode().ok()?.thumbnail(240, 150);
+    let mut out = Cursor::new(Vec::new());
+    img.write_to(&mut out, ImageFormat::Png).ok()?;
+    Some(format!("{PREFIX}{}", STANDARD.encode(out.into_inner())))
 }
 fn input(p: &Value) -> Result<Part> {
     Ok(match field(p, "type")? {
         "text" => text(field(p, "text")?),
         "mention" | "skill" => text(field(p, "name")?),
-        "image" | "localImage" => image(),
+        "image" => Part::Image {
+            label: "Image".into(),
+            source: p["url"].as_str().and_then(preview),
+        },
+        "localImage" => image(),
         _ => text("Unsupported attachment"),
     })
 }

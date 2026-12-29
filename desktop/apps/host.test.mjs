@@ -13,7 +13,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { expect } from "@playwright/test";
 import { fixtureRequest } from "../fixture-pages.mjs";
-import { appDesktop, guest, otherWindow } from "./fixture.mjs";
+import { appDesktop, guest, otherWindow, selectDocument } from "./fixture.mjs";
 
 function fixture(t) {
 	const dir = mkdtempSync("/tmp/rig-bundle-");
@@ -51,7 +51,7 @@ function fixture(t) {
 
 const version = (w) => w.getByLabel("App version");
 const button = (w, name) => w.getByRole("button", { name, exact: true });
-const notes = (w) => button(w, "Notes").click();
+const notes = (w) => selectDocument(w, "Note");
 const node = (w, id) => w.locator(`#page-${id}`).click();
 
 async function loaded(d, w, release = "1.0.0") {
@@ -74,7 +74,7 @@ async function checkOverlays(w, win) {
 	await expect.poll(visible).toBe(false);
 	await w.keyboard.press("Escape");
 	await expect.poll(visible).toBe(true);
-	await button(w, "Sample").click();
+	await selectDocument(w, "Sample");
 	await win.evaluate((w) => {
 		const guest = w.contentView.children[0].webContents;
 		guest.sendInputEvent({
@@ -153,7 +153,7 @@ test("native guest tracks the document, menus, shortcuts and crash recovery with
 			.toEqual(["Final wave", "backward"]);
 	};
 	async function crash() {
-		await button(w, "Sample").click();
+		await selectDocument(w, "Sample");
 		const app = await loaded(d, w);
 		await win.evaluate((w) => {
 			const pid = w.contentView.children[0].webContents.getOSProcessId();
@@ -172,7 +172,7 @@ test("native guest tracks the document, menus, shortcuts and crash recovery with
 	await checkNotes();
 	await d.shot("notes");
 
-	await button(w, "Sample").click();
+	await selectDocument(w, "Sample");
 	const original = await loaded(d, w);
 	await button(w, "New space").click();
 	await w.getByLabel("Name of the space").fill("Coast");
@@ -291,7 +291,7 @@ test("a release switch replaces only the selected attachment in every window", a
 	const draft = b.locator(".node-start textarea");
 	await draft.fill("Unsent message");
 	await expect(b.locator("footer output")).toHaveText("Saved");
-	await button(b, "Sample").click();
+	await selectDocument(b, "Sample");
 	const other = await loaded(d, b);
 	await b.locator(".session-open").click();
 	const chat = b.locator(".here .chat");
@@ -377,7 +377,7 @@ test("two counter views share updates, release the idle server and reopen after 
 			n.endsWith(".sock"),
 		);
 	await expect.poll(sockets).toHaveLength(0);
-	await button(a, "Counter").click();
+	await selectDocument(a, "Counter");
 	await count(await loaded(d, a), "2");
 	await d.crash();
 	const reopened = await d.launch();
@@ -443,7 +443,7 @@ test("a counter switch waits for the other view's durable intent and retains pos
 	await version(a).selectOption("1.1.0");
 	await expect(a.getByRole("alert")).toContainText("Resolve pending");
 	await loaded(d, a);
-	await button(b, "Counter").click();
+	await selectDocument(b, "Counter");
 	const pending = await loaded(d, b);
 	await button(pending, "Retry").click();
 	await expect(button(pending, "Increment")).toBeEnabled();

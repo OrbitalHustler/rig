@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { expect } from "@playwright/test";
 import { openRenderer } from "../renderer-fixture.mjs";
+import { selectDocument } from "./fixture.mjs";
 
 const original = {
 	id: "board",
@@ -143,13 +144,16 @@ test("approval, attach and detach keep Notes mounted through an interrupted save
 	await expect(dialog).toContainText("Detaching keeps");
 	await click("Close");
 	await expect(notes).toHaveText("A note in progress");
-	await expect(button("Notes")).toHaveAttribute("aria-pressed", "true");
+	await expect(page.locator(".document-tree > button").first()).toHaveAttribute(
+		"aria-current",
+		"true",
+	);
 	await shot("attached");
-	await click("Board");
+	await selectDocument(page, "Board");
 	await expect.poll(() => page.evaluate(() => window.visible)).toBe(true);
 	await click("Apps");
 	await expect.poll(() => page.evaluate(() => window.visible)).toBe(false);
-	await click("Open Notes by default");
+	await click("Open Note by default");
 	assert.deepEqual((await calls()).at(-1), {
 		...request,
 		kind: "default",
@@ -211,7 +215,7 @@ test("approval, attach and detach keep Notes mounted through an interrupted save
 		"unmount",
 		[1, token, "work@1"],
 	]);
-	await click("Notes");
+	await selectDocument(page, "Note");
 	await expect(notes).toBeFocused();
 	assert.equal(
 		await page.evaluate(() => getSelection().toString()),
@@ -232,7 +236,7 @@ test("approval, attach and detach keep Notes mounted through an interrupted save
 	});
 	await expect(dialog).toContainText("saved data");
 	await click("Close");
-	await expect(button("Board")).toHaveCount(0);
+	await expect(page.locator(".application-entry")).toHaveCount(0);
 	assert.equal(
 		await notes.evaluate((el) => el === window.originalEditor),
 		true,
@@ -274,14 +278,20 @@ test("CLI requests need exact approval and new defaults take effect on return", 
 		revisions: { 1: 5 },
 	});
 	await click("Close");
-	await expect(button("Static")).toHaveAttribute("aria-pressed", "false");
+	await expect(page.locator(".application-entry")).toHaveAttribute(
+		"aria-current",
+		"false",
+	);
 	await page.locator("#page-2").click();
-	await expect(button("Static")).toHaveCount(0);
+	await expect(page.locator(".application-entry")).toHaveCount(0);
 	await page.locator("#page-1").click();
-	await expect(button("Static")).toHaveAttribute("aria-pressed", "true");
+	await expect(page.locator(".application-entry")).toHaveAttribute(
+		"aria-current",
+		"true",
+	);
 	await page.evaluate(() => window.receive({ error: "Runtime unavailable" }));
 	await expect(page.getByRole("alert")).toContainText("Runtime unavailable");
-	await click("Notes");
+	await selectDocument(page, "Note");
 	await expect(page.getByLabel("Markdown", { exact: true })).toHaveText(
 		"A note",
 	);

@@ -15,11 +15,11 @@ For conversation experiments, simulate time, agent events, provider responses an
 
 ## Preview first
 
-Use the [review levels](../AGENTS.md#review-checkpoints) before starting. For exploratory UI, build the smallest usable interaction in a worktree with an isolated profile and invented data. Use fixtures for any critical boundary until its proposal clears review. Keep the preview separate from the installed app.
+For exploratory UI, build the smallest usable interaction in a worktree with an isolated profile and invented data. Keep the preview separate from the installed app.
 
 Exercise the interaction in Playwright at wide and narrow widths. Compare the screenshots with the requested reference, including placement and scrolling. Resolve visible differences early. If the reference and brief disagree on a material choice, show Mathieu the discrepancy. With an agreed reference, proceed autonomously.
 
-For an open design choice, show the running preview and the specific decision while changes are cheap. Iterate with focused checks. If asked for a preview only, stop there. Once the interaction is settled, verify the final change and complete the required reviews. Reuse check results for the exact same candidate.
+For an open design choice, show the running preview and the specific decision while changes are cheap. Iterate with focused checks. If asked for a preview only, stop there. Once the interaction is settled, verify the final change. Reuse check results for the exact same candidate.
 
 ## Preserve architecture and ownership
 
@@ -27,7 +27,7 @@ Check the [architecture map](ARCHITECTURE.md) when changing ownership, interface
 
 ## Keep operations correct across interruption
 
-Follow the [supported-use contract](../AGENTS.md#supported-use-contract). For each effect, identify its owner, what confirms it and what survives restart. Test abrupt exit on both sides of confirmation with deterministic gates. Check the visible outcome, reopened state, access proof and effect count.
+Follow the [supported-use contract](#supported-use-contract). For each effect, identify its owner, what confirms it and what survives restart. Test abrupt exit on both sides of confirmation with deterministic gates. Check the visible outcome, reopened state, access proof and effect count.
 
 Preserve a confirmed provider result even if the sender exits or saving its receipt fails. Once execution is possible, missing confirmation means unknown. Never resend an unknown effect automatically. Reconcile from authoritative evidence. Keep drafts across errors, report failures and protect newer decisions from late results.
 
@@ -43,7 +43,7 @@ Write the simplest code that expresses today's behavior. On every change, read t
 
 ## Test the behavior that could break
 
-Start with a supported user action and reproduce the bug end to end. Cover the failure deterministically. Validate user input at entry and test that boundary. Omit tests whose only precondition is [out of scope](../AGENTS.md#supported-use-contract).
+Start with a supported user action and reproduce the bug end to end. Cover the failure deterministically. Validate user input at entry and test that boundary. Omit tests whose only precondition is [out of scope](#supported-use-contract).
 
 | Risk | Evidence |
 | ---| --- |
@@ -98,4 +98,23 @@ These are proposed command names. Document actual prerequisites and runnable exa
 
 Add named scenarios as features arrive. Share setup across manual exploration, browser tests and benchmarks. Preserve sanitized ACP recordings when replay helps reproduce provider behavior. Add inspection commands, snapshots, network fault simulation or a separate agent tool interface only when repeated tasks justify them.
 
-Use [Rig Review](../.agents/skills/rig-review/SKILL.md) at the [required checkpoints](../AGENTS.md#review-checkpoints). A useful review identifies a concrete failure or maintenance cost, a simpler correction and a way to verify it.
+## Supported-use contract
+
+**In scope.** Handle these failures.
+
+- One profile, used by the desktop, CLI, Core, Herdr sidebar and launcher from the same current release, including concurrently.
+- Death of any process at any point, including the desktop, Core, CLI, worker, Herdr, the Codex daemon. Also power loss and OS restart, followed by recovery on the next launch.
+- Provider and network failures, including lost replies, timeouts, daemon restarts, refused requests.
+- Release staging, activation, rollback and backup through rig-deploy.
+- Access boundaries. A caller without proof of access cannot read or act through Core.
+- I/O errors on Rig's own writes, such as a full disk or denied permissions. Report them honestly and keep the user's text. Do not build recovery machinery for them.
+
+**Out of scope.** Omit guards, tests and follow-ups for these scenarios.
+
+- Any process other than a Rig component creating, modifying, replacing, moving, deleting or restoring files inside the profile while any Rig component runs. That covers users editing by hand, the sqlite3 shell, sync tools, backup restores and editors. Rig owns the profile while it runs.
+- A database hand-edited or corrupted beyond what SQLite recovery and the startup integrity check already handle.
+- Malformed input crossing an internal boundary between Rig components. Validate user-supplied input once, where it enters (CLI arguments, renderer requests through preload, provider replies), then pass typed values inward.
+- Mixed versions, older builds and migration from them.
+- Scale beyond a personal profile until pain is measured in real use.
+
+**Structural guarantee replacing per-call checks.** Core holds the exclusive owner lock for a profile, clients hold shared locks, and the launcher takes the exclusive lock and drains clients before it replaces files. Verify a profile's identity once, when a process opens it. Do not re-verify on every request. If a supported path turns out to replace files while a client runs, fix that path so it drains and locks first. Do not compensate with scattered rechecks.

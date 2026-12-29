@@ -1,5 +1,4 @@
 import {
-	type ReactNode,
 	type Ref,
 	useImperativeHandle,
 	useLayoutEffect,
@@ -7,13 +6,7 @@ import {
 	useState,
 } from "react";
 import type { Workspace } from "../workspace";
-import {
-	appError,
-	attached,
-	type Catalog,
-	type Management,
-	releaseOf,
-} from "./Manager";
+import { attached, type Catalog, type Management, releaseOf } from "./Manager";
 import "./work.css";
 
 type Attachment = { name: string; work: boolean; versions: string[] };
@@ -107,43 +100,64 @@ function track(slot: HTMLElement, place: (rect: Bounds | null) => void) {
 	};
 }
 
-export function Work({
-	catalog,
-	node,
-	workspace,
-	children,
-	selectNotes,
-	focusNotes,
-}: {
-	node: number;
-	catalog: Catalog | null | undefined;
-	workspace: Workspace;
-	children: ReactNode;
-	selectNotes: Ref<() => void>;
-	focusNotes: () => void;
-}) {
+// Documents owns selection. Mounting this view begins a visit and leaving
+// it parks the guest. A release switch remounts within the same visit.
+export function useApplication(
+	node: number | undefined,
+	catalog: Catalog | null | undefined,
+	workspace: Workspace,
+) {
 	const apps = window.localApps;
-	// Reserve control height on first render so CodeMirror restores scroll
-	// against the actual viewport, including on return from another space.
 	const [fixture] = useState(() =>
-		apps && "lookup" in apps ? apps.lookup(node) : null,
+		node !== undefined && apps && "lookup" in apps ? apps.lookup(node) : null,
 	);
-	const issue = appError(catalog, node);
+	const focus = useRef<(() => void) | null>(null);
+	if (node === undefined || !apps) return;
 	const instance = catalog && attached(catalog, node);
-	const selection = instance ? `${instance.id}@${instance.version}` : undefined;
 	const release = instance && releaseOf(catalog.releases, instance);
 	const name = fixture?.name ?? release?.name ?? instance?.app;
-	const [identity, identify] = useState(instance?.id);
-	const [visit, show] = useState<string>(() =>
-		fixture?.work || instance?.default === "app" ? crypto.randomUUID() : "",
-	);
+	if (!name) return;
+	return {
+		id: instance?.id ?? String(node),
+		name,
+		version: instance?.version,
+		open: fixture?.work || instance?.default === "app",
+		focus: () => focus.current?.(),
+		view: (
+			<Work
+				node={node}
+				workspace={workspace}
+				focus={focus}
+				selection={instance ? `${instance.id}@${instance.version}` : undefined}
+				fixture={fixture}
+			/>
+		),
+	};
+}
+
+function Work({
+	node,
+	workspace,
+	selection,
+	fixture,
+	focus,
+}: {
+	node: number;
+	workspace: Workspace;
+	selection?: string;
+	fixture: Attachment | null;
+	focus: Ref<() => void>;
+}) {
+	const apps = window.localApps;
+	const [visit, show] = useState(() => crypto.randomUUID());
+	useImperativeHandle(focus, () => () => apps?.focus(visit), [visit]);
 	const [version, setVersion] = useState("");
 	const [restart, setRestart] = useState(false);
 	const [failure, fail] = useState("");
 	const [notice, report] = useState("");
 	const slot = useRef<HTMLDivElement>(null);
 	useLayoutEffect(() => {
-		if (!visit || !apps || !slot.current) return;
+		if (!apps || !slot.current) return;
 		const nav = workspace.navigation;
 		let visible = false;
 		const unmount = apps.mount(
@@ -193,105 +207,46 @@ export function Work({
 		};
 	}, [node, visit, workspace, selection]);
 
-	function choose(app: boolean) {
+	function retry() {
 		fail("");
 		report("");
 		setVersion("");
-		show(app ? crypto.randomUUID() : "");
-	}
-	useImperativeHandle(visit ? selectNotes : null, () => () => choose(false));
-	// A new attachment must never interrupt typing. Apply its default on
-	// the next visit. Default changes and upgrades keep this visit intact.
-	if (identity !== instance?.id) {
-		identify(instance?.id);
-		show("");
-		fail("");
-		report("");
-		setVersion("");
+		show(crypto.randomUUID());
 	}
 	return (
-		<>
-			{apps && name && (
-				<div className="app-controls">
-					<button type="button" aria-pressed={!visit} onClick={focusNotes}>
-						Notes
-					</button>
-					<button
-						type="button"
-						aria-pressed={!!visit}
-						onClick={() => (visit ? apps.focus(visit) : choose(true))}
-					>
-						<span title={name}>{name}</span>
-					</button>
-					{visit && (
-						<button
-							type="button"
-							className="app-conversations"
-							aria-label="Show node conversations"
-							onClick={(event) => {
-								const pane = event.currentTarget.closest(".node-work");
-								focusNotes();
-								pane
-									?.querySelector<HTMLElement>(
-										".node-start textarea, .here button:enabled",
-									)
-									?.focus();
-							}}
-						>
-							Conversations
-						</button>
-					)}
-					{instance && (
-						<span className="app-pin" title={instance.version}>
-							v{instance.version}
-						</span>
-					)}
-					{fixture && "switchTo" in apps && visit && version && (
-						<select
-							aria-label="App version"
-							value={version}
-							onChange={(event) => apps.switchTo(visit, event.target.value)}
-						>
-							{fixture.versions.map((v) => (
-								<option key={v} value={v}>
-									v{v}
-								</option>
-							))}
-						</select>
-					)}
-				</div>
-			)}
-			{issue && (
-				<div role="alert" className="app-notice">
-					{issue}
-				</div>
+		<div className="app-stage">
+			{apps && fixture && "switchTo" in apps && version && (
+				<select
+					aria-label="App version"
+					value={version}
+					onChange={(event) => apps.switchTo(visit, event.target.value)}
+				>
+					{fixture.versions.map((v) => (
+						<option key={v} value={v}>
+							v{v}
+						</option>
+					))}
+				</select>
 			)}
 			{notice && (
 				<div role="alert" className="app-notice">
 					{notice}
 				</div>
 			)}
-			<div className="app-stage">
-				<div className="app-notes" inert={!!visit}>
-					{children}
-				</div>
-				{visit && (
-					<div className="app-slot" ref={slot}>
-						{failure ? (
-							<div role="alert">
-								{failure}{" "}
-								{!restart && (
-									<button type="button" onClick={() => choose(true)}>
-										Retry
-									</button>
-								)}
-							</div>
-						) : (
-							!version && "Opening…"
+			<div className="app-slot" ref={slot}>
+				{failure ? (
+					<div role="alert">
+						{failure}{" "}
+						{!restart && (
+							<button type="button" onClick={retry}>
+								Retry
+							</button>
 						)}
 					</div>
+				) : (
+					!version && "Opening…"
 				)}
 			</div>
-		</>
+		</div>
 	);
 }

@@ -113,6 +113,7 @@ pub(super) fn submit(
         ensure!(view == &state.view, "Conversation changed");
     }
     let mut s = session(&state.binding)?;
+    s.workspace(db, &rig)?;
     if let Source::Again { parent, .. } = &request.source {
         let original = by_id(db, &rig, *parent)?;
         s.observe(see, db, &[&original.request.client])?;
