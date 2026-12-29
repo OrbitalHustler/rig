@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
-	copyFileSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
@@ -17,7 +16,6 @@ test("desktop E2E reports both batches and fails if either fails", (t) => {
 	t.after(() => rmSync(cwd, { recursive: true, force: true }));
 	const desktop = join(cwd, "desktop");
 	mkdirSync(desktop);
-	copyFileSync("desktop/e2e-failures.mjs", join(desktop, "e2e-failures.mjs"));
 	for (const name of ["window", "diagnostics", "incidents", "live-editor"]) {
 		writeFileSync(join(desktop, `${name}.test.mjs`), "");
 	}
@@ -34,7 +32,7 @@ test("desktop E2E reports both batches and fails if either fails", (t) => {
 		`,
 		);
 	}
-	const env = { ...process.env };
+	const env = { ...process.env, XDG_RUNTIME_DIR: cwd };
 	delete env.NODE_TEST_CONTEXT;
 	for (const fail of ["", "pages-launch", "control", "pages-launch,control"]) {
 		const result = spawnSync("sh", [resolve("desktop/run-e2e.sh")], {
@@ -59,4 +57,55 @@ test("desktop E2E reports both batches and fails if either fails", (t) => {
 				fail.split(","),
 			);
 	}
+});
+
+test("app scheduling uses timings only for order and preserves the last successful run", (t) => {
+	const cwd = mkdtempSync(join(tmpdir(), "rig-app-e2e-"));
+	t.after(() => rmSync(cwd, { recursive: true, force: true }));
+	mkdirSync(join(cwd, "desktop/apps"), { recursive: true });
+	const files = [
+		"desktop/apps/other.test.mjs",
+		"desktop/apps/recovery.test.mjs",
+	];
+	for (const file of files) {
+		writeFileSync(
+			join(cwd, file),
+			`
+			import { appendFileSync } from "node:fs";
+			import test from "node:test";
+			test("${file}", () => {
+				appendFileSync("order", "${file}\\n");
+				if (process.env.BROKEN === "${file}") throw Error("fixture");
+			});
+		`,
+		);
+	}
+	const history = join(cwd, "target/apps-test-times.json");
+	const order = join(cwd, "order");
+	function run(broken = "") {
+		writeFileSync(order, "");
+		const env = {
+			...process.env,
+			RIG_APP_TEST_CONCURRENCY: "1",
+			BROKEN: broken,
+		};
+		delete env.NODE_TEST_CONTEXT;
+		const result = spawnSync(
+			process.execPath,
+			[resolve("desktop/run-e2e.mjs"), "apps", ...files],
+			{ cwd, encoding: "utf8", env },
+		);
+		assert.equal(result.status, broken ? 1 : 0, result.stdout + result.stderr);
+		return readFileSync(order, "utf8").trim().split("\n");
+	}
+	assert.deepEqual(run(), files.toReversed());
+	const recorded = JSON.parse(readFileSync(history, "utf8"));
+	assert.deepEqual(Object.keys(recorded).sort(), files);
+	for (const ms of Object.values(recorded)) assert.ok(ms > 0);
+	const prior = JSON.stringify({ [files[0]]: 100, "deleted.test.mjs": 500 });
+	writeFileSync(history, prior);
+	assert.deepEqual(run(files[0]), files);
+	assert.equal(readFileSync(history, "utf8"), prior);
+	writeFileSync(history, "broken");
+	assert.deepEqual(run(), files.toReversed());
 });

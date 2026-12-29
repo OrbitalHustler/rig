@@ -9,7 +9,7 @@ run = "node scripts/files.mjs format"
 run = """
 cargo test --locked
 cargo build --locked --bins
-python3 -B tests/wake/list.py
+python3 -B tests/wake/list.py --parallel
 node --test scripts/*.test.mjs desktop/cli/pages.test.mjs
 """
 [tasks.check]
@@ -54,5 +54,6 @@ depends = ["desktop-build"]
 run = """
 export PATH="$PWD/.rig/venv/bin:$PATH"
 node examples/apps/sync.mjs --check
-node --test --test-concurrency=1 desktop/apps/*.test.mjs examples/apps/tests/*.test.mjs
+.rig/venv/bin/python -E -m compileall -q .rig/venv/lib
+sh desktop/run-e2e.sh apps
 """

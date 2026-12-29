@@ -1068,10 +1068,6 @@ test("a slow pin save keeps every keystroke in the right editor without selectin
 		window.gate = Promise.withResolvers();
 		window.pages.remember = () => {
 			window.pinning = true;
-			setTimeout(() => {
-				window.pinning = false;
-				window.gate.resolve();
-			}, 2000);
 			return window.gate.promise;
 		};
 	});
@@ -1080,10 +1076,11 @@ test("a slow pin save keeps every keystroke in the right editor without selectin
 		.locator(".page-heading")
 		.getByRole("button", { name: "Pin First" })
 		.click();
+	await expect.poll(() => page.evaluate(() => window.pinning)).toBe(true);
 	const text = "0123456789".repeat(2);
 	await page.keyboard.type(text);
-	assert.equal(await page.evaluate(() => window.pinning), true);
-	await expect(body).toHaveText(text, { timeout: 1000 });
+	await expect(body).toHaveText(text);
+	await page.evaluate(() => window.gate.resolve());
 	await expect.poll(() => page.evaluate(() => window.saved?.body)).toBe(text);
 	await page.locator("#page-2").click();
 	const stripe = () =>

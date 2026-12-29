@@ -82,6 +82,14 @@ Apply these checks to every active milestone. Report unavailable checks honestly
 - Self-check doc-only and mechanical changes. For code, run the full local check and relevant end-to-end tests before committing. Check that the intended commit includes the tested changes. If partial staging changes behavior, verify the staged snapshot in isolation.
 - Keep the commit hook fast and read-only. Check the staged contents directly. Never implicitly stage fixes. Before every release run `mise run check` and `mise run desktop-e2e` locally on the release candidate.
 
+## Schedule local tests
+
+`mise run test` runs the Core integration cases in four processes with separate temporary profiles. Use `python3 -B tests/wake/list.py Listing.test_offline_online_and_restart` to repeat one case. Set `RIG_CORE_TEST_CONCURRENCY` to change the worker count.
+
+`mise run desktop-e2e` runs six files at a time, then runs control and timing tests alone. `mise run app-e2e` runs four files at a time after [app setup](APPLICATIONS.md#verify-with-disposable-profiles). Use `RIG_DESKTOP_TEST_CONCURRENCY` or `RIG_APP_TEST_CONCURRENCY` to change these limits. Set the corresponding value to 1 to debug serially.
+
+Full browser suites use `flock` from util-linux to take turns across local checkouts. Each successful run records file durations in `target/desktop-test-times.json` or `target/apps-test-times.json`. The next run schedules the longest files first. The current file list always determines coverage, even when the timing file is absent or stale.
+
 ## Grow the tooling with the product
 
 These are proposed command names. Document actual prerequisites and runnable examples as each command lands.

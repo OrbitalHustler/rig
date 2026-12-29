@@ -500,10 +500,18 @@ test("Act panel sends once, keeps drafts and exposes the exact approval and unce
 	await win.locator(".composer textarea").fill("New instruction");
 	await expect(button("Send")).toBeEnabled();
 	await win.locator(".composer textarea").fill("");
+	await expect
+		.poll(() => win.evaluate(() => window.actTrial.snapshot().draft))
+		.toBe("");
 	await win.evaluate(() => window.actTrial.news(true));
 	await expect(button("Allow")).toBeEnabled();
 	for (let i = 0; i < 90; i++) await win.evaluate(() => window.actTrial.news());
-	assert.equal((await calls("inspect")).length, 1);
+	// Saving the draft advances the change token. Repeated news for the
+	// same token must never trigger another permission lookup.
+	const current = await win.evaluate(() => window.actTrial.snapshot().change);
+	const inspections = (await calls("inspect")).map((call) => call.change);
+	assert.ok(inspections.includes(current));
+	assert.equal(new Set(inspections).size, inspections.length);
 	await d.shot("act-wide");
 	await d.resize(760, 680);
 	await d.shot("act-narrow");

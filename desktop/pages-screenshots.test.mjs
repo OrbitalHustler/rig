@@ -71,8 +71,16 @@ test("paste into node and chat, restore draft and hand image to Codex", async (t
 	await d.resize(760, 720);
 	await expect(w.locator(".here .write-send")).toBeInViewport({ ratio: 0.95 });
 	await d.shot("chat");
+	const db = fixtureDatabase(d.database);
+	t.after(() => db.close());
+	// Cleanup sees saved drafts. Exercise both sides of the autosave boundary.
+	const pinned = db.prepare(
+		"SELECT count(*) AS n FROM draft WHERE instr(text, '[Screenshot ')",
+	);
+	await expect.poll(() => pinned.get().n).toBe(1);
 	await w.getByRole("button", { name: "Remove screenshot 1" }).click();
 	await expect(w.locator(".screenshots")).toHaveCount(0);
+	await expect.poll(() => pinned.get().n).toBe(0);
 	await screenshots(d.profile).clean(Date.now() + 8 * 86400000);
 	assert.deepEqual(readdirSync(dir).length, 1);
 	assert(existsSync(path));
@@ -100,8 +108,6 @@ test("paste into node and chat, restore draft and hand image to Codex", async (t
 	thread.turns.push({ ...turn, status: "inProgress", completedAt: null });
 	thread.status = { type: "active", activeFlags: [] };
 	daemon.changed(thread);
-	const db = fixtureDatabase(d.database);
-	t.after(() => db.close());
 	await expect
 		.poll(() => db.prepare("SELECT evidence FROM attempt").get()?.evidence, {
 			timeout: 14000,

@@ -2,9 +2,9 @@
 import array
 import contextlib
 import fcntl
+import io
 import json
 import os
-from pathlib import Path
 import runpy
 import shutil
 import signal
@@ -16,6 +16,8 @@ import subprocess
 import tempfile
 import unittest
 import uuid
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
 
 from status import BIN, identity
 
@@ -1240,5 +1242,50 @@ class Listing(unittest.TestCase):
                 self.listing(1)
 
 
+def run_case(name):
+    output = io.StringIO()
+    start = time.monotonic()
+    suite = unittest.defaultTestLoader.loadTestsFromName(name, sys.modules[__name__])
+    result = unittest.TextTestRunner(stream=output).run(suite)
+    skips = [reason for _, reason in result.skipped]
+    return time.monotonic() - start, result.wasSuccessful(), skips, output.getvalue()
+
+
+def parallel():
+    # Each case owns a temporary profile. Separate processes also isolate file
+    # descriptors and peer credentials in the Linux socket tests.
+    suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+    names = [case.id().split(".", 1)[1] for group in suite for case in group]
+    if not names:
+        raise SystemExit("No Core tests found")
+    slow = {"Listing.test_offline_online_and_restart", "Listing.test_silent_request_and_wake_separation"}
+    names.sort(key=lambda name: name not in slow)
+    start = time.monotonic()
+    times = {}
+    failures = []
+    workers = int(os.environ.get("RIG_CORE_TEST_CONCURRENCY", 4))
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        jobs = {pool.submit(run_case, name): name for name in names}
+        for job in as_completed(jobs):
+            name = jobs[job]
+            elapsed, passed, skipped, output = job.result()
+            times[name] = elapsed
+            if not passed:
+                failures.append(output)
+            if skipped:
+                print(f"Skipped {name}: {', '.join(skipped)}")
+            else:
+                print("." if passed else "F", end="", flush=True)
+    print()
+    for failure in failures:
+        print(failure)
+    for name in sorted(times, key=times.get, reverse=True)[:3]:
+        print(f"{times[name]:.2f}s  {name}")
+    print(f"Ran {len(times)} Core tests in {time.monotonic() - start:.2f}s, {len(failures)} failed")
+    return bool(failures)
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--parallel"]:
+        sys.exit(parallel())
     unittest.main()
