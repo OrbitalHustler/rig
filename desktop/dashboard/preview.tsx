@@ -97,7 +97,7 @@ function Preview() {
 				) : target?.kind === "conversation" ? (
 					<p>
 						{initial.terminal.some((t) => t.id === target.id)
-							? "Open in a terminal"
+							? "Read saved history in Rig"
 							: "Not checked"}
 					</p>
 				) : (

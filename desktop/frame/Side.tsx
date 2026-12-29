@@ -1,6 +1,6 @@
 import { type ReactNode, useState } from "react";
 import { Badge } from "../dashboard/Badge";
-import { attention, groups, reasonText } from "../dashboard/groups";
+import { attention, groups, reasonText, teamView } from "../dashboard/groups";
 import { age, full, TeamGuides } from "../dashboard/TeamCard";
 import { useSeconds } from "../date";
 import { FolderList, folders, openFolder } from "../folders";
@@ -39,11 +39,14 @@ export function Side({
 					u.nodes.some((id) => scope.ids.has(String(id))),
 			),
 	);
-	const [folded, fold] = useState(new Set<string>());
-	const lines = groups(workspace.dashboard?.rows ?? []).flatMap((s) =>
-		s.groups.flatMap((g) => g.teams.flatMap((t) => t.lines)),
+	const [expanded, expand] = useState(new Set<string>());
+	const teams = groups(workspace.dashboard?.rows ?? []).flatMap((s) =>
+		s.groups.flatMap((g) => g.teams),
 	);
-	const needs = lines.map((l) => l.row).filter(attention);
+	const needs = teams
+		.flatMap((t) => t.lines)
+		.map((l) => l.row)
+		.filter(attention);
 	const alerts = new Set(
 		needs.flatMap((r) =>
 			r.nodes.flatMap((path) => path.map((n) => Number(n.id))),
@@ -129,85 +132,104 @@ export function Side({
 					},
 					{
 						name: "Conversations",
-						count: lines.length,
-						items: lines.length
-							? lines.map(({ row, ancestors, depth }, i) => {
-									if (ancestors.some((id) => folded.has(id))) return null;
-									const closed = folded.has(row.id);
-									const parent = lines[i + 1]?.ancestors.at(-1) === row.id;
-									const key = keys.get(row.id);
-									return (
-										<div
-											className="rail-chat"
-											key={row.id}
-											style={
-												{ "--depth": Math.min(depth, 5) } as React.CSSProperties
-											}
-										>
-											<TeamGuides ancestors={ancestors} />
-											{parent && (
-												<button
-													type="button"
-													className="team-fold"
-													aria-expanded={!closed}
-													aria-label={`${closed ? "Show" : "Hide"} workers of ${row.name} #${row.id}`}
-													onClick={() => {
-														const next = new Set(folded);
-														if (closed) next.delete(row.id);
-														else next.add(row.id);
-														fold(next);
-													}}
+						count: teams.length,
+						items: teams.length
+							? teams.flatMap(({ root, lines }) => {
+									const closed = !expanded.has(root.id);
+									const selected = lines.find(
+										(l) =>
+											navigation.middle !== undefined &&
+											keys.get(l.row.id) === navigation.middle,
+									);
+									const { compact, summary } = teamView(
+										lines,
+										selected?.row.id,
+									);
+									return (closed ? compact : lines).map(
+										({ row, ancestors, depth }) => {
+											const parent = !depth && compact.length < lines.length;
+											const key = keys.get(row.id);
+											return (
+												<div
+													className="rail-chat"
+													key={row.id}
+													style={
+														{
+															"--depth": Math.min(depth, 5),
+														} as React.CSSProperties
+													}
 												>
-													<Icon name="chevron" />
-												</button>
-											)}
-											<button
-												type="button"
-												className="rail-row"
-												disabled={
-													!canNavigate ||
-													(!key && row.reason !== "Launch unconfirmed")
-												}
-												aria-current={
-													key !== undefined && navigation.middle === key
-												}
-												title={[
-													`${row.name} #${row.id}`,
-													reasonText(row),
-													row.since !== null
-														? full.format(row.since * 1000)
-														: "",
-												]
-													.filter(Boolean)
-													.join("\n")}
-												onClick={(e) =>
-													key
-														? workspace.middle(key, e.ctrlKey || e.metaKey)
-														: workspace.panel(null)
-												}
-												onAuxClick={(e) => {
-													if (key && e.button === 1)
-														workspace.middle(key, true);
-												}}
-											>
-												<Badge row={row} />
-												<span>{row.name}</span>
-												{row.reason === "Starting" ? (
-													<small>Starting</small>
-												) : (
-													row.since !== null && (
-														<small>{age(now, row.since)}</small>
-													)
-												)}
-											</button>
-											<Marks
-												target={{
-													kind: "conversation",
-													id: row.id,
-													name: row.name,
-												}}
-											/>
-										</div>
+													<TeamGuides ancestors={ancestors} />
+													{parent && (
+														<button
+															type="button"
+															className="team-fold"
+															aria-expanded={!closed}
+															aria-label={`${closed ? "Show" : "Hide"} workers of ${row.name} #${row.id}`}
+															onClick={() => {
+																const next = new Set(expanded);
+																if (closed) next.add(row.id);
+																else next.delete(row.id);
+																expand(next);
+															}}
+														>
+															<Icon name="chevron" />
+														</button>
+													)}
+													<button
+														type="button"
+														className="rail-row"
+														disabled={
+															!canNavigate ||
+															(!key && row.reason !== "Launch unconfirmed")
+														}
+														aria-current={
+															key !== undefined && navigation.middle === key
+														}
+														title={[
+															`${row.name} #${row.id}`,
+															reasonText(row),
+															row.since !== null
+																? full.format(row.since * 1000)
+																: "",
+														]
+															.filter(Boolean)
+															.join("\n")}
+														onClick={(e) =>
+															key
+																? workspace.middle(key, e.ctrlKey || e.metaKey)
+																: workspace.panel(null)
+														}
+														onAuxClick={(e) => {
+															if (key && e.button === 1)
+																workspace.middle(key, true);
+														}}
+													>
+														<Badge row={row} />
+														<span>
+															{row.name}
+															{parent && closed && (
+																<small className="team-total">{summary}</small>
+															)}
+														</span>
+														{row.reason === "Starting" ? (
+															<small>Starting</small>
+														) : (
+															row.since !== null && (
+																<small>{age(now, row.since)}</small>
+															)
+														)}
+													</button>
+													<Marks
+														target={{
+															kind: "conversation",
+															id: row.id,
+															name: row.name,
+														}}
+													/>
+												</div>
+											);
+										},
 									);
 								})
 							: null,

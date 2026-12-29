@@ -8,6 +8,7 @@ import { openRenderer } from "./renderer-fixture.mjs";
 function fixture({
 	unnamed,
 	teams,
+	reported,
 	inside,
 	dashboard,
 	extra = 0,
@@ -340,6 +341,16 @@ function fixture({
 			};
 		});
 		dashboard.checkedIds = dashboard.rows.map((r) => r.id);
+		if (reported)
+			for (const row of dashboard.rows.slice(2)) {
+				Object.assign(row, {
+					pilot: "1",
+					section: "Member",
+					activity: "Finished",
+					reason: "Finished",
+				});
+				rows[Number(row.id) - 1].nodes = [1];
+			}
 		if (unnamed)
 			for (const i of [2, 3]) {
 				rows[i].name = null;
@@ -2719,3 +2730,52 @@ for (const height of [900, 360])
 		await expect(draft).toHaveValue("Worker");
 		assert.deepEqual(errors, []);
 	});
+
+test("Reported workers stay available without filling the sidebar, dashboard or chat", async (t) => {
+	const { page: p, errors } = await openRenderer(
+		t,
+		{ width: 1440, height: 900 },
+		fixture,
+		{ teams: true, extra: 14, reader: true, reported: true },
+	);
+	const rail = p.locator(".rail-chat");
+	await expect(rail.first()).toBeVisible();
+	const before = await rail.count();
+	const dashboard = await p.locator(".db-team .db-row").count();
+	await p.locator("#page-1").click();
+	const list = p.locator(".here");
+	const tree = list.locator(".side-tree");
+	await tree.locator(".session-open").first().click();
+	await p.screenshot({ path: "artifacts/team.png" });
+	assert.deepEqual(
+		[before, dashboard, await tree.locator(".session-open").count()],
+		[1, 1, 2],
+	);
+	await expect(rail).toContainText("1 working · 14 finished");
+	await tree.getByText("Finished · 14").click();
+	await tree.locator(".session-open").last().click();
+	await expect(list.locator(".team-heading")).toContainText("Review 16");
+	await list.getByRole("button", { name: "Hide team", exact: true }).click();
+	await expect(tree).toBeHidden();
+	await expect(list.locator(".chat")).toBeVisible();
+	await list.getByRole("button", { name: "Show team", exact: true }).click();
+	await expect(tree.locator("[aria-current=true]")).toContainText("Review 16");
+	assert.deepEqual(errors, []);
+});
+
+test("A folded team keeps the path to a nested approval", async (t) => {
+	const { page: p } = await openRenderer(
+		t,
+		{ width: 1440, height: 900 },
+		fixture,
+		{ teams: true, extra: 6, reader: true },
+	);
+	const rail = p.locator(".rail-chat");
+	await expect(rail).toHaveCount(4);
+	await expect(rail.nth(2)).toContainText("Migration tests");
+	await expect(p.locator(".db-row[data-id='3']")).toBeVisible();
+	await p.getByRole("button", { name: "Show workers of Rig pilot #1" }).click();
+	await expect(rail).toHaveCount(8);
+	await p.getByRole("button", { name: "Hide workers of Rig pilot #1" }).click();
+	await expect(rail.nth(2)).toContainText("Migration tests");
+});

@@ -56,6 +56,8 @@ try {
 	}
 	await scene("rules");
 	await expect(page.locator(".db-index h2")).toHaveText("For you 5");
+	await expect(row(2)).toHaveCount(0);
+	await page.locator(".db-more").first().click();
 	await expect(row(2)).toHaveAttribute("data-section", "Member");
 	await expect(row(2).locator(".db-action")).toHaveCount(0);
 	await expect(row(3)).toContainText("Asks permission");
@@ -144,7 +146,6 @@ try {
 		page.locator('.db-row[data-reason="Needs an answer"]'),
 	).toHaveCount(1);
 	await expect(row("monitor").locator(".db-words")).toHaveCount(0);
-	await expect(row("ime").locator(".db-paths")).toContainText("Japanese input");
 	await expect(row("pilot").locator(".db-badge")).toHaveAccessibleName(/Codex/);
 	await expect(row("advisor").locator(".db-badge")).toHaveAccessibleName(
 		/Codex/,
@@ -178,7 +179,9 @@ try {
 	await expect(page.getByRole("dialog")).toContainText("Migration tests");
 	await page.keyboard.press("Escape");
 	await expect(deep).toBeFocused();
-	await page.getByRole("button", { name: "3 more", exact: true }).click();
+	await row("editor").locator("..").locator(".db-more").click();
+	await expect(row("ime").locator(".db-paths")).toContainText("Japanese input");
+	await row("docs").locator("..").locator(".db-more").click();
 	await expect(row("ch5")).toBeVisible();
 	await list.evaluate((el) => {
 		el.scrollTop = 1050;
@@ -232,10 +235,7 @@ try {
 	await picture("offline");
 	await scene("many");
 	await expect(page.locator(".db-team")).toHaveCount(20);
-	await page
-		.getByRole("button", { name: "4 more", exact: true })
-		.first()
-		.click();
+	await page.locator(".db-more").first().click();
 	await expect(page.locator(".db-team").first().locator(".db-row")).toHaveCount(
 		10,
 	);
@@ -300,17 +300,19 @@ try {
 		await picture(`checking-${width}`);
 		await scene("see", width);
 		await picture(`see-${width}`);
-		const terminal = page.getByRole("region", { name: "In a terminal" });
+		const terminal = page.getByRole("region", { name: "Saved Claude chats" });
 		await expect(terminal.locator(".db-action,i")).toHaveCount(0);
 		const link = terminal.getByRole("link", { name: "Open Walking routes" });
 		await link.scrollIntoViewIfNeeded();
 		await picture(`terminal-${width}`);
 		await link.hover();
 		await expect(page.getByRole("tooltip")).toHaveText(
-			"Terminal only · status unknown",
+			"Read saved history in Rig",
 		);
 		await link.click();
-		await expect(page.getByRole("dialog")).toContainText("Open in a terminal");
+		await expect(page.getByRole("dialog")).toContainText(
+			"Read saved history in Rig",
+		);
 		await page.keyboard.press("Escape");
 		await expect(link).toBeFocused();
 	}

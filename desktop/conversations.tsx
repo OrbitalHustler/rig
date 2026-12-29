@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useRef, useState } from "react";
 import { TeamTree } from "./beside/TeamTree";
 import { Chat } from "./chat";
 import { ConversationActions } from "./conversation-actions";
-import { attention } from "./dashboard/groups";
+import { attention, teamView } from "./dashboard/groups";
 import { AwayUndo } from "./dashboard/Inbox";
 import { excerpt, workerAttention } from "./dashboard/TeamCard";
 import { directory, emptySearch, PastDetail, SearchBar } from "./directory";
@@ -135,6 +135,21 @@ export function Conversations({
 		?.flatMap((g) => g.cards)
 		.find((c) => c.lines.some((l) => l.member === chat));
 	const root = selectedCard?.lines[0].member.key;
+	const [hiddenTeams, setHiddenTeams] = useState(
+		() =>
+			new Set<string>(
+				localStorage.getItem("rig.hiddenTeams")?.split(",").filter(Boolean),
+			),
+	);
+	const hidden = root !== undefined && hiddenTeams.has(root);
+	function toggleTeam() {
+		if (!root) return;
+		const next = new Set(hiddenTeams);
+		if (hidden) next.delete(root);
+		else next.add(root);
+		setHiddenTeams(next);
+		localStorage.setItem("rig.hiddenTeams", [...next].join(","));
+	}
 	// Follow the open card through priority changes until the user scrolls away.
 	const anchor = useRef<{ root: string; top: number } | undefined>(undefined);
 	function remember() {
@@ -373,6 +388,17 @@ export function Conversations({
 					{undo && (
 						<AwayUndo key={JSON.stringify(undo)} see={see} click={undo} />
 					)}
+					{heading && selectedCard && (
+						<button
+							type="button"
+							className="team-toggle"
+							aria-expanded={!hidden}
+							aria-label={hidden ? "Show team" : "Hide team"}
+							onClick={toggleTeam}
+						>
+							Team{hidden && teamView(selectedCard.lines).needs > 0 ? " ●" : ""}
+						</button>
+					)}
 					{expanded && !member && (
 						<button
 							type="button"
@@ -472,11 +498,13 @@ export function Conversations({
 						ref={active ? opened : null}
 					>
 						{lines.length > 1 ? (
-							<TeamTree lines={lines} active={active}>
-								{({ member }) =>
-									render(member, undefined, active ? "member" : undefined)
-								}
-							</TeamTree>
+							active && hidden ? null : (
+								<TeamTree lines={lines} active={active}>
+									{({ member }) =>
+										render(member, undefined, active ? "member" : undefined)
+									}
+								</TeamTree>
+							)
 						) : (
 							render(lines[0].member)
 						)}
