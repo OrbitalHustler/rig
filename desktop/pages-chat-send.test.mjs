@@ -813,3 +813,17 @@ test("changing Codex effort during a turn updates the next turn only", async (t)
 	await expect(effort).toHaveValue("high");
 	await d.close();
 });
+
+test("the chat shows its own effort and refreshes when Rig regains focus", async (t) => {
+	const { d, win, daemon } = await busyConversation(t, "high");
+	const [thread] = daemon.threads.values();
+	const panel = win.locator(".chat .model-options");
+	const effort = panel.getByLabel("Reasoning effort");
+	await expect(panel).toContainText("Effort not reported");
+	await expect(panel).not.toContainText("Configured");
+	await expect(effort).toHaveValue("");
+	thread.reasoningEffort = "medium";
+	await win.evaluate(() => window.dispatchEvent(new Event("focus")));
+	await expect(effort).toHaveValue("medium");
+	await d.close();
+});

@@ -366,6 +366,13 @@ async function sharedDaemon(t, home) {
 				case "thread/list":
 					return send({ data: [...threads.values()], nextCursor: null });
 				case "config/read":
+					if (!params.cwd && fixture.accountEffort)
+						return send({
+							config: {
+								model: "gpt-test",
+								model_reasoning_effort: fixture.accountEffort,
+							},
+						});
 					if (params.cwd && fixture.beforeReservation) {
 						const resolve = fixture.beforeReservation;
 						fixture.beforeReservation = undefined;
@@ -384,6 +391,7 @@ async function sharedDaemon(t, home) {
 				case "thread/start": {
 					const threadId = crypto.randomUUID();
 					const thread = {
+						model: "gpt-test",
 						id: threadId,
 						sessionId: threadId,
 						path: join(
@@ -752,9 +760,10 @@ function nameConversations(database, name) {
 	return db;
 }
 
-async function busyConversation(t) {
+async function busyConversation(t, accountEffort) {
 	const d = desktop(t);
 	const daemon = await sharedDaemon(t, d.home);
+	daemon.accountEffort = accountEffort;
 	const start = () =>
 		fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
 	start();

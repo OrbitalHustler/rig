@@ -309,32 +309,41 @@ export function Models({
 	const [actual, load] = useState<Catalog>();
 	const dataReady = !!catalogs.codex;
 	const legacy = saved?.provider === "codex" && (!saved.model || !saved.effort);
+	// Only thread metadata and this conversation's own saved settings belong
+	// in a chat. The catalog's account preferences seed new chats only.
 	useEffect(() => {
 		if (!legacy || !dataReady || !window.pages?.models) return;
-		let alive = true;
-		void window.pages
-			.models("codex", node)
-			.then((c) => {
-				if (alive) load(c);
-			})
-			.catch(() => {});
+		let generation = 0;
+		const read = () => {
+			const id = ++generation;
+			void window.pages
+				.models?.("codex", node)
+				.then((c) => {
+					if (id === generation) load(c);
+				})
+				.catch(() => {
+					if (id === generation) load(undefined);
+				});
+		};
+		read();
+		window.addEventListener("focus", read);
 		return () => {
-			alive = false;
+			generation++;
+			window.removeEventListener("focus", read);
 		};
 	}, [legacy, node, dataReady]);
 	const p =
 		saved?.provider ?? initial?.provider ?? provider ?? defaults().provider;
 	const data = catalogs[p];
-	const reported = saved?.model || actual?.actual || data?.model;
+	const reported = saved?.model || actual?.actual;
 	const choice = saved
 		? {
 				provider: p,
 				model:
 					(reported && data?.models.find((m) => m.alias === reported)?.id) ||
 					reported ||
-					data?.models.find((m) => m.preferred)?.id ||
 					"",
-				effort: saved.effort || actual?.actualEffort || data?.effort || "",
+				effort: saved.effort || actual?.actualEffort || "",
 			}
 		: initial;
 	async function change(c: Choice) {
@@ -376,14 +385,17 @@ export function Models({
 				<span role="alert">{error}</span>
 			) : data === null ? (
 				<small>{names[p]} offline</small>
+			) : saved && data && !choice?.model ? (
+				<small>Model not reported</small>
+			) : saved &&
+				data &&
+				!choice?.effort &&
+				data.models.find((m) => m.id === choice?.model)?.efforts.length ? (
+				<small>Effort not reported</small>
 			) : data && !valid(choice) ? (
 				<small>Choose a model and effort</small>
 			) : turn && pending === turn ? (
 				<small>Next turn</small>
-			) : saved && !saved.effort && !actual?.actualEffort ? (
-				<small title="The provider has not reported the effort for this turn.">
-					Configured
-				</small>
 			) : null}
 		</div>
 	);
