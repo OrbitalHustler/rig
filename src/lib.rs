@@ -11,7 +11,8 @@ use std::{
     path::Path,
 };
 
-const USAGE: &str = "rig page|conversation|whoami|core [ARGS]\nRun rig COMMAND --help for usage.";
+const USAGE: &str =
+    "rig page|app|conversation|whoami|core [ARGS]\nRun rig COMMAND --help for usage.";
 const CORE_USAGE: &str = "rig core status --profile DIR";
 
 enum Reply {
@@ -98,6 +99,11 @@ pub fn cli() -> i32 {
         ["whoami", "--help"] => Ok(Reply::Help(rig_pages::WHOAMI_USAGE)),
         ["wake", "--help"] | ["wake", _, "--help"] => Ok(Reply::Help(WAIT_USAGE)),
         ["core", "--help"] | ["core", "status", "--help"] => Ok(Reply::Help(CORE_USAGE)),
+        ["app", "--help"] | ["app", _, "--help"] => Ok(Reply::Help(rig_pages::APP_USAGE)),
+        ["app", ref rest @ ..] => Ok(match rig_pages::app_cli(rest)? {
+            Ok(value) => Reply::Success(value),
+            Err((outcome, error)) => Reply::error(outcome, error),
+        }),
         ["page" | "node", ref rest @ ..] => {
             let (profile, request, reason) = page_cli::parse(rest)?;
             Ok(match rig_pages::publish_page(&profile, request, reason) {

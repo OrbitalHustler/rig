@@ -235,13 +235,18 @@ function desktop(t, main = "desktop/main.cjs") {
 function desktopCheckout(t) {
 	const checkout = mkdtempSync(join(tmpdir(), "rig-checkout-"));
 	t.after(() => rmSync(checkout, { recursive: true, force: true }));
-	mkdirSync(join(checkout, "desktop"));
-	for (const file of readdirSync("desktop")) {
+	// These checkouts patch individual preload and main modules. Keep the
+	// nested app modules and their installed dependencies available too.
+	symlinkSync(resolve("node_modules"), join(checkout, "node_modules"));
+	for (const file of readdirSync("desktop", { recursive: true })) {
 		if (
 			file !== "rig.png" &&
-			(!file.endsWith(".cjs") || file.startsWith("fixture-"))
+			(!file.endsWith(".cjs") ||
+				file.startsWith("fixture-") ||
+				file === "apps/start.cjs")
 		)
 			continue;
+		mkdirSync(dirname(join(checkout, "desktop", file)), { recursive: true });
 		copyFileSync(join("desktop", file), join(checkout, "desktop", file));
 	}
 	return checkout;

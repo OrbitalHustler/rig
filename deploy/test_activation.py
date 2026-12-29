@@ -76,6 +76,8 @@ if (p / ".control/desktop.sock").exists():
             sys.exit(0)
 with (p / "starts").open("a") as log:
     print(tree.name, file=log)
+with (p / "app-checks").open("a") as log:
+    print(os.environ.get("RIG_APP_HEALTH_CHECK", "normal"), file=log)
 if mode == "peer" and os.fork():
     os.wait()
     sys.exit()
@@ -993,10 +995,148 @@ exec "$0" "$@"
             '        assert int(args[1]) == 6 and int.from_bytes(sys.stdin.buffer.read(64)[60:], "big") == 6'))
         return database
 
+    def boards(self):
+        with closing(sqlite3.connect(self.profile / "pages.sqlite")) as db, db:
+            generation, = db.execute("SELECT generation FROM app_catalog").fetchone()
+            root = self.profile / "apps" / generation
+            for node, name, version in [(71, "Work", "1"), (72, "Kitchen", "2")]:
+                db.execute("INSERT INTO pages(id,token,title) VALUES(?,?,?)", (node, name, name))
+                db.execute("INSERT INTO app_releases VALUES('board',?,'Board',1,NULL,1)", (version,))
+                bundle = root / "versions/board" / version
+                (bundle / "frontend").mkdir(parents=True)
+                (bundle / "rig.json").write_text(json.dumps(dict(
+                    id="board", name="Board", format=1, version=version)))
+                (bundle / "frontend/index.html").write_text("Board " + version)
+                db.execute("INSERT INTO app_instances VALUES(?,?,'board','1',1,'app',1)", (name, node))
+                instance = root / "instances" / name
+                (instance / "data-live").mkdir(parents=True)
+                (instance / "data-live/value").write_text(name + " ideas")
+                (instance / "data-old").mkdir()
+                (instance / ".active-pin.json").write_text(json.dumps(dict(
+                    id="board", version=version, generation="data-live", requestId=name)))
+                (instance / ".active-pin.json").chmod(0o600)
+                (instance / ".command-a.json").write_text(json.dumps({"key": name + "-key"}))
+            # The second pin is durable, but Core hasn't received the receipt.
+            db.execute("""INSERT INTO app_requests VALUES(
+                'Kitchen','switch','Kitchen',72,'board','2','app',1,'pending',NULL,'{}')""")
+        return root
+
+    def test_app_rollback(self):
+        previous = self.install("A")
+        self.stop()
+        root = self.boards()
+        # The older launcher may prove and start the target, never mutate the profile.
+        with (previous / "launcher").open("a") as launcher:
+            launcher.write("\ndef switch_desktop(*args): raise SystemExit(53)\n")
+        self.install("B")
+        self.stop()
+        work = root / "instances/Work"
+        kitchen = root / "instances/Kitchen"
+        (work / "data-live/value").write_text("new Work notes")
+        with socket.socket(socket.AF_UNIX) as sock:
+            fd = os.open(kitchen, os.O_DIRECTORY)
+            try:
+                sock.bind(f"/proc/self/fd/{fd}/backend-stale.sock")
+                # Stand in for a surviving child holding the inherited directory.
+                with subprocess.Popen(["/usr/bin/flock", "-x", str(kitchen), "/bin/sh", "-c",
+                                       "echo locked; read done"], stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE) as child:
+                    self.assertEqual(child.stdout.readline(), b"locked\n")
+                    backups = set(self.fixture.root.glob("backup-*"))
+                    self.manage("rollback", code=1)
+                    self.assertEqual(set(self.fixture.root.glob("backup-*")), backups)
+                    self.assertIn("Active: B", self.manage("status"))
+                    child.communicate(b"done\n", timeout=5)
+            finally:
+                os.close(fd)
+        with patch("shutil.copytree", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                self.dispatcher["deploy"](["rollback"])
+        self.assertEqual(set(self.fixture.root.glob("backup-*")), backups)
+        self.assertIn("Active: B", self.manage("status"))
+        self.manage("rollback")
+        self.owner(previous)
+        self.assertEqual((work / "data-live/value").read_text(), "new Work notes")
+        self.assertFalse(any(self.fixture.root.glob("backup-*.sqlite.apps/**/backend-*")))
+
+    def test_interrupted_app_restore(self):
+        previous = self.install("A")
+        self.stop()
+        root = self.boards()
+        active = self.install("B")
+        self.stop()
+        original, = self.fixture.root.glob("backup-*.sqlite")
+        archive = self.dispatcher["app_archive"](original)
+        inventory = self.dispatcher["inventory"]
+        before = original.read_bytes(), inventory(archive)
+        # Emulate a future schema bump without inventing a second migration.
+        # Only the initial generation needs a downgrade.
+        record = json.loads(self.record.read_text())
+        record["migration"] = dict(backup=original.name, release="B")
+        self.record.write_text(json.dumps(record) + "\n")
+        with (active / "launcher").open("a") as launcher:
+            launcher.write(f"""
+backup_original = backup_profile
+def backup_profile(*args):
+    version, path = backup_original(*args)
+    with closing(sqlite3.connect(path)) as db:
+        if app_generation(db, version) == {root.name!r}:
+            version += 1
+    return version, path
+""")
+        (root / "instances/Work/data-live/value").write_text("new Work notes")
+        consent = "RESTORE " + original.name + "\n"
+        missing = archive.with_suffix(".unavailable")
+        archive.rename(missing)
+        self.manage("rollback", input=consent, code=1)
+        self.assertIn("Active: B", self.manage("status"))
+        missing.rename(archive)
+        self.fixture.call("/usr/bin/python3", "-I", "-c", SWITCH, self.tool, "interrupt",
+                          input=consent, code=44)
+        self.assertIn("Pending: A rollback", self.manage("status", code=1))
+        retry = """
+import os, runpy, sys
+from pathlib import Path
+tool, fault = sys.argv[1:]
+g = runpy.run_path(tool)
+sync, replace = os.fsync, os.replace
+synced = False
+def profile_sync(fd):
+    global synced
+    if Path(os.readlink(f"/proc/self/fd/{fd}")) == g["environment_profile"]():
+        if fault == "fail":
+            raise OSError("could not sync profile")
+        synced = True
+    return sync(fd)
+def publish(src, dest):
+    if dest == g["ACTIVE"]:
+        assert synced
+    replace(src, dest)
+os.fsync, os.replace = profile_sync, publish
+g["deploy"](["rollback"])
+"""
+        self.fixture.call("/usr/bin/python3", "-I", "-c", retry, self.tool, "fail", code=1)
+        self.assertIn("Pending: A rollback", self.manage("status", code=1))
+        self.fixture.call("/usr/bin/python3", "-I", "-c", retry, self.tool, "pass")
+        self.owner(previous)
+        catalog = json.loads(self.fixture.call(previous / "target/debug/rig", "app", "list",
+                                               "--profile", self.profile))
+        self.assertNotEqual(catalog["generation"], root.name)
+        restored = root.parent / catalog["generation"]
+        self.assertEqual(inventory(restored), inventory(archive / root.name))
+        for name, version in (("Work", "1"), ("Kitchen", "2")):
+            folder = restored / "instances" / name
+            self.assertEqual(json.loads((folder / ".active-pin.json").read_bytes())["version"], version)
+            self.assertEqual((folder / "data-live/value").read_text(), name + " ideas")
+            self.assertEqual(json.loads((folder / ".command-a.json").read_bytes())["key"], name + "-key")
+        self.assertEqual((root / "instances/Work/data-live/value").read_text(), "new Work notes")
+        self.assertEqual(before, (original.read_bytes(), inventory(archive)))
+
     def test_rollback_requires_consent_for_the_exact_backup(self):
         database = self.previous_release()
         active = self.install("B")
         current = self.dispatcher["schema"](active)
+        self.boards()
         with closing(sqlite3.connect(database)) as db, db:
             db.execute("UPDATE pages SET body='Unsent thought',deleted=1 WHERE id=43")
             db.execute("INSERT INTO pages(id,token,title) VALUES(44,'new','New')")
@@ -1005,7 +1145,8 @@ exec "$0" "$@"
         when = datetime.fromtimestamp(backup.stat().st_mtime, timezone.utc).isoformat(timespec="seconds")
         for refusal in ("", "RESTORE another.sqlite\n"):
             prompt = self.manage("rollback", input=refusal, code=1)
-            for detail in (when, "Pages removed: #44", "Pages reverted: #42, #43",
+            for detail in (when, "Pages removed: #44, #71, #72", "No apps will be selected",
+                           "Current apps saved at", "Pages reverted: #42, #43",
                            "Pages reinstated: #43", "RESTORE " + backup.name):
                 self.assertIn(detail, prompt)
             self.assertEqual(self.record.read_bytes(), saved)
@@ -1017,7 +1158,8 @@ exec "$0" "$@"
                         db.execute("SELECT id,body,deleted FROM pages ORDER BY id").fetchall())
 
         latest = contents(database)
-        self.assertEqual(latest, (current, [(42, "Dirty Ω", None), (43, "Unsent thought", 1), (44, "", None)]))
+        self.assertEqual(latest, (current, [(42, "Dirty Ω", None), (43, "Unsent thought", 1), (44, "", None),
+                                            (71, "", None), (72, "", None)]))
         old = set(self.fixture.root.glob("backup-*.sqlite"))
         self.fixture.call("/usr/bin/python3", "-I", "-c", SWITCH, self.tool, "interrupt",
                           input="RESTORE " + backup.name + "\n", code=44)
@@ -1029,6 +1171,9 @@ exec "$0" "$@"
         self.assertEqual(contents(database), contents(backup))
         retained, = set(self.fixture.root.glob("backup-*.sqlite")) - old
         self.assertEqual(contents(retained), latest)
+        with closing(sqlite3.connect(retained)) as db:
+            generation, = db.execute("SELECT generation FROM app_catalog").fetchone()
+            self.dispatcher["verified_apps"](db, retained, generation)
 
     def test_failed_trial_migrates_only_its_copy(self):
         database = self.previous_release()

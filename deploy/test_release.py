@@ -1,4 +1,5 @@
 """Private Core, two release trees and a disposable local Git remote."""
+import fcntl
 import os
 import runpy
 import sqlite3
@@ -67,6 +68,7 @@ class Release(unittest.TestCase):
     def test_publish_after_last_save(self):
         result = self.run_ship(0)
         self.assertIn("push verified", result)
+        self.assertEqual((self.profile / "app-checks").read_text().split(), ["normal", "1", "normal"])
         self.assertEqual(result.count("Scanned "), 2)
         self.assertEqual(self.api["tip"](), self.new)
         self.lab.owner(self.d.release(self.d.selected()))
@@ -113,6 +115,9 @@ class Release(unittest.TestCase):
         self.assertEqual(self.api["tip"](), self.old)
 
     def test_after_publication(self):
+        self.lab.boards()
+        with (self.previous / "launcher").open("a") as launcher:
+            launcher.write("\ndef switch_desktop(*args): raise SystemExit(53)\n")
         inspect = self.api["inspect"]
         def missing_draft(source, version, baseline=None):
             observed = inspect(source, version, baseline)
@@ -125,6 +130,11 @@ class Release(unittest.TestCase):
             self.assertIn("Previous release restored", result)
         self.assertEqual(self.api["tip"](), self.old)
         self.lab.owner(self.previous)
+        self.assertEqual((self.profile / "app-checks").read_text().split(), ["normal", "1", "1", "normal"])
+        pairs = list(self.d.ROOT.glob("backup-*.sqlite.apps"))
+        self.assertEqual(len(pairs), 2)
+        for archive in pairs:
+            self.assertEqual(next(archive.glob("*/instances/Work/data-live/value")).read_text(), "Work ideas")
 
     def test_secret_stops_before_staging(self):
         self.commit("token=" + "invented_fixture")
@@ -331,6 +341,22 @@ class Release(unittest.TestCase):
         self.assertIn("rollback after activation", result)
         self.assertEqual(self.api["tip"](), self.old)
         self.assertEqual(self.d.selected(), self.new + "-build")
+
+    def test_busy_backend_stops_health_rollback(self):
+        kitchen = self.lab.boards() / "instances/Kitchen"
+        lock = os.open(kitchen, os.O_DIRECTORY)
+        self.addCleanup(os.close, lock)
+
+        def fail(*args):
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            raise ValueError("Health check failed")
+
+        with patch.dict(self.api, health=fail):
+            result = self.run_ship()
+        self.assertIn("rollback after installed checks", result)
+        self.assertEqual(self.api["tip"](), self.old)
+        self.assertEqual(self.d.selected(), self.new + "-build")
+        self.assertEqual(len(list(self.d.ROOT.glob("backup-*.sqlite.apps"))), 1)
 
     def test_private_commit_message(self):
         self.git("commit", "--allow-empty", "-qm", self.private)

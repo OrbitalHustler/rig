@@ -187,3 +187,55 @@ test("refused attachment cannot leave a loopback listener", async (t) => {
 	);
 	assert.ok(servers.every((server) => !server.listening));
 });
+
+test("a reversible pause drains writes and compares the complete handoff without resending", async (t) => {
+	const { start, calls } = await fixture(t);
+	const gateway = await start("primary");
+	const intent = {
+		body: '{"delta":1}',
+		key: crypto.randomUUID(),
+		revision: '"2"',
+	};
+	const headers = {
+		"idempotency-key": intent.key,
+		"if-match": intent.revision,
+	};
+	const post = () =>
+		gateway.request("/api/command", "POST", intent.body, headers);
+	await gateway.pause();
+	gateway.retain(intent);
+	gateway.retain({ ...intent });
+	for (const other of [
+		{ body: "{}" },
+		{ key: crypto.randomUUID() },
+		{ revision: '"3"' },
+	])
+		assert.throws(() => gateway.retain({ ...intent, ...other }), /recovery/);
+	assert.equal((await gateway.request("/rig/children")).status, 423);
+	assert.equal(
+		(await gateway.request("/rig/open", "POST", '{"id":7}')).status,
+		423,
+	);
+	assert.equal(
+		(await gateway.request("/rig/pending", "DELETE", undefined, headers))
+			.status,
+		423,
+	);
+	assert.equal((await post()).status, 423);
+	assert.equal(calls.length, 0);
+	gateway.resume();
+	assert.deepEqual(
+		await (await gateway.request("/rig/pending")).json(),
+		intent,
+	);
+	assert.equal((await post()).status, 502);
+	assert.equal((await post()).status, 200);
+	assert.equal(
+		(await gateway.request("/rig/pending", "DELETE", undefined, headers))
+			.status,
+		204,
+	);
+	await gateway.pause();
+	gateway.retain(intent);
+	assert.equal(await (await gateway.request("/rig/pending")).json(), null);
+});

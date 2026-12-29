@@ -129,6 +129,7 @@ impl Pages {
             "sequence": versions::sequence(&tx)?,
             "tree": read_tree(&tx)?,
             "rows": crate::conversations::summaries(&tx)?,
+            "apps": crate::apps::catalog(&tx)?,
         });
         if initial {
             value["layout"] = json!(self.layout()?);

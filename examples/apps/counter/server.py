@@ -19,7 +19,9 @@ from fastapi.responses import JSONResponse, StreamingResponse
 class Store:
     def __init__(self, db, initial, change):
         self.db = db
-        self.initial = initial
+        # Changes mutate nested values. Decode a fresh snapshot even at
+        # revision zero so a rollback cannot leak edits into the next save.
+        self.initial_json = json.dumps({"revision": 0, **initial})
         self.change = change
         db.execute("PRAGMA synchronous=EXTRA")
         db.execute("""
@@ -35,7 +37,7 @@ class Store:
         row = self.db.execute(
             "SELECT result FROM edits ORDER BY revision DESC LIMIT 1"
         ).fetchone()
-        return json.loads(row[0]) if row else {"revision": 0, **self.initial}
+        return json.loads(row[0] if row else self.initial_json)
 
     def apply(self, key, expected, command):
         # The latest receipt is also the current state. Never infer an outcome

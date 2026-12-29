@@ -155,7 +155,9 @@ except subprocess.CalledProcessError as error:
 
         def assemble(tree):
             with patch.dict("os.environ", env, clear=True), patch("subprocess.run"):
-                dispatcher["build"](source, tree)
+                # The installed-session test exercises the complete npm runtime.
+                with patch.dict(dispatcher["build"].__globals__, package_apps=lambda *_: None):
+                    dispatcher["build"](source, tree)
             electron = dispatcher["PROGRAMS"]["Rig"]
             shutil.copy(source / electron, tree / electron)
             dispatcher["validate_tree"](tree)

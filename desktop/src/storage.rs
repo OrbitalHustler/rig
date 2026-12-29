@@ -13,6 +13,7 @@ use std::{fs, os::unix::fs::OpenOptionsExt, path::Path};
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub enum PageOperation {
+    App(crate::apps::AppOperation),
     State {
         request: conversations::state::Request,
     },
@@ -103,6 +104,7 @@ impl PageOperation {
             Self::JournalAuto(Claim { .. }) => "claim",
             Self::Journal { .. } => "journal",
             Self::JournalCommit(_) => "journalCommit",
+            Self::App(_) => "app",
             Self::List => "list",
             Self::Dashboard => "dashboard",
             Self::Workspaces { .. } => "workspaces",
@@ -170,6 +172,7 @@ impl PageOperation {
         use transport::StoragePeer;
         ensure!(
             match &self {
+                Self::App(request) => request.allowed(role),
                 Self::State { request } => role != StoragePeer::Window && request.allowed(role),
                 Self::Team { .. } | Self::Deliver(_) | Self::Command { .. } =>
                     role == StoragePeer::Cli,
@@ -221,6 +224,7 @@ impl PageOperation {
             }
         })?;
         let value = match self {
+            Self::App(request) => request.execute(&mut pages.0)?,
             Self::Team { request, from } => return request.execute(store, &mut pages.0, from),
             Self::Deliver(delivery) => delivery.execute(store, &mut pages.0)?,
             Self::Act { rig, request } => return request.execute(&store.see, &mut pages.0, &rig),

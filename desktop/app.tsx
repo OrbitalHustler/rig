@@ -14,6 +14,7 @@ import { tags } from "@lezer/highlight";
 import { useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
+import { AppAction, useCatalog } from "./apps/Manager";
 import { Work } from "./apps/Work";
 import { key as targetKey } from "./beside/related";
 import { Conversations } from "./conversations";
@@ -155,6 +156,7 @@ function NodeBody({
 	};
 	const [copy, report] = useState("");
 	const takeover = useEditor(`node/${page.id}`);
+	const catalog = useCatalog(!flank);
 	const initial = useRef(page);
 	const reset = workspace.resets.get(page.id);
 	const applied = useRef(reset);
@@ -164,6 +166,18 @@ function NodeBody({
 		[number, number, "forward" | "backward" | "none"] | null
 	>(null);
 	const view = useRef<EditorView | null>(null);
+	const selectNotes = useRef<(() => void) | null>(null);
+	function focusNotes() {
+		// Remove inert before focusing, in the same event as the title's
+		// Enter. The next keystroke can arrive before the next frame.
+		if (selectNotes.current) {
+			flushSync(selectNotes.current);
+			// Chromium can clear a hidden selection without notifying CodeMirror.
+			// Let it read the DOM before restoring its retained range on focus.
+			document.dispatchEvent(new Event("selectionchange"));
+		}
+		view.current?.focus();
+	}
 	useLayoutEffect(() => {
 		if (!host.current) return;
 		const page = initial.current;
@@ -362,11 +376,14 @@ function NodeBody({
 								onKeyDown={(event) => {
 									if (event.key === "Enter" && !event.nativeEvent.isComposing) {
 										event.preventDefault();
-										view.current?.focus();
+										focusNotes();
 									}
 								}}
 							/>
 							<Marks target={target} />
+							{catalog !== undefined && (
+								<AppAction node={page.id} catalog={catalog} />
+							)}
 							{!flank && !passive && (
 								<PageHistory workspace={workspace} page={page} />
 							)}
@@ -377,9 +394,11 @@ function NodeBody({
 						<div className="editor" ref={host} />
 					) : (
 						<Work
+							catalog={catalog}
 							node={page.id}
 							workspace={workspace}
-							focusNotes={() => view.current?.focus()}
+							selectNotes={selectNotes}
+							focusNotes={focusNotes}
 						>
 							<div className="editor" ref={host} />
 						</Work>

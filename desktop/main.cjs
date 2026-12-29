@@ -126,12 +126,16 @@ function openWindow(diagnostics) {
 	const state = windowState(directory, screen);
 	// Only the checkout's disposable desktop harness may run local bundles.
 	const fixture = process.env.RIG_APP_FIXTURE;
-	const appsEnabled =
+	const fixtureEnabled =
 		fixture === join(directory, "apps") &&
 		process.env.RIG_PROFILE_DIR === directory &&
 		directory === join(process.env.HOME, "profile") &&
 		/^\/tmp\/rig-editor-[^/]+\/profile$/.test(directory) &&
 		fs.existsSync(join(__dirname, "../.git"));
+	const productionApps =
+		!fixtureEnabled &&
+		!process.env.RIG_INSTALL_TRIAL &&
+		!process.env.RIG_APP_HEALTH_CHECK;
 	const options = {
 		title: "Rig",
 		frame: false,
@@ -144,7 +148,11 @@ function openWindow(diagnostics) {
 			contextIsolation: true,
 			nodeIntegration: false,
 			spellcheck: false,
-			additionalArguments: appsEnabled ? ["--rig-app-fixture"] : [],
+			additionalArguments: fixtureEnabled
+				? ["--rig-app-fixture"]
+				: productionApps
+					? ["--rig-apps"]
+					: [],
 		},
 	};
 	const win = new BrowserWindow(options);
@@ -256,9 +264,15 @@ function openWindow(diagnostics) {
 	}
 	const core = supervise(
 		directory,
-		(sequence) => announce("change", sequence),
+		(sequence) => {
+			announce("change", sequence);
+			catalog?.sync();
+		},
 		undefined,
-		(ok) => announce("connection", ok),
+		(ok) => {
+			announce("connection", ok);
+			if (ok && apps) catalog?.sync();
+		},
 		() => announce("dashboardChanged"),
 		(event) => announce("talkNews", event),
 	);
@@ -271,14 +285,35 @@ function openWindow(diagnostics) {
 		}
 	}
 	const snapshot = () => readWindow({ op: "snapshot" });
-	const apps = appsEnabled
-		? require("./apps/host.cjs")({
-				root: fixture,
-				primary: win,
-				trusted,
-				snapshot,
+	const host = (root, production) =>
+		require("./apps/host.cjs")({
+			root,
+			production,
+			primary: win,
+			trusted,
+			snapshot,
+		});
+	let apps = fixtureEnabled ? host(fixture, false) : undefined;
+	const catalog = productionApps
+		? require("./apps/catalog.cjs")({
+				directory,
+				request: async (operation) => (await core.acquire()).request(operation),
+				start(root) {
+					apps = host(root, true);
+					return apps;
+				},
+				changed: () => announce("app:catalog-changed"),
+				closing: () => closing || stopping,
 			})
 		: undefined;
+	ipcMain.on("app:catalog", (event) => {
+		event.returnValue = trusted(event) && catalog ? catalog.read() : null;
+	});
+	ipcMain.handle("app:manage", (event, operation) => {
+		if (trusted(event) && catalog && operation)
+			return catalog.manage(operation);
+		return { error: "Applications unavailable." };
+	});
 	ipcMain.handle("snapshot", (event) => {
 		if (trusted(event)) return snapshot();
 	});
@@ -391,13 +426,18 @@ function openWindow(diagnostics) {
 	handle(
 		"list",
 		() => ({ op: "list" }),
-		(result) => ({
-			...result,
-			drafts: fs.readdirSync(directory).flatMap((file) => {
-				const found = /^\.draft-(\d+)\.json$/.exec(file);
-				return found ? [drafts.read(found[1])] : [];
-			}),
-		}),
+		async (result) => {
+			// Restore opening preferences before the first editor measurement.
+			// A failed app read must never prevent Notes from opening.
+			if (catalog && !catalog.read()) await catalog.initialize(result.apps);
+			return {
+				...result,
+				drafts: fs.readdirSync(directory).flatMap((file) => {
+					const found = /^\.draft-(\d+)\.json$/.exec(file);
+					return found ? [drafts.read(found[1])] : [];
+				}),
+			};
+		},
 	);
 	handle("nodeDraft", ({ node, request, text }) => {
 		if (!validPage(node) || !valid(request) || typeof text !== "string")
@@ -669,28 +709,39 @@ function openWindow(diagnostics) {
 	contents.on("did-start-navigation", (details) => {
 		if (details.isMainFrame && !details.isSameDocument) registered = undefined;
 	});
+	function veto(error) {
+		closing = false;
+		core.resume();
+		acknowledge?.("veto");
+		acknowledge = undefined;
+		apps?.cancelClose(error);
+		catalog?.sync();
+	}
+	let draining = false;
 	ipcMain.on("drained", (event, ok) => {
-		if (event.sender !== contents || !closing || stopping || !trusted(event))
+		if (event.sender !== contents || !draining || stopping || !trusted(event))
 			return;
+		draining = false;
 		if (ok === true) void stop(true);
-		else {
-			acknowledge?.("veto");
-			acknowledge = undefined;
-			closing = false;
-			core.resume();
-		}
+		else veto();
 	});
-	function close(reply) {
-		contents.send("close");
+	async function close(reply) {
 		closing = true;
-		core.pause();
 		acknowledge = reply;
+		core.pause();
+		try {
+			await apps?.prepareClose();
+			if (stopping) return;
+			if (!registered) return void stop();
+			draining = true;
+			contents.send("close");
+		} catch (error) {
+			if (!stopping) veto(error);
+		}
 	}
 	win.on("close", (event) => {
 		event.preventDefault();
-		if (closing || stopping) return;
-		if (registered) close();
-		else void stop();
+		if (!closing && !stopping) void close();
 	});
 	// Electron's default Linux SIGINT handler is gone after the first
 	// interrupt, even when a failed save vetoes that close.

@@ -99,17 +99,32 @@ test("installed Rig keeps one Core across windows and recovers in the open journ
 		rmSync(home, { recursive: true, force: true });
 	});
 	execFileSync("deploy/install.py", [], { env });
-	for (const path of [
-		"desktop",
-		"target/desktop",
-		"node_modules/electron/dist",
-		"target/debug/rig",
-		"target/debug/rig-core",
-	]) {
-		cpSync(path, join(tree, path), { recursive: true });
-	}
 	const launcher = join(tree, "launcher");
-	cpSync("deploy/rig-deploy", launcher);
+	cpSync(
+		"node_modules/electron/dist",
+		join(tree, "node_modules/electron/dist"),
+		{
+			recursive: true,
+		},
+	);
+	execFileSync(
+		"/usr/bin/python3",
+		[
+			"-I",
+			"-c",
+			`import os, runpy, sys
+from pathlib import Path
+g = runpy.run_path("deploy/rig-deploy")
+tree = Path(sys.argv[1])
+source = Path.cwd()
+g["assemble"](source, tree, os.environ, g["desktop_modules"](source))
+g["validate_tree"](tree)`,
+			tree,
+		],
+		{ env },
+	);
+	assert.ok(!existsSync(join(tree, "desktop/apps/start.cjs")));
+	assert.ok(!existsSync(join(tree, "examples")));
 	// Only the expensive build and display differ from an installed switch.
 	const nextTree = join(tree, "../next");
 	cpSync(tree, nextTree, { recursive: true });

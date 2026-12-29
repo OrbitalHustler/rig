@@ -87,6 +87,12 @@ const MIGRATIONS: &[(usize, Migration)] = &[
     (21, |db, _| {
         db.execute_batch(include_str!("migrations/21.sql"))
     }),
+    (22, |db, _| {
+        db.execute_batch(include_str!("migrations/22.sql"))?;
+        track(db, "app_releases")?;
+        track(db, "app_instances")?;
+        track(db, "app_requests")
+    }),
 ];
 
 fn track(db: &Connection, table: &str) -> rusqlite::Result<()> {
@@ -322,6 +328,18 @@ pub(crate) fn prepare_restore(current: &Path, copy: &Path) -> Result<Value> {
     }
     let now = snapshot(&saved)?;
     let mut old = snapshot(&tx)?;
+
+    // The launcher copies the paired archive to this fresh location before
+    // selecting the staged database. The live and archived trees stay intact.
+    if after >= 22 {
+        ensure!(
+            tx.execute(
+                "UPDATE app_catalog SET generation=lower(hex(randomblob(16)))",
+                []
+            )? == 1,
+            "Missing app catalog"
+        );
+    }
 
     // Version 6 allocates max(id)+1. Skip abandoned IDs on the first insert
     // even if the old release creates that page. Both versions read it by

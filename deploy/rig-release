@@ -279,10 +279,12 @@ def release():
                 rehearse(deploy.database(profile), previous, candidate)
                 baseline = {}
 
-                was_open = True
+                was_open = False
+                checking = False
+                verified = previous
 
                 def final_copy(path, editor):
-                    nonlocal step, backup, was_open
+                    nonlocal step, backup, was_open, checking
                     was_open = bool(editor)
                     step, backup = "final backup", path
                     baseline.update(rehearse(path, previous, candidate, opening=False))
@@ -291,6 +293,9 @@ def release():
                     step = "outgoing scan"
                     scan(path, old, new)
                     step = "activation"
+                    # A health launch must never execute the user's installed apps.
+                    checking = True
+                    os.environ["RIG_APP_HEALTH_CHECK"] = "1"
 
                 step = "drain and backup"
                 with deploy.startup_lock() as lock:
@@ -299,21 +304,29 @@ def release():
                         deploy.switch_desktop(state, profile, name, "upgrade", lock, False, final_copy)
                         step = "installed checks"
                         health(profile, candidate, baseline)
+                        verified = candidate
                         print("Live Core, desktop and saved contents verified", flush=True)
                     except (Exception, SystemExit):
                         current = deploy.selection()
                         if current.active == name:
+                            verified = None
                             failed = step
                             step = f"rollback after {failed}"
-                            prior = runpy.run_path(str(previous / "launcher"))
-                            prior["switch_desktop"](current, profile, state.active, "rollback", lock, True)
+                            deploy.rollback_to(current, profile, state.active, lock)
                             health(profile, previous, baseline)
+                            verified = previous
                             step = failed
                             print("Previous release restored and checked", flush=True)
                         raise
                     finally:
-                        if not was_open:
-                            deploy.close_desktop(profile, deploy.selection().active)
+                        if checking:
+                            del os.environ["RIG_APP_HEALTH_CHECK"]
+                            selected = deploy.selection()
+                            if not selected.pending:
+                                closed = deploy.close_desktop(profile, selected.active)
+                                if closed and was_open and verified:
+                                    launcher = runpy.run_path(str(verified / "launcher"))
+                                    launcher["open_session"](profile, verified, lock, (), require_ready=True)
             step, publication = "push", "unconfirmed"
             push(old, new)
             publication = "verified"

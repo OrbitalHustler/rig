@@ -1,17 +1,15 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { get } from "node:http";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { createGateway } from "../../../desktop/apps/gateway.cjs";
 import { createRuntime } from "../../../desktop/apps/runtime.cjs";
 
 export async function fixture(t, id, fault) {
-	const bundle = join(import.meta.dirname, "..", id);
 	const root = mkdtempSync("/tmp/rig-app-");
-	const { command } = JSON.parse(readFileSync(join(bundle, "rig.json")));
 	const gateways = [];
 	const instances = new Map();
 	let browser, processHandle, socketPath;
@@ -40,6 +38,22 @@ export async function fixture(t, id, fault) {
 		assert.deepEqual(errors, []);
 	});
 
+	// Exercise the same copies a user would hand to the CLI. Optionally run
+	// the suite against an independent checkout, including its own builder.
+	const apps = join(import.meta.dirname, "..");
+	const checkout = id === "kanban" && process.env.RIG_KANBAN_SOURCE;
+	const source = checkout || join(apps, id);
+	const bundle = id === "static" ? source : join(root, "bundle");
+	if (bundle !== source)
+		execFileSync("python3", [
+			join(checkout || apps, "build.py"),
+			source,
+			bundle,
+		]);
+	const { command } = JSON.parse(readFileSync(join(bundle, "rig.json")));
+	if (id === "static") assert.equal(command, undefined);
+	else assert.ok(isAbsolute(command[0]));
+
 	function launch(path, injection) {
 		const [exe, ...args] = command;
 		return spawn(
@@ -50,7 +64,7 @@ export async function fixture(t, id, fault) {
 			{
 				cwd: bundle,
 				env: {
-					PATH: process.env.PATH,
+					PATH: "/nonexistent",
 					PYTHONDONTWRITEBYTECODE: "1",
 					RIG_APP_DATA: root,
 					RIG_APP_SOCKET: path,

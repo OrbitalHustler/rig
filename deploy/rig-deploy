@@ -64,7 +64,11 @@ def validate(directory, *, desktop=True):
     programs = (*PROGRAMS.values(), CORE)
     if desktop:
         programs += ("launcher",)
-    for item in (*programs, *DESKTOP, "target/desktop/index.html"):
+    validate_files(directory, programs, (*DESKTOP, "target/desktop/index.html"))
+
+
+def validate_files(directory, programs, files=()):
+    for item in (*programs, *files):
         path = directory / item
         if path.resolve(strict=True) != path or not path.is_file():
             sys.exit(f"Expected regular unlinked file at {path}")
@@ -185,19 +189,168 @@ def reserve_database(profile):
         sync_path(entry)
 
 
+def app_generation(db, version):
+    if version < 22:
+        return None
+    generation, = db.execute("SELECT generation FROM app_catalog").fetchone()
+    return generation
+
+
+def fingerprint(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for block in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def inventory(root):
+    files = {}
+
+    def walk(directory):
+        for child in directory.iterdir():
+            mode = child.lstat().st_mode
+            name = str(child.relative_to(root))
+            if stat.S_ISDIR(mode):
+                files[name] = [mode]
+                walk(child)
+            elif stat.S_ISREG(mode):
+                files[name] = [mode, fingerprint(child)]
+            elif not stat.S_ISSOCK(mode):
+                raise RuntimeError(f"Unexpected app file at {child}")
+
+    if root.is_symlink():
+        raise RuntimeError(f"Unexpected app link at {root}")
+    walk(root)
+    return files
+
+
+def check_apps(db, root):
+    approved = set()
+    for app, version, name, fmt, command, enabled in db.execute(
+            "SELECT id,version,name,format,command,approved FROM app_releases"):
+        release_dir = root / "versions" / app / version
+        manifest = json.loads((release_dir / "rig.json").read_bytes())
+        expected = app, version, name, fmt, json.loads(command) if command else None
+        actual = (manifest["id"], manifest["version"], manifest.get("name") or app,
+                  manifest["format"], manifest.get("command"))
+        if actual != expected or not (release_dir / "frontend/index.html").is_file():
+            raise RuntimeError(f"App release does not match catalog: {app} {version}")
+        if enabled:
+            approved.add((app, version))
+
+    pending = {key: (request, app, version) for key, request, app, version in db.execute(
+        """SELECT id,request_id,app,version FROM app_requests
+           WHERE status='pending' AND kind IN ('attach','switch')""")}
+    installed = {key: (app, version) for key, app, version in db.execute(
+        "SELECT id,app,version FROM app_instances")}
+    for key in installed.keys() | pending.keys():
+        folder = root / "instances" / key
+        path = folder / ".active-pin.json"
+        if key not in installed and not path.exists():
+            continue  # An initial attach may not have started yet.
+        pin = json.loads(path.read_bytes())
+        release = pin["id"], pin["version"]
+        if (release not in approved or not (folder / pin["generation"]).is_dir()
+                or (release != installed.get(key)
+                    and (pin["requestId"], *release) != pending.get(key))):
+            raise RuntimeError(f"App pin does not match catalog: {key}")
+
+
+def copy_apps(source, destination, files):
+    def sockets(folder, names):
+        return [name for name in names if (Path(folder) / name).is_socket()]
+
+    if source is None:
+        destination.mkdir(mode=0o700)  # Empty catalog before the first install.
+    else:
+        shutil.copytree(source, destination, ignore=sockets)
+    sync_tree(destination)
+    if inventory(destination) != files:
+        raise RuntimeError("App copy does not match source")
+
+
+def app_archive(database):
+    return database.with_suffix(".sqlite.apps")
+
+
+def backup_apps(db, path, profile, generation):
+    root = profile / "apps" / generation
+    instances = root / "instances"
+    # A backend inherits its instance lock and can outlive both profile owners.
+    with ExitStack() as locks:
+        try:
+            entries = list(instances.iterdir())
+        except FileNotFoundError:
+            entries = []
+        for instance in entries:
+            fd = os.open(instance, os.O_DIRECTORY | os.O_NOFOLLOW)
+            locks.callback(os.close, fd)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RuntimeError(f"App instance still busy: {instance.name}") from None
+        try:
+            root.lstat()
+        except FileNotFoundError:
+            source, files = None, {}
+        else:
+            source, files = root, inventory(root)
+        check_apps(db, root)
+        stage = app_archive(path)
+        stage.mkdir(mode=0o700)
+        copy_apps(source, stage / generation, files)
+        manifest = stage / "manifest.json"
+        manifest.write_text(json.dumps({"database": fingerprint(path), "files": files}))
+        sync_path(manifest)
+        sync_path(stage)
+
+
+def verified_apps(db, path, generation):
+    archive = app_archive(path)
+    root = archive / generation
+    manifest = json.loads((archive / "manifest.json").read_bytes())
+    if manifest["database"] != fingerprint(path) or manifest["files"] != inventory(root):
+        raise RuntimeError(f"App backup does not match {path}")
+    check_apps(db, root)
+    return root, manifest["files"]
+
+
+def restore_apps(profile, target, source, files):
+    # The database rename selects this copy. Never modify an old generation.
+    parent = profile / "apps"
+    parent.mkdir(mode=0o700, exist_ok=True)
+    with closing(sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)) as db:
+        generation, = db.execute("SELECT generation FROM app_catalog").fetchone()
+    copy_apps(source, parent / generation, files)
+    sync_path(parent)
+    sync_path(profile)
+
+
 def backup_profile(tree, profile, owner, fresh):
     if fresh and not os.path.lexists(profile / "pages.sqlite"):
         return 0, None
     database(profile)
-    with NamedTemporaryFile(dir=ROOT, prefix="backup-", suffix=".sqlite", delete=False) as out:
-        subprocess.run([tree / CORE, "backup"], stdin=owner, stdout=out, check=True, timeout=30)
-        path = Path(out.name)
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as copy:
+    # Publish the database last. Failed attempts must not look like backups.
+    with TemporaryDirectory(dir=ROOT) as scratch:
+        path = ROOT / f"backup-{uuid.uuid4().hex}.sqlite"
+        staged = Path(scratch) / path.name
+        with staged.open("xb") as out:
+            os.fchmod(out.fileno(), 0o600)
+            subprocess.run([tree / CORE, "backup"], stdin=owner, stdout=out, check=True, timeout=30)
+            os.fsync(out.fileno())
+        with closing(sqlite3.connect(staged.as_uri() + "?mode=ro", uri=True)) as copy:
             integrity(copy)
             version, = copy.execute("PRAGMA user_version").fetchone()
-        os.fsync(out.fileno())
+            generation = app_generation(copy, version)
+            if generation:
+                backup_apps(copy, staged, profile, generation)
+                rename_linux(app_archive(staged), app_archive(path), 1)
+        rename_linux(staged, path, 1)
     sync_path(ROOT)
     print("Backup:", path, flush=True)
+    if generation:
+        print("App backup:", app_archive(path), flush=True)
     return version, path
 
 
@@ -240,15 +393,50 @@ def snapshot(source):
     return sha
 
 
-def build(source, tree):
+def package_apps(source, tree, env):
+    (tree / "desktop/apps").mkdir(parents=True, exist_ok=True)
+    for module in ("catalog", "host", "gateway", "runtime", "runtime-backend", "runtime-releases"):
+        relative = f"desktop/apps/{module}.cjs"
+        shutil.copy(source / relative, tree / relative, follow_symlinks=False)
+
+    # Ask npm for the installed dependency graph, preserving its exact layout.
+    # Never ship the rest of the checkout's packages or .bin links.
+    locations = json.loads(subprocess.check_output([
+        "npm", "query", "--offline", "[name=serve-static], [name=serve-static] *",
+    ], cwd=source, env=env))
+    if not locations:
+        sys.exit("Missing serve-static runtime")
+    for package in locations:
+        path = Path(package["location"])
+        if not path.is_relative_to("node_modules") or ".." in path.parts:
+            sys.exit(f"Expected an installed package under node_modules: {path}")
+        shutil.copytree(source / path, tree / path, symlinks=True,
+                        ignore=shutil.ignore_patterns("node_modules"))
+
+
+def desktop_modules(source):
     # Select runtime modules from the snapshot before tools can add files.
     reserved = {"test", "tests", "spec", "specs", "fixture", "fixtures", "config"}
-    modules = sorted(
+    return sorted(
         f"desktop/{path.name}" for path in (source / "desktop").glob("*.cjs")
         if re.fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*", path.stem)
         and reserved.isdisjoint(path.stem.split("-"))
     )
 
+
+def assemble(source, tree, env, modules):
+    for item in (*modules, "desktop/rig.png", *(f"desktop/sidebar/{name}" for name in SIDEBAR),
+                 PROGRAMS["rig"], CORE):
+        target = tree / item
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(source / item, target, follow_symlinks=False)
+    package_apps(source, tree, env)
+    shutil.copy(source / "deploy/rig-deploy", tree / "launcher")
+    shutil.copytree(source / "target/desktop", tree / "target/desktop", symlinks=True)
+
+
+def build(source, tree):
+    modules = desktop_modules(source)
     env = {k: os.environ[k] for k in (
         "CARGO_NET_OFFLINE", "CARGO_INCREMENTAL", "PATH", "HOME",
         "CARGO_HOME", "RUSTUP_HOME", "XDG_CACHE_HOME",
@@ -286,13 +474,7 @@ def build(source, tree):
     dist.mkdir(parents=True)
     run("unzip", "-q", matches[0], "-d", dist)
 
-    for item in (*modules, "desktop/rig.png", *(f"desktop/sidebar/{name}" for name in SIDEBAR),
-                 PROGRAMS["rig"], CORE):
-        target = tree / item
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(source / item, target, follow_symlinks=False)
-    shutil.copy(source / "deploy/rig-deploy", tree / "launcher")
-    shutil.copytree(source / "target/desktop", tree / "target/desktop", symlinks=True)
+    assemble(source, tree, env, modules)
 
 
 def validate_tree(tree):
@@ -442,6 +624,8 @@ def preflight(source, tree):
                 cwd=source, text=True, stdout=subprocess.PIPE,
                 env=env, timeout=60, check=True,
             )
+            if result.stdout.strip() != "Preflight passed" or not (profile / "pages.sqlite").is_file():
+                sys.exit("Missing preflight evidence")
             core.terminate()
             if core.wait(timeout=5):
                 sys.exit("Preflight Core failed")
@@ -451,8 +635,6 @@ def preflight(source, tree):
                 for pid in map(int, pids):
                     os.kill(pid, signal.SIGKILL)
                     os.waitpid(pid, 0)
-        if result.stdout.strip() != "Preflight passed" or not (profile / "pages.sqlite").is_file():
-            sys.exit("Missing preflight evidence")
         verify_open(profile, schema(tree))
 
 
@@ -580,24 +762,32 @@ def watch_sidebar():
         time.sleep(0.25)
 
 
-def confirm_restore(state, supported, current, target):
+def confirm_restore(state, supported, profile, current, target):
     if not state.migration:
         sys.exit("No pre-migration backup for this profile. Keeping the current database.")
     original = ROOT / state.migration.backup
     with closing(sqlite3.connect(original.as_uri() + "?mode=ro", uri=True)) as copy:
         integrity(copy)
         old, = copy.execute("PRAGMA user_version").fetchone()
-    if not 0 < old <= supported:
-        sys.exit(f"The saved backup is version {old}. Target supports {supported}.")
+        if not 0 < old <= supported:
+            sys.exit(f"The saved backup is version {old}. Target supports {supported}.")
+        generation = app_generation(copy, old)
+        apps = verified_apps(copy, original, generation) if generation else None
     # Only the staged copy can change. Keep both checked backups intact.
     shutil.copy(original, target)
-    binary = release(state.migration.release) / CORE
+    binary = RELEASES / state.active / CORE
     changes = json.loads(subprocess.check_output(
         [binary, "schema", "--prepare-restore", current, target], timeout=10))
     when = datetime.fromtimestamp(original.stat().st_mtime, timezone.utc).isoformat(timespec="seconds")
     print(f"Rollback requires restoring {original.name} from {when}.")
     print("You will lose all database edits since that backup, including page text, page history, tree changes,")
-    print("conversation links, journals and editor layout. Files and provider sessions stay in place.")
+    print("conversation links, journals and editor layout. Provider sessions stay in place.")
+    if apps:
+        print("App code, pins, pending commands and data will revert to that backup.")
+    else:
+        print("This backup predates apps. No apps will be selected after restore.")
+    if app_archive(current).exists():
+        print("Current apps saved at", app_archive(current))
     print("Reverted pages include changes to text, placement and deletion history.")
     for key, label in (("added", "Pages removed"), ("changed", "Pages reverted"),
                        ("removed", "Pages reinstated")):
@@ -607,6 +797,8 @@ def confirm_restore(state, supported, current, target):
     phrase = "RESTORE " + original.name
     try:
         if input(f"Type {phrase} to replace the database: ") == phrase:
+            if apps:
+                restore_apps(profile, target, *apps)
             return
     except EOFError:
         pass
@@ -686,17 +878,25 @@ def switch(rollback):
     if not name:
         sys.exit("No verified previous release")
     with startup_lock() as lock:
-        # Just as on open, the target release knows how to start its binaries.
         if rollback:
-            target = runpy.run_path(str(release(name) / "launcher"))
-            target["switch_desktop"](state, profile, name, "rollback", lock, True)
+            rollback_to(state, profile, name, lock)
         else:
             switch_desktop(state, profile, name, "upgrade", lock, False)
+
+
+def rollback_to(state, profile, name, lock):
+    # The active release owns the live profile, including interrupted restores.
+    tree = RELEASES / state.active
+    validate_files(tree, ("launcher", CORE))
+    active = runpy.run_path(str(tree / "launcher"))
+    active["switch_desktop"](state, profile, name, "rollback", lock, True)
 
 
 def switch_desktop(state, profile, name, operation, lock, rollback, check_backup=None):
     tree = release(name)
     supported = schema(tree)
+    target = runpy.run_path(str(tree / "launcher")) if rollback else None
+    owner_tree = RELEASES / state.active if rollback else tree
     profile.mkdir(mode=0o700, parents=True, exist_ok=True)
     with checked_sidebar(sidebar_files(tree)) if os.path.lexists(CLONE) else nullcontext() as staged:
         if staged:
@@ -706,7 +906,11 @@ def switch_desktop(state, profile, name, operation, lock, rollback, check_backup
         try:
             with exclusive(profile) as owner, ExitStack() as scratch:
                 fresh = not state.active or (not state.profile and not any(profile.iterdir()))
-                version, backup = backup_profile(tree, profile, owner, fresh)
+                if state.pending:
+                    # A previous process may have died between rename and fsync.
+                    # Persist even an already compatible database before selection.
+                    sync_path(profile)
+                version, backup = backup_profile(owner_tree, profile, owner, fresh)
                 if check_backup:
                     check_backup(backup, editor)
                 prior = state.migration
@@ -716,11 +920,12 @@ def switch_desktop(state, profile, name, operation, lock, rollback, check_backup
                         sys.exit(f"Database version {version} exceeds {supported}. Use rig-deploy rollback.")
                     folder = scratch.enter_context(TemporaryDirectory(dir=profile, prefix=".restore-"))
                     restore = Path(folder) / "pages.sqlite"
-                    confirm_restore(state, supported, backup, restore)
+                    confirm_restore(state, supported, profile, backup, restore)
                 elif 0 < version < supported:
                     prior = Migration(backup.name, name)
 
-                trial(tree, restore or backup, supported)
+                prove_candidate = target["trial"] if rollback else trial
+                prove_candidate(tree, restore or backup, supported)
                 if backup is None:
                     reserve_database(profile)
                 if restore:
@@ -741,7 +946,8 @@ def switch_desktop(state, profile, name, operation, lock, rollback, check_backup
         print("Confirmed:", name, flush=True)
         if staged:
             exchange_sidebar(staged)
-    open_session(profile, tree, lock, (), require_ready=True)
+    start = target["open_session"] if rollback else open_session
+    start(profile, tree, lock, (), require_ready=True)
     verify_open(profile, supported)
 
 

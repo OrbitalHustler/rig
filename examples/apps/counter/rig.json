@@ -1,6 +1,7 @@
 {
 	"id": "counter",
+	"name": "Counter",
 	"version": "1.0.0",
 	"format": 1,
-	"command": ["python3", "backend.py"]
+	"command": ["python3", "-BEs", "backend.py"]
 }

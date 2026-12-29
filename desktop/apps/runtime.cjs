@@ -1,8 +1,14 @@
 const { openCatalog } = require("./runtime-releases.cjs");
 const { launch, bounded } = require("./runtime-backend.cjs");
 
-async function createRuntime({ root, bundle, id, idleMs = 15 * 60 * 1000 }) {
-	const catalog = await openCatalog(root, id, bundle);
+async function createRuntime({
+	root,
+	bundle,
+	id,
+	selection,
+	idleMs = 15 * 60 * 1000,
+}) {
+	const catalog = await openCatalog(root, id, bundle, selection);
 	let backend, stopping, switching, closing, idle;
 	let views = 0;
 	let requests = 0;
@@ -94,14 +100,14 @@ async function createRuntime({ root, bundle, id, idleMs = 15 * 60 * 1000 }) {
 		}
 	}
 
-	async function switchTo(source) {
+	async function switchTo(source, requestId) {
 		admit();
 		if (views) throw Error("Detach app views before switching");
 		clearTimeout(idle);
 		switching = (async () => {
 			await drain();
 			await stop();
-			await catalog.switchTo(source, async (candidate) => {
+			await catalog.switchTo(source, requestId, async (candidate) => {
 				if (!candidate.command) return;
 				backend = launch(candidate, catalog.owner);
 				try {
@@ -142,6 +148,9 @@ async function createRuntime({ root, bundle, id, idleMs = 15 * 60 * 1000 }) {
 		},
 		get bundle() {
 			return catalog.active.bundle;
+		},
+		get requestId() {
+			return catalog.active.requestId;
 		},
 		get version() {
 			return catalog.active.version;

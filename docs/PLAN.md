@@ -10,6 +10,10 @@ Try one real morning of work with the local outliner. Use the Workspace mockup a
 
 The initial page workflow includes tabs, title search, moves, undoable deletion and workspace restoration. Use [observed friction](FRICTION.md) to choose the next improvement.
 
+## Local applications
+
+- [ ] Try [Kanban](APPLICATIONS.md) on a real project after the application host ships. Check switching between the board and Notes, opening a child, changing the opening preference and rolling back a release on just one board. Keep the existing versions on other projects.
+
 ## Explore the experience
 
 - [ ] Iterate on the tree, tabs and Markdown page. Compare inline creation and renaming, live Markdown rendering and the placement of conversation controls. Try a long note and a collapsed branch containing an agent that needs attention.
@@ -167,6 +171,7 @@ The desktop can close or restart without ending accepted work. Keep intent and p
 
 Keep the [lessons from missed failures](REVIEW.md#detect-what-reviews-miss) here. Git retains individual reviews.
 
+- **Node applications.** Check [voluntary navigation and close](../desktop/apps/recovery.test.mjs) while a second window holds an unsent edit or a failed local write. Interrupt a [single-board upgrade](../desktop/apps/production.test.mjs) after pin publication. On restart verify the pending request settles once and the other board stays on its original version.
 - **Storage and restart.** A buffered receipt still counts after the sender exits. An interrupted exchange can leave a committed write without a reply. [Cut the reply](../desktop/run-e2e.sh) before the first byte and after buffering it. Check the saved data and the number of writes after retry.
 - **Caller access.** The public list, private lookups and writes have distinct permissions. [Exercise each caller](../tests/wake/list.py) with Core running, busy and stopped. Keep the shared lock until an offline read finishes.
 - **Installation.** A process can die before the first schema commits or while a later save grows the database. [Exercise both](../deploy/test_activation.py) through the installed launcher. Require a usable first launch or the last committed note and its backup. On direct Core restart, check the first read before any client writes.

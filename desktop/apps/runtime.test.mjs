@@ -340,3 +340,94 @@ test("a pin write failure before rename keeps the previous data writable", async
 	assert.equal(current.data, old.data);
 	assert.deepEqual(current.keys, ["base", "later"]);
 });
+
+test("production pins settle a lost switch reply by request ID before admitting the new version", async (t) => {
+	const { open, options, source } = fixture(t);
+	const install = (version, bundle) => {
+		const path = join(options.root, "versions", "sample", version);
+		fs.cpSync(bundle, path, { recursive: true });
+		return path;
+	};
+	const first = install("v1", options.bundle);
+	const second = install("v2", source("v2"));
+	const attach = {
+		app: "sample",
+		version: "v1",
+		requestId: crypto.randomUUID(),
+	};
+	const change = {
+		app: "sample",
+		previous: "v1",
+		version: "v2",
+		requestId: crypto.randomUUID(),
+	};
+	const pin = () =>
+		JSON.parse(
+			fs.readFileSync(join(options.root, "instances", "A", ".active-pin.json")),
+		);
+	const runtime = await open({ bundle: first, selection: attach });
+	const initial = pin();
+	assert.equal(initial.requestId, attach.requestId);
+	assert.equal(runtime.bundle, first);
+	await request(runtime, "/add/start");
+	const sync = fs.fsyncSync;
+	const fail = t.mock.method(fs, "fsyncSync", (fd) => {
+		if (fs.fstatSync(fd).isDirectory()) throw Error("Directory sync failed");
+		sync(fd);
+	});
+	await assert.rejects(runtime.switchTo(second, change.requestId), {
+		uncertain: true,
+	});
+	fail.mock.restore();
+	await assert.rejects(runtime.acquire(), /unavailable/);
+	const selected = pin();
+	assert.equal(selected.requestId, change.requestId);
+	assert.notEqual(selected.generation, initial.generation);
+	await runtime.close();
+	await assert.rejects(
+		open({ bundle: first, selection: { app: "sample", previous: "v1" } }),
+		/approved catalog/,
+	);
+	const recovered = await open({ bundle: second, selection: change });
+	assert.equal(recovered.requestId, change.requestId);
+	assert.equal(recovered.version, "v2");
+	assert.equal(recovered.bundle, second);
+	assert.deepEqual((await request(recovered)).keys, ["start"]);
+	assert.deepEqual(pin(), selected);
+	await recovered.close();
+	const rollback = await open({
+		bundle: first,
+		selection: {
+			app: "sample",
+			previous: "v2",
+			version: "v1",
+			requestId: crypto.randomUUID(),
+		},
+	});
+	const id = crypto.randomUUID();
+	await rollback.switchTo(first, id);
+	assert.equal(pin().requestId, id);
+	assert.deepEqual((await request(rollback)).keys, ["start"]);
+});
+
+test("initial selection is the only production operation allowed to create a pin", async (t) => {
+	const { open, options } = fixture(t);
+	const bundle = join(options.root, "versions", "sample", "v1");
+	fs.cpSync(options.bundle, bundle, { recursive: true });
+	const selection = { app: "sample", previous: "v1" };
+	await assert.rejects(open({ bundle, selection }), /Missing app selection/);
+	const requestId = crypto.randomUUID();
+	await assert.rejects(
+		open({ bundle, selection: { ...selection, requestId, version: "v1" } }),
+		/Missing app selection/,
+	);
+	const runtime = await open({
+		bundle,
+		selection: { app: "sample", requestId, version: "v1" },
+	});
+	await assert.rejects(
+		runtime.switchTo(options.bundle, crypto.randomUUID()),
+		/registration/,
+	);
+	assert.equal(runtime.requestId, requestId);
+});

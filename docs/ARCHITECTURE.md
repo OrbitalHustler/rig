@@ -16,6 +16,7 @@ Start with the [desktop](#desktop-beta-decision) for pages, the [profile runtime
 | [See](../desktop/src/conversations/see.rs) | Passive Codex observations, dashboard rows and versioned Done and Undo | [Storage tests](../desktop/src/conversations/see/tests.rs), [private terminal trials](../rules/prove.py) |
 | [CLI](../src/main.rs) | Commands, worker coordination and provider calls | [Offline workflow](../tests/workflow/run.py) |
 | [Herdr App sidebar](../desktop/sidebar/associations.js) | Group verified conversations and focus their terminals | [Native checks](../desktop/native-smoke.py) |
+| [Node applications](APPLICATIONS.md) | [Core](../desktop/src/apps.rs) registers releases and serializes attachment decisions. The [desktop](../desktop/apps/host.cjs) owns guest views and workers. Each app owns its data. | [Registration through recovery](../desktop/apps/production.test.mjs) |
 | [Launcher](../deploy/rig-deploy) | Stage, drain, back up, activate and roll back | [Activation](../deploy/test_activation.py), [installed session](../deploy/session.test.mjs) |
 | [Local checks](../mise.toml) | Formatting, types, lint, tests and [staged checks](../scripts/files.mjs) | [Staging fixtures](../scripts/files.test.mjs) |
 

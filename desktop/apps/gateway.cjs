@@ -92,6 +92,7 @@ async function createGateway({
 	children,
 	open,
 	unsaved = new Map(),
+	onDurable,
 }) {
 	if (!/^[\w-]+$/.test(view)) throw new Error("Invalid view key");
 	mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -104,16 +105,19 @@ async function createGateway({
 	});
 	let origin, closing, acknowledged;
 	const active = new Set();
+	const writes = new Set();
+	let paused = false;
+	let visit = 0;
 
 	function record(intent) {
 		try {
 			records.write(view, intent);
-			unsaved.delete(view);
-			return true;
 		} catch {
 			unsaved.set(view, intent);
 			return false;
 		}
+		if (unsaved.delete(view)) onDurable?.();
+		return true;
 	}
 
 	async function route(req, res) {
@@ -125,11 +129,18 @@ async function createGateway({
 			(headers.origin && headers.origin !== origin)
 		)
 			return reply(res, 403);
+		if (
+			paused &&
+			((method !== "GET" && method !== "HEAD") || url === "/rig/children")
+		)
+			return reply(res, 423);
 		res.setHeader("Cache-Control", "no-store");
 		if (method === "GET" && url === "/rig/children")
 			return reply(res, 200, await children());
 		if (method === "POST" && url === "/rig/open") {
+			const started = visit;
 			const body = await readBody(req);
+			if (started !== visit) return reply(res, 409);
 			let input;
 			try {
 				input = JSON.parse(body);
@@ -150,9 +161,15 @@ async function createGateway({
 				const pending = current();
 				if (pending && headers["idempotency-key"] !== pending.key)
 					return reply(res, 409);
-				records.remove(view);
+				try {
+					records.remove(view);
+				} catch (error) {
+					// Unlink can succeed before its directory sync fails.
+					if (pending) unsaved.set(view, pending);
+					throw error;
+				}
 				acknowledged = pending?.key;
-				unsaved.delete(view);
+				if (unsaved.delete(view)) onDurable?.();
 				return reply(res, 204);
 			}
 		}
@@ -163,6 +180,7 @@ async function createGateway({
 		if (method !== "GET" && method !== "HEAD") {
 			body = await readBody(req);
 			if (closing || res.destroyed) return;
+			if (paused) return reply(res, 423);
 			if (method === "POST" && url === "/api/command") {
 				const intent = {
 					body,
@@ -186,6 +204,14 @@ async function createGateway({
 			else if (!res.destroyed) reply(res, 502, { error: "App request failed" });
 		});
 		active.add(task);
+		if (
+			req.method !== "GET" &&
+			req.method !== "HEAD" &&
+			req.url !== "/rig/open"
+		) {
+			writes.add(task);
+			task.finally(() => writes.delete(task));
+		}
 		task.finally(() => active.delete(task));
 	});
 	const detach = runtime.attach();
@@ -201,9 +227,24 @@ async function createGateway({
 	return {
 		origin,
 		secret,
-		// Called only after revocation, before another view can use this slot.
+		// Read streams can remain live. Freeze admissions synchronously and
+		// wait for accepted mutations before comparing the Chromium handoff.
+		pause() {
+			paused = true;
+			visit++;
+			return Promise.all(writes);
+		},
+		resume() {
+			paused = false;
+		},
 		retain(intent) {
-			if (!intent || intent.key === acknowledged || current()) return;
+			if (!intent || intent.key === acknowledged) return;
+			const existing = current();
+			if (existing) {
+				if (!isDeepStrictEqual(intent, existing))
+					throw Error("Another app command awaits recovery");
+				return;
+			}
 			record(intent);
 		},
 		close() {

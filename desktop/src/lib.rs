@@ -1,3 +1,4 @@
+mod apps;
 mod conversations;
 mod pages;
 mod profile;
@@ -5,6 +6,7 @@ mod storage;
 pub mod transport;
 mod versions;
 
+pub use apps::{USAGE as APP_USAGE, app_cli};
 pub use conversations::codex::act::talk;
 pub use pages::PageCommand;
 pub use profile::validate_profile;

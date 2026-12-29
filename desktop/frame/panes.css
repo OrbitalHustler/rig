@@ -450,3 +450,67 @@
 		padding: 4px;
 	}
 }
+
+/* Keep the editor visible as the draft composer grows below it. */
+.side-middle:has(.app-controls) {
+	container: app-pane / size;
+}
+.node-page:has(.app-controls) .node-start textarea {
+	max-height: clamp(40px, 100cqh - 160px, 30vh);
+}
+.node-page:has(.app-slot) .node-start textarea {
+	max-height: max(40px, 20cqh);
+}
+.app-controls .app-conversations {
+	display: none;
+}
+/* The native view cannot be clipped by an outer scrolling pane. In a short
+   window, give it the composer's space and keep a direct way back. */
+@container app-pane (max-height: 470px) {
+	.node-work:has(.app-controls) .page-heading input {
+		font-size: 22px;
+		margin: 5px 6px 1px 14px;
+	}
+	.node-work:has(.app-controls) .app-controls {
+		margin: 0 8px 4px;
+	}
+	.node-work:has(.app-slot) .node-start:not(:focus-within) {
+		height: 0;
+		overflow: hidden;
+		padding-block: 0;
+		border: none;
+	}
+	.app-controls .app-conversations {
+		display: flex;
+		flex: none;
+	}
+}
+/* Choose the split from the pane width, including after rail resizing. */
+.desktop .node-work:not([data-flank]):has(.app-slot) {
+	grid-template: 32px minmax(0, 1fr) / repeat(2, minmax(0, 1fr));
+}
+@container (max-width: 680px) {
+	.desktop .node-work:not([data-flank]):has(.app-controls) {
+		grid-template: 32px minmax(0, 2fr) minmax(0, 1fr) / minmax(0, 1fr);
+	}
+	.desktop .node-work:not([data-flank]):has(.app-slot) {
+		grid-template-rows: 32px minmax(280px, 2fr) minmax(0, 1fr);
+	}
+}
+@media (max-height: 470px) {
+	.node-work:has(.app-controls) .node-start {
+		padding-block: 4px;
+	}
+	.desktop .node-work:not([data-flank]):has(.app-slot) {
+		grid-template-rows: minmax(0, 1fr);
+		padding-bottom: 0;
+	}
+	.node-work:has(.app-slot) > .node-path {
+		display: none;
+	}
+	@container (max-width: 680px) {
+		.node-work:has(.app-slot) .node-related:not(:has(.chat)) {
+			display: none;
+		}
+	}
+}

@@ -51,3 +51,142 @@
 	padding: 0 16px 6px;
 	font-size: 13px;
 }
+.app-controls span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.app-controls button:where(:first-child) {
+	flex: none;
+}
+.app-pin {
+	margin-left: auto;
+	max-width: 35%;
+	font-size: 12px;
+}
+.app-action span {
+	width: 6px;
+	height: 6px;
+	background: var(--accent);
+	border-radius: 50%;
+}
+.app-action span[data-pending="true"] {
+	background: #ffbd79;
+}
+.app-manager {
+	inset: 0;
+	margin: auto;
+	max-height: 90vh;
+	font-size: 14px;
+	line-height: 1.45;
+	color: #cbd0d8;
+	overflow-wrap: anywhere;
+}
+.app-manager header {
+	flex: none;
+	background: #20242c;
+	border-bottom: 1px solid var(--line);
+	font-size: 15px;
+	padding: 10px 16px;
+}
+.app-manager :where(header) button {
+	margin-left: auto;
+	font-size: 13px;
+}
+.app-settings {
+	overflow: auto;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	padding: 16px;
+	gap: 14px;
+}
+.app-settings :is(label, .app-current, .app-release) {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 4px;
+}
+.app-current {
+	border-bottom: 1px solid var(--line);
+	padding-bottom: 14px;
+}
+.app-settings select {
+	background: #20242c;
+	color: var(--ink);
+	font: inherit;
+	border: 1px solid #ffffff24;
+	border-radius: 6px;
+	padding: 7px 8px;
+}
+.app-release {
+	background: #111419;
+	border-radius: 8px;
+	padding: 12px;
+}
+.app-settings strong {
+	color: var(--ink);
+}
+.app-settings :is(span, .app-source) {
+	color: #a5abb6;
+	font-size: 13px;
+}
+.app-settings code {
+	font-size: 13px;
+	user-select: text;
+	white-space: pre-wrap;
+}
+.app-trust {
+	color: #ffca93;
+}
+.app-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.app-actions:empty {
+	display: none;
+}
+.app-actions button {
+	font-size: 13px;
+	background: #ffffff10;
+	padding-inline: 10px;
+	height: 32px;
+}
+.app-actions button:disabled {
+	opacity: 0.55;
+}
+.app-actions button.primary {
+	margin-left: auto;
+	color: #111821;
+	background: var(--accent);
+	font-weight: 600;
+}
+.app-actions button.primary:where(:enabled):hover {
+	background: #b7cfff;
+	color: #111821;
+}
+.app-settings summary {
+	cursor: pointer;
+	color: var(--accent);
+	font-size: 13px;
+}
+.app-current .app-actions {
+	align-items: center;
+}
+.app-manager[open] {
+	display: flex;
+	flex-direction: column;
+}
+.app-manager > [role] {
+	flex: none;
+	background: #20242c;
+	padding: 10px 16px;
+	border-top: 1px solid var(--line);
+	max-height: 30vh;
+	overflow: auto;
+}
+@media (max-height: 600px) {
+	.app-settings {
+		gap: 9px;
+		padding-block: 12px;
+	}
+}

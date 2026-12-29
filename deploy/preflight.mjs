@@ -16,6 +16,15 @@ for (const reopen of [false, true]) {
 	});
 	const child = app.process();
 	try {
+		// Trial mode skips user apps. Load the packaged host without starting it.
+		await app.evaluate((_, entry) => {
+			const load = process.getBuiltinModule("module").createRequire(entry);
+			load("./apps/catalog.cjs");
+			load("./apps/host.cjs");
+			const root = process.getBuiltinModule("path").resolve(entry, "../..");
+			if (!load.resolve("serve-static").startsWith(`${root}/node_modules/`))
+				throw Error("Expected release-local app dependencies");
+		}, main);
 		const win = await app.firstWindow({ timeout: 6000 });
 		win.setDefaultTimeout(5000);
 		let crashed = false;

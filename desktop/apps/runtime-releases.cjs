@@ -53,7 +53,7 @@ async function manifest(bundle) {
 	if (!name(id) || !name(version) || !Number.isSafeInteger(format))
 		throw Error("Invalid app release");
 	if (
-		command !== undefined &&
+		command != null &&
 		(!Array.isArray(command) ||
 			!command[0] ||
 			!command.every((arg) => typeof arg === "string" && !arg.includes("\0")))
@@ -84,9 +84,16 @@ async function lock(instance) {
 	}
 }
 
-async function openCatalog(root, id, source) {
-	const instance = await directory(root, join(root, "instances", id));
-	const owner = await lock(instance);
+function unconfirmed(cause) {
+	return Object.assign(
+		Error("App selection uncertain. Restart Rig before editing.", { cause }),
+		{ uncertain: true },
+	);
+}
+
+async function openCatalog(root, id, source, selection) {
+	const instance = join(root, "instances", id);
+	let owner;
 	const pins = recovery(instance, "active");
 	const bundlePath = (pin) => join(root, "versions", pin.id, pin.version);
 	let active;
@@ -97,6 +104,13 @@ async function openCatalog(root, id, source) {
 		if (active && (config.id !== active.id || config.format !== active.format))
 			throw Error("Incompatible app or data format");
 		const bundle = bundlePath(config);
+		// Production releases are installed by Core. Never import a directory
+		// or overwrite an installed version while selecting it.
+		if (selection) {
+			if (source !== bundle || config.id !== selection.app)
+				throw Error("App release does not match its registration");
+			return { bundle, ...config };
+		}
 		const parent = await directory(root, dirname(bundle));
 		// Two instances can publish the same immutable version concurrently.
 		const stage = join(instance, "install");
@@ -118,37 +132,53 @@ async function openCatalog(root, id, source) {
 		}
 	}
 
-	async function select(release, check) {
+	async function select(release, requestId, check) {
 		const { id, version } = release;
 		const generation = `data-${randomUUID()}`;
 		const data = join(instance, generation);
-		const next = { ...release, data };
+		const next = { ...release, data, requestId };
 		try {
 			if (active) await copy(active.data, data);
 			else await fs.mkdir(data, { mode: 0o700 });
 			if (check) await check(next);
 			await syncTree(data);
 			await owner.sync();
-			pins.write("pin", { id, version, generation }, () => {
-				active = next;
-				uncertain = true;
-			});
+			pins.write(
+				"pin",
+				{ id, version, generation, ...(requestId && { requestId }) },
+				() => {
+					active = next;
+					uncertain = true;
+				},
+			);
 			uncertain = false;
 		} catch (error) {
-			if (uncertain)
-				throw Error("App selection uncertain. Reopen before editing.", {
-					cause: error,
-				});
+			if (uncertain) throw unconfirmed(error);
 			await fs.rm(data, { recursive: true, force: true });
 			throw error;
 		}
 	}
 
+	// Until the pin can be read, an incoming request might have already
+	// selected a generation before an earlier desktop lost its reply.
+	let replay = !!selection?.requestId;
 	try {
+		await directory(root, instance);
+		owner = await lock(instance);
 		// Settle a rename interrupted before directory sync before deleting
 		// anything or admitting a writer to either generation.
 		await owner.sync();
 		const pin = pins.read("pin");
+		replay = replay && pin?.requestId === selection.requestId;
+		if (selection) {
+			if (!pin && (selection.previous || !selection.requestId))
+				throw Error("Missing app selection. Cannot reset existing data.");
+			const expected = replay ? selection.version : selection.previous;
+			if (pin && (pin.id !== selection.app || pin.version !== expected))
+				throw Error(
+					"App selection does not match the approved catalog. Refresh before editing.",
+				);
+		}
 		for (const name of await fs.readdir(instance)) {
 			if (
 				name === "install" ||
@@ -160,14 +190,20 @@ async function openCatalog(root, id, source) {
 		}
 		if (pin) {
 			const bundle = bundlePath(pin);
+			const data = join(instance, pin.generation);
+			await fs.access(data);
 			active = {
 				...(await manifest(bundle)),
 				bundle,
-				data: join(instance, pin.generation),
+				data,
+				requestId: pin.requestId,
 			};
-		} else await select(await publish(source));
+		} else {
+			await select(await publish(source), selection?.requestId);
+		}
 	} catch (error) {
-		await owner.close();
+		await owner?.close();
+		if (replay) throw unconfirmed(error);
 		throw error;
 	}
 
@@ -179,9 +215,10 @@ async function openCatalog(root, id, source) {
 		get uncertain() {
 			return uncertain;
 		},
-		async switchTo(source, check) {
+		async switchTo(source, requestId, check) {
 			const release = await publish(source);
-			if (release.version !== active.version) await select(release, check);
+			if (release.version !== active.version)
+				await select(release, requestId, check);
 		},
 	};
 }

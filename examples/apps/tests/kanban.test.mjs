@@ -221,3 +221,78 @@ test("reconnect inside the rename dialog keeps unsubmitted text", async (t) => {
 	await dialog.getByRole("button", { name: "Save" }).click();
 	await expect(renameButton(a, "Ready to publish")).toBeEnabled();
 });
+
+for (const operation of ["rename", "move"]) {
+	test(`discarding a denied first ${operation} keeps it out of later saves and restarts`, async (t) => {
+		const { page, child, stop, start } = await fixture(t, "kanban", "deny");
+		const tree = {
+			children: async () => [{ id: 8, title: "Check prototype" }],
+		};
+		const board = await page("left", tree);
+		const state = (view) =>
+			view.evaluate(async () => (await fetch("/api/state")).json());
+		const pending = () =>
+			board.evaluate(async () => (await fetch("/rig/pending")).json());
+		await expect(menu(lane(board, "Unsorted"), 8)).toBeEnabled();
+		const initial = await state(board);
+		const failure = board.waitForResponse("**/api/command");
+		if (operation === "rename") {
+			await renameButton(board, "Done").click();
+			await nameInput(board).fill("Discarded");
+			await nameInput(board).press("Enter");
+		} else {
+			await menu(board, 8).selectOption({ label: "Done" });
+		}
+		const response = await failure;
+		assert.equal(response.status(), 503);
+		await expect(board.getByRole("alert")).toContainText("Storage error");
+		const request = response.request();
+		assert.deepEqual(
+			request.postDataJSON(),
+			operation === "rename"
+				? { column: "done", name: "Discarded" }
+				: { id: 8, column: "done", before: null, unplaced: [8] },
+		);
+		const intent = {
+			body: request.postData(),
+			key: request.headers()["idempotency-key"],
+			revision: '"0"',
+		};
+		assert.deepEqual(await pending(), intent);
+		assert.deepEqual(
+			await board.evaluate(() => window.rigPendingCommand),
+			intent,
+		);
+		const denied = await state(board);
+		await board.getByRole("button", { name: "Discard", exact: true }).click();
+		await expect(renameButton(board, "In progress")).toBeEnabled();
+		assert.equal(await pending(), null);
+		const discarded = await state(board);
+
+		await renameButton(board, "In progress").click();
+		await nameInput(board).fill("Approved");
+		await nameInput(board).press("Enter");
+		await expect(renameButton(board, "Approved")).toBeEnabled();
+		const saved = await state(board);
+		await stop();
+		const exited = once(child, "exit");
+		child.stdin.end();
+		assert.equal((await exited)[0], 0);
+		await start();
+		const reopened = await page("left", tree);
+		await expect(renameButton(reopened, "Approved")).toBeEnabled();
+		const restarted = await state(reopened);
+		const accepted = { ...initial, revision: 1, names: { active: "Approved" } };
+		assert.deepEqual(
+			{ denied, discarded, saved, restarted },
+			{
+				denied: initial,
+				discarded: initial,
+				saved: accepted,
+				restarted: accepted,
+			},
+		);
+		await expect(renameButton(reopened, "Done")).toBeEnabled();
+		await expect(menu(lane(reopened, "Unsorted"), 8)).toBeEnabled();
+	});
+}
