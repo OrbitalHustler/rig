@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld("diagnostics", {
 	retry: () => ipcRenderer.invoke("diagnostics:retry"),
 });
 contextBridge.exposeInMainWorld("pages", {
+	preview: (op, value, cwd) => ipcRenderer.invoke("preview", op, value, cwd),
 	models: (provider, key) => ipcRenderer.invoke("models", provider, key),
 	workspaces: (refresh) => ipcRenderer.invoke("workspaces", refresh),
 	copyFolder: (path) => ipcRenderer.invoke("copyFolder", path),

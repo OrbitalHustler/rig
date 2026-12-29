@@ -1,4 +1,5 @@
 import { useLayoutEffect, useState } from "react";
+import { isPreview } from "./navigation";
 import { revealTab } from "./reveal";
 import "./tab-bar.css";
 import { Jump } from "./frame/Panels";
@@ -78,7 +79,7 @@ export function TabBar({
 			} else if (
 				(e.ctrlKey || e.altKey) &&
 				key === "w" &&
-				(workspace.active || navigation.middle)
+				(workspace.active || navigation.middle || navigation.preview)
 			) {
 				e.preventDefault();
 				const tab = navigation.selected;
@@ -176,10 +177,12 @@ export function TabBar({
 				>
 					{tabs.map((id) => {
 						const page = typeof id === "number" ? tree.byId.get(id) : undefined;
+						const file = isPreview(id) ? id.slice(5) : undefined;
 						const row =
 							typeof id === "string" ? chats.get(id.slice(5)) : undefined;
 						const name =
 							navigation.names.get(id) ??
+							file?.split("/").pop() ??
 							(page
 								? nameOf(page)
 								: (row?.name ??
@@ -220,7 +223,7 @@ export function TabBar({
 										title={
 											page
 												? `${path(page)}${page.parent === null ? "" : "  ›  "}${name} · #${page.id}`
-												: `${name} · #${row?.number ?? "?"}`
+												: (file ?? `${name} · #${row?.number ?? "?"}`)
 										}
 										onClick={() => workspace.selectTab(id)}
 										onAuxClick={(e) => {
@@ -230,9 +233,25 @@ export function TabBar({
 										{failed ? (
 											<strong aria-hidden="true">!</strong>
 										) : (
-											<Icon name={page ? "page" : "chat"} />
+											<Icon name={page || file ? "page" : "chat"} />
 										)}
-										<span>{name}</span>
+										<span>
+											{name}
+											{file && workspace.updatedPreviews.has(file) && (
+												<strong> · Updated</strong>
+											)}
+										</span>
+									</button>
+								)}
+								{file && current && (
+									<button
+										type="button"
+										aria-label="Preview actions"
+										title="Preview actions"
+										popoverTarget="preview-actions"
+										className="preview-trigger"
+									>
+										•••
 									</button>
 								)}
 								<button

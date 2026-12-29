@@ -9,7 +9,11 @@ type Position = {
 	offset: number;
 };
 type Panel = { key: string; journal: boolean };
-export type Tab = number | `chat:${string}`;
+export type PreviewTab = `file:${string}`;
+export function isPreview(id: unknown): id is PreviewTab {
+	return typeof id === "string" && id.startsWith("file:");
+}
+export type Tab = PreviewTab | number | `chat:${string}`;
 type Destination = Tab | "all" | "dashboard" | "nodes";
 type State = {
 	tabs: Tab[];
@@ -69,7 +73,7 @@ function reduce(state: State, action: Action): State {
 	return { tabs, selected, back, forward };
 }
 function isTab(id: Destination): id is Tab {
-	return typeof id === "number" || id.startsWith("chat:");
+	return typeof id === "number" || isPreview(id) || id.startsWith("chat:");
 }
 type Resume = {
 	all?: boolean;
@@ -143,6 +147,9 @@ export class Navigation {
 	get nodes() {
 		return this.selected === "nodes";
 	}
+	get previews() {
+		return this.state.tabs.filter(isPreview);
+	}
 	get visible() {
 		const live = new Set(this.pages().map((p) => p.id));
 		return this.state.tabs.filter((t) => typeof t !== "number" || live.has(t));
@@ -150,6 +157,9 @@ export class Navigation {
 	constructor(private pages: () => Page[]) {}
 	get dashboard() {
 		return this.selected === "dashboard";
+	}
+	get preview() {
+		return isPreview(this.selected) ? this.selected : undefined;
 	}
 	get middle() {
 		return typeof this.selected === "string" &&
@@ -181,8 +191,11 @@ export class Navigation {
 	}
 	get layout(): Layout {
 		return {
-			tabs: this.state.tabs,
-			selected: this.selected,
+			// Never start executable previews from a restored layout.
+			tabs: this.state.tabs.filter((id) => !isPreview(id)),
+			selected: this.preview
+				? (this.state.back.findLast((id) => !isPreview(id)) ?? "dashboard")
+				: this.selected,
 			collapsed: [...this.collapsed],
 		};
 	}
@@ -216,13 +229,16 @@ export class Navigation {
 		return {
 			...this.layout,
 			history: this.peer
-				? { back: this.state.back, forward: this.state.forward }
+				? {
+						back: this.state.back.filter((id) => !isPreview(id)),
+						forward: this.state.forward.filter((id) => !isPreview(id)),
+					}
 				: undefined,
 			resume,
 			reading: [...this.reading],
 			journals: [...this.journals],
 			rail: this.rail,
-			names: [...this.names],
+			names: [...this.names].filter(([id]) => !isPreview(id)),
 			sides: [...this.sides],
 		};
 	}

@@ -18,6 +18,14 @@ Starting a Codex conversation from a node includes its folder in the conversatio
 
 Choose **Show files → Git** to inspect checkouts recorded during work on this node. Select a conversation number to open its chat. **Local vs HEAD** shows staged and unstaged changes together and lists untracked files by name. **Commits since main** compares the branch tip with its common ancestor with local main. Select a tracked path to read its patch. **Refresh** checks again. The view shows up to 500 paths and 256 KiB per patch. It skips submodule changes.
 
+## Links in chat
+
+Use ordinary Markdown links and images. Relative paths start in the conversation’s working directory. Rig accepts local HTML and raster images in that directory or the profile’s nodes and conversations folders. Web links open in the default browser.
+
+Click an HTML link to run a mockup in a sandboxed tab. The mockup can use scripts, temporary browser storage and supported web assets under its own folder. Network resources, symlinks and files over 32 MiB are unavailable. Use the tab menu to reload, open in the browser, reveal the file or copy its path.
+
+Mouse Back returns to chat. Forward brings back the live mockup. When the HTML changes, the tab says **Updated** until you reload it. Closing the tab or quitting Rig ends the preview. Local screenshots appear inline and open in a larger tab on click.
+
 ## Markdown editing history
 
 **History** saves pending edits and shows note revisions and journal entries together, newest first. It includes entries from work on the node and entries linked to it directly. An entry that qualifies both ways appears once. Select an entry to read it, then choose **Open journal** to visit the source conversation. **Earlier versions** loads more revisions into the same timeline.

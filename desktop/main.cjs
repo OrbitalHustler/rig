@@ -1,3 +1,4 @@
+const previews = require("./preview.cjs");
 const { spawn } = require("node:child_process");
 const {
 	app,
@@ -123,35 +124,7 @@ function boundedJob(binary, args, timeout, input, signal) {
 	return { child, closed };
 }
 
-// A fixed document, never a filesystem or network proxy. Its opaque origin
-// cannot share the editor's storage. Keep demo state only until the frame closes.
-function installPreview(protocol) {
-	protocol.handle(
-		"rig-preview",
-		() =>
-			new Response(
-				`<!doctype html><script>
- addEventListener("message", event => {
-   if (event.source !== parent || typeof event.data !== "string") return;
-   Object.defineProperty(window, "localStorage", {value: Object.create(null)});
-   document.open();
-   document.write(event.data);
-   document.close();
- }, {once:true});
- </script>`,
-				{
-					headers: {
-						"Content-Type": "text/html; charset=utf-8",
-						"Content-Security-Policy":
-							"sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'",
-						"Cache-Control": "no-store",
-					},
-				},
-			),
-	);
-}
 function openWindow(diagnostics) {
-	installPreview(require("electron").protocol);
 	Menu.setApplicationMenu(null);
 	const state = windowState(directory, screen);
 	// Only the checkout's disposable desktop harness may run local bundles.
@@ -187,16 +160,7 @@ function openWindow(diagnostics) {
 	};
 	const win = new BrowserWindow(options);
 	const contents = win.webContents;
-	// Block child links, redirects and script-driven frame navigation.
-	function guardFrames(event) {
-		if (
-			!event.isMainFrame &&
-			event.url !== "rig-preview://document/" &&
-			event.url !== "about:srcdoc"
-		)
-			event.preventDefault();
-	}
-	contents.on("will-frame-navigate", guardFrames);
+	previews.guard(contents);
 	const file = join(__dirname, "../target/desktop/index.html");
 	let second;
 	let bounds;
@@ -219,7 +183,7 @@ function openWindow(diagnostics) {
 	});
 	contents.on("did-create-window", (child) => {
 		second = child;
-		child.webContents.on("will-frame-navigate", guardFrames);
+		previews.guard(child.webContents);
 		// Chromium sizes a popup after construction. Apply the saved bounds at first paint.
 		child.once("ready-to-show", () => {
 			if (!child.isMaximized()) child.setBounds(bounds.options);
@@ -230,7 +194,12 @@ function openWindow(diagnostics) {
 			if (target !== url || child.webContents.getURL()) event.preventDefault();
 		});
 		child.webContents.on("render-process-gone", () => lost("renderer"));
-		child.webContents.on("did-fail-load", () => lost("load"));
+		child.webContents.on(
+			"did-fail-load",
+			(_event, _code, _desc, _url, main) => {
+				if (main) lost("load");
+			},
+		);
 		child.on("close", (event) => {
 			event.preventDefault();
 			win.close();
@@ -251,6 +220,7 @@ function openWindow(diagnostics) {
 		);
 	}
 
+	previews.install(directory, trusted);
 	ipcMain.handle("copyFolder", (event, path) => {
 		if (
 			!trusted(event) ||

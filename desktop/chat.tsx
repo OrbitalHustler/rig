@@ -11,6 +11,7 @@ import { Handover } from "./handover";
 import { Icon } from "./icon";
 import { Marks } from "./marks";
 import { Models } from "./nodes/Models";
+import { LinkContext } from "./Previews";
 import { WorkNodes } from "./work-links";
 import type { Conversation, Workspace } from "./workspace";
 import "./chat.css";
@@ -340,50 +341,52 @@ export function Chat({
 			className="chat"
 			data-middle={middle}
 		>
-			<Reader
-				now={now}
-				turns={turns}
-				links={peers}
-				open={follow}
-				conversation={badge}
-				detail={detail}
-				earlier={log.earlier}
-				panel={{
-					head: log.head,
-					pending: log.pending,
-					failed: log.failed,
-					seeking: !!jump || !see.available,
-					later: log.later,
-					latest: log.latest,
-					places,
-					header,
-					hidden: journal,
-					middle,
-					outgoing: (
-						<Outgoing
-							panel={writer}
-							links={peers}
-							open={follow}
-							users={log.page?.users ?? []}
-						/>
-					),
-					turn: target,
-					item: jump?.item,
-					found: () => seek(undefined),
-					target: writer.editor.target,
-					reached: () => {
-						writer.editor.target = undefined;
-					},
-					empty: log.page
-						? writer.editor.snapshot?.attempts.length ||
-							writer.editor.snapshot?.messages?.length
-							? ""
-							: "No messages yet"
-						: !log.error && waiting === id
-							? "Reading…"
-							: "",
-				}}
-			/>
+			<LinkContext.Provider value={{ workspace, cwd: row.cwd }}>
+				<Reader
+					now={now}
+					turns={turns}
+					links={peers}
+					open={follow}
+					conversation={badge}
+					detail={detail}
+					earlier={log.earlier}
+					panel={{
+						head: log.head,
+						pending: log.pending,
+						failed: log.failed,
+						seeking: !!jump || !see.available,
+						later: log.later,
+						latest: log.latest,
+						places,
+						header,
+						hidden: journal,
+						middle,
+						outgoing: (
+							<Outgoing
+								panel={writer}
+								links={peers}
+								open={follow}
+								users={log.page?.users ?? []}
+							/>
+						),
+						turn: target,
+						item: jump?.item,
+						found: () => seek(undefined),
+						target: writer.editor.target,
+						reached: () => {
+							writer.editor.target = undefined;
+						},
+						empty: log.page
+							? writer.editor.snapshot?.attempts.length ||
+								writer.editor.snapshot?.messages?.length
+								? ""
+								: "No messages yet"
+							: !log.error && waiting === id
+								? "Reading…"
+								: "",
+					}}
+				/>
+			</LinkContext.Provider>
 			{!journal && writer.editor.snapshot && (
 				<Models
 					node={id}

@@ -1,0 +1,228 @@
+import {
+	createContext,
+	type ReactNode,
+	useContext,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
+import { Icon } from "./icon";
+
+import type { Workspace } from "./workspace";
+import "./previews.css";
+
+export const LinkContext = createContext<{
+	workspace: Workspace;
+	cwd: string;
+} | null>(null);
+function local(href: string) {
+	if (!href || /^(?:[a-z][\w+.-]*:|#|\/\/)/i.test(href)) return;
+	try {
+		return decodeURIComponent(href.split(/[?#]/)[0]);
+	} catch {
+		return;
+	}
+}
+export function ChatLink({
+	href,
+	raw,
+	alt,
+	children,
+}: {
+	href: string;
+	raw: string;
+	alt?: string;
+	children?: ReactNode;
+}) {
+	const context = useContext(LinkContext);
+	const cwd = context?.cwd;
+	const [image, setImage] = useState<string>();
+	const [failed, fail] = useState(false);
+	const file = local(href);
+	const external = /^https?:\/\//i.test(href);
+	useEffect(() => {
+		setImage(undefined);
+		fail(false);
+		if (alt === undefined || !file || !cwd) return;
+		let live = true;
+		window.pages.preview("image", file, cwd).then((r) => {
+			if (live) setImage(r?.src);
+		});
+		return () => {
+			live = false;
+		};
+	}, [alt, file, cwd]);
+	const label = children || alt || href;
+	if (!context || (!file && !external)) return <>{raw}</>;
+	async function follow(background: boolean) {
+		if (external) return window.pages.preview("external", href);
+		if (!file) return;
+		const result = await window.pages.preview("resolve", file, cwd);
+		fail(!result);
+		if (result?.file) context?.workspace.preview(result.file, background);
+	}
+	return (
+		<>
+			<a
+				className="chat-link"
+				href={external ? href : "#"}
+				title={href}
+				onClick={(e) => {
+					e.preventDefault();
+					void follow(e.ctrlKey || e.metaKey);
+				}}
+				onAuxClick={(e) => {
+					e.preventDefault();
+					if (e.button === 1) void follow(true);
+				}}
+			>
+				{image ? (
+					<img src={image} alt={alt} />
+				) : (
+					<>
+						{label}
+						{external ? (
+							<span aria-hidden="true"> ↗</span>
+						) : (
+							file && /\.html?$/i.test(file) && <Icon name="hold" />
+						)}
+					</>
+				)}
+			</a>
+			{failed && <small role="status"> Preview unavailable</small>}
+		</>
+	);
+}
+
+export function Previews({ workspace }: { workspace: Workspace }) {
+	const tabs = new Set(workspace.spaces.flatMap((s) => s.view.previews));
+	return Array.from(tabs, (id) => (
+		<Preview
+			key={id}
+			workspace={workspace}
+			file={id.slice(5)}
+			active={workspace.navigation.preview === id}
+		/>
+	));
+}
+function Preview({
+	file,
+	workspace,
+	active,
+}: {
+	file: string;
+	workspace: Workspace;
+	active: boolean;
+}) {
+	const html = /\.html?$/i.test(file);
+	const cwd = file.slice(0, file.lastIndexOf("/"));
+	const frame = useRef<HTMLIFrameElement>(null);
+	const [src, setSrc] = useState<string>();
+	const [version, stamp] = useState<number>();
+	const changed = workspace.updatedPreviews.has(file);
+	const [reload, refresh] = useState(0);
+	useEffect(() => {
+		let live = true;
+		const mount = window.pages.preview(html ? "mount" : "image", file, cwd);
+		mount.then((r) => {
+			if (live) {
+				setSrc(r?.src ?? "");
+				stamp(r?.version);
+			}
+		});
+		return () => {
+			live = false;
+			mount.then((r) => {
+				if (r?.token) void window.pages.preview("release", r.token);
+			});
+		};
+	}, [file, cwd, html]);
+	useEffect(() => {
+		if (!html || !src) return;
+		let live = true;
+		const timer = setInterval(async () => {
+			const result = await window.pages.preview("version", file, cwd);
+			if (live) workspace.previewChanged(file, result?.version !== version);
+		}, 1500);
+		return () => {
+			live = false;
+			clearInterval(timer);
+			workspace.previewChanged(file, false);
+		};
+	}, [html, src, cwd, file, version, workspace]);
+	useEffect(() => {
+		if (!active || !html) return;
+		function travel(e: MessageEvent) {
+			if (
+				e.source !== frame.current?.contentWindow ||
+				document.querySelector("dialog[open]")
+			)
+				return;
+			if (e.data === "back" || e.data === "forward") workspace.travel(e.data);
+		}
+		window.addEventListener("message", travel);
+		return () => {
+			window.removeEventListener("message", travel);
+		};
+	}, [active, html, workspace]);
+	async function update() {
+		stamp((await window.pages.preview("version", file, cwd))?.version);
+		workspace.previewChanged(file, false);
+		refresh((n) => n + 1);
+	}
+	const name = file.split("/").pop() ?? file;
+	return (
+		<div className="preview-pane" hidden={!active}>
+			<div className="preview-tools">
+				{changed && (
+					<button type="button" className="preview-update" onClick={update}>
+						Updated · Reload
+					</button>
+				)}
+				{active && (
+					<div
+						id="preview-actions"
+						popover="auto"
+						onClickCapture={(e) => e.currentTarget.hidePopover()}
+					>
+						{html && (
+							<>
+								<button type="button" onClick={update}>
+									Reload
+								</button>
+								<button
+									type="button"
+									onClick={() => window.pages.preview("browser", file, cwd)}
+								>
+									Open in browser
+								</button>
+							</>
+						)}
+						<button
+							type="button"
+							onClick={() => window.pages.preview("reveal", file, cwd)}
+						>
+							Reveal file
+						</button>
+						<button type="button" onClick={() => window.pages.copyFolder(file)}>
+							Copy path
+						</button>
+					</div>
+				)}
+			</div>
+			{src === undefined ? null : !src ? (
+				<p>Preview unavailable</p>
+			) : html ? (
+				<iframe
+					title={name}
+					ref={frame}
+					key={reload}
+					src={src}
+					sandbox="allow-scripts allow-same-origin"
+				/>
+			) : (
+				<img src={src} alt={name} />
+			)}
+		</div>
+	);
+}

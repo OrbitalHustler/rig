@@ -35,6 +35,7 @@ import { Documents } from "./nodes/Documents";
 import { Git } from "./nodes/Git";
 import { type Linked, linked } from "./nodes/linked";
 import { NodePage } from "./nodes/NodePage";
+import { Previews } from "./Previews";
 import { PageHistory } from "./page-history";
 import { TabBar } from "./tab-bar";
 import { indexTree, nameOf } from "./tree";
@@ -770,6 +771,7 @@ function App() {
 						{heldVisible && <div className="held">{flank(held, "held")}</div>}
 						<div className="frame-panes">
 							<section className="document">
+								<Previews workspace={workspace} />
 								{loaded && (
 									<Inbox
 										key={workspace.current.choice.id}
@@ -790,7 +792,8 @@ function App() {
 										/>
 									)}
 								</div>
-								{workspace.navigation.dashboard ||
+								{navigation.preview ||
+								workspace.navigation.dashboard ||
 								workspace.navigation.nodes ? null : documentPage ? (
 									<Editor
 										key={`${workspace.current.choice.id}/${documentPage.id}`}

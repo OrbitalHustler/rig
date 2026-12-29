@@ -108,6 +108,14 @@ declare global {
 				key?: string,
 			): Promise<import("./nodes/Models").Catalog>;
 			copyFolder(path: string): Promise<void>;
+			preview(
+				op: string,
+				value: string,
+				cwd?: string,
+			): Promise<
+				| { src?: string; file?: string; version?: number; token?: string }
+				| undefined
+			>;
 			workspaces(refresh: boolean): Promise<boolean | undefined>;
 			screenshot(op: "save", value: Uint8Array): Promise<string>;
 			screenshot(op: "preview", id: string): Promise<string>;
@@ -855,8 +863,22 @@ export class Workspace {
 		if (this.navigation.back) this.travel("back");
 		else this.showDashboard();
 	}
+	readonly updatedPreviews = new Set<string>();
+	previewChanged(file: string, changed: boolean) {
+		if (this.updatedPreviews.has(file) === changed) return;
+		if (changed) this.updatedPreviews.add(file);
+		else this.updatedPreviews.delete(file);
+		this.render();
+	}
+	preview(file: string, background = false) {
+		if (!this.canNavigate) return;
+		if (background) this.navigation.open(`file:${file}`);
+		else this.navigation.visit(`file:${file}`);
+		this.render("commit");
+	}
 	selectTab(tab: Tab) {
 		if (typeof tab === "number") this.select(tab);
+		else if (tab.startsWith("file:")) this.preview(tab.slice(5));
 		else this.middle(tab.slice(5));
 	}
 	showConversations() {

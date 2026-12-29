@@ -2,6 +2,7 @@ import { marked, type Token } from "marked";
 import { Fragment, memo, type ReactNode } from "react";
 import { Open } from "../dashboard/TeamCard";
 import { full as exact } from "../date";
+import { ChatLink } from "../Previews";
 import { Reference } from "../reference";
 import { Delivered } from "../writing/Mail";
 import type { Item, Part, ReaderProps, Message as Speech } from "./contract";
@@ -84,9 +85,17 @@ export const Markdown = memo(function Markdown({
 					</div>
 				);
 			}
+			case "image":
+				return <ChatLink raw={t.raw} href={t.href} alt={t.text} />;
 			case "link": {
+				if (!t.href.startsWith("rig:"))
+					return (
+						<ChatLink raw={t.raw} href={t.href}>
+							{children()}
+						</ChatLink>
+					);
 				const target = links[t.href];
-				if (!target || !t.href.startsWith("rig:")) return t.raw;
+				if (!target) return t.raw;
 				return (
 					<Open target={target} open={open}>
 						<Reference
