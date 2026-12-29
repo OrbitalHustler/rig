@@ -1,6 +1,12 @@
 # Writing in a conversation
 
-**At the foot of Chat.** Keep the reader mounted. Growing text field, Now selected, When it has time, Stop during work and Send (mockup conversation.js:245,331,614,827). Enter sends outside composition, Shift+Enter adds a line. Return to Now after submission. Keep drafts and reading position per Rig conversation. Text only. Side talks, pictures, questions and inbox editing come later.
+**At the foot of Chat.** Keep the reader mounted. Growing text field, Now selected, When it has time, Stop during work and Send (mockup conversation.js:245,331,614,827). Enter sends outside composition, Shift+Enter adds a line. Return to Now after submission. Keep drafts and reading position per Rig conversation. Paste an image into Chat or the node starter. Click × to remove it. Clicking the thumbnail copies the PNG to the clipboard.
+
+### Screenshot lifetime
+
+The draft holds an opaque reference to a private PNG under the profile’s `screenshots/` directory. Each paste has a fresh random ID and a SHA-256 digest. Rig sends inline PNG bytes, checks the digest in queue receipts, and verifies the client ID, caption and ordered image references in Codex history. The reader makes a thumbnail from Codex history.
+
+At startup and hourly, the desktop removes staged copies confirmed in history. Drafts and waiting, pending or queued sends keep their files. Other unreferenced copies, including failed attempts, expire after seven days. Deleting a staging file does not erase the provider transcript.
 
 ### Three actions
 

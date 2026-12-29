@@ -56,6 +56,7 @@ pub(crate) use daemon::drain;
 pub(super) mod existing;
 mod messaging;
 pub(crate) use messaging::act;
+pub(crate) use messaging::act::screenshots::caption;
 pub(super) use messaging::execute;
 pub use messaging::{Operation, Outcome};
 
@@ -122,7 +123,15 @@ impl Client {
                 pid,
                 start: identity(pid)?.start,
             };
-            let limit = Some(4 * 1024 * 1024);
+            // A queued message may include four 8 MiB PNGs encoded as base64.
+            let limit = Some(
+                if matches!(purpose, Purpose::Messaging) {
+                    64
+                } else {
+                    4
+                } * 1024
+                    * 1024,
+            );
             let config = WebSocketConfig::default()
                 .max_message_size(limit)
                 .max_frame_size(limit);

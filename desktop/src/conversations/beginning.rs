@@ -38,7 +38,8 @@ pub(super) fn launch(
 }
 
 pub(super) fn title(text: &str) -> String {
-    text.split_whitespace()
+    codex::caption(text)
+        .split_whitespace()
         .take(6)
         .collect::<Vec<_>>()
         .join(" ")

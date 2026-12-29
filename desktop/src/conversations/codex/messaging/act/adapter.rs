@@ -120,13 +120,14 @@ impl Session {
     pub(super) fn submit(&mut self, permit: Permit) -> Proof {
         let Permit {
             request: r,
+            expected,
+            input,
             current,
         } = permit;
         if current.binding != self.binding {
             return Proof::Refused;
         }
-        let mut args =
-            json!({"clientUserMessageId":r.client,"input":[{"type":"text","text":r.text}]});
+        let mut args = json!({"clientUserMessageId":r.client,"input":input});
         let method = match r.mode {
             Mode::Later => "thread/queue/add",
             Mode::Now if current.running => {
@@ -147,7 +148,7 @@ impl Session {
             Mode::Now => "turn/start",
         };
         match self.call(method, args) {
-            Ok(reply) if r.mode == Mode::Later => match receipt(reply, &r.client, &r.text) {
+            Ok(reply) if r.mode == Mode::Later => match receipt(reply, &r.client, &expected) {
                 Ok(q) => Proof::Receipt(q),
                 Err(e) => Proof::Checking(e.to_string()),
             },
@@ -205,7 +206,7 @@ impl Session {
             let a = lookup(db, id)?.context("Unknown client")?;
             ensure!(a.binding == self.binding, "Binding changed");
             oldest = oldest.min(a.created);
-            wanted.insert(id, (a.request.text, Proof::Miss));
+            wanted.insert(id, (screenshots::input(db, &a.request)?, Proof::Miss));
         }
         let binding = &self.binding;
         let mut save = |id: &str, proof| {
@@ -242,7 +243,8 @@ impl Session {
                                     .is_some_and(|t| t / 1000 < oldest);
                                 &entry["item"]["clientId"]
                             };
-                            let Some((text, found)) = id.as_str().and_then(|id| wanted.get_mut(id))
+                            let Some((expected, found)) =
+                                id.as_str().and_then(|id| wanted.get_mut(id))
                             else {
                                 continue;
                             };
@@ -250,11 +252,11 @@ impl Session {
                                 receipt(
                                     json!({"queuedSubmission":entry}),
                                     id.as_str().unwrap(),
-                                    text,
+                                    expected,
                                 )
                                 .map(Proof::Queue)
                             } else {
-                                item(entry, text)
+                                item(entry, expected)
                             };
                             *found = match (&*found, next) {
                                 (Proof::Miss, Ok(p)) => p,
@@ -291,11 +293,10 @@ impl Session {
     }
 }
 
-fn item(entry: &Value, text: &str) -> Result<Proof> {
+fn item(entry: &Value, expected: &[Value]) -> Result<Proof> {
     let item = &entry["item"];
-    let input = item["content"].as_array().context("Missing input")?;
     ensure!(
-        input.len() == 1 && input[0]["type"] == "text" && input[0]["text"] == text,
+        screenshots::matches(&item["content"], expected, item["clientId"].as_str()),
         "Input mismatch"
     );
     let turn = entry["turnId"]

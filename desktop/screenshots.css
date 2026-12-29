@@ -1,0 +1,67 @@
+.screenshots {
+	display: flex;
+	align-items: center;
+	width: 100%;
+	min-width: 0;
+	gap: 8px;
+	overflow-x: auto;
+	padding: 4px 0 8px;
+}
+.screenshots button {
+	position: relative;
+	flex: none;
+	background: #ffffff0c;
+	border: 1px solid #ffffff26;
+	border-radius: 8px;
+	padding: 6px 10px;
+	color: inherit;
+	font-size: 12px;
+}
+.screenshots button:has(img) {
+	padding: 0;
+	overflow: hidden;
+}
+.screenshots img {
+	display: block;
+	width: 78px;
+	height: 52px;
+	object-fit: contain;
+}
+.screenshots > div {
+	position: relative;
+	flex: none;
+}
+.screenshots button + button {
+	padding: 0;
+	height: 18px;
+	position: absolute;
+	top: 2px;
+	right: 2px;
+	background: #141414e6;
+	color: white;
+	border-radius: 50%;
+	width: 17px;
+	line-height: 17px;
+	font-size: 15px;
+}
+.screenshots button:hover {
+	border-color: currentColor;
+}
+
+/* Keep the field and Send in reach in stacked node panels. */
+@media (max-width: 950px) {
+	.here .chat .write-box:has(.screenshots) {
+		max-height: calc(100% - 56px);
+		padding: 5px 10px;
+	}
+	.here .chat .screenshots {
+		padding: 2px 0 4px;
+	}
+	.here .chat .screenshots img {
+		width: 60px;
+		height: 36px;
+	}
+	.here .chat .write-box:has(.screenshots) textarea {
+		padding-block: 6px;
+	}
+}

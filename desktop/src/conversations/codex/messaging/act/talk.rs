@@ -140,7 +140,7 @@ impl Window {
                     && a.binding == b
                     && let Evidence::Read(turn) = a.evidence
                 {
-                    let mut user = json!({"client":client,"texts":[a.request.text],"turn":turn.to_string(),"item":a.item});
+                    let mut user = json!({"client":client,"texts":[super::screenshots::caption(&a.request.text)],"turn":turn.to_string(),"item":a.item});
                     attach(db, &a, &mut user)?;
                     if user.get("source").is_some() {
                         updates.push(user)
@@ -206,7 +206,8 @@ impl Window {
 }
 
 fn authored(db: &Connection, rig: &str, client: &str, text: &str) -> Result<Option<Saved>> {
-    Ok(lookup(db, client)?.filter(|a| a.request.rig == rig && a.request.text == text))
+    Ok(lookup(db, client)?
+        .filter(|a| a.request.rig == rig && super::screenshots::caption(&a.request.text) == text))
 }
 
 // The first line of a generated prompt is transport metadata. Do not

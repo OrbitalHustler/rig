@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld("diagnostics", {
 contextBridge.exposeInMainWorld("pages", {
 	workspaces: (refresh) => ipcRenderer.invoke("workspaces", refresh),
 	copyFolder: (path) => ipcRenderer.invoke("copyFolder", path),
+	screenshot: (op, value) => ipcRenderer.invoke("screenshot", op, value),
 	copyNodeNumber: (id) => ipcRenderer.invoke("copyNodeNumber", id),
 	frame: (action) => ipcRenderer.send("frame", action),
 	conversation: (request) => ipcRenderer.invoke("conversation", request),

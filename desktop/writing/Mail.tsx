@@ -3,6 +3,7 @@ import { peer, type ReaderProps } from "../conversation/contract";
 import { Badge } from "../dashboard/Badge";
 import { age, full, label, Open } from "../dashboard/TeamCard";
 import { RowAction } from "../RowAction";
+import { caption } from "../Screenshots";
 import { Summary } from "../summary";
 import type { Cards, Message, Report } from "./generated";
 import "./mail.css";
@@ -51,7 +52,7 @@ export function ForYou({
 				<time dateTime={m.at} title={full.format(time)}>
 					{age(now, time / 1000)}
 				</time>
-				<div className="letter-words">{m.text}</div>
+				<div className="letter-words">{caption(m.text)}</div>
 				{m.issue && (
 					<div className="reply-issue" role="status">
 						{m.issue}
@@ -116,7 +117,7 @@ export function Letter({
 					<bdi>{m.why}</bdi>
 				</strong>
 			)}
-			{m.text && <div className="letter-words">{m.text}</div>}
+			{m.text && <div className="letter-words">{caption(m.text)}</div>}
 			{waiting && <small>Waits until it has time</small>}
 		</div>
 	);

@@ -147,7 +147,16 @@ export function Message({
 	const { parts } = item;
 	if (item.cards || item.provisional) {
 		const raw = parts.map((p) => (p.kind === "text" ? p.text : "")).join("\n");
-		return <Delivered cards={item.cards} raw={raw} links={links} open={open} />;
+		return (
+			<>
+				<Delivered cards={item.cards} raw={raw} links={links} open={open} />
+				{Array.from(
+					parts.entries(),
+					([i, part]) =>
+						part.kind === "image" && <Attachment key={i} part={part} />,
+				)}
+			</>
+		);
 	}
 	const from =
 		typeof item.from === "string" ? undefined : peer(links, item.from.id);

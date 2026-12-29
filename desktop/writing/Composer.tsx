@@ -2,6 +2,7 @@ import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import type { Conversation } from "../dashboard/contract";
 import { RowAction } from "../RowAction";
 import { withinPanel } from "../reveal";
+import { caption, useScreenshots } from "../Screenshots";
 import type { Action, Attempt, Request, Writing } from "./contract";
 import "./writing.css";
 
@@ -29,7 +30,7 @@ export function Delivery({
 			className="read-message outgoing"
 			data-voice="user"
 		>
-			{children ?? <div>{attempt.text}</div>}
+			{children ?? <div>{caption(attempt.text)}</div>}
 			<small>{held ? "Waiting for you" : attempt.state}</small>
 			{(held || attempt.removable) && attempt.removable !== false && (
 				<RowAction
@@ -178,7 +179,28 @@ export function Composer(
 	const turn = conversation.turn;
 	const waiting = writing.queued;
 	const tooLong = new TextEncoder().encode(draft).length > 65536;
+	const shots = useScreenshots(
+		conversation.id,
+		draft,
+		(text) => act({ kind: "edit", text }),
+		!!props.loading,
+	);
+	useLayoutEffect(() => {
+		const box = field.current?.closest<HTMLElement>(".here .write-box");
+		if (!box) return;
+		const observer = new ResizeObserver(() => {
+			if (
+				box.contains(document.activeElement) &&
+				box.querySelector(".screenshots")
+			) {
+				box.querySelector(".write-send")?.scrollIntoView({ block: "nearest" });
+			}
+		});
+		observer.observe(box);
+		return () => observer.disconnect();
+	}, []);
 	const sendDisabled =
+		shots.pending ||
 		!(writing.canSend ?? !disabled) ||
 		writing.sending ||
 		tooLong ||
@@ -220,6 +242,7 @@ export function Composer(
 			{tooLong && <div role="status">Message exceeds 64 KiB</div>}
 			{writing.warning && <div role="status">{writing.warning}</div>}
 			{props.children}
+			{shots.tray}
 			<textarea
 				rows={1}
 				ref={field}
@@ -231,10 +254,8 @@ export function Composer(
 						?.scrollIntoView(withinPanel);
 				}}
 				aria-label="Message"
-				readOnly={props.loading}
+				{...shots.field}
 				placeholder={`Write to ${conversation.name}`}
-				value={draft}
-				onChange={(e) => act({ kind: "edit", text: e.currentTarget.value })}
 				onKeyDown={(e) => {
 					if (
 						e.key !== "Enter" ||

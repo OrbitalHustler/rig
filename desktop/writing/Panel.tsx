@@ -4,6 +4,7 @@ import type { User } from "../conversation/talk";
 import { watch } from "../dashboard/see";
 import { useEditor } from "../frame/windows";
 import { RowAction } from "../RowAction";
+import { caption } from "../Screenshots";
 import { Composer, Delivery } from "./Composer";
 import type { Attempt, Writing } from "./contract";
 import type { DeliveryState, Outgoing as Submission } from "./generated";
@@ -100,7 +101,7 @@ export function WriteBox({ panel }: { panel: Panel }) {
 				<textarea
 					aria-label="Message"
 					readOnly
-					value={panel.props.writing.draft}
+					value={caption(panel.props.writing.draft)}
 				/>
 			</div>
 		);
@@ -177,7 +178,7 @@ export function Outgoing({
 		const item = shown.get(attempt.client);
 		return attempt.cards
 			? !!item?.cards
-			: item?.texts.join("\n") === attempt.text;
+			: item?.texts.join("\n") === caption(attempt.text);
 	}
 	return (
 		<>
@@ -202,7 +203,7 @@ export function Outgoing({
 						{a.cards ? (
 							<Delivered
 								cards={a.cards}
-								raw={a.text}
+								raw={caption(a.text)}
 								links={links}
 								open={open}
 							/>
@@ -225,7 +226,7 @@ export function Outgoing({
 						className="read-message outgoing"
 						data-voice="user"
 					>
-						<div>{m.text}</div>
+						<div>{caption(m.text)}</div>
 						<small>Goes when it has time, while Rig is open</small>
 						<div className="waiting-actions">
 							<button
@@ -251,7 +252,7 @@ export function Outgoing({
 			)}
 			{editor.sending && (
 				<div className="outgoing">
-					<div>{editor.sending}</div>
+					<div>{caption(editor.sending)}</div>
 					<small>{editor.failed ? "Checking…" : "Sending…"}</small>
 				</div>
 			)}
