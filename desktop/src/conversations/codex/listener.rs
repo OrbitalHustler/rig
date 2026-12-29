@@ -55,6 +55,7 @@ pub(crate) struct Reading {
 }
 
 pub(crate) enum Update {
+    Book { compact: bool, window: Option<u64> },
     Checking,
     Lost,
     Read(Reading),
@@ -66,6 +67,7 @@ impl Update {
     pub fn watch(&self, previous: Watch) -> Watch {
         match self {
             Self::Read(_) => Watch::Current,
+            Self::Book { .. } => previous,
             _ if matches!(previous, Watch::NotWatching { .. }) => previous,
             Self::Checking | Self::Input { .. } | Self::GoalChanged { .. } => Watch::CatchingUp,
             Self::Lost => Watch::NotWatching { since: now() },
@@ -330,6 +332,20 @@ impl Session {
             return Ok(());
         };
         if let Some(method) = msg["method"].as_str() {
+            let params = &msg["params"];
+            let compact = method == "item/started" && params["item"]["type"] == "contextCompaction";
+            let window = params["tokenUsage"]["modelContextWindow"].as_u64();
+            if (compact
+                || window.is_some()
+                || (method == "item/completed"
+                    && matches!(
+                        params["item"]["type"].as_str(),
+                        Some("agentMessage" | "userMessage")
+                    )))
+                && let Some(target) = params["threadId"].as_str().and_then(|id| threads.get(id))
+            {
+                emit(target, Update::Book { compact, window });
+            }
             let message =
                 method == "item/completed" && msg["params"]["item"]["type"] == "userMessage";
             if (message

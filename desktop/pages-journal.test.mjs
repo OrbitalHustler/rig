@@ -692,7 +692,7 @@ test("Page history compares saved text and refuses a displaced preview", async (
 	await close();
 });
 
-test("Page history credits a verified agent, links the page and refuses a failed check", async (t) => {
+test("Page history credits a verified agent, leaves working nodes alone and refuses a failed check", async (t) => {
 	const d = await dispatchFixture(t);
 	fixtureRequest(d.home, d.database, { op: "create", token: "second" });
 	const key = crypto.randomUUID();
@@ -763,7 +763,7 @@ test("Page history credits a verified agent, links the page and refuses a failed
 				.prepare("SELECT node FROM links WHERE rig=? ORDER BY node")
 				.all(agent.id)
 				.map((row) => row.node),
-			[1, 2, 3],
+			[1, 2],
 		);
 		assert.equal(db.prepare("SELECT count(*) AS n FROM pages").get().n, 3);
 		assert.equal(
@@ -912,4 +912,136 @@ test("Page history keeps the draft on failed flush and rereads a lost Bring back
 		["baseline", "edit", "revert", "edit"],
 	);
 	await d.close();
+});
+
+test("Bookkeeper records a closed aside and survives fork compaction", async (t) => {
+	const d = await dispatchFixture(t);
+	const agent = await d.create();
+	const thread = d.daemon.threads.get(agent.threadId);
+	const turn = "01951395-4217-7000-8000-0123456789ab";
+	thread.status = { type: "active", activeFlags: [] };
+	thread.turns = [
+		{
+			id: turn,
+			status: "inProgress",
+			completedAt: null,
+			items: [
+				{
+					id: "first",
+					type: "userMessage",
+					content: [{ type: "text", text: "Implement Claude support." }],
+				},
+				{
+					id: "aside",
+					type: "agentMessage",
+					text: "Save account switching for later.",
+					phase: "commentary",
+				},
+				{
+					id: "return",
+					type: "agentMessage",
+					text: "Back to Claude.",
+					phase: "commentary",
+				},
+			],
+		},
+	];
+	writeFileSync(thread.path, "{}");
+	const publish = execFile(
+		join(process.cwd(), "target/debug/rig"),
+		[
+			"node",
+			"create",
+			"--profile",
+			d.profile,
+			"--reason",
+			"Save account switching",
+		],
+		{
+			cwd: thread.cwd,
+			env: {
+				HOME: d.home,
+				CODEX_THREAD_ID: thread.id,
+				CODEX_SESSION_ID: thread.id,
+			},
+		},
+	);
+	publish.stdin.end("Account switching");
+	assert.equal(await new Promise((resolve) => publish.on("exit", resolve)), 0);
+	const fork = crypto.randomUUID();
+	const audit = crypto.randomUUID();
+	d.daemon.fork = (params, send) => {
+		assert.equal(params.threadId, thread.id);
+		assert.equal(params.config.model_auto_compact_token_limit, 258400);
+		assert.equal(params.ephemeral, true);
+		send({ thread: { id: fork, ephemeral: true }, model: "test" });
+	};
+	d.daemon.start = (params, send) => {
+		assert.equal(params.threadId, fork);
+		assert.match(params.input[0].text, /Save account switching for later/);
+		send({ turn: { id: audit } });
+		const common = { threadId: fork, turnId: audit };
+		d.daemon.notify("item/started", {
+			...common,
+			item: { type: "contextCompaction" },
+		});
+		const answer = {
+			changes: [
+				{
+					node: 2,
+					action: "visit",
+					first: 1,
+					last: 1,
+					status: "Deferred",
+					reason: "Discussed switching accounts",
+				},
+			],
+		};
+		d.daemon.notify("item/completed", {
+			...common,
+			item: { type: "agentMessage", text: JSON.stringify(answer) },
+		});
+		d.daemon.notify("turn/completed", {
+			threadId: fork,
+			turn: { id: audit, status: "completed" },
+		});
+	};
+	await stopTrial(d.profile);
+	fixtures.set(d.profile, serve(d.profile, { HOME: d.home }, false));
+	const query = (sql) => d.inspect((db) => db.prepare(sql).get());
+	await expect.poll(() => query("SELECT turn FROM see")?.turn).toBe(turn);
+	d.daemon.notify("thread/tokenUsage/updated", {
+		threadId: thread.id,
+		tokenUsage: { modelContextWindow: 258400 },
+	});
+	const trigger = () =>
+		d.daemon.notify("item/started", {
+			threadId: thread.id,
+			item: { type: "contextCompaction" },
+		});
+	trigger();
+	const latest = () =>
+		query("SELECT outcome,metrics FROM book_log ORDER BY id DESC LIMIT 1");
+	await expect.poll(latest).toBeTruthy();
+	assert.equal(latest().outcome, "applied", latest().metrics);
+	assert.equal(JSON.parse(latest().metrics).compacted, true);
+	assert.equal(query("SELECT node FROM current_links").node, 1);
+	assert.equal(query("SELECT count(*) n FROM current_links").n, 1);
+	assert.equal(
+		query("SELECT line FROM node_status WHERE node=2").line,
+		"Deferred",
+	);
+	assert.equal(
+		query(
+			"SELECT first_item FROM links WHERE node=2 AND ended IS NOT NULL AND last_item='aside'",
+		).first_item,
+		"aside",
+	);
+	trigger();
+	await expect.poll(() => latest().outcome).toBe("unchanged");
+	assert.equal(
+		d.daemon.calls.filter((c) => c.method === "thread/fork").length,
+		1,
+	);
+	await stopTrial(d.profile);
 });

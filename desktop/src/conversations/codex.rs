@@ -49,6 +49,7 @@ pub struct Client {
     next: u32,
 }
 
+pub(super) mod audit;
 mod daemon;
 pub(crate) mod listener;
 pub(crate) use daemon::drain;

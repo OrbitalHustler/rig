@@ -146,7 +146,7 @@ export function Journal({
 	settings: JournalSettings;
 	number: number | null;
 	connected: boolean;
-	jump: (turn: string) => void;
+	jump: (turn: string, item?: string) => void;
 }) {
 	const link = useContext(LinkAction);
 	const [events, setEvents] = useState<SeeEvent[]>([]);

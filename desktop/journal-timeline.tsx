@@ -147,7 +147,7 @@ export function Timeline({
 	workspace: Workspace;
 	snapshot?: Snapshot;
 	events: SeeEvent[];
-	jump?: (turn: string) => void;
+	jump?: (turn: string, item?: string) => void;
 	controls?: (entry: JournalEntry) => ReactNode;
 }) {
 	const timeline: {
@@ -164,12 +164,12 @@ export function Timeline({
 		});
 	for (const stretch of snapshot?.stretches ?? []) {
 		const node = workspace.pages.find((p) => p.id === stretch.node);
-		for (const [label, at, turn] of [
-			["Left", stretch.ended, stretch.last],
-			["On", stretch.opened, stretch.first],
+		for (const [label, at, turn, item] of [
+			["Left", stretch.ended, stretch.last, stretch.lastItem],
+			["On", stretch.opened, stretch.first, stretch.firstItem],
 		] as const) {
 			if (at === null) continue;
-			const go = turn && jump ? () => jump(turn) : undefined;
+			const go = turn && jump ? () => jump(turn, item ?? undefined) : undefined;
 			const content = (
 				<>
 					<Stamp at={at} mode="clock" />
@@ -192,7 +192,7 @@ export function Timeline({
 						className="work-event"
 						data-departure={departure}
 						onClick={go}
-						title="Show this turn in Chat"
+						title={stretch.reason || "Show this turn in Chat"}
 					>
 						{content}
 					</button>

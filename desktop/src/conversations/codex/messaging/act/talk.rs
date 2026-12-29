@@ -121,6 +121,9 @@ impl Window {
                 .try_lock()
                 .map_err(|_| anyhow::anyhow!("Busy"))?;
             let feed = Feed {
+                book: store.see.book.get().cloned(),
+                rig: rig.to_string(),
+                db: db.0,
                 lane: lane.clone(),
                 view,
                 turn,
@@ -286,6 +289,9 @@ fn attach(db: &Connection, a: &Saved, user: &mut Value) -> Result<()> {
 }
 
 struct Feed {
+    book: Option<std::thread::Thread>,
+    rig: String,
+    db: rusqlite::Connection,
     lane: Arc<lane::Lane>,
     view: String,
     turn: String,
@@ -303,6 +309,23 @@ impl Feed {
         }
         if p["turnId"] != self.turn {
             return Ok(());
+        }
+        // Item notifications normally reach joined readers only. Never join
+        // or resume a parent just for bookkeeping.
+        if m["method"] == "item/started"
+            && p["item"]["type"] == "contextCompaction"
+            && let Some(worker) = &self.book
+        {
+            if let Err(e) = crate::conversations::bookkeeper::schedule(
+                &self.db,
+                &self.rig,
+                crate::conversations::codex::listener::now(),
+                true,
+                None,
+            ) {
+                eprintln!("Cannot schedule bookkeeper: {e}");
+            }
+            worker.unpark();
         }
         let view = &self.view;
         let event = match m["method"].as_str() {

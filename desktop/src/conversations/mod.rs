@@ -1,4 +1,5 @@
 mod beginning;
+mod bookkeeper;
 mod bridge;
 mod claude;
 pub(crate) mod cli;

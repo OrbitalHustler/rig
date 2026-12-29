@@ -319,6 +319,10 @@ async function sharedDaemon(t, home) {
 		threads,
 		calls,
 		fault: "",
+		notify(method, params) {
+			for (const socket of server.clients)
+				socket.send(JSON.stringify({ method, params }));
+		},
 		changed(thread) {
 			for (const socket of server.clients)
 				socket.send(
@@ -375,6 +379,8 @@ async function sharedDaemon(t, home) {
 								? {}
 								: { developer_instructions: null },
 					});
+				case "thread/fork":
+					return fixture.fork(params, send);
 				case "thread/start": {
 					const threadId = crypto.randomUUID();
 					const thread = {

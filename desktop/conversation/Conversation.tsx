@@ -73,6 +73,7 @@ type Embedded = {
 	middle: boolean;
 	outgoing: React.ReactNode;
 	turn?: string;
+	item?: string;
 	found: () => void;
 	target?: string;
 	reached: () => void;
@@ -341,7 +342,9 @@ export function Conversation({
 			const entries = log.current?.querySelectorAll<HTMLElement>(
 				`[data-turn="${CSS.escape(panel.turn)}"]`,
 			);
-			const last = entries?.[entries.length - 1];
+			const last = panel.item
+				? Array.from(entries ?? []).find((e) => e.dataset.moment === panel.item)
+				: entries?.[entries.length - 1];
 			if (last) {
 				returning.current = undefined;
 				last.tabIndex = -1;

@@ -326,6 +326,12 @@ pub(crate) fn observe(
             _ => None,
         }));
     let advanced = activity > record.activity;
+    if target.previous.get().is_some()
+        && (advanced || previous.turn != reading.snapshot.turn)
+        && !super::super::bridge::is_claude(&tx, &target.key)?
+    {
+        super::super::bookkeeper::schedule(&tx, &target.key, now, false, None)?;
+    }
     if advanced {
         tx.execute(
             "UPDATE see SET activity=? WHERE rig=?",
