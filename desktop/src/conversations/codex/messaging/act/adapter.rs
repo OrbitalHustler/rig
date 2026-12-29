@@ -6,10 +6,12 @@ pub(super) struct Session {
     pub(super) binding: Binding,
     pub(super) budget: Budget,
     folder: Option<String>,
+    choice: crate::conversations::bridge::Choice,
 }
 
 impl Session {
     pub(super) fn workspace(&mut self, db: &Connection, rig: &str) -> Result<()> {
+        self.choice = crate::conversations::bridge::Choice::read(db, rig)?;
         if !self.binding.imported {
             self.folder = crate::conversations::beginning::workspace(db, rig)?;
         }
@@ -40,6 +42,7 @@ impl Session {
             client,
             binding,
             folder: None,
+            choice: Default::default(),
             budget,
         };
         s.metadata()?;
@@ -110,7 +113,11 @@ impl Session {
         if request.mode == Mode::Now
             || (self.folder.is_some() && self.metadata()?["status"]["type"] == "notLoaded")
         {
-            self.call("thread/resume", json!({"excludeTurns":true}))?;
+            let mut params = json!({"excludeTurns":true});
+            if !current.running {
+                self.choice.codex(&mut params);
+            }
+            self.call("thread/resume", params)?;
         }
         let metadata = self.metadata()?;
         let loaded = matches!(metadata["status"]["type"].as_str(), Some("idle" | "active"));

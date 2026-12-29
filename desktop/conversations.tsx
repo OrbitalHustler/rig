@@ -37,6 +37,7 @@ function relative(updated: number | null) {
 	);
 }
 
+import { type Choice, Models, useSelection } from "./nodes/Models";
 export function Conversations({
 	workspace,
 	node,
@@ -46,6 +47,8 @@ export function Conversations({
 }) {
 	const page = node?.page ?? null;
 	const [form, setForm] = useState<Reply & { provider: Provider }>();
+	const [selectedModel, selectModel] = useState<Choice>();
+	const { choice, ready } = useSelection("", selectedModel, form?.provider);
 	const [picker, setPicker] = useState<Reply>();
 	async function browse() {
 		setNotice("");
@@ -108,6 +111,7 @@ export function Conversations({
 		if (!reply) return;
 		setApproval("");
 		setNotice("");
+		selectModel(undefined);
 		setForm({ ...reply, provider });
 	}
 	async function act(request: Parameters<Workspace["conversation"]>[1]) {
@@ -666,15 +670,22 @@ export function Conversations({
 							conversation anyway.
 						</label>
 					)}
+					<Models
+						node=""
+						initial={choice}
+						provider={form.provider}
+						onChoice={selectModel}
+					/>
 					<div className="actions">
 						<button
 							type="button"
 							className="start"
-							disabled={!form.key || !confirmed}
+							disabled={!form.key || !confirmed || !ready}
 							onClick={() =>
 								form.key &&
 								act({
 									action: "start",
+									choice,
 									key: form.key,
 									acknowledged: confirmed ? keys : [],
 								})

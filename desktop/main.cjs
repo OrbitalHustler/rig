@@ -575,27 +575,26 @@ function openWindow(diagnostics) {
 
 	// Only main may supply a path or the frozen profile to the Rust child.
 	const forms = new WeakMap();
-	ipcMain.handle("models", async (event) => {
-		if (!trusted(event)) return [];
-		try {
-			const source = JSON.parse(
-				await fs.promises.readFile(
-					join(app.getPath("home"), ".codex", "models_cache.json"),
-					"utf8",
-				),
-			);
-			return source.models
-				.filter(
-					(m) => m.visibility === "list" && /^gpt-[a-z0-9.-]+$/.test(m.slug),
-				)
-				.map((m) => ({
-					name: m.display_name || m.slug,
-					id: m.slug,
-					efforts: m.supported_reasoning_levels.map((e) => e.effort),
-				}));
-		} catch {
-			return [];
-		}
+	ipcMain.handle("models", async (event, provider, key) => {
+		if (
+			process.env.RIG_INSTALL_TRIAL ||
+			stopping ||
+			!trusted(event) ||
+			!["codex", "claude"].includes(provider) ||
+			(key != null && !valid(key))
+		)
+			throw new Error("Invalid catalog");
+		const request = { action: "models", provider, key };
+		const input = `${JSON.stringify({ id: 1, op: "conversation", page: null, request })}\n`;
+		const { stdout } = await boundedJob(
+			"rig-core",
+			["bridge", database],
+			15000,
+			input,
+		).closed;
+		const value = JSON.parse(stdout).value;
+		if (!Array.isArray(value?.models)) throw new Error("Catalog unavailable");
+		return value;
 	});
 	handle(
 		"conversation",
@@ -638,6 +637,7 @@ function openWindow(diagnostics) {
 					request = {
 						action,
 						preview,
+						choice,
 						acknowledged:
 							Array.isArray(acknowledged) &&
 							acknowledged.every((id) => typeof id === "string")

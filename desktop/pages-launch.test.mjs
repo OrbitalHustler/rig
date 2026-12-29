@@ -320,12 +320,16 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 		win.getByRole("button", { name, exact: true }).click();
 	await create();
 	await title().fill("Authentication");
-	await writeOnNode(win, "Check the draft");
-	await expect(win.locator(".node-start [role=status]")).toContainText(/Codex/);
+	await win.locator(".node-start textarea").fill("Check the draft");
+	await expect(win.locator("form.node-start")).toContainText("Codex offline");
+	await expect(win.locator(".node-start button[type=submit]")).toBeDisabled();
 	await expect(win.locator(".node-start textarea")).toHaveValue(
 		"Check the draft",
 	);
 	const daemon = await sharedDaemon(t, home);
+	await click("Conversation defaults");
+	await expect(win.getByLabel("Codex Model")).toHaveValue("codex/gpt-test");
+	await win.getByRole("dialog").getByText("Cancel").click();
 	await win.locator("#page-1").hover();
 	await click("Add child to Authentication");
 	await title().fill("Rendering shaders");
@@ -410,7 +414,9 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 	await check("Codex #5");
 	await expect(win.getByText(/still uncertain/)).toBeVisible();
 	await writeOnNode(win, "Check this too");
-	await expect(win.locator(".node-start button")).toHaveText("Start another");
+	await expect(win.locator(".node-start button[type=submit]")).toHaveText(
+		"Start another",
+	);
 	assert.equal(daemon.threads.size, 3);
 	daemon.fault = "id";
 	await check("Codex #2");
@@ -467,7 +473,11 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 			cwd,
 			developerInstructions,
 			...(i >= 2
-				? { runtimeWorkspaceRoots: [cwd, join(profile, "nodes/2")] }
+				? {
+						model: "gpt-test",
+						config: { model_reasoning_effort: "medium" },
+						runtimeWorkspaceRoots: [cwd, join(profile, "nodes/2")],
+					}
 				: {}),
 		});
 	}
@@ -595,8 +605,13 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 		win.getByRole("button", { name: /Claude .*Uncertain/ }),
 	).toBeDisabled();
 	await shot("claude-uncertain");
+	await win
+		.locator(".node-start select[aria-label=Model]")
+		.selectOption("claude/opus");
 	await writeOnNode(win, "Check before launching");
-	await expect(win.locator(".node-start button")).toHaveText("Start another");
+	await expect(win.locator(".node-start button[type=submit]")).toHaveText(
+		"Start another",
+	);
 	assert.deepEqual(
 		inventory().map((r) => r.cwd),
 		[folder, child, third],
@@ -705,4 +720,38 @@ test("changed CCAM selection and timeouts release the editor without launching",
 	await title().fill("Still editable");
 	await close();
 	assert.ok(!existsSync(join(home, "inventory.json")));
+});
+
+test("Rig keeps explicit defaults across drafts and blocks a retired model", async (t) => {
+	const d = desktop(t);
+	account(d.home);
+	const daemon = await sharedDaemon(t, d.home);
+	const w = await d.launch();
+	await d.create();
+	const gear = w.getByRole("button", { name: "Conversation defaults" });
+	const dialog = w.getByRole("dialog", { name: "Conversation defaults" });
+	const effort = w.locator(
+		"form.node-start select[aria-label='Reasoning effort']",
+	);
+	await expect(effort).toHaveValue("medium");
+	await gear.click();
+	await dialog.getByLabel("Codex Reasoning effort").selectOption("high");
+	await expect(dialog.getByLabel("Claude Model")).toHaveValue("claude/opus");
+	await d.shot("defaults");
+	await dialog.getByText("Save defaults").click();
+	await expect(effort).toHaveValue("high");
+	await effort.selectOption("medium");
+	await d.create();
+	await expect(effort).toHaveValue("high");
+	daemon.model = "gpt-replacement";
+	await gear.click();
+	await expect(dialog).toContainText("Choose an available model");
+	await dialog.getByText("Cancel").click();
+	await w.locator("form.node-start textarea").fill("Stay here");
+	await expect(w.locator("form.node-start button[type=submit]")).toBeDisabled();
+	await gear.click();
+	await dialog.getByLabel("Codex Model").selectOption("codex/gpt-replacement");
+	await dialog.getByText("Save defaults").click();
+	await expect(w.locator("form.node-start button[type=submit]")).toBeEnabled();
+	await d.close();
 });

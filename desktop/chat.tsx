@@ -378,8 +378,11 @@ export function Chat({
 			{!journal && writer.editor.snapshot && (
 				<Models
 					node={id}
-					disabled={
-						!writer.editor.snapshot.current || !!writer.editor.snapshot.work
+					key={id}
+					turn={
+						writer.editor.snapshot.work?.kind === "running"
+							? writer.editor.snapshot.work.turn
+							: undefined
 					}
 					saved={{
 						provider: row.provider,

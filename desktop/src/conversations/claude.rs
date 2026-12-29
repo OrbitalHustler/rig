@@ -318,6 +318,65 @@ impl Selector {
     }
 }
 
+pub(super) fn catalog(b: &Budget, root: &Path) -> Result<Value> {
+    let cwd = root.join("conversations");
+    let cwd = if cwd.is_dir() { cwd.as_path() } else { root };
+    let profile = resolve(b, cwd.to_str().context("Invalid profile")?, None)?;
+    let mut cmd = command("claude")?;
+    cmd.current_dir(cwd)
+        .env("CLAUDE_CONFIG_DIR", &profile.root)
+        .env("CCAM_PROFILE", &profile.name)
+        .args([
+            "--print",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--no-session-persistence",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--settings",
+            r#"{"disableAllHooks":true}"#,
+        ]);
+    let output = b.initialize(cmd)?;
+    let reply = output
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|v| v["response"]["request_id"] == "catalog")
+        .context("No Claude handshake")?;
+    let mut models = vec![];
+    let mut default = Value::Null;
+    for m in reply["response"]["response"]["models"]
+        .as_array()
+        .context("Missing models")?
+    {
+        if m["value"] == "default" {
+            default = m["resolvedModel"].clone();
+            continue;
+        }
+        let levels = m["supportedEffortLevels"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let id = m["resolvedModel"]
+            .as_str()
+            .or_else(|| m["value"].as_str())
+            .context("Missing model")?;
+        if models.iter().any(|item: &Value| item["id"] == id) {
+            continue;
+        }
+        models.push(serde_json::json!({"id":id,"alias":m["value"],"name":m["displayName"],"efforts":levels,"preferred":m["resolvedModel"]==default}));
+    }
+    let settings = fs::read(Path::new(&profile.root).join("settings.json"))
+        .ok()
+        .and_then(|s| serde_json::from_slice::<Value>(&s).ok())
+        .unwrap_or_default();
+    Ok(
+        serde_json::json!({"models":models,"model":settings["model"],"effort":settings["effortLevel"]}),
+    )
+}
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -35,7 +35,13 @@ impl Choice {
         let claude = self.provider == "claude";
         ensure!(
             if claude {
-                matches!(self.model.as_str(), "" | "opus" | "sonnet" | "haiku")
+                self.model.is_empty()
+                    || self.model.len() < 80
+                        && self.model.starts_with(|c: char| c.is_ascii_alphabetic())
+                        && self
+                            .model
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b".-[]".contains(&c))
             } else {
                 self.model.is_empty()
                     || self.model.starts_with("gpt-")

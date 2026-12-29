@@ -3,7 +3,7 @@ import type { Navigate, Target } from "../dashboard/contract";
 import { Marks } from "../marks";
 import { useScreenshots } from "../Screenshots";
 import "./page.css";
-import { type Choice, Models, selection } from "./Models";
+import { type Choice, Models, useSelection } from "./Models";
 
 export type Start = {
 	choice?: Choice;
@@ -44,7 +44,10 @@ export function Starter({
 	const [, refresh] = useReducer((n) => n + 1, 0);
 	const [local] = useState<Draft>(() => ({ text: "", changed: refresh }));
 	const form = draft ?? local;
-	form.choice ??= form.uncertain?.choice ?? selection(node.id);
+	const { choice, ready } = useSelection(
+		node.id,
+		form.uncertain?.choice ?? form.choice,
+	);
 	const { text, error, busy, uncertain, pending = [] } = form;
 	const shots = useScreenshots(
 		node.id,
@@ -59,9 +62,9 @@ export function Starter({
 		!!busy || !!uncertain,
 	);
 	async function send() {
-		if (busy || shots.pending || !text.trim()) return;
+		if (busy || shots.pending || !text.trim() || (!ready && !uncertain)) return;
 		const request = uncertain ?? {
-			choice: form.choice,
+			choice,
 			key: form.key ?? crypto.randomUUID(),
 			text,
 			node: node.id,
@@ -83,6 +86,7 @@ export function Starter({
 				"An earlier launch is still pending. Start another conversation?";
 		else {
 			form.text = "";
+			form.choice = undefined;
 			localStorage.removeItem(`rig.model.${node.id}`);
 		}
 		form.changed();
@@ -119,9 +123,10 @@ export function Starter({
 				}}
 			/>
 			<Models
-				initial={form.choice}
+				initial={choice}
 				onChoice={(c) => {
 					form.choice = c;
+					form.changed();
 				}}
 				key={node.id}
 				node={node.id}
@@ -132,7 +137,9 @@ export function Starter({
 				aria-label={
 					pending.length || uncertain || busy ? undefined : "Send first message"
 				}
-				disabled={!!busy || shots.pending || !text.trim()}
+				disabled={
+					!!busy || shots.pending || !text.trim() || (!ready && !uncertain)
+				}
 			>
 				{busy
 					? "Checking…"

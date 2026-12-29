@@ -790,3 +790,26 @@ for (const width of [760, 1120])
 		assert.ok(!daemon.calls.some((c) => c.method === "turn/steer"));
 		await d.close();
 	});
+
+test("changing Codex effort during a turn updates the next turn only", async (t) => {
+	const { d, win, daemon, end } = await busyConversation(t);
+	const panel = win.locator(".chat .model-options");
+	const effort = panel.getByLabel("Reasoning effort");
+	await effort.selectOption("high");
+	await expect(panel).toContainText("Next turn");
+	await expect(effort).toHaveValue("high");
+	const [thread] = daemon.threads.values();
+	assert.deepEqual(
+		daemon.calls
+			.filter((c) => c.method === "thread/settings/update")
+			.map((c) => c.params),
+		[{ threadId: thread.id, model: "gpt-test", effort: "high" }],
+	);
+	await expect(
+		win.getByRole("button", { name: "Stop", exact: true }),
+	).toBeVisible();
+	end();
+	await expect(panel).not.toContainText("Next turn");
+	await expect(effort).toHaveValue("high");
+	await d.close();
+});

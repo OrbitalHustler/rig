@@ -148,6 +148,22 @@ impl Budget {
         Ok(self.receipt(child, wait))
     }
 
+    pub(super) fn initialize(&self, mut cmd: Command) -> Result<String> {
+        use std::io::Write;
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let sent = child.stdin.take().context("Missing input")?.write_all(
+            br#"{"type":"control_request","request_id":"catalog","request":{"subtype":"initialize"}}
+"#,
+        );
+        let out = self.receipt(child, self.remaining().min(self.per_call))?;
+        sent?;
+        Ok(String::from_utf8(out.stdout)?)
+    }
+
     fn receipt(&self, mut child: Child, wait: Duration) -> Result<Output> {
         async fn capture(pipe: impl tokio::io::AsyncRead + Unpin) -> Result<Vec<u8>> {
             const LIMIT: u64 = 4 * 1024 * 1024;

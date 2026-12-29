@@ -517,6 +517,55 @@ impl Selector {
     }
 }
 
+pub(super) fn catalog(b: &Budget, store: &super::Store, key: Option<&str>) -> Result<Value> {
+    let root = home()?;
+    let mut client = Client::interactive(b, &root)?;
+    let mut models = vec![];
+    let mut cursor = Value::Null;
+    loop {
+        let page = b.wait(client.call("model/list", json!({"cursor":cursor,"limit":100})))?;
+        for m in page["data"].as_array().context("Invalid model list")? {
+            if m["hidden"] == true {
+                continue;
+            }
+            let levels = m["supportedReasoningEfforts"]
+                .as_array()
+                .context("Missing levels")?
+                .iter()
+                .map(|v| &v["reasoningEffort"])
+                .collect::<Vec<_>>();
+            models.push(json!({"id":m["model"],"name":m["displayName"],"efforts":levels,"recommended":m["defaultReasoningEffort"],"preferred":m["isDefault"]}));
+        }
+        cursor = page["nextCursor"].clone();
+        if cursor.is_null() {
+            break;
+        }
+    }
+    let config = b
+        .wait(client.call("config/read", json!({})))
+        .unwrap_or_default();
+    let config = &config["config"];
+    let thread = if let Some(id) = key {
+        let link = store.link(id)?;
+        let super::Profile::Codex { root } = link.profile else {
+            bail!("Wrong provider")
+        };
+        client
+            .metadata(
+                b,
+                &root,
+                &link.cwd,
+                &link.session.context("Not bound")?,
+                ThreadKind::for_link(link.imported),
+            )
+            .unwrap_or_default()
+    } else {
+        Value::Null
+    };
+    Ok(
+        json!({"models":models,"model":config["model"],"effort":config["model_reasoning_effort"],"actual":thread["model"],"actualEffort":thread["reasoningEffort"]}),
+    )
+}
 #[cfg(test)]
 mod tests {
     use super::*;

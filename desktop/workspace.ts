@@ -16,6 +16,7 @@ import {
 } from "./navigation";
 import { NodeDraft } from "./nodes/draft";
 import { linked } from "./nodes/linked";
+import { refreshModels } from "./nodes/Models";
 import { type Change, indexTree, nameOf, type Tree } from "./tree";
 import { writing as replies } from "./writing/session";
 
@@ -93,11 +94,19 @@ type Request =
 	| { action: "preview"; provider: Provider }
 	| { action: "list" | "browse" }
 	| { action: "open" | "check" | "link" | "restart"; key: string }
-	| { action: "start"; key: string; acknowledged: string[] };
+	| {
+			action: "start";
+			choice?: import("./nodes/Models").Choice;
+			key: string;
+			acknowledged: string[];
+	  };
 declare global {
 	interface Window {
 		pages: SeeBridge & {
-			models?(): Promise<import("./nodes/Models").Model[]>;
+			models?(
+				provider: string,
+				key?: string,
+			): Promise<import("./nodes/Models").Catalog>;
 			copyFolder(path: string): Promise<void>;
 			workspaces(refresh: boolean): Promise<boolean | undefined>;
 			screenshot(op: "save", value: Uint8Array): Promise<string>;
@@ -585,6 +594,7 @@ export class Workspace {
 		window.pages.onConnection((connected) => {
 			if (this.data.connected === connected) return;
 			this.data.connected = connected;
+			if (connected) refreshModels();
 			this.see.connect(connected);
 			this.data.generation++;
 			this.drafts.offline = true;

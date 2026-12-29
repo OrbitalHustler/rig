@@ -452,22 +452,21 @@ impl ActRequest {
         };
         match self {
             Self::Configure { model, effort } => {
-                ensure!(!c.running, "Wait for the current turn to finish.");
+                ensure!(!model.is_empty(), "Choose a model");
                 let mut choice = crate::conversations::bridge::Choice::read(db, rig)?;
                 choice.model = model;
                 choice.effort = effort;
                 choice.validate()?;
                 if !claude {
                     let mut s = lane::session(&c.binding)?;
-                    s.metadata()?;
-                    let mut overrides = json!({});
-                    if !choice.model.is_empty() {
-                        overrides["model"] = json!(choice.model)
+                    // An unloaded thread takes its saved settings on resume.
+                    if s.metadata()?["status"]["type"] != "notLoaded" {
+                        let mut overrides = json!({"model":choice.model});
+                        if !choice.effort.is_empty() {
+                            overrides["effort"] = json!(choice.effort)
+                        }
+                        s.call("thread/settings/update", overrides)?;
                     }
-                    if !choice.effort.is_empty() {
-                        overrides["effort"] = json!(choice.effort)
-                    }
-                    s.call("thread/settings/update", overrides)?;
                 }
                 choice.save(db, rig)?;
             }

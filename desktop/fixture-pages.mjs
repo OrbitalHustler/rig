@@ -283,6 +283,13 @@ async function confirmDelete(win) {
 function account(home) {
 	const bin = join(home, ".local/bin");
 	mkdirSync(bin, { recursive: true });
+	writeFileSync(
+		join(bin, "claude"),
+		`#!/bin/sh
+echo '{"response":{"request_id":"catalog","response":{"models":[{"value":"opus","displayName":"Opus","supportedEffortLevels":["medium","high"]}]}}}'
+`,
+		{ mode: 0o700 },
+	);
 	const exe = join(bin, "ccam");
 	copyFileSync("desktop/fixture-ccam.cjs", exe);
 	chmodSync(exe, 0o700);
@@ -335,10 +342,27 @@ async function sharedDaemon(t, home) {
 					return send({ codexHome: fixture.fault === "home" ? home : root });
 				case "initialized":
 					return;
+				case "model/list":
+					return send({
+						data: [
+							{
+								model: fixture.model ?? "gpt-test",
+								displayName: "GPT Test",
+								defaultReasoningEffort: "medium",
+								isDefault: true,
+								supportedReasoningEfforts: [
+									{ reasoningEffort: "medium" },
+									{ reasoningEffort: "high" },
+								],
+							},
+						],
+					});
+				case "thread/settings/update":
+					return send({});
 				case "thread/list":
 					return send({ data: [...threads.values()], nextCursor: null });
 				case "config/read":
-					if (fixture.beforeReservation) {
+					if (params.cwd && fixture.beforeReservation) {
 						const resolve = fixture.beforeReservation;
 						fixture.beforeReservation = undefined;
 						return resolve(() =>
@@ -611,6 +635,7 @@ async function seedChat(win, provider = "codex", inspect = () => {}) {
 async function writeOnNode(win, words) {
 	const field = win.locator(".node-start textarea");
 	await field.fill(words);
+	await expect(win.locator(".node-start button[type=submit]")).toBeEnabled();
 	await field.press("Enter");
 }
 

@@ -1,3 +1,69 @@
+.rig-defaults {
+	inset: 0;
+	margin: auto;
+	background: #24221f;
+	color: #ede8df;
+	border: 1px solid #ffffff21;
+	padding: 22px;
+	border-radius: 14px;
+	box-shadow: 0 16px 50px #0008;
+	width: min(420px, 85vw);
+	font:
+		14px / 1.5 Inter,
+		sans-serif;
+}
+.rig-defaults::backdrop {
+	background: #0006;
+}
+.rig-defaults h3 {
+	margin: 0;
+}
+.rig-defaults p {
+	color: #bbb6ae;
+	font-size: 13px;
+	margin: 6px 0 18px;
+}
+.rig-defaults label,
+.default-row {
+	display: grid;
+	grid-template-columns: 84px minmax(0, 1fr) 112px;
+	align-items: center;
+	gap: 8px;
+	margin: 12px 0;
+}
+.default-row small {
+	grid-column: 2 / -1;
+}
+.rig-defaults select,
+.rig-defaults button {
+	font: inherit;
+	color: inherit;
+	background: #32302c;
+	border: 1px solid #ffffff20;
+	border-radius: 7px;
+	padding: 6px;
+	min-width: 0;
+}
+.rig-defaults .default-actions {
+	display: flex;
+	gap: 8px;
+	margin-top: 20px;
+}
+.rig-defaults button {
+	padding: 6px 12px;
+	cursor: pointer;
+}
+.rig-defaults button:first-child {
+	margin-right: auto;
+}
+.rig-defaults button:last-child {
+	background: #a9dfbc;
+	color: #162619;
+}
+.rig-defaults button:disabled {
+	opacity: 0.45;
+}
+
 @font-face {
 	font-family: "Source Serif";
 	src: url("./source-serif-4-latin-wght-normal.woff2") format("woff2");
@@ -76,7 +142,7 @@
 	max-height: 30dvh;
 	padding: 9px 12px;
 }
-.node-start button {
+form.node-start button[type="submit"] {
 	height: auto;
 	background: #233829;
 	color: #91ddaa;
@@ -100,6 +166,7 @@
 	flex-basis: 100%;
 }
 .model-options {
+	align-items: center;
 	display: flex;
 	flex-wrap: wrap;
 	gap: 4px;
@@ -126,4 +193,23 @@
 .model-options option,
 .model-options optgroup {
 	background: #252320;
+}
+
+.model-options .model-settings {
+	background: none;
+	color: #b9b5ae;
+	padding: 4px 6px;
+	font: 16px / 1.2 sans-serif;
+	cursor: pointer;
+	border: 0;
+	border-radius: 6px;
+}
+.model-options .model-settings:hover {
+	background: #ffffff12;
+	color: white;
+}
+.model-options small,
+.default-row small {
+	font-size: 11px;
+	color: #d9b887;
 }

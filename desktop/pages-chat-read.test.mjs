@@ -442,8 +442,11 @@ test("external children refresh in order without disturbing the editor or previe
 	flag("lost");
 	flag("hidden");
 	assert.match((await seedChat(win, "claude")).message, /Launch uncertain/);
+	await win
+		.locator(".node-start select[aria-label=Model]")
+		.selectOption("claude/opus");
 	await writeOnNode(win, "Review");
-	const approval = win.locator(".node-start button");
+	const approval = win.locator(".node-start button[type=submit]");
 	await approval.focus();
 	add("Third");
 	await expect(rows()).toHaveText(["Root", "Alpha", "Zulu", "Third"]);

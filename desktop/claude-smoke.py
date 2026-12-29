@@ -117,7 +117,7 @@ class H(http.server.BaseHTTPRequestHandler):
             events[4]["delta"]["stop_reason"] = "tool_use"
 
         if req.get("tools"):
-            observed.append((answer, req["model"]))
+            observed.append((answer, req["model"], req.get("output_config", {}).get("effort")))
         respond(
             "".join(
                 "event: " + e["type"] + "\ndata: " + json.dumps(e) + "\n\n"
@@ -169,7 +169,9 @@ try:
             time.sleep(0.1)
         assert receipts == 5, receipts
         assert db.execute("SELECT count(*) FROM conversations").fetchone() == (1,)
-    assert any(t == "THIRD" and "opus" in m for t, m in observed)
+    assert any(t == "FIRST" and e == "medium" for t, m, e in observed), observed
+    assert any(t == "SECOND" and e == "high" for t, m, e in observed), observed
+    assert any(t == "THIRD" and "opus" in m for t, m, e in observed), observed
     print("Claude approval, idle wake, model change and resume passed")
 finally:
     for agent in json.loads(run("ccam", "run", "beta", "agents", "--json")):

@@ -61,6 +61,10 @@ pub enum Selector {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase")]
 pub enum Action {
+    Models {
+        provider: Provider,
+        key: Option<String>,
+    },
     Preview {
         #[serde(default)]
         provider: Provider,
@@ -74,6 +78,8 @@ pub enum Action {
     },
     Start {
         preview: Preview,
+        #[serde(default)]
+        choice: bridge::Choice,
         #[serde(default)]
         acknowledged: Vec<String>,
     },
@@ -478,6 +484,16 @@ fn start(store: &Store, b: &Budget, p: &Preview, origin: Origin) -> Result<Launc
         Origin::Desktop { choice, .. } => choice.clone(),
         _ => Default::default(),
     };
+    if !choice.provider.is_empty() {
+        ensure!(
+            matches!(
+                (&p.profile, choice.provider.as_str()),
+                (Profile::Claude(_), "claude") | (Profile::Codex { .. }, "codex")
+            ),
+            "Wrong provider"
+        );
+        choice.validate()?;
+    }
     let refuse = |message: &str| Ok(Launch::Refused(message.into()));
     let existing = || match p.profile {
         Profile::Codex { .. } => codex_receipt(store, b, p),
@@ -884,6 +900,10 @@ pub fn handle(store: &Store, page: Option<i64>, action: Action) -> Result<Value>
     let mut added_codex = false;
     let writing = matches!(action, Action::Write { .. });
     let message = match action {
+        Action::Models { provider,key } => return match provider {
+            Provider::Codex => codex::catalog(&b,store,key.as_deref()),
+            Provider::Claude => claude::catalog(&b, &store.path),
+        },
         Action::Browse => {
             return Ok(codex::existing::browse(store, &b, page).unwrap_or_else(|e| {
                 json!({"message":codex::message(&e, "Could not read the saved conversation list. Check the Codex home and try again.")})
@@ -939,9 +959,9 @@ pub fn handle(store: &Store, page: Option<i64>, action: Action) -> Result<Value>
             }
         }
         Action::Start {
-            preview,
+            preview,choice,
             acknowledged,
-        } => match start(store, &b, &preview, Origin::Desktop { acknowledged, first: None, choice: Default::default() })? {
+        } => match start(store, &b, &preview, Origin::Desktop { acknowledged, first: None, choice })? {
             Launch::Bound(_) if matches!(preview.profile, Profile::Codex { .. }) => {
                 added_codex = true;
                 "Conversation added.".into()
