@@ -462,7 +462,7 @@ test("node Send preserves the editor and gives Codex one first assignment", asyn
 	await d.body().fill("Note body stays private until read");
 	const words = "Check the ferry times for the morning.\nInclude Friday.";
 	const start = win.locator("form.node-start");
-	await expect(start.locator("button")).toBeDisabled();
+	await expect(start.locator("button[type=submit]")).toBeDisabled();
 	const folder = join(d.profile, "nodes");
 	mkdirSync(folder, { recursive: true });
 	chmodSync(folder, 0o500);
