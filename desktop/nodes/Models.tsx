@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+	type ReactNode,
+	useEffect,
+	useRef,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import { createPortal } from "react-dom";
 
 const providers = ["codex", "claude"] as const;
@@ -296,6 +302,7 @@ function Settings({ close }: { close: () => void }) {
 }
 
 export function Models({
+	children,
 	node,
 	disabled = false,
 	saved,
@@ -311,6 +318,7 @@ export function Models({
 	onChoice?: (c: Choice) => void;
 	provider?: Provider;
 	turn?: string;
+	children?: ReactNode;
 }) {
 	useCatalog();
 	const [settings, show] = useState(false);
@@ -408,6 +416,7 @@ export function Models({
 			) : turn && pending === turn ? (
 				<small>Next turn</small>
 			) : null}
+			{children}
 		</div>
 	);
 }

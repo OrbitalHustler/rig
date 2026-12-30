@@ -3167,9 +3167,25 @@ test("Conversation sidebar keeps home branches stable across spaces and attentio
 		p.locator(".here .session-open[aria-expanded=true]"),
 	).toContainText("Keyboard shortcuts");
 	await p.getByRole("button", { name: "Open in middle", exact: true }).click();
-	await expect(p.locator(".chat-bar .chat-completion").first()).toHaveText(
-		"Mark done",
-	);
+	await expect(
+		p.locator(".chat .model-options .chat-completion").first(),
+	).toHaveText("Mark done");
+	const tools = list
+		.locator(".rail-chat")
+		.filter({ hasText: "Keyboard shortcuts" })
+		.locator(".rail-tools");
+	await older.click();
+	await p.mouse.move(700, 320);
+	await expect(tools).toHaveCSS("opacity", "0");
+	await expect(p.locator(".here .chat .chat-completion")).toBeInViewport();
+	await older.press("Tab");
+	await expect(tools.locator(".chat-completion")).toBeFocused();
+	await expect(tools).toHaveCSS("opacity", "1");
+	await older.click();
+	await older.hover();
+	await expect(tools).toHaveCSS("opacity", "1");
+	await p.mouse.move(700, 320);
+	await expect(tools).toHaveCSS("opacity", "0");
 	await older.hover();
 	await p.screenshot({ path: "artifacts/sidebar-done.png" });
 	await list

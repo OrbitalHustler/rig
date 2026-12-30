@@ -20,7 +20,6 @@ export function Completion({
 	return (
 		<RowAction
 			className="chat-completion"
-			data-action={action}
 			disabled={saving}
 			aria-label={`${label} ${row.name}`}
 			title={error || label}
@@ -37,7 +36,33 @@ export function Completion({
 				);
 			}}
 		>
-			{error ? <span role="alert">Retry</span> : compact ? action : label}
+			{error ? (
+				<span role="alert">{compact ? "!" : "Retry"}</span>
+			) : (
+				<>
+					{" "}
+					<svg
+						aria-hidden="true"
+						width="14"
+						height="14"
+						viewBox="0 0 24 24"
+						fill="none"
+						stroke="currentColor"
+						strokeWidth="2"
+						strokeLinecap="round"
+						strokeLinejoin="round"
+					>
+						<path
+							d={
+								action === "Done"
+									? "M5 12l4 4L19 6"
+									: "M9 5l-6 6 6 6M3 11h11a6 6 0 016 6"
+							}
+						/>
+					</svg>
+					{!compact && label}
+				</>
+			)}
 		</RowAction>
 	);
 }

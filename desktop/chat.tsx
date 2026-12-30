@@ -219,7 +219,6 @@ function BoundChat({
 							</span>
 						</span>
 					</button>
-					<Completion row={badge} see={see} />
 					<Marks
 						target={{ kind: "conversation", id: badge.id, name: badge.name }}
 					/>
@@ -412,7 +411,9 @@ function BoundChat({
 						model: writer.editor.snapshot.model ?? "",
 						effort: writer.editor.snapshot.effort ?? "",
 					}}
-				/>
+				>
+					<Completion row={badge} see={see} />
+				</Models>
 			)}
 			{!journal && <WriteBox panel={writer} />}
 		</section>

@@ -57,10 +57,10 @@
 		.row,
 		.session,
 		.companion-heading,
-		.rail-chat,
 		.pins > div
 	):is(:hover, :focus-within)
-	.frame-marks {
+	.frame-marks,
+.desktop .rail .rail-chat:is(:hover, :has(:focus-visible)) .frame-marks {
 	opacity: 1;
 	pointer-events: auto;
 }
@@ -299,10 +299,8 @@
 	background: #111216;
 	border-radius: 5px;
 }
-.desktop
-	.rail
-	:is(.rail-chat, .row):is(:hover, :focus-within)
-	:is(.rail-row > small, .page i) {
+.desktop .rail .row:is(:hover, :focus-within) .page i,
+.desktop .rail .rail-chat:is(:hover, :has(:focus-visible)) .rail-row > small {
 	visibility: hidden;
 }
 .desktop .rail .row .add + .add {

@@ -207,3 +207,19 @@
 	align-self: stretch;
 	margin: 0 12px 3px;
 }
+.chat .model-options .chat-completion {
+	margin-left: auto;
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 2px 6px;
+	height: 23px;
+	border-radius: 5px;
+	color: #9fd9be;
+	font-size: 12px;
+	white-space: nowrap;
+}
+.chat .model-options .chat-completion:hover {
+	background: #70cca51a;
+	color: #bcf5d7;
+}

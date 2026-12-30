@@ -12,18 +12,9 @@
 	background: #111216;
 	border-radius: 4px;
 }
-.rail-chat:not(:hover, :focus-within) .rail-tools {
+.rail-chat:not(:hover, :has(:focus-visible)) .rail-tools {
 	opacity: 0;
 	pointer-events: none;
-}
-.desktop .chat-completion {
-	font-size: 11px;
-	flex: none;
-	color: #dce8ff;
-	background: #303640;
-	border: 1px solid #505967;
-	padding: 3px 6px;
-	border-radius: 5px;
 }
 .rail-branch .rail-fold {
 	color: #acc7f4;
@@ -188,30 +179,28 @@
 			visibility 0.23s;
 	}
 }
-/* Fade long titles before the hover controls without reflowing the tree. */
-.rail-chat:is(:hover, :focus-within):has(.chat-completion) .rail-row {
-	mask-image: linear-gradient(to left, transparent 90px, black 110px);
+
+.rail-chat:is(:hover, :has(:focus-visible)) .rail-row {
+	mask-image: linear-gradient(to left, transparent 40px, black 52px);
 }
-/* Leave the middle of a narrow row available for opening the conversation. */
-@container rail-chat (max-width: 224px) {
-	.rail-tools .chat-completion {
-		width: 20px;
-		height: 21px;
-		justify-content: center;
-		font-size: 0;
-		padding: 0;
-	}
-	.rail-tools .chat-completion::before {
-		content: "✓";
-		font-size: 13px;
-	}
-	.rail-tools .chat-completion[data-action="Undo"]::before {
-		content: "↶";
-	}
-	.rail-tools .chat-completion:has([role="alert"])::before {
-		content: "!";
-	}
-	.rail-chat:is(:hover, :focus-within):has(.chat-completion) .rail-row {
-		mask-image: linear-gradient(to left, transparent 65px, black 76px);
-	}
+.rail-chat:is(:hover, :has(:focus-visible)):has(.chat-completion) .rail-row {
+	mask-image: linear-gradient(to left, transparent 58px, black 70px);
+}
+.desktop .rail-tools :is(.chat-completion, .frame-marks button) {
+	padding: 0;
+	width: 18px;
+	height: 20px;
+	justify-content: center;
+	color: #aab5c3;
+}
+.desktop .rail-chat .rail-tools svg {
+	width: 13px;
+	height: 13px;
+}
+.desktop .rail-tools .chat-completion {
+	color: #8ad7b0;
+}
+.desktop .rail-tools button:hover {
+	background: var(--raised);
+	color: var(--ink);
 }
