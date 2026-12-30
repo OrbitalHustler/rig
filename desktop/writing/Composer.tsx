@@ -24,6 +24,21 @@ function targetReady({ conversation, writing }: Props) {
 	return conversation.watch === "current" && writing.work?.kind !== "stopping";
 }
 
+export function DeliveryStatus({ state }: { state: string }) {
+	const transient = state === "Sending…" || state === "Checking…";
+	const [slow, show] = useState(false);
+	useEffect(() => {
+		if (!transient) return;
+		const timer = setTimeout(() => show(true), 1000);
+		return () => clearTimeout(timer);
+	}, [transient]);
+	if (state === "Delivered" || (transient && !slow)) return null;
+	return (
+		<small className={transient ? "delivery-progress" : undefined}>
+			{state}
+		</small>
+	);
+}
 export function Delivery({
 	attempt,
 	children,
@@ -41,7 +56,7 @@ export function Delivery({
 			data-voice="user"
 		>
 			{children ?? <div>{caption(attempt.text)}</div>}
-			<small>{held ? "Waiting for you" : attempt.state}</small>
+			<DeliveryStatus state={held ? "Waiting for you" : attempt.state} />
 			{(held || attempt.removable) && attempt.removable !== false && (
 				<RowAction
 					className="remove-queued"

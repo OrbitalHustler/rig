@@ -183,7 +183,7 @@ function range(
 	follow: (turn: string | null) => void,
 ) {
 	let requested = 0;
-	let destination: { turn: string; item: string } | undefined;
+	let destination: { turn: string; item?: string } | undefined;
 	let value: Log = { read: 0, error: false };
 	const drop = () => {
 		value = { read: 0, error: false };
@@ -242,7 +242,8 @@ function range(
 				if (
 					old?.more ||
 					!old?.turns.some(
-						(t) => t.id === turn && t.items.some((i) => i.id === item),
+						(t) =>
+							t.id === turn && (!item || t.items.some((i) => i.id === item)),
 					)
 				) {
 					reading = requested;
@@ -380,7 +381,7 @@ function range(
 				}
 			};
 		},
-		refresh(target?: { turn: string; item: string }) {
+		refresh(target?: { turn: string; item?: string }) {
 			destination = target;
 			if (target) direction = undefined;
 			const request = ++requested;
@@ -461,6 +462,14 @@ export function project(
 				from: "agent",
 				parts: [{ kind: "text", text: page.stream }],
 				writing: true,
+			});
+		}
+		// Claude emits text before it assigns a message UUID. It returns whole
+		// turns, so the position stays stable when the saved item replaces it.
+		if (page.stream !== undefined) {
+			items.forEach((item, i) => {
+				if (item.kind === "message" && item.from === "agent")
+					items[i] = { ...item, presentationKey: `agent-${i}` };
 			});
 		}
 		return { id: t.id, items };

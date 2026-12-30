@@ -211,6 +211,14 @@ pub(in crate::conversations::codex) fn slice(
         };
     }
     // The two halves of a seek use the same exclusive walks as scrolling.
+    // A turn-level action points at the end of the turn. Fetch its last
+    // page directly, keeping the normal forward cursor for newer turns.
+    let edge = if edge.is_some_and(|e| e.around && e.item.is_none()) {
+        slice.more = index > 0;
+        None
+    } else {
+        edge
+    };
     let around = edge.is_some_and(|e| e.around);
     let forward = edge.is_some_and(|e| e.forward);
     let mut pages = vec![];

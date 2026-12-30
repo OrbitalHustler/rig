@@ -23,6 +23,9 @@ type Run = {
 	voice: "user" | "agent" | "notice" | { id: string };
 	entries: Entry[];
 };
+function presentationKey(item: Item | Entry) {
+	return item.kind === "message" ? (item.presentationKey ?? item.id) : item.id;
+}
 function runs(turn: Turn, pivot: string) {
 	// Key each run and folded list by the end closest to the first
 	// displayed item, so it stays mounted as either side grows.
@@ -42,9 +45,10 @@ function runs(turn: Turn, pivot: string) {
 			typeof voice === "string"
 				? last?.voice === voice
 				: typeof last?.voice === "object" && last.voice.id === voice.id;
-		const run: Run = same && last ? last : { key: item.id, voice, entries: [] };
+		const run: Run =
+			same && last ? last : { key: presentationKey(item), voice, entries: [] };
 		if (run !== last) groups.push(run);
-		if (before) run.key = item.id;
+		if (before) run.key = presentationKey(item);
 		const previous = run.entries.at(-1);
 		if (item.kind !== "step") run.entries.push(item);
 		else if (previous?.kind === "work") {
@@ -140,7 +144,7 @@ const Transcript = memo(function Transcript({
 						return (
 							<div
 								className="read-entry"
-								key={entry.id}
+								key={presentationKey(entry)}
 								data-turn={turn.id}
 								data-entry={
 									entry.kind === "attempt" ||
@@ -277,8 +281,7 @@ export function Conversation({
 	// changes only while pinned. A manual scroll immediately takes priority.
 	useLayoutEffect(() => {
 		const el = log.current;
-		if (!el || !streaming || later || panel?.hidden || !el.firstElementChild)
-			return;
+		if (!el || later || panel?.hidden || !el.firstElementChild) return;
 		let frame = 0;
 		let previous = 0;
 		const advance = (now: number) => {
@@ -305,6 +308,7 @@ export function Conversation({
 			frame = requestAnimationFrame(advance);
 		};
 		const resize = new ResizeObserver(() => {
+			if (!streaming && !el.querySelector(".read-ink")) return;
 			if (
 				!follow.current ||
 				frame ||
@@ -707,7 +711,11 @@ export function Conversation({
 								detail={detail}
 							/>
 						))}
-						{panel?.outgoing}
+						{panel?.outgoing && (
+							<div className="read-run read-pending">
+								<div className="read-entries">{panel.outgoing}</div>
+							</div>
+						)}
 					</div>
 				</section>
 				{(["earlier", "later"] as const).map((edge) => {

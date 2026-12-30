@@ -15,12 +15,23 @@
 .chat .permission pre {
 	overflow-wrap: anywhere;
 }
-.chat .outgoing {
+.chat .outgoing:not(.read-message) {
 	margin: 12px 0 12px auto;
 	padding: 12px;
 	background: #202730;
 	color: var(--ink);
 	border-radius: 12px;
+}
+.chat .read-pending:has(> .read-entries:empty) {
+	display: none;
+}
+.chat .read-pending .outgoing.read-message:first-child {
+	margin-top: 0;
+}
+.chat .outgoing small.delivery-progress {
+	display: block;
+	color: var(--muted);
+	font-size: 11px;
 }
 .chat .outgoing button {
 	white-space: normal;

@@ -140,7 +140,7 @@ function BoundChat({
 		item?: string;
 		read: number;
 	}>();
-	const [missing, report] = useState(false);
+	const [missing, report] = useState<false | "missing" | "failed">(false);
 
 	const findTurn = useCallback(
 		(turn: string, item?: string, exact = false) => {
@@ -148,7 +148,7 @@ function BoundChat({
 			seek({
 				turn,
 				item,
-				read: reader.refresh(exact && item ? { turn, item } : undefined),
+				read: reader.refresh(exact ? { turn, item } : undefined),
 			});
 		},
 		[reader],
@@ -179,7 +179,11 @@ function BoundChat({
 	useEffect(() => {
 		if (!jump || target || log.pending || (!fresh && see.available)) return;
 		if (!see.available || log.error || log.failed?.earlier || !log.earlier) {
-			report(true);
+			report(
+				!see.available || log.error || log.failed?.earlier
+					? "failed"
+					: "missing",
+			);
 			seek(undefined);
 		} else if (log.page) log.earlier();
 	}, [
@@ -303,9 +307,11 @@ function BoundChat({
 			<div className="transcript">
 				{(missing || jump) && (
 					<div className="chat-error" role="status">
-						{missing
-							? "This turn is unavailable in the current history."
-							: "Finding this turn…"}
+						{missing === "failed"
+							? "Couldn’t load this part of the conversation. Try again."
+							: missing
+								? "This turn is unavailable in the current history."
+								: "Finding this turn…"}
 						<button
 							type="button"
 							onClick={() => {
@@ -428,54 +434,56 @@ function BoundChat({
 						}}
 					/>
 				</LinkContext.Provider>
-				{writer.editor.snapshot || row.provider === "codex" ? (
-					<Models
-						disabled={!writer.editor.snapshot}
-						provider={row.provider}
-						node={id}
-						key={id}
-						turn={
-							writer.editor.snapshot?.work?.kind === "running"
-								? writer.editor.snapshot.work.turn
-								: undefined
-						}
-						saved={
-							writer.editor.snapshot
-								? {
-										provider: row.provider,
-										model: writer.editor.snapshot.model ?? "",
-										effort: writer.editor.snapshot.effort ?? "",
-									}
-								: undefined
-						}
-					>
-						{row.provider === "codex" && (
-							<button
-								ref={toggle}
-								type="button"
-								title="Journal"
-								aria-label="Journal"
-								aria-pressed={journal}
-								className="journal-toggle"
-								onClick={() => showJournal(!journal)}
-							>
-								<svg viewBox="0 0 24 24" aria-hidden="true">
-									<rect x="3" y="4" width="18" height="16" rx="3" />
-									<path d="M10 4v16" />
-								</svg>
-							</button>
-						)}
-						<Background
-							key={id}
-							id={id}
-							turns={log.page?.turns}
-							jump={findTurn}
-							available={see.available}
-							provider={row.provider}
-						/>
-					</Models>
-				) : null}
 				<WriteBox
+					toolbar={
+						writer.editor.snapshot || row.provider === "codex" ? (
+							<Models
+								disabled={!writer.editor.snapshot}
+								provider={row.provider}
+								node={id}
+								key={id}
+								turn={
+									writer.editor.snapshot?.work?.kind === "running"
+										? writer.editor.snapshot.work.turn
+										: undefined
+								}
+								saved={
+									writer.editor.snapshot
+										? {
+												provider: row.provider,
+												model: writer.editor.snapshot.model ?? "",
+												effort: writer.editor.snapshot.effort ?? "",
+											}
+										: undefined
+								}
+							>
+								{row.provider === "codex" && (
+									<button
+										ref={toggle}
+										type="button"
+										title="Journal"
+										aria-label="Journal"
+										aria-pressed={journal}
+										className="journal-toggle"
+										onClick={() => showJournal(!journal)}
+									>
+										<svg viewBox="0 0 24 24" aria-hidden="true">
+											<rect x="3" y="4" width="18" height="16" rx="3" />
+											<path d="M10 4v16" />
+										</svg>
+									</button>
+								)}
+								<Background
+									key={id}
+									id={id}
+									turns={log.page?.turns}
+									jump={findTurn}
+									available={see.available}
+									provider={row.provider}
+								/>
+							</Models>
+						) : null
+					}
 					panel={writer}
 					badge={badge}
 					latest={turns.at(-1)}

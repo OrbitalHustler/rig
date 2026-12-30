@@ -10,9 +10,13 @@ import { peer } from "./contract";
 import { edge, useStream } from "./Stream";
 
 type Links = Pick<ReaderProps, "links" | "open">;
-function LiveMarkdown({ text, ...links }: Links & { text: string }) {
-	const shown = useStream(text);
-	return <Markdown {...links} text={shown} live />;
+function AgentMarkdown({
+	text,
+	writing,
+	...links
+}: Links & { text: string; writing: boolean }) {
+	const { shown, live } = useStream(text, writing);
+	return <Markdown {...links} text={shown} live={live} />;
 }
 export const Markdown = memo(function Markdown({
 	text,
@@ -257,8 +261,14 @@ export function Message({
 			{Array.from(parts.entries(), ([i, part]) =>
 				part.kind === "image" ? (
 					<Attachment key={i} part={part} />
-				) : item.writing && item.from === "agent" ? (
-					<LiveMarkdown key={i} text={part.text} links={links} open={open} />
+				) : item.from === "agent" ? (
+					<AgentMarkdown
+						writing={!!item.writing}
+						key={i}
+						text={part.text}
+						links={links}
+						open={open}
+					/>
 				) : (
 					<Markdown key={i} text={part.text} links={links} open={open} />
 				),

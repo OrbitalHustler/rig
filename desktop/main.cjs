@@ -846,7 +846,7 @@ function openWindow(diagnostics) {
 					(!talk.before &&
 						!talk.after &&
 						valid(talk.around) &&
-						id(talk.item))) &&
+						(talk.item === undefined || id(talk.item)))) &&
 				(talk.item == null || id(talk.item)) &&
 				(talk.open === undefined ||
 					(Array.isArray(talk.open) && talk.open.every(id)))) ||

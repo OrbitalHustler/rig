@@ -1740,7 +1740,7 @@ for (const recovered of [true, false])
 			await expect(page.locator(".read-entry:focus")).toBeInViewport();
 			await expect(page.getByText(/This turn is unavailable/)).toHaveCount(0);
 		} else
-			await expect(page.getByText(/This turn is unavailable/)).toBeVisible();
+			await expect(page.getByText(/Couldn’t load this part/)).toBeVisible();
 		assert.deepEqual(errors, []);
 	});
 
@@ -3353,4 +3353,191 @@ test("Searching older messages leaves the chat in place and reads only the selec
 		1,
 	);
 	assert.deepEqual(errors, []);
+});
+
+test("A final provider snapshot finishes the live sentence across frames", async (t) => {
+	const { page } = await openRenderer(t, { width: 1440, height: 740 }, fixture);
+	const final =
+		"Here is a longer ending that arrives before the last few words have painted.";
+	await page.evaluate((text) => {
+		window.pages.onTalk = (fn) => {
+			window.news = fn;
+			return () => {};
+		};
+		window.pages.talk = async (_, q) => {
+			if (q.kind === "follow") {
+				if (q.turn) window.view = q.view;
+				return true;
+			}
+			if (q.kind !== "page") return;
+			return {
+				turns: [
+					{
+						id: "turn",
+						items: window.finished
+							? [
+									{
+										kind: "message",
+										from: "agent",
+										id: "reply",
+										parts: [{ kind: "text", text }],
+										atMs: null,
+									},
+								]
+							: [],
+					},
+				],
+				before: null,
+				running: window.finished ? null : "turn",
+				users: [],
+				revision: "1",
+			};
+		};
+	}, final);
+	await page.locator("#page-1").click();
+	await page.locator(".session-open").first().click();
+	await page.waitForFunction(() => window.view);
+	await page.evaluate(() =>
+		window.news({ view: window.view, item: "reply", delta: "Here " }),
+	);
+	const row = page.locator('[data-moment="reply"]');
+	await expect(row).toHaveText("Here");
+	await page.evaluate(() => {
+		window.paints = [];
+		const measure = () => {
+			window.paints.push(
+				document.querySelector('[data-moment="reply"]').textContent,
+			);
+			if (window.paints.length < 120) requestAnimationFrame(measure);
+		};
+		requestAnimationFrame(measure);
+		window.finished = true;
+		window.news({ view: window.view, refresh: true });
+	});
+	await expect(row).toHaveText(final);
+	const paints = await page.evaluate(() => window.paints);
+	assert.ok(
+		paints.some((s) => s.length > 5 && s.length < final.length),
+		JSON.stringify(paints),
+	);
+});
+for (const body of ["Question 8", "Long message ".repeat(60).trim()])
+	test(`Pressing Enter keeps a ${body.length} character outgoing bubble stable and quiet`, async (t) => {
+		const { page } = await openRenderer(
+			t,
+			{ width: 1440, height: 740 },
+			fixture,
+		);
+		await page.evaluate((body) => {
+			const talk = window.pages.talk;
+			window.pages.talk = async (...args) => {
+				const page = await talk(...args);
+				if (args[1].kind === "page") {
+					page.turns[0].items[0].parts[0].text = body;
+					page.users[0].texts = [body];
+				}
+				return page;
+			};
+			const act = window.pages.act;
+			window.pages.act = (id, r) =>
+				r.kind === "send"
+					? new Promise((resolve) => {
+							window.finishSend = () =>
+								resolve({
+									outcome: "applied",
+									snapshot: {
+										current: true,
+										change: "1",
+										draft: "",
+										attempts: [],
+										requests: [],
+									},
+								});
+						})
+					: act(id, r);
+		}, body);
+		await page.locator("#page-1").click();
+		await page.locator(".session-open").first().click();
+		const field = page.getByRole("textbox", { name: "Message" });
+		await field.fill(body);
+		const width = await page
+			.locator('.read-message[data-voice="user"]')
+			.evaluate((el) => el.offsetWidth);
+		await field.press("Enter");
+		const bubble = page.locator(".read-log .outgoing");
+		await expect(bubble).toBeVisible();
+		const pending = await bubble.evaluate((el) => [
+			el.offsetWidth,
+			el.textContent,
+		]);
+		assert.deepEqual(pending, [width, body]);
+		await expect(bubble).toContainText("Sending");
+		await page.evaluate(() => window.finishSend());
+	});
+
+test("Working with queued messages keeps Journal by the input and links old actions directly", async (t) => {
+	const { page } = await openRenderer(t, { width: 1300, height: 780 }, fixture);
+	await page.evaluate(() => {
+		const { act, talk } = window.pages;
+		window.pages.act = async (...args) => {
+			const result = await act(...args);
+			Object.assign(result.snapshot, {
+				work: { kind: "running", turn: "8" },
+				messages: [
+					{ requestId: "waiting", sender: null, text: "Later please" },
+				],
+			});
+			return result;
+		};
+		window.pages.seeHistory = async () => [
+			...Array.from({ length: 6 }, (_, i) => ({
+				history: String(i),
+				at: 1798000000 + i,
+				event: "Finished",
+				message: "**Unneeded reply**",
+				turn: String(i),
+			})),
+			{
+				history: "7",
+				at: 1798000020,
+				event: "Failed",
+				turn: "7",
+				message: "long".repeat(60),
+			},
+		];
+		window.pages.talk = async (_id, r) => {
+			if (r.kind !== "page") return;
+			const result = await talk();
+			if (r.around === "7") {
+				result.turns[0].id = "7";
+				result.turns[0].items[1].parts[0].text = "Original failure";
+			}
+			return result;
+		};
+	});
+	await page.locator("#page-1").click();
+	await page.locator(".session-open").first().click();
+	const toggle = page.locator(".journal-toggle");
+	await expect(page.locator(".queued-followups")).toBeVisible();
+	await toggle.click();
+	await page.getByRole("button", { name: "Actions", exact: true }).click();
+	const timeline = page.locator(".timeline");
+	await expect(timeline.getByText("Failed", { exact: true })).toBeVisible();
+	assert.deepEqual(
+		await page.evaluate(() => {
+			const area = document.querySelector(".timeline");
+			return [
+				area.textContent.includes("routine updates"),
+				area.scrollWidth > area.clientWidth,
+				document.querySelector(".journal-toggle").getBoundingClientRect().top >
+					document.querySelector(".queued-followups").getBoundingClientRect()
+						.top,
+			];
+		}),
+		[false, false, true],
+	);
+	await timeline.getByText("Failed", { exact: true }).click();
+	await expect(page.locator(".read-entry:focus")).toContainText(
+		"Original failure",
+	);
 });

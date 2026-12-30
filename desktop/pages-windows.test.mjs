@@ -599,7 +599,7 @@ test("Journal interleaves saved facts and notes, jumps across pages and reports 
 				"INSERT INTO see_history(rig,at,actor,cause,events) VALUES(?,?,'Rig','Observed',?)",
 			)
 			.run(rig, at + time, JSON.stringify(events));
-	add(1, { event: "Cut", turn: turns[1].id });
+	add(1, { event: "Cut", turn: turns[0].id });
 	add(
 		3,
 		{ event: "Resumed", turn: turns[2].id },
@@ -619,7 +619,6 @@ test("Journal interleaves saved facts and notes, jumps across pages and reports 
 	]);
 	await button("Actions").click();
 	await expect(feed.locator(".see-event strong")).toHaveText([
-		"Finished",
 		"Cut off",
 		"Resumed",
 		"Interrupted by you",
@@ -653,7 +652,7 @@ test("Journal interleaves saved facts and notes, jumps across pages and reports 
 	);
 	if (!(await feed.isVisible())) await button("Journal").click();
 	await button("Actions").click();
-	await feed.getByText("The tide turns at noon.").click();
+	await feed.getByText("Cut off").first().click();
 	await expect(w.getByText("The tide turns at noon.")).toBeInViewport();
 	await expect(w.locator(".read-entry:focus")).toContainText(
 		"The tide turns at noon.",

@@ -148,7 +148,6 @@ type Row = {
 	at: number | null;
 	text: string;
 	target?: Position;
-	routine?: boolean;
 	reply?: boolean;
 	child?: boolean;
 	selected?: boolean;
@@ -355,6 +354,8 @@ export function journalRows({
 			}
 		}
 		for (const event of events.toReversed()) {
+			// Completed replies already have exact entries in Messages.
+			if (event.event === "Finished") continue;
 			const { turn } = event;
 			const body = (
 				<>
@@ -368,9 +369,6 @@ export function journalRows({
 			timeline.push({
 				target: turn ? { turn } : undefined,
 				text: [factLabel(event), event.message].join(" "),
-				routine: ["Finished", "Done", "Undone", "Resumed"].includes(
-					event.event,
-				),
 				key: `event/${event.history}/${event.position ?? event.event}`,
 				at,
 				content: (
@@ -464,37 +462,7 @@ export function journalRows({
 			);
 		if (match) match.selected = true;
 	}
-	if (view === "Messages" || view === "Story" || query) return rows;
-	const shown: Row[] = [];
-	for (let i = 0; i < rows.length; ) {
-		const first = rows[i];
-		let end = i + 1;
-		if (first.routine)
-			while (
-				rows[end]?.routine &&
-				day.format(rows[end].at ?? 0) === day.format(first.at ?? 0)
-			)
-				end++;
-		const run = rows.slice(i, end);
-		if (run.length < 4) shown.push(...run);
-		else
-			shown.push({
-				...first,
-				key: `routine/${first.key}`,
-				count: run.length,
-				selected: run.some((row) => row.selected),
-				content: (
-					<details className="routine">
-						<Summary>{run.length} routine updates</Summary>
-						{run.map((row) => (
-							<div key={row.key}>{row.content}</div>
-						))}
-					</details>
-				),
-			});
-		i = end;
-	}
-	return shown;
+	return rows;
 }
 
 export function Timeline({ rows }: { rows: Row[] }) {

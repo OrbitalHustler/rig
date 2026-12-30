@@ -1,11 +1,16 @@
-import { useEffect } from "react";
+import { type ReactNode, useEffect } from "react";
 import type { ReaderProps } from "../conversation/contract";
 import type { User } from "../conversation/talk";
 import { watch } from "../dashboard/see";
 import { useEditor } from "../frame/windows";
 import { RowAction } from "../RowAction";
 import { caption } from "../Screenshots";
-import { Composer, type ComposerExtras, Delivery } from "./Composer";
+import {
+	Composer,
+	type ComposerExtras,
+	Delivery,
+	DeliveryStatus,
+} from "./Composer";
 import type { Attempt, Writing } from "./contract";
 import type { DeliveryState, Outgoing as Submission } from "./generated";
 import { Delivered, Letter } from "./Mail";
@@ -90,8 +95,9 @@ type Panel = NonNullable<ReturnType<typeof useWriting>>;
 
 export function WriteBox({
 	panel,
+	toolbar,
 	...extras
-}: { panel: Panel } & ComposerExtras) {
+}: { panel: Panel; toolbar?: ReactNode } & ComposerExtras) {
 	const { editor } = panel;
 	const queued = editor.snapshot?.messages?.filter((m) => m.sender === null);
 	return (
@@ -150,6 +156,7 @@ export function WriteBox({
 					))}
 				</section>
 			)}
+			{toolbar}
 			<EditorBox panel={panel} {...extras} />
 		</>
 	);
@@ -291,9 +298,9 @@ export function Outgoing({
 				) : null,
 			)}
 			{editor.sending && (
-				<div className="outgoing">
+				<div className="outgoing read-message" data-voice="user">
 					<div>{caption(editor.sending)}</div>
-					<small>{editor.failed ? "Checking…" : "Sending…"}</small>
+					<DeliveryStatus state={editor.failed ? "Checking…" : "Sending…"} />
 				</div>
 			)}
 		</>
