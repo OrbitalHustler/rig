@@ -147,6 +147,25 @@ export function Inbox({ workspace, see }: { workspace: Workspace; see: See }) {
 				now={now}
 				open={open}
 				act={(click) => see.act(click)}
+				space={workspace.all ? undefined : workspace.current.choice.name}
+				resume={async ({ id, turn, history }) => {
+					const chat = workspace.conversations.find(
+						(r) => r.bound && String(r.number) === id,
+					);
+					if (!chat || !see.available) return "Conversation unavailable.";
+					try {
+						const reply = await window.pages.act(chat.key, {
+							kind: "resume",
+							turn,
+							change: history,
+							client: crypto.randomUUID(),
+						});
+						if (reply?.outcome !== "applied")
+							return reply?.message || "Check the refreshed list.";
+					} finally {
+						void see.refresh();
+					}
+				}}
 				connected={see.available}
 			/>
 			{see.snapshot && (

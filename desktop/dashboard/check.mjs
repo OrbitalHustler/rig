@@ -54,6 +54,41 @@ try {
 			);
 		assert.deepEqual(clipped, []);
 	}
+	await scene("restart");
+	const all = page.getByRole("button", { name: "Resume all" });
+	await expect(page.locator(".db-recovery")).toContainText(
+		"3 conversations cut off",
+	);
+	await picture("restart");
+	await page
+		.locator(".db-group")
+		.filter({ has: row(1) })
+		.getByRole("button", { name: "Resume (2)" })
+		.click();
+	await expect(row(1)).toHaveAttribute("data-reason", "Working");
+	await expect(row(2).locator(".db-resume")).toHaveCount(0);
+	await row(3).locator(".db-resume").click();
+	await expect(row(3)).toHaveAttribute("data-reason", "Working");
+	await expect(page.locator(".db-resume")).toHaveCount(0);
+	await scene("restart", 760);
+	await all.click();
+	await expect(page.locator('.db-row[data-reason="Working"]')).toHaveCount(2);
+	await expect(row(4)).toHaveAttribute("data-reason", "Stopped by you");
+	await expect(row(5)).toHaveAttribute("data-reason", "Cut off");
+	await scene("stale");
+	await all.click();
+	await expect(page.getByRole("alert")).toContainText("Conversation changed.");
+	await expect(all).toHaveCount(0);
+	await scene("partial-resume", 380);
+	await expect(page.locator(".db-recovery")).toContainText(
+		"in Rig development",
+	);
+	await all.click();
+	await expect(page.getByRole("alert")).toContainText("Review #2");
+	await expect(row(3)).toHaveAttribute("data-reason", "Working");
+	await expect(page.locator(".db-recovery")).toContainText(
+		"1 conversation cut off",
+	);
 	await scene("rules");
 	await expect(page.locator(".db-index h2")).toHaveText("For you 5");
 	await expect(row(2)).toHaveCount(0);

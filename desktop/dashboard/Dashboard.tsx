@@ -3,7 +3,14 @@ import { peopleLinks } from "../conversation/contract";
 import { Icon } from "../icon";
 import { RowAction } from "../RowAction";
 import { Badge } from "./Badge";
-import type { Click, DashboardProps, NodeRef, Snapshot } from "./contract";
+import type {
+	Click,
+	Conversation,
+	Cut,
+	DashboardProps,
+	NodeRef,
+	Snapshot,
+} from "./contract";
 import { attention, attentionCount, groups } from "./groups";
 import {
 	clock,
@@ -136,6 +143,8 @@ export function Dashboard({
 	hasIssues,
 	snapshot,
 	people,
+	space,
+	resume,
 	checkLaunch,
 	connected,
 	now,
@@ -157,6 +166,51 @@ export function Dashboard({
 	const project = useRef<NodeRef | undefined>(undefined);
 	const [warning, setWarning] = useState("");
 	const sets = useMemo(() => groups(rows, snapshot), [rows, snapshot]);
+	const [progress, setProgress] = useState("");
+	const [failures, setFailures] = useState<string[]>([]);
+	const canResume = (r: Conversation): r is Cut =>
+		connected &&
+		!!resume &&
+		r.reason === "Cut off" &&
+		r.watch === "current" &&
+		r.action === "Done" &&
+		!!r.history &&
+		!!r.turn;
+	async function run(targets: Cut[]) {
+		if (!resume || progress) return;
+		setFailures([]);
+		const failed: string[] = [];
+		for (const [i, row] of targets.entries()) {
+			setProgress(`Resuming ${i + 1} of ${targets.length}…`);
+			const error = await resume(row).catch(
+				() => "Reply lost. Check the conversation.",
+			);
+			if (error) failed.push(`${label(row)} · ${error}`);
+		}
+		setFailures(failed);
+		setProgress("");
+	}
+	function button(candidates: Conversation[], scope: "all" | "group" | "row") {
+		const targets = candidates.filter(canResume);
+		if (!targets.length) return null;
+		const single = scope === "row";
+		return (
+			<RowAction
+				className="db-resume"
+				key={JSON.stringify(targets.map((r) => [r.id, r.turn, r.history]))}
+				disabled={!!progress}
+				aria-label={single ? `Resume ${label(targets[0])}` : undefined}
+				onClick={() => void run(targets)}
+			>
+				{single
+					? "Resume"
+					: scope === "all"
+						? "Resume all"
+						: `Resume (${targets.length})`}
+			</RowAction>
+		);
+	}
+	const cuts = rows.filter(canResume);
 	const contacts = people ?? rows;
 	const links = useMemo(() => peopleLinks(contacts), [contacts]);
 	const needs = attentionCount(
@@ -219,6 +273,31 @@ export function Dashboard({
 				}
 			}}
 		>
+			{progress ? (
+				<div className="db-recovery" role="status">
+					{progress}
+				</div>
+			) : (
+				cuts.length > 0 && (
+					<div className="db-recovery">
+						<span>
+							{cuts.length}{" "}
+							{cuts.length === 1 ? "conversation" : "conversations"} cut off{" "}
+							{space ? `in ${space}` : "across all spaces"}
+						</span>
+						{button(cuts, "all")}
+					</div>
+				)
+			)}
+			{failures.length > 0 && (
+				<div className="db-warning db-failures" role="alert">
+					Could not confirm resume{" "}
+					<RowAction onClick={() => setFailures([])}>Dismiss</RowAction>
+					{failures.map((message) => (
+						<div key={message}>{message}</div>
+					))}
+				</div>
+			)}
 			{checkLaunch && (
 				<div className="db-warning" role="status">
 					Launch unconfirmed.
@@ -328,6 +407,10 @@ export function Dashboard({
 														No node
 													</button>
 												)}
+												{button(
+													teams.flatMap((t) => t.lines.map((l) => l.row)),
+													"group",
+												)}
 												<span>{teams.reduce((n, t) => n + t.count, 0)}</span>
 											</h3>
 										)}
@@ -336,6 +419,7 @@ export function Dashboard({
 												<TeamCard
 													key={team.root.id}
 													team={team}
+													resumeButton={(row) => button([row], "row")}
 													requests={requests}
 													links={links}
 													tops={nodes}

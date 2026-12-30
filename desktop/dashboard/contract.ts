@@ -15,11 +15,14 @@ export type Click = {
 	history: string;
 	action: Action;
 };
+export type Cut = Conversation & { turn: string; history: string };
 export type DashboardProps = {
 	snapshot:
 		| (Dashboard & { pilotChanges?: PilotChange[]; messages?: Message[] })
 		| null;
 	people?: Conversation[];
+	space?: string;
+	resume?: (row: Cut) => Promise<string | undefined>;
 	checkLaunch?: () => void;
 	connected: boolean;
 	hasIssues?: boolean;

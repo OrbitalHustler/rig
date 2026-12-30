@@ -198,6 +198,7 @@ type Actions = Pick<
 	DashboardProps,
 	"now" | "open" | "pausedGoal" | "requests"
 > & {
+	resumeButton?: (row: Conversation) => React.ReactNode;
 	links: ReaderProps["links"];
 	act?: (click: Click) => void;
 };
@@ -211,6 +212,7 @@ function ConversationLine({
 	now,
 	act,
 	open,
+	resumeButton,
 	pausedGoal,
 	requests,
 	context,
@@ -278,6 +280,7 @@ function ConversationLine({
 					{reason !== "Working" && !personal(row) && !context && (
 						<span className="db-reason">{reasonText(row)}</span>
 					)}
+					{resumeButton?.(row)}
 					{row.activity === "Asleep" && row.watches.length > 0 && (
 						<WaitingFor row={row} links={links} open={open} />
 					)}

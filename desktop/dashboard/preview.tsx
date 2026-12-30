@@ -81,6 +81,28 @@ function Preview() {
 				connected={mode !== "disconnected"}
 				now={now}
 				act={act}
+				space={mode === "partial-resume" ? "Rig development" : undefined}
+				resume={async ({ id, turn, history }) => {
+					if (mode === "partial-resume" && id === "2")
+						throw new Error("Disconnected");
+					const current = saved.current.find((r) => r.id === id);
+					if (current?.turn !== turn || current.history !== history) {
+						setRows(saved.current);
+						return "Conversation changed.";
+					}
+					saved.current = saved.current.map((r) =>
+						r === current
+							? {
+									...r,
+									activity: "Working",
+									section: "Working",
+									reason: "Working",
+									action: null,
+								}
+							: r,
+					);
+					setRows(saved.current);
+				}}
 				open={(t) => {
 					setTarget(t);
 					detail.current?.showModal();

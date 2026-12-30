@@ -98,6 +98,9 @@ export class See {
 		if (!this.snapshot.checkedIds.includes(id)) return "Not checked";
 		return row ? reasonText(row) : "Idle";
 	}
+	refresh() {
+		return this.reader?.refresh();
+	}
 	async pilotChange(request: string, accept: boolean) {
 		try {
 			return await this.bridge.pilotChange(request, accept);

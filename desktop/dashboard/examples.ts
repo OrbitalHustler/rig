@@ -485,6 +485,23 @@ export function example(mode: string | null): Snapshot {
 	const total = rows.filter((r) => r.agent === "codex").length;
 	const base = { rows, total, checked: total, failed: [], terminal: [] };
 	switch (mode) {
+		case "partial-resume":
+		case "restart":
+			return {
+				...base,
+				total: 5,
+				checked: 5,
+				rows: [
+					row("1", "Deployment", 30, [rig], cut),
+					row("2", "Review", 29, [rig], cut, "1"),
+					row("3", "Shelves", 27, [path(kitchen)], cut),
+					row("4", "Paused", 22, [rig], { ...cut, reason: "Stopped by you" }),
+					{
+						...row("5", "Offline", 20, [rig], cut),
+						watch: "catching up" as const,
+					},
+				],
+			};
 		case "settled":
 			return { ...base, rows: [], total: 92, checked: 92 };
 		case "checking":

@@ -1,3 +1,8 @@
+.db-recovery span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
 @font-face {
 	font-family: DashboardInter;
 	src: url("./inter-latin-wght-normal.woff2") format("woff2");
@@ -368,4 +373,32 @@
 }
 .db .db-list:only-child {
 	grid-column: 1 / -1;
+}
+.db-recovery {
+	gap: 12px;
+	padding-inline: 12px;
+	font-size: 13px;
+	display: flex;
+	justify-content: center;
+	align-items: center;
+	min-height: 40px;
+	background: #151e29;
+	color: #a9ceff;
+}
+.db .db-resume {
+	flex: none;
+	color: #a9ceff;
+	font-size: 13px;
+	font-weight: 500;
+	white-space: nowrap;
+	padding: 3px 7px;
+	border-radius: 6px;
+	background: #203249;
+}
+.db .db-resume:hover {
+	background: #2b4464;
+}
+.db-failures {
+	max-height: 25%;
+	overflow: auto;
 }
