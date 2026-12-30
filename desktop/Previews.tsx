@@ -53,7 +53,7 @@ export function ChatLink({
 	useEffect(() => {
 		setImage(undefined);
 		fail(false);
-		if (alt === undefined || !file || !cwd) return;
+		if (!file || !cwd) return;
 		let live = true;
 		window.pages.preview("image", file, cwd).then((r) => {
 			if (live) setImage(r?.src);
@@ -61,7 +61,7 @@ export function ChatLink({
 		return () => {
 			live = false;
 		};
-	}, [alt, file, cwd]);
+	}, [file, cwd]);
 	const label = children || alt || href;
 	if (!context || (!file && !external)) return <>{raw}</>;
 	async function follow(background: boolean) {
@@ -86,9 +86,7 @@ export function ChatLink({
 					if (e.button === 1) void follow(true);
 				}}
 			>
-				{image ? (
-					<img src={image} alt={alt} />
-				) : (
+				{(!image || alt === undefined) && (
 					<>
 						{label}
 						{external ? (
@@ -97,6 +95,13 @@ export function ChatLink({
 							file && /\.html?$/i.test(file) && <Icon name="hold" />
 						)}
 					</>
+				)}
+				{image && (
+					<img
+						src={image}
+						alt={alt ?? ""}
+						onError={() => setImage(undefined)}
+					/>
 				)}
 			</a>
 			{failed && <small role="status"> Preview unavailable</small>}

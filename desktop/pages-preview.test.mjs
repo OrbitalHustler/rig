@@ -109,11 +109,15 @@ test("chat opens local file URLs for links and inline images", async (t) => {
 	});
 	const link = (name) => win.getByRole("link", { name, exact: true });
 	await expect(link("See the implemented UI")).toBeVisible();
+	const thumbnail = link("See the implemented UI").locator("img");
+	await expect(thumbnail).toBeVisible();
+	await expect(thumbnail).toHaveJSProperty("complete", true);
+	await expect(link("Outside").locator("img")).toHaveCount(0);
 	await expect(win.getByRole("img", { name: "Example" })).toBeVisible();
 	await expect(link("Remote")).toHaveCount(0);
 	await link("Outside").click();
 	await expect(win.getByText("Preview unavailable")).toBeVisible();
-	await link("See the implemented UI").click();
+	await thumbnail.click();
 	await expect(
 		win.getByRole("tab", { name: "implemented.png", selected: true }),
 	).toBeVisible();

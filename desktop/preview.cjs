@@ -149,10 +149,10 @@ function install(directory, trusted) {
 			)
 				return;
 			const mime = types[extension(file)];
-			if (!mime) return;
+			if (!mime || (op === "image" && !images[extension(file)])) return;
 			const info = await stat(file);
 			if (!info.isFile() || (await realpath(file)) !== file) return;
-			if (op === "image" && images[extension(file)])
+			if (op === "image")
 				return {
 					src: `data:${mime};base64,${(await read(file)).toString("base64")}`,
 				};

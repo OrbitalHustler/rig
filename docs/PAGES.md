@@ -24,7 +24,7 @@ Use ordinary Markdown links and images. Relative paths start in the conversation
 
 Click an HTML link to run a mockup in a sandboxed tab. The mockup can use scripts, temporary browser storage and supported web assets under its own folder. Network resources, symlinks and files over 32 MiB are unavailable. Use the tab menu to reload, open in the browser, reveal the file or copy its path.
 
-Mouse Back returns to chat. Forward brings back the live mockup. When the HTML changes, the tab says **Updated** until you reload it. Closing the tab or quitting Rig ends the preview. Local screenshots appear inline and open in a larger tab on click.
+Mouse Back returns to chat. Forward brings back the live mockup. When the HTML changes, the tab says **Updated** until you reload it. Closing the tab or quitting Rig ends the preview. Local image links show a thumbnail below the link text. Click either the text or thumbnail to open a larger tab.
 
 ## Markdown editing history
 
