@@ -24,12 +24,26 @@ if (!Number.isSafeInteger(workers) || workers < 1) {
 // New checkouts start with the slowest files from the release profile.
 const first = desktop
 	? [
+			"desktop/pages-chat-send.test.mjs",
 			"desktop/pages-spaces.test.mjs",
 			"desktop/pages-journal.test.mjs",
-			"desktop/pages-chat-send.test.mjs",
 			"desktop/pages-launch-recovery.test.mjs",
 			"desktop/pages-launch.test.mjs",
+			"desktop/pages-editor-drafts.test.mjs",
+			"desktop/pages-editor-start.test.mjs",
+			"desktop/pages-recovery.test.mjs",
+			"desktop/pages-files.test.mjs",
+			"desktop/pages-editor-tree.test.mjs",
+			"desktop/pages-teams.test.mjs",
 			"desktop/pages-workspaces.test.mjs",
+			"desktop/pages-windows.test.mjs",
+			"desktop/pages-lifecycle.test.mjs",
+			"desktop/pages-chat-drafts.test.mjs",
+			"desktop/pages-sidebar.test.mjs",
+			"desktop/live-editor.test.mjs",
+			"desktop/incidents.test.mjs",
+			"desktop/control-start.test.mjs",
+			"desktop/pages-chat-read.test.mjs",
 		]
 	: [
 			"desktop/apps/recovery.test.mjs",

@@ -252,6 +252,7 @@ function desktop(t, main = "desktop/main.cjs", host) {
 		pid,
 		electronPid: () => app.process().pid,
 		windows: () => app.windows(),
+		nextWindow: () => app.waitForEvent("window", { timeout: 5000 }),
 		native: (page) => app.browserWindow(page),
 		windowShot: (w, name) =>
 			w.screenshot({ path: join(artifacts, `${name}.png`) }),
@@ -835,8 +836,12 @@ async function busyConversation(t, accountEffort) {
 	start();
 	const win = await d.launch();
 	const button = (name) => win.getByRole("button", { name, exact: true });
-	await button("Pause wakes").click();
-	await expect(button("Resume wakes")).toBeVisible();
+	// Prepare paused delivery through the same bridge as the dashboard.
+	await win.locator("[data-pages-loaded=true]").waitFor();
+	assert.equal(
+		await win.evaluate(() => window.pages.pauseWakes(true)),
+		"applied",
+	);
 	await d.create();
 	await seedChat(win, "codex");
 	await expect(win.locator(".session-open")).toBeVisible();
@@ -1523,9 +1528,8 @@ function inventedAct(context) {
 }
 
 async function secondWindow(d) {
-	await expect.poll(() => d.windows().length).toBe(2);
-
-	const w = d.windows()[1];
+	const w = d.windows()[1] ?? (await d.nextWindow());
+	assert.equal(d.windows().length, 2);
 	w.setDefaultTimeout(4000);
 	w.on("pageerror", console.error);
 	await expect(w.locator("[data-pages-loaded=true]")).toBeVisible();
