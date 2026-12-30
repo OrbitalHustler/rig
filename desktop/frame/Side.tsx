@@ -14,12 +14,14 @@ import { spaceRows } from "./SpaceRows";
 import { type Choice, choice } from "./spaces";
 
 export function Side({
+	selectedChat,
 	workspace,
 	menu,
 	children,
 	find,
 }: {
 	workspace: Workspace;
+	selectedChat?: string;
 	menu: React.RefObject<ShowMenu | null>;
 	children: ReactNode;
 	find: () => void;
@@ -126,6 +128,7 @@ export function Side({
 						count: data.count,
 						items: data.count ? (
 							<ConversationRail
+								selected={selectedChat}
 								key={scope.id}
 								workspace={workspace}
 								scope={scope}

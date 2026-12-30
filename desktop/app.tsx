@@ -759,7 +759,12 @@ function App() {
 					search={search}
 					setSearch={setSearch}
 				/>
-				<Side menu={menu} workspace={workspace} find={() => setSearch(true)}>
+				<Side
+					menu={menu}
+					workspace={workspace}
+					selectedChat={active ? panel : navigation.middle}
+					find={() => setSearch(true)}
+				>
 					{workspace.undo !== null && (
 						<button
 							type="button"

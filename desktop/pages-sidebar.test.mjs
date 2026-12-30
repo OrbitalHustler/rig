@@ -616,3 +616,65 @@ test("Act panel sends once, keeps drafts and exposes the exact approval and unce
 	await field.fill("Keep at close");
 	await Promise.all([closed, d.close()]);
 });
+
+test("sidebar opens the selected resident on Home and keeps visits and standalone chats distinct", async (t) => {
+	const { d, win, button } = await seeDesktop(t, "few");
+	// All three visit Coastal walks. Only the first and third live on Distances.
+	const main = await win.evaluate(async () => {
+		const { rows } = await window.pages.snapshot();
+		for (const { key } of [rows[0], rows[2]])
+			await window.pages.organize({
+				action: "move",
+				rig: key,
+				previous: null,
+				main: false,
+				node: 3,
+			});
+		await window.pages.organize({
+			action: "choose",
+			previous: null,
+			rig: rows[0].key,
+			node: 3,
+		});
+		return rows[0].key;
+	});
+	const row = (name) =>
+		win.locator(".rail-chat .rail-row").filter({ hasText: name });
+	await expect(row("Distances")).toBeVisible();
+	await win.locator("#page-1").click();
+	await d.body().fill("Keep this note while checking the route.");
+	await row("Check train times").click({ modifiers: ["Control"] });
+	await expect(
+		win.getByRole("tab", { name: "Check train times" }),
+	).toHaveAttribute("aria-selected", "false");
+	await expect(d.title()).toHaveValue("Coastal walks");
+	await row("Check train times").click();
+	await expect(win.locator(".here .chat textarea")).toBeVisible();
+	await win.mouse.move(650, 250);
+	await d.shot("sidebar-resident");
+	await expect(d.title()).toHaveValue("Distances");
+	await expect(
+		win.getByLabel("Main conversation", { exact: true }),
+	).toHaveValue(main);
+	await expect(
+		win.locator(".here .session-open[aria-expanded=true]"),
+	).toContainText("Check train times");
+	await expect(row("Check train times")).toHaveAttribute(
+		"aria-current",
+		"true",
+	);
+	await button("Back").click();
+	await expect(d.body()).toHaveText("Keep this note while checking the route.");
+	await button("Forward").click();
+	await expect(d.title()).toHaveValue("Distances");
+	await expect(
+		win.locator(".here .session-open[aria-expanded=true]"),
+	).toContainText("Check train times");
+	await row("Find a walking route").press("Enter");
+	await expect(win.locator(".chat[data-middle=true]")).toBeVisible();
+	await expect(row("Find a walking route")).toHaveAttribute(
+		"aria-current",
+		"true",
+	);
+	await d.close();
+});

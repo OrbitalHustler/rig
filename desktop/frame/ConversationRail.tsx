@@ -22,12 +22,14 @@ const paths = {
 	Asleep: "M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z",
 };
 export function ConversationRail({
+	selected,
 	workspace,
 	scope,
 	data,
 	now,
 }: {
 	workspace: Workspace;
+	selected?: string;
 	scope: Membership;
 	data: ReturnType<typeof conversationList>;
 	now: number;
@@ -36,7 +38,6 @@ export function ConversationRail({
 	const [folded, setFolded] = useState(new Set(["Recently done"]));
 	const [expanded, setExpanded] = useState(new Set<string>());
 
-	const selected = workspace.navigation.middle;
 	const single = scope.id !== "All" && scope.roots.length === 1;
 	function toggle(key: string) {
 		const next = new Set(folded);
@@ -61,10 +62,6 @@ export function ConversationRail({
 				{label}
 			</button>
 		);
-	}
-	function open(c: Chat, background = false) {
-		if (c.key) workspace.middle(c.key, background);
-		else workspace.panel(null);
 	}
 	const current =
 		selected && Array.from(chats.values()).find((c) => c.key === selected);
@@ -135,9 +132,14 @@ export function ConversationRail({
 						]
 							.filter(Boolean)
 							.join("\n")}
-						onClick={(e) => open(c, e.ctrlKey || e.metaKey)}
+						onClick={(e) => {
+							if (!key) workspace.panel(null);
+							else if (e.ctrlKey || e.metaKey) workspace.middle(key, true);
+							else if (e.altKey) workspace.middle(key);
+							else workspace.openFromSidebar(key);
+						}}
 						onAuxClick={(e) => {
-							if (e.button === 1 && key) open(c, true);
+							if (e.button === 1 && key) workspace.middle(key, true);
 						}}
 					>
 						<svg role="img" aria-label={state} viewBox="0 0 24 24">
@@ -230,7 +232,7 @@ export function ConversationRail({
 										type="button"
 										disabled={!workspace.canNavigate || !main.key}
 										title={`Open main conversation #${main.id}`}
-										onClick={() => open(main)}
+										onClick={() => main.key && workspace.middle(main.key)}
 									>
 										{main.state} ↗
 									</button>

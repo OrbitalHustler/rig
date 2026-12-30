@@ -453,10 +453,10 @@ function fixture({
 			"Quiet worker",
 		];
 		rows.forEach((r, i) => {
-			const home = i === 4 ? 1 : 2;
+			const home = i === 4 || i === 5 ? 1 : 2;
 			Object.assign(r, {
 				name: names[i],
-				nodes: [home],
+				nodes: i === 5 ? [2] : [home],
 				home,
 				main: i === 0,
 				pilot: [2, 5, 8].includes(i) ? "a" : undefined,
@@ -480,16 +480,18 @@ function fixture({
 		dashboard.settled = { 7: now - 600, 8: now - 10801 };
 		dashboard.rows.splice(6, 2);
 		const view = { tabs: [], selected: "dashboard", collapsed: [] };
-		const spaces = ["Studio only", "Both roots"].map((name, i) => ({
-			choice: {
-				id: name,
-				name,
-				roots: i ? ["1", "3"] : ["1"],
-				chats: [],
-				pins: [],
-			},
-			view,
-		}));
+		const spaces = ["Studio only", "Both roots", "Design only"].map(
+			(name, i) => ({
+				choice: {
+					id: name,
+					name,
+					roots: [["1"], ["1", "3"], ["2"]][i],
+					chats: [],
+					pins: [],
+				},
+				view,
+			}),
+		);
 		const list = window.pages.list;
 		window.pages.list = async () => ({
 			...(await list()),
@@ -3161,6 +3163,10 @@ test("Conversation sidebar keeps home branches stable across spaces and attentio
 	await expect(list.locator(".rail-row[aria-current=true] bdi")).toHaveText(
 		"Keyboard shortcuts",
 	);
+	await expect(
+		p.locator(".here .session-open[aria-expanded=true]"),
+	).toContainText("Keyboard shortcuts");
+	await p.getByRole("button", { name: "Open in middle", exact: true }).click();
 	await expect(p.locator(".chat-bar .chat-completion").first()).toHaveText(
 		"Mark done",
 	);
@@ -3196,5 +3202,52 @@ test("Conversation sidebar keeps home branches stable across spaces and attentio
 	await list.getByText("Recently done").click();
 	await expect(recent).toHaveCount(10);
 	await expect(recent.last()).toHaveText("Earlier 6");
+	assert.deepEqual(errors, []);
+});
+
+test("sidebar workers use their own Home and Done opens the exact chat in a narrow layout", async (t) => {
+	const { page: p, errors } = await openRenderer(
+		t,
+		{ width: 1340, height: 870 },
+		fixture,
+		{ reader: true, teams: true, extra: 7, sidebar: true },
+	);
+	const rail = p.locator(".conversation-rail");
+	const row = (name) => rail.locator(".rail-row").filter({ hasText: name });
+	const show = rail.getByRole("button", { name: /Show workers/ });
+	const title = p.getByLabel("Node title", { exact: true });
+	const current = rail.locator(".rail-row[aria-current=true] bdi");
+	const opened = p.locator(".here .session-open[aria-expanded=true]");
+	await show.click();
+	await row("Layout review").press("Enter");
+	await expect(title).toHaveValue("Studio");
+	await expect(opened).toContainText("Layout review");
+	await expect(current).toHaveText("Layout review");
+	const reply = p.locator(".here .chat textarea");
+	await reply.fill("Keep this with the worker");
+	await row("Keyboard shortcuts").click();
+	await expect(title).toHaveValue("Sidebar design");
+	await expect(reply).toHaveValue("");
+	await p.getByRole("button", { name: "Back", exact: true }).click();
+	await expect(current).toHaveText("Layout review");
+	await expect(reply).toHaveValue("Keep this with the worker");
+	await p.setViewportSize({ width: 850, height: 770 });
+	await rail.getByText("Recently done").click();
+	await row("Old result").press("Space");
+	await expect(title).toHaveValue("Sidebar design");
+	await expect(opened).toContainText("Old result");
+	await expect(current).toHaveText("Old result");
+	await expect(reply).toBeInViewport({ ratio: 1 });
+	await p.screenshot({ path: "artifacts/sidebar-home-done.png" });
+	// Team membership and a visit keep the worker in scope, but its Home is outside.
+	await p.getByRole("button", { name: "Design only", exact: true }).click();
+	await show.click();
+	await row("Layout review").click();
+	await expect(p.locator(".chat[data-middle=true]")).toBeVisible();
+	await expect(current).toHaveText("Layout review");
+	await expect(p.locator(".chat textarea")).toHaveValue(
+		"Keep this with the worker",
+	);
+	await expect(title).toHaveCount(0);
 	assert.deepEqual(errors, []);
 });

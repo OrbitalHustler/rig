@@ -906,6 +906,16 @@ export class Workspace {
 		this.navigation.rail.width = width;
 		this.render();
 	}
+	openFromSidebar(key: string) {
+		if (!this.canNavigate) return;
+		// A sidebar branch may represent a visit or the pilot's home.
+		// Only the selected conversation's own visible home can be opened.
+		const home = this.conversations.find((row) => row.key === key)?.home;
+		if (home === undefined || !this.scope.ids.has(String(home)))
+			return this.middle(key);
+		this.navigation.visit(home);
+		this.panel(home, key);
+	}
 	departure?: { key: string; visit: number };
 	middle(key: string, background = false, visit?: number) {
 		if (
