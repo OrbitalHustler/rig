@@ -127,7 +127,7 @@ declare global {
 				value: string,
 				cwd?: string,
 			): Promise<
-				| { src?: string; file?: string; version?: number; token?: string }
+				| { src?: string; file?: string; version?: string; token?: string }
 				| undefined
 			>;
 			workspaces(refresh: boolean): Promise<boolean | undefined>;
@@ -941,15 +941,10 @@ export class Workspace {
 		if (this.navigation.back) this.travel("back");
 		else this.showDashboard();
 	}
-	readonly updatedPreviews = new Set<string>();
-	previewChanged(file: string, changed: boolean) {
-		if (this.updatedPreviews.has(file) === changed) return;
-		if (changed) this.updatedPreviews.add(file);
-		else this.updatedPreviews.delete(file);
-		this.render();
-	}
+	readonly previewReloads = new Map<string, () => void>();
 	preview(file: string, background = false) {
 		if (!this.canNavigate) return;
+		this.previewReloads.get(file)?.();
 		if (background) this.navigation.open(`file:${file}`);
 		else this.navigation.visit(`file:${file}`);
 		this.render("commit");

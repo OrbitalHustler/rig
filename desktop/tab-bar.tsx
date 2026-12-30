@@ -210,12 +210,7 @@ export function TabBar({
 										}}
 									>
 										<Icon name={file ? "page" : "chat"} />
-										<span>
-											{name}
-											{file && workspace.updatedPreviews.has(file) && (
-												<strong> · Updated</strong>
-											)}
-										</span>
+										<span>{name}</span>
 									</button>
 								)}
 								{file && current && (

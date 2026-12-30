@@ -152,11 +152,14 @@ function install(directory, trusted, ipcMain) {
 			if (!mime || (op === "image" && !images[extension(file)])) return;
 			const info = await stat(file);
 			if (!info.isFile() || (await realpath(file)) !== file) return;
+			// An editor can replace the entire file without changing its mtime.
+			const version = `${info.ino}:${info.ctimeMs}:${info.mtimeMs}:${info.size}`;
 			if (op === "image")
 				return {
+					version,
 					src: `data:${mime};base64,${(await read(file)).toString("base64")}`,
 				};
-			if (op === "version") return { version: info.mtimeMs };
+			if (op === "version") return { version };
 			if (op === "browser" && mime === "text/html") {
 				await shell.openExternal(pathToFileURL(file).href);
 				return;
@@ -173,7 +176,7 @@ function install(directory, trusted, ipcMain) {
 				return {
 					token,
 					src: `rig-preview://${token}/${encodeURIComponent(basename(file))}`,
-					version: info.mtimeMs,
+					version,
 				};
 			}
 		} catch {

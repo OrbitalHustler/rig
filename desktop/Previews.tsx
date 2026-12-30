@@ -133,38 +133,62 @@ function Preview({
 	const cwd = file.slice(0, file.lastIndexOf("/"));
 	const frame = useRef<HTMLIFrameElement>(null);
 	const [src, setSrc] = useState<string>();
-	const [version, stamp] = useState<number>();
-	const changed = workspace.updatedPreviews.has(file);
 	const [reload, refresh] = useState(0);
+
 	useEffect(() => {
 		let live = true;
-		const mount = window.pages.preview(html ? "mount" : "image", file, cwd);
-		mount.then((r) => {
-			if (live) {
-				setSrc(r?.src ?? "");
-				stamp(r?.version);
+		let version: string | undefined;
+		let token: string | undefined;
+		let timer: ReturnType<typeof setTimeout>;
+		let request = 0;
+		// Poll open previews even while the user is back in chat.
+		// A link click supersedes any in-flight background check.
+		async function load(force = false) {
+			clearTimeout(timer);
+			const id = ++request;
+			const current = () => live && request === id;
+			try {
+				if (version !== undefined) {
+					const check = await window.pages.preview("version", file, cwd);
+					if (
+						!current() ||
+						!check?.version ||
+						(!force && check.version === version)
+					)
+						return;
+					if (token) {
+						// Reload the frame in its existing isolated origin so localStorage survives.
+						version = check.version;
+						refresh((n) => n + 1);
+						return;
+					}
+				}
+				const result = await window.pages.preview(
+					html ? "mount" : "image",
+					file,
+					cwd,
+				);
+				if (!current()) {
+					if (result?.token) void window.pages.preview("release", result.token);
+					return;
+				}
+				token = result?.token;
+				version = result?.version;
+				setSrc(result?.src ?? "");
+			} finally {
+				if (current()) timer = setTimeout(load, 500);
 			}
-		});
+		}
+		const update = () => void load(true);
+		workspace.previewReloads.set(file, update);
+		update();
 		return () => {
 			live = false;
-			mount.then((r) => {
-				if (r?.token) void window.pages.preview("release", r.token);
-			});
+			workspace.previewReloads.delete(file);
+			clearTimeout(timer);
+			if (token) void window.pages.preview("release", token);
 		};
-	}, [file, cwd, html]);
-	useEffect(() => {
-		if (!html || !src) return;
-		let live = true;
-		const timer = setInterval(async () => {
-			const result = await window.pages.preview("version", file, cwd);
-			if (live) workspace.previewChanged(file, result?.version !== version);
-		}, 1500);
-		return () => {
-			live = false;
-			clearInterval(timer);
-			workspace.previewChanged(file, false);
-		};
-	}, [html, src, cwd, file, version, workspace]);
+	}, [file, cwd, html, workspace]);
 	useEffect(() => {
 		if (!active || !html) return;
 		function travel(e: MessageEvent) {
@@ -180,20 +204,10 @@ function Preview({
 			window.removeEventListener("message", travel);
 		};
 	}, [active, html, workspace]);
-	async function update() {
-		stamp((await window.pages.preview("version", file, cwd))?.version);
-		workspace.previewChanged(file, false);
-		refresh((n) => n + 1);
-	}
 	const name = file.split("/").pop() ?? file;
 	return (
 		<div className="preview-pane" hidden={!active}>
 			<div className="preview-tools">
-				{changed && (
-					<button type="button" className="preview-update" onClick={update}>
-						Updated · Reload
-					</button>
-				)}
 				{active && (
 					<div
 						id="preview-actions"
@@ -202,7 +216,10 @@ function Preview({
 					>
 						{html && (
 							<>
-								<button type="button" onClick={update}>
+								<button
+									type="button"
+									onClick={() => workspace.previewReloads.get(file)?.()}
+								>
 									Reload
 								</button>
 								<button

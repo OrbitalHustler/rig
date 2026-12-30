@@ -68,12 +68,17 @@ test("chat opens interactive local previews", async (t) => {
 	await expect(frame.locator("input")).toHaveValue("demo");
 	await win.getByRole("button", { name: "Back", exact: true }).click();
 	writeFileSync(file, "<h1>Second version</h1>");
-	await win
-		.getByRole("tab", { name: "notes.html · Updated" })
-		.click({ timeout: 7000 });
-	await expect(frame.locator("input")).toHaveValue("demo");
-	await win.getByText("Updated · Reload").click({ timeout: 4000 });
+	await win.getByRole("link", { name: "Prototype" }).click();
 	await expect(frame.getByText("Second version")).toBeVisible();
+	writeFileSync(file, "<h1>Live edit</h1>");
+	await expect(frame.getByText("Live edit")).toBeVisible();
+	expect(await frame.locator("body").evaluate(() => localStorage.ok)).toBe("1");
+	await win.getByRole("button", { name: "Back", exact: true }).click();
+	writeFileSync(file, "<h1>Background edit</h1>");
+	await expect(frame.locator("h1")).toHaveText("Background edit");
+	await expect(field).toHaveValue("Keep my draft");
+	await win.getByRole("button", { name: "Forward", exact: true }).click();
+	await expect(frame.getByText("Background edit")).toBeVisible();
 	await win.getByRole("button", { name: "Back", exact: true }).click();
 	await win
 		.getByRole("link", { name: "Prototype" })

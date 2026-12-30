@@ -37,8 +37,7 @@
 	anchor-name: --preview-tab;
 	flex: none;
 }
-#preview-actions,
-.preview-update {
+#preview-actions {
 	background: #23272e;
 	color: #e5edf9;
 	border: 1px solid #434852;
@@ -63,13 +62,6 @@
 }
 #preview-actions button:hover {
 	background: #374050;
-}
-.preview-update {
-	position: absolute;
-	left: 50%;
-	top: 8px;
-	transform: translateX(-50%);
-	padding: 6px 10px;
 }
 .chat-link svg {
 	display: inline-block;
