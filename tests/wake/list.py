@@ -410,6 +410,18 @@ class Listing(unittest.TestCase):
         sidebar(True)
         self.assertEqual(self.db.read_bytes(), original)
 
+    def test_main_follows_the_visible_home_independently_of_visits(self):
+        only = self.populate()
+        with self.writer as db:
+            db.execute("INSERT INTO pages(id,token,title,deleted) VALUES(3,'c','Home',1)")
+            db.execute("INSERT INTO conversation_home(rig,node) VALUES(?,3)", (KEY,))
+            db.execute("INSERT INTO main_chat VALUES(3,?)", (KEY,))
+        self.assertEqual(self.listing(), only)
+        with self.writer as db:
+            db.execute("UPDATE pages SET deleted=NULL WHERE id=3")
+        only["conversations"][0].update(home=3, main=True)
+        self.assertEqual(self.listing(), only)
+
     def test_link_count_changes_placement_only(self):
         only = self.populate()
         with self.writer as db:

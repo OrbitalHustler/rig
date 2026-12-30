@@ -76,6 +76,7 @@ pub(super) fn view(db: &Connection, now: Time, next: &mut Option<Time>) -> Resul
 }
 
 pub struct Reading {
+    name_epoch: Option<i64>,
     id: i64,
     rig: String,
     pub input: Value,
@@ -113,7 +114,7 @@ impl CoreStore {
         let target = {
             let mut stmt = db.0.prepare(&format!(
                 "SELECT a.id,a.rig,c.root,c.cwd,c.session,a.turn,a.phase,c.{IMPORTED},
-                NOT EXISTS(SELECT 1 FROM conversation_names WHERE rig=c.rig)
+                NOT EXISTS(SELECT 1 FROM conversation_names WHERE rig=c.rig) AND NOT EXISTS(SELECT 1 FROM chat_title_lock WHERE rig=c.rig),coalesce((SELECT epoch FROM chat_epoch WHERE rig=c.rig),0)
                 {CURRENT} WHERE a.claimed IS NULL AND a.due<=unixepoch()
                 ORDER BY a.due,a.id LIMIT 1"
             ))?;
@@ -132,9 +133,10 @@ impl CoreStore {
                 row.get::<_, String>(6)?,
                 row.get::<_, bool>(7)?,
                 row.get::<_, bool>(8)?,
+                row.get::<_, i64>(9)?,
             )
         };
-        let (id, rig, root, cwd, thread, turn, phase, imported, unnamed) = target;
+        let (id, rig, root, cwd, thread, turn, phase, imported, unnamed, epoch) = target;
         let excerpt = read(&root, &cwd, &thread, imported, &turn, &phase, unnamed);
         let (input, sources) = match excerpt {
             Ok(v) => v,
@@ -162,6 +164,7 @@ impl CoreStore {
         tx.commit()?;
         self.see.changed();
         Ok(Some(Reading {
+            name_epoch: unnamed.then_some(epoch),
             id,
             rig,
             input,
@@ -194,13 +197,14 @@ impl CoreStore {
                 "UPDATE summary SET lines=? WHERE id=?",
                 params![lines.to_string(), job.id],
             )?;
-            if let Some(name) = reply["answer"]["title"]
-                .as_str()
-                .and_then(|s| SavedName::cli(s).ok())
+            if let Some(epoch) = job.name_epoch
+                && let Some(name) = reply["answer"]["title"]
+                    .as_str()
+                    .and_then(|s| SavedName::cli(s).ok())
             {
                 tx.execute(
-                    "INSERT OR IGNORE INTO conversation_names(rig,name) VALUES(?,?)",
-                    params![job.rig, name.0],
+                    "INSERT OR IGNORE INTO conversation_names(rig,name) SELECT ?1,?2 WHERE NOT EXISTS(SELECT 1 FROM chat_title_lock WHERE rig=?1) AND coalesce((SELECT epoch FROM chat_epoch WHERE rig=?1),0)=?3",
+                    params![job.rig, name.0,epoch],
                 )?;
             }
         }
@@ -347,6 +351,12 @@ mod tests {
             view(&db, super::super::codex::listener::now(), &mut None)?["output"],
             170
         );
+        db.execute("DELETE FROM conversation_names", [])?;
+        add(&db, "8")?;
+        let job = read(&store)?.unwrap();
+        db.execute_batch("INSERT INTO chat_title_lock VALUES('a'); DELETE FROM chat_title_lock")?;
+        store.finish_summary(job, reply())?;
+        assert!(!db.prepare("SELECT 1 FROM conversation_names")?.exists([])?);
         Ok(())
     }
 

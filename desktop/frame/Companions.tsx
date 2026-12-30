@@ -21,9 +21,14 @@ export function chatTarget(row: Conversation): Target {
 function linked(w: Workspace, t: Target): Target[] {
 	if (t.kind === "node")
 		return w.conversations
-			.filter((r) => r.bound && r.nodes.includes(Number(t.id)))
+			.filter(
+				(r) =>
+					(r.bound || r.ready) &&
+					(r.home === Number(t.id) || r.nodes.includes(Number(t.id))),
+			)
 			.map(chatTarget);
-	const nodes = w.rowFor(t)?.nodes ?? [];
+	const chat = w.rowFor(t);
+	const nodes = chat ? [chat.home, ...chat.nodes] : [];
 	return w.pages
 		.filter((p) => nodes.includes(p.id))
 		.map((p) => ({ kind: "node", id: String(p.id), name: nameOf(p) }));

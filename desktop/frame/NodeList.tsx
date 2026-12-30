@@ -71,13 +71,13 @@ export const NodeList = memo(
 							workspace.select(Number(target.id), mode === "background");
 							if (mode === "compose")
 								document
-									.querySelector<HTMLTextAreaElement>(
-										".node-work:not([data-flank]) .node-start textarea",
+									.querySelector<HTMLButtonElement>(
+										".node-work:not([data-flank]) .make-conversation",
 									)
-									?.focus();
+									?.click();
 						} else {
 							const row = rows.get(target.id);
-							if (row && !row.bound) workspace.panel(null);
+							if (row && !row.bound && !row.ready) workspace.panel(null);
 							else if (row) workspace.middle(row.key, mode === "background");
 						}
 					}}

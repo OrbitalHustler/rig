@@ -161,7 +161,7 @@ export function NodePage({
 	children,
 }: {
 	node: Target;
-	open: Navigate;
+	open?: Navigate;
 	heading?: ReactNode;
 	launch?: Launch;
 	draft?: Draft;
@@ -178,7 +178,7 @@ export function NodePage({
 				)}
 				{children}
 			</div>
-			{launch && (
+			{launch && open && (
 				<Starter draft={draft} node={node} open={open} launch={launch} />
 			)}
 		</div>

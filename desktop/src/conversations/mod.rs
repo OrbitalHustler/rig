@@ -10,10 +10,13 @@ pub(crate) mod reads;
 pub(crate) use reads::sidebar;
 pub(crate) mod folders;
 mod herdr;
+pub(crate) mod home;
 pub(crate) mod journal;
+pub(crate) mod review;
 pub(crate) mod see;
 pub(crate) mod state;
 pub(crate) mod summary;
+pub(crate) mod titles;
 pub(crate) mod together;
 pub(crate) mod work;
 use crate::{
@@ -70,13 +73,7 @@ pub enum Action {
         #[serde(default)]
         provider: Provider,
     },
-    Write {
-        #[serde(default)]
-        choice: bridge::Choice,
-        key: String,
-        text: String,
-        acknowledged: Vec<String>,
-    },
+    Write(beginning::Letter),
     Start {
         preview: Preview,
         #[serde(default)]
@@ -134,6 +131,20 @@ pub struct Summary {
     first_words: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     beginning: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ready: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    home: Option<i64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    main: bool,
+    #[serde(
+        default,
+        rename = "titleLocked",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    title_locked: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proposal: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pilot: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -272,7 +283,11 @@ pub(crate) fn summaries(db: &rusqlite::Transaction<'_>) -> Result<Vec<Summary>> 
             (SELECT p.rig FROM conversations p WHERE p.number=conversations.pilot),
             (SELECT coalesce(original,words) FROM team_mail m WHERE m.request=conversations.rig AND m.personal AND m.recipient=conversations.number),
             (SELECT l.node FROM links l JOIN team_mail m ON m.request=l.rig
-                WHERE l.rig=conversations.rig AND l.initial AND m.recipient=conversations.number AND m.personal)
+                WHERE l.rig=conversations.rig AND l.initial AND m.recipient=conversations.number AND m.personal),
+            (SELECT h.node FROM conversation_home h JOIN pages p ON p.id=h.node WHERE h.rig=conversations.rig AND p.deleted IS NULL),
+            EXISTS(SELECT 1 FROM main_chat m JOIN pages p ON p.id=m.node WHERE m.rig=conversations.rig AND p.deleted IS NULL),
+            EXISTS(SELECT 1 FROM chat_title_lock l WHERE l.rig=conversations.rig),
+            (SELECT proposed FROM chat_proposal WHERE rig=conversations.rig), (SELECT node FROM node_draft WHERE request=conversations.rig)
          FROM {source} ORDER BY number"
     ))?;
     let rows = query.query_map([], |r| {
@@ -288,6 +303,11 @@ pub(crate) fn summaries(db: &rusqlite::Transaction<'_>) -> Result<Vec<Summary>> 
                 .is_some_and(|s| Some(beginning::title(s).trim()) == name.as_deref()),
             unsent: if bound { None } else { first },
             beginning: r.get(10)?,
+            home: r.get(11)?,
+            main: r.get(12)?,
+            title_locked: r.get(13)?,
+            proposal: r.get(14)?,
+            ready: r.get(15)?,
             delegations: outgoing.remove(&key).unwrap_or_default(),
             number: (bound || provider != "claude").then_some(r.get(0)?),
             nodes: nodes(db, &key)?,
@@ -397,10 +417,23 @@ fn bind_and_enroll(
     // Enroll only on a first binding. Imports own their baseline separately.
     db.execute(
         "INSERT INTO see(rig) SELECT rig FROM conversations
-         WHERE rig=? AND session IS NULL",
+         WHERE rig=? AND session IS NULL AND rig NOT IN (SELECT request FROM node_draft)",
         [key],
     )?;
-    bind(db, provider, key, session)
+    let fresh: bool = db.query_one(
+        "SELECT session IS NULL FROM conversations WHERE rig=?",
+        [key],
+        |r| r.get(0),
+    )?;
+    bind(db, provider, key, session)?;
+    if fresh {
+        db.execute(
+            "INSERT OR IGNORE INTO main_chat(node,rig)
+        SELECT node,rig FROM conversation_home WHERE rig=? AND personal",
+            [key],
+        )?;
+    }
+    Ok(())
 }
 
 fn bind(db: &Connection, provider: Provider, key: &str, session: &str) -> Result<()> {
@@ -412,7 +445,7 @@ fn bind(db: &Connection, provider: Provider, key: &str, session: &str) -> Result
     ensure!(
         db.execute(
             "UPDATE conversations AS target SET session=?1
-             WHERE target.rig=?2 AND target.provider=?3
+             WHERE target.rig=?2 AND target.provider=?3 AND target.rig NOT IN (SELECT request FROM node_draft)
                AND (target.session IS NULL OR target.session=?1)
                AND (target.provider!='codex' OR NOT EXISTS(
                    SELECT 1 FROM conversations AS other
@@ -434,6 +467,7 @@ pub enum Origin {
     Desktop {
         acknowledged: Vec<String>,
         first: Option<String>,
+        edit: Option<String>,
         #[serde(default)]
         choice: bridge::Choice,
     },
@@ -603,6 +637,12 @@ fn inspect(db: &Connection, key: Option<&str>, requested: &[i64]) -> Result<bool
             .prepare_cached("SELECT 1 FROM conversations WHERE rig=?")?
             .exists([key])?
     {
+        if db
+            .prepare_cached("SELECT 1 FROM node_draft WHERE request=?")?
+            .exists([key])?
+        {
+            return Ok(false);
+        }
         ensure!(
             !db.prepare_cached(
                 // Only a saved reservation owns the UUID. A refused add never took it.
@@ -642,7 +682,7 @@ fn link_nodes(db: &rusqlite::Transaction<'_>, key: &str, nodes: &[i64]) -> Resul
 // A desktop confirmation cannot authorize an attempt that arrived since preview.
 fn approved(db: &Connection, selected: &[i64], acknowledged: &[String]) -> Result<bool> {
     let mut q = db.prepare(
-        "SELECT rig FROM conversations WHERE session IS NULL AND
+        "SELECT rig FROM conversations WHERE session IS NULL AND rig NOT IN (SELECT request FROM node_draft) AND
          (?1 OR rig IN (SELECT rig FROM current_links WHERE node IN (SELECT value FROM json_each(?2))))
          ORDER BY number",
     )?;
@@ -899,7 +939,7 @@ fn visit(store: &Store, b: &Budget, key: &str, open: bool) -> Result<&'static st
 pub fn handle(store: &Store, page: Option<i64>, action: Action) -> Result<Value> {
     let b = Budget::new()?;
     let mut added_codex = false;
-    let writing = matches!(action, Action::Write { .. });
+    let writing = matches!(action, Action::Write(_));
     let message = match action {
         Action::Models { provider,key } => return match provider {
             Provider::Codex => codex::catalog(&b,store,key.as_deref()),
@@ -950,9 +990,9 @@ pub fn handle(store: &Store, page: Option<i64>, action: Action) -> Result<Value>
 
             return Ok(json!({"preview":Preview::new(store,uuid()?,page.into_iter().collect(),profile)?}));
         }
-        Action::Write { key, text, acknowledged, choice } => {
+        Action::Write(letter) => {
             let node = page.context("Missing node")?;
-            match beginning::launch(store, &b, node, key, text, acknowledged, choice)? {
+            match beginning::launch(store, &b, node, letter)? {
                 Launch::Bound(_) => String::new(),
                 Launch::Refused(reason) => return Ok(json!({"message":reason})),
                 Launch::Uncertain(message) => message.into(),
@@ -962,7 +1002,7 @@ pub fn handle(store: &Store, page: Option<i64>, action: Action) -> Result<Value>
         Action::Start {
             preview,choice,
             acknowledged,
-        } => match start(store, &b, &preview, Origin::Desktop { acknowledged, first: None, choice })? {
+        } => match start(store, &b, &preview, Origin::Desktop { acknowledged, first: None, edit:None, choice })? {
             Launch::Bound(_) if matches!(preview.profile, Profile::Codex { .. }) => {
                 added_codex = true;
                 "Conversation added.".into()

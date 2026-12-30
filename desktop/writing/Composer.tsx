@@ -219,6 +219,7 @@ function ContextMeter({
 export function Composer(
 	props: Props & {
 		loading?: boolean;
+		first?: boolean;
 		revision?: {
 			waiting: boolean;
 			other: boolean;
@@ -424,16 +425,18 @@ export function Composer(
 					</RowAction>
 				) : (
 					<>
-						<RowAction
-							key={`later${draft}`}
-							className={active ? "write-send" : "queue-send"}
-							aria-label="Queue"
-							title="Send when available while Rig is open"
-							disabled={sendDisabled}
-							onClick={() => send(true)}
-						>
-							Queue {active && <kbd>↵</kbd>}
-						</RowAction>
+						{!props.first && (
+							<RowAction
+								key={`later${draft}`}
+								className={active ? "write-send" : "queue-send"}
+								aria-label="Queue"
+								title="Send when available while Rig is open"
+								disabled={sendDisabled}
+								onClick={() => send(true)}
+							>
+								Queue {active && <kbd>↵</kbd>}
+							</RowAction>
+						)}
 						{active && canSteer && (
 							<RowAction
 								key={`now${draft}`}

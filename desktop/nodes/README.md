@@ -8,7 +8,7 @@ One handler takes kind, ID and origin. Recorded links in either column open besi
 
 **Nodes.** Share tree.ts ordering and ancestry with node-tree.tsx. Leave moves and deletion there. Start expanded. Each row has unchecked task count, four badges plus all needing Mathieu, N more and New conversation. Fold a branch to total tasks and union people by ID. Show each actual link. A worker without one appears on the nearest linked pilot’s nodes only when it needs Mathieu. Put unattached roots and remaining alerts last. Finished awaiting Mathieu stays as in the mockup. Done leaves. Keep put-away rules.
 
-**Inside a node.** Path starts at Nodes. Keep the app.tsx editor, drafts, save errors and scroll restoration. Replace embedded Conversations with Here now once per team, Finished lately for three days after Done, Moved elsewhere for recorded ended links and searchable Older. Mentions never change links. New conversation focuses the node’s bottom composer. Send starts a conversation reporting to Mathieu with the node to read and first words as name. Reuse keyed start and pending-launch confirmation. Open beside on success. Keep text on refusal or uncertainty and reconcile before retry.
+**Inside a node.** Create conversation opens a Ready chat in Conversations. New conversation adds another one. Each has its own composer and provider choice. Residents and their teams appear together. Visitors with another home appear under Also working here. Main stays visible after Done. Other finished work moves to Finished lately for three days and then Older.
 
 **Contract and proof.** Core supplies ordered nodes with parent, title and saved Markdown task count, cwd and link history where recorded. Generate types and fixtures alongside dashboard rows with ts-rs. Rules supplies Conversation, open question counts and active wait target IDs. Reverse those edges for watchers, separate from pilot and freshness. Include history summaries past the dashboard’s 24-hour cutoff. Reuse Badge, TeamCard and reader. At 1440 and 760 fold House move over a deep permission and twice-linked worker. Expect one chip each. Follow Move pilot’s watchers and back. Compare headings, draft, selection and scroll. Delete before Send or lose the reply. Expect intact text and at most one launch.
 
@@ -26,7 +26,11 @@ Run `RIG_CHROMIUM=/usr/sbin/chromium node desktop/nodes/check.mjs` at the reposi
 
 ## Inside a node
 
-Each node has one first-message draft shared by both windows. Core saves edits in node_draft and loads them at startup. The saved edit ID doubles as the launch key. A late launch can only clear its own draft. Closing waits for saves and stays open on error. Core saves the first message with the conversation reservation. The agent gets the node address, ancestry, folder and a read command separately from the message. The page stays open beside the new conversation. A settled first observation goes into Older. Done stays in Finished lately for three days.
+The first personal chat on a fresh node is Main and takes the node title. Choose another resident or None in the Main selector. The chat’s Nodes menu moves its home independently of work links. The original node, its folder and instructions stay with the first message. A deleted launch node must be restored before sending.
+
+Each Ready chat has a stable creation UUID, a separate edit token and a single writer across windows. Closing waits for saves. Core starts the provider only on Send and consumes the exact saved draft in the reservation transaction. A lost reply uses the existing receipt and Check flow. Explicit model choices survive restart under the chat UUID.
+
+Use the lock beside either title to pause proposals. The sparkle opens the available choices and accepts a naming hint. Summarize node and Refresh summary use the saved note and contributions across conversations. See the [reader contract](../../docs/ARCHITECTURE.md#node-homes-and-readers) and [Electron tests](../pages-homes.test.mjs).
 
 ### Preview
 

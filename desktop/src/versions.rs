@@ -100,6 +100,21 @@ const MIGRATIONS: &[(usize, Migration)] = &[
         db.execute_batch(include_str!("migrations/24.sql"))?;
         track(db, "node_status")
     }),
+    (25, |db, _| {
+        db.execute_batch(include_str!("migrations/25.sql"))?;
+        for table in [
+            "conversation_home",
+            "main_chat",
+            "node_title_lock",
+            "chat_title_lock",
+            "node_observation",
+            "chat_proposal",
+            "node_review",
+        ] {
+            track(db, table)?;
+        }
+        track(db, "node_input")
+    }),
 ];
 
 fn track(db: &Connection, table: &str) -> rusqlite::Result<()> {
@@ -484,7 +499,12 @@ mod tests {
             !db.prepare("SELECT 1 FROM links WHERE rig='pending'")?
                 .exists([])?
         );
-        assert_eq!((sequence(&db)?, topology(&db)?), (before.0 + 4, before.1));
+        // The two link edits and deletion of the pending chat, its link and its home.
+        assert!(
+            !db.prepare("SELECT 1 FROM conversation_home WHERE rig='pending'")?
+                .exists([])?
+        );
+        assert_eq!((sequence(&db)?, topology(&db)?), (before.0 + 5, before.1));
         Ok(())
     }
 

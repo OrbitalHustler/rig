@@ -16,7 +16,7 @@ import {
 } from "./navigation";
 import { NodeDraft } from "./nodes/draft";
 import { linked } from "./nodes/linked";
-import { refreshModels } from "./nodes/Models";
+import { draftChoice, refreshModels } from "./nodes/Models";
 import { type Change, indexTree, nameOf, type Tree } from "./tree";
 import { writing as replies } from "./writing/session";
 
@@ -35,13 +35,26 @@ export type Page = {
 };
 type Action = Creation | Change;
 type Command = Action & { treeVersion: number };
-type Snapshot = { sequence: number; tree: Tree; rows: Conversation[] };
+type Review = { text: string; at: number; more: boolean };
+type Snapshot = {
+	reviews?: Record<number, Review>;
+	proposals?: Record<number, string[]>;
+	lockedTitles?: number[];
+	sequence: number;
+	tree: Tree;
+	rows: Conversation[];
+};
 type Result<T = object> =
 	| { status: "stale" }
 	| ({ status: "changed"; tree: Tree } & T);
 
 export type Provider = "claude" | "codex";
 export type Conversation = {
+	ready?: number;
+	proposal?: string;
+	home?: number;
+	main?: boolean;
+	titleLocked?: boolean;
 	firstWords?: boolean;
 	unsent?: string;
 	beginning?: number;
@@ -86,6 +99,7 @@ export type Reply = {
 type Request =
 	| {
 			action: "write";
+			edit: string;
 			choice?: import("./nodes/Models").Choice;
 			key: string;
 			text: string;
@@ -128,6 +142,15 @@ declare global {
 			nodeGit: import("./nodes/Git").ReadChanges;
 			nodeFiles: import("./nodes/files").ReadFiles;
 			pageHistory: import("./page-history").HistoryRequests;
+			refreshNode(node: number): Promise<boolean>;
+			suggestTitles(request: {
+				node?: number;
+				rig?: string;
+				hint: string;
+				current: string;
+				previous: string[];
+			}): Promise<string[]>;
+			organize(change: import("./nodes/Home").Change): Promise<boolean>;
 			workLink(change: import("./work-links").WorkChange): Promise<boolean>;
 			journalLinks(
 				page: number | null,
@@ -151,7 +174,7 @@ declare global {
 			onTalk: import("./conversation/talk").Bridge["onTalk"];
 			onConnection(listener: (connected: boolean) => void): void;
 			nodeDraft(draft: {
-				node: number;
+				edit: string;
 				request: string;
 				text: string;
 			}): Promise<void>;
@@ -162,7 +185,7 @@ declare global {
 				| (Snapshot & {
 						layout: Layout | null;
 						drafts: Draft[];
-						starts?: [number, string, string][];
+						starts?: [string, string, string][];
 				  })
 				| undefined
 			>;
@@ -180,7 +203,7 @@ declare global {
 
 type Paint = (mode?: "commit") => void;
 class Desktop {
-	readonly starts = new Map<number, NodeDraft>();
+	readonly starts = new Map<string, NodeDraft>();
 	windows: Workspace[] = [];
 	pages: Page[] = [];
 	loaded = false;
@@ -201,18 +224,39 @@ class Desktop {
 	closing = false;
 	generation = 0;
 	replacing: readonly number[] = [];
+	reviews: Record<number, Review> = {};
+	proposals: Record<number, string[]> = {};
+	lockedTitles = new Set<number>();
 	conversations: Conversation[] = [];
 	readonly conversationNumbers = new Map<string, number>();
 	working = false;
 }
 export class Workspace {
-	beginning(page: number) {
-		let draft = this.data.starts.get(page);
+	beginning(key: string) {
+		let draft = this.data.starts.get(key);
 		if (!draft) {
-			draft = new NodeDraft(page, () => this.render());
-			this.data.starts.set(page, draft);
+			draft = new NodeDraft(key, () => this.render());
+			this.data.starts.set(key, draft);
 		}
 		return draft;
+	}
+	async createChat(node: number, rig: string) {
+		if (!this.canManage || this.active?.id !== node) return;
+
+		this.run(async () => {
+			if (this.dirty && !(await this.drafts.flush())) return;
+			try {
+				await window.pages.organize({ action: "create", rig, node });
+				const snapshot = await window.pages.snapshot();
+				if (snapshot) this.accept(snapshot);
+			} catch {
+				return;
+			}
+		});
+		await this.data.moving;
+		if (!this.conversations.some((r) => r.key === rig)) return;
+		this.panel(node, rig);
+		return rig;
 	}
 	async launch(
 		page: number,
@@ -225,11 +269,11 @@ export class Workspace {
 				? null
 				: { refused: "Wait for Rig to save this node before sending." };
 		const pending = this.conversations
-			.filter((row) => !row.bound && row.nodes.includes(page))
+			.filter((row) => !row.bound && !row.ready && row.nodes.includes(page))
 			.map((row) => row.key);
 		if (!check && pending.length && pending.join() !== acknowledged.join())
 			return { pending };
-		const draft = this.beginning(page);
+		const draft = this.beginning(key);
 		if (!(await draft.flush()))
 			return {
 				refused: "Couldn't save this draft. Your words are still here.",
@@ -238,10 +282,17 @@ export class Workspace {
 			page,
 			check
 				? { action: "list" }
-				: { action: "write", key, text, acknowledged, choice: request.choice },
+				: {
+						action: "write",
+						key,
+						edit: draft.revision,
+						text,
+						acknowledged,
+						choice: request.choice,
+					},
 		);
 		const row = reply?.rows?.find((r) => r.key === key);
-		if (row) draft.key = undefined;
+
 		if (row?.bound)
 			return {
 				started: {
@@ -283,6 +334,18 @@ export class Workspace {
 	}
 	get closing() {
 		return this.data.closing;
+	}
+	get reviews() {
+		return this.data.reviews;
+	}
+	async saveBeforeReading() {
+		return this.canManage && (!this.dirty || (await this.drafts.flush()));
+	}
+	get proposals() {
+		return this.data.proposals;
+	}
+	get lockedTitles() {
+		return this.data.lockedTitles;
 	}
 	get conversations() {
 		return this.data.conversations;
@@ -358,7 +421,7 @@ export class Workspace {
 				return {
 					id: r.key,
 					pilot: r.pilot,
-					bound: r.bound,
+					bound: r.bound || !!r.ready,
 					number: r.number,
 					agent: r.provider,
 					name:
@@ -372,9 +435,9 @@ export class Workspace {
 					section: status?.section,
 					activity: status?.activity,
 					reason: status?.reason,
-					nodes: r.nodes.map((id) => [
-						{ id: String(id), name: titles.get(String(id)) ?? "" },
-					]),
+					nodes: [...new Set(r.home ? [r.home, ...r.nodes] : r.nodes)].map(
+						(id) => [{ id: String(id), name: titles.get(String(id)) ?? "" }],
+					),
 				};
 			}),
 			tree,
@@ -505,7 +568,7 @@ export class Workspace {
 	}
 	rowFor(target: Target) {
 		return this.conversations.find(
-			(r) => r.bound && String(r.number) === target.id,
+			(r) => (r.bound || r.ready) && String(r.number) === target.id,
 		);
 	}
 	resolveTarget(t: Target) {
@@ -699,6 +762,9 @@ export class Workspace {
 	}
 	private accept(snapshot: Snapshot) {
 		this.data.sequence = snapshot.sequence;
+		this.data.reviews = snapshot.reviews ?? {};
+		this.data.proposals = snapshot.proposals ?? {};
+		this.data.lockedTitles = new Set(snapshot.lockedTitles);
 		this.setRows(snapshot.rows);
 		this.apply(snapshot.tree);
 		if (this.data.connected && this.drafts.offline) {
@@ -844,7 +910,9 @@ export class Workspace {
 	middle(key: string, background = false, visit?: number) {
 		if (
 			!this.canNavigate ||
-			!this.conversations.some((row) => row.key === key && row.bound)
+			!this.conversations.some(
+				(row) => row.key === key && (row.bound || row.ready),
+			)
 		)
 			return;
 		this.departure = visit === undefined ? undefined : { key, visit };
@@ -1051,17 +1119,26 @@ export class Workspace {
 		for (const row of rows) {
 			if (row.number !== null)
 				this.conversationNumbers.set(row.key, row.number);
-			if (row.beginning === undefined) continue;
-			// A surviving bridge can finish after its window or reply is lost.
-			// Retire the matching editor as a whole, including Check launch.
-			const draft = this.data.starts.get(row.beginning);
-			if (draft && !draft.busy && draft.key === row.key)
-				this.data.starts.delete(row.beginning);
+			if (row.ready) {
+				const draft = this.beginning(row.key);
+				draft.choice ??= draftChoice(
+					row.key,
+					draft.text && draft.revision === row.key ? row.ready : undefined,
+				);
+				if (draft.choice) row.provider = draft.choice.provider;
+			}
+			if (row.beginning !== undefined) this.data.starts.delete(row.key);
 		}
 	}
 
 	async conversation(page: number | null, request: Request) {
-		if (!this.canManage || (this.active?.id ?? null) !== page) return;
+		if (
+			!this.canManage ||
+			(request.action !== "write" &&
+				request.action !== "list" &&
+				(this.active?.id ?? null) !== page)
+		)
+			return;
 		let reply: Reply | undefined;
 		this.data.working = true;
 		this.run(async () => {
@@ -1117,8 +1194,8 @@ export class Workspace {
 				}, 4000);
 				return;
 			}
-			for (const [node, key, text] of result.starts ?? [])
-				Object.assign(this.beginning(node), { key, text });
+			for (const [revision, key, text] of result.starts ?? [])
+				Object.assign(this.beginning(key), { revision, text });
 			this.drafts.restore(result.drafts);
 			this.drafts.offline = true;
 			this.accept(result);

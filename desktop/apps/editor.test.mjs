@@ -62,7 +62,6 @@ async function setup(t, files = false) {
 test("title Enter targets the retained Notes selection while a rename is parked", async (t) => {
 	const { d, w, open } = await setup(t);
 	await d.resize(560, 360);
-	await w.locator(".node-start textarea").fill("Unsent\n".repeat(6));
 	await d.body().press("Control+End");
 	await w.keyboard.press("Shift+Home");
 	const board = await open();
@@ -104,8 +103,13 @@ for (const [width, height, compact] of [
 	test(`installed board, recovery and conversations at ${width} × ${height}`, async (t) => {
 		const { d, w, open } = await setup(t);
 		await d.resize(width, height);
-		const draft = w.locator(".node-start textarea");
+		await w.locator(".make-conversation").click();
+		const draft = w.locator(".ready-chat textarea");
 		await draft.fill("Ask the team later\n".repeat(10));
+		await expect(draft).toBeInViewport({ ratio: 1 });
+		await expect(button(w, "Send")).toBeInViewport({ ratio: 1 });
+		// A short window opens a chat over the whole document.
+		if (height <= 620) await button(w, "Close conversation").click();
 		const board = await open();
 		const slot = await w.locator(".app-slot").boundingBox();
 		await expect
@@ -135,12 +139,18 @@ for (const [width, height, compact] of [
 		await expect(button(board, "Rename Approved for release")).toBeEnabled();
 		if (compact) {
 			await button(w, "Show node conversations").click();
-			await expect(draft).toBeFocused();
+			if (height <= 620) {
+				await w.locator(".session-open").filter({ hasText: "Work" }).click();
+			} else await expect(draft).toBeFocused();
 		}
 		await expect(draft).toHaveValue("Ask the team later\n".repeat(10));
 		await expect(draft).toBeInViewport({ ratio: 1 });
 		await d.shot(`conversation-${width}`);
-		await w.locator(".session-open").click();
+		if (height <= 620) await button(w, "Close conversation").click();
+		await w
+			.locator(".session-open")
+			.filter({ hasText: "Review release" })
+			.click();
 		await expect(w.locator(".here .chat")).toBeVisible();
 		await d.close();
 	});

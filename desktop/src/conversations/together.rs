@@ -195,6 +195,8 @@ struct Request {
 enum Command {
     New {
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         choice: Option<super::bridge::Choice>,
         name: String,
         why: String,

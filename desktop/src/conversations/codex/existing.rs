@@ -174,6 +174,7 @@ pub(crate) fn record(
         params![key, cwd, root],
     )?;
     link_nodes(&tx, &key, page.as_slice())?;
+    super::super::home::place(&tx, &key, page.as_slice(), None)?;
     bind(&tx, Provider::Codex, &key, id)?;
 
     tx.execute("INSERT INTO codex_imports VALUES(?)", [&key])?;

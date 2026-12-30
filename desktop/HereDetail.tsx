@@ -14,6 +14,7 @@ export function HereDetail({
 	since = state?.since,
 	details,
 	line,
+	location,
 	until,
 }: {
 	row: Conversation;
@@ -21,6 +22,7 @@ export function HereDetail({
 	state?: Snapshot["rows"][number];
 	details?: string;
 	line?: string;
+	location?: string;
 	until?: number;
 }) {
 	const name = row.name && row.name !== label(row) ? row.name : null;
@@ -50,6 +52,7 @@ export function HereDetail({
 					</small>
 				)
 			)}
+			{location && <small className="from-home">{location}</small>}
 			{line && <span className="here-line">{line}</span>}
 		</span>
 	);

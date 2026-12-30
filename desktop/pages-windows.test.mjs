@@ -226,6 +226,7 @@ test("two windows prune deleted history in a space left behind", async (t) => {
 	for (const name of ["Island", "Bay"])
 		await a.getByRole("checkbox", { name, exact: true }).check();
 	await click(a, "Done");
+	await expect(a.locator(".frame-brand")).toContainText("Coast");
 	await a.keyboard.press("Control+Shift+n");
 	let b = await secondWindow(d);
 	await click(b, "Coast");

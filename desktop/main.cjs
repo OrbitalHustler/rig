@@ -331,6 +331,82 @@ function openWindow(diagnostics) {
 		}
 	}
 	const snapshot = () => readWindow({ op: "snapshot" });
+	const naming = new Map();
+	async function readOnce(event, key, read) {
+		if (
+			!trusted(event) ||
+			stopping ||
+			closing ||
+			process.env.RIG_INSTALL_TRIAL ||
+			process.env.RIG_APP_HEALTH_CHECK ||
+			naming.has(key)
+		)
+			throw Error("Reader unavailable");
+		const controller = new AbortController();
+		naming.set(key, controller);
+		try {
+			return await read(controller.signal);
+		} finally {
+			naming.delete(key);
+		}
+	}
+	ipcMain.handle("refreshNode", async (event, node) => {
+		if (!validPage(node)) throw Error("Invalid node");
+		return readOnce(event, node, async (signal) => {
+			const evidence = await readWindow({ op: "nodeReview", node });
+			if (!evidence || signal.aborted) throw Error("Node unavailable");
+			const result = await require("./title-reader.cjs").review(
+				evidence,
+				signal,
+			);
+			if (signal.aborted || closing || stopping) throw Error("Reader closed");
+			return (await core.acquire()).request({
+				op: "saveReview",
+				node,
+				evidence,
+				...result,
+			});
+		});
+	});
+	cleanup.push(() => {
+		for (const controller of naming.values()) controller.abort();
+	});
+	ipcMain.handle(
+		"suggestTitles",
+		async (event, { node, rig, hint, current, previous }) => {
+			if (
+				!(node === undefined
+					? valid(rig)
+					: validPage(node) && rig === undefined) ||
+				typeof hint !== "string" ||
+				hint.length > 400 ||
+				typeof current !== "string" ||
+				!Array.isArray(previous) ||
+				previous.length > 6 ||
+				previous.some((t) => typeof t !== "string" || t.length > 192)
+			)
+				throw Error("Invalid title request");
+			return readOnce(event, rig ?? node, async (signal) => {
+				const source = { op: "titleEvidence", node, rig };
+				const evidence = await readWindow(source);
+				if (!evidence || (evidence.title ?? "") !== current || signal.aborted)
+					throw Error("Title unavailable");
+				const choices = await require("./title-reader.cjs")(
+					{ evidence, hint, previous },
+					signal,
+				);
+				if (
+					signal.aborted ||
+					!require("node:util").isDeepStrictEqual(
+						evidence,
+						await readWindow(source),
+					)
+				)
+					throw Error("Evidence changed");
+				return choices;
+			});
+		},
+	);
 	const host = (root, production) =>
 		require("./apps/host.cjs")({
 			ipcMain,
@@ -486,10 +562,10 @@ function openWindow(diagnostics) {
 			};
 		},
 	);
-	handle("nodeDraft", ({ node, request, text }) => {
-		if (!validPage(node) || !valid(request) || typeof text !== "string")
+	handle("nodeDraft", ({ edit, request, text }) => {
+		if (!valid(edit) || !valid(request) || typeof text !== "string")
 			throw new Error("Invalid node draft");
-		return { op: "nodeDraft", node, request, text };
+		return { op: "nodeDraft", edit, request, text };
 	});
 	handle("remember", (layout) => ({ op: "remember", layout }));
 	handle(
@@ -515,6 +591,39 @@ function openWindow(diagnostics) {
 			parent,
 			copy: copy && { title: copy.title, body: copy.body },
 		};
+	});
+	handle("organize", ({ action, rig, node, main, previous, locked, title }) => {
+		const op = "organize";
+		if (action === "create" && valid(rig) && validPage(node))
+			return { op, action, rig, node };
+		if (
+			action === "move" &&
+			valid(rig) &&
+			(node === null || validPage(node)) &&
+			(previous === null || validPage(previous)) &&
+			typeof main === "boolean"
+		)
+			return { op, action, rig, node, previous, main };
+		if (
+			action === "choose" &&
+			validPage(node) &&
+			(rig === null || valid(rig)) &&
+			(previous === null || valid(previous))
+		)
+			return { op, action, node, rig, previous };
+		if (action === "lockNode" && validPage(node) && typeof locked === "boolean")
+			return { op, action, node, locked };
+		if (action === "lockChat" && valid(rig) && typeof locked === "boolean")
+			return { op, action, rig, locked };
+		if (
+			action === "rename" &&
+			valid(rig) &&
+			typeof locked === "boolean" &&
+			typeof title === "string" &&
+			(previous === null || typeof previous === "string")
+		)
+			return { op, action, rig, title, previous, locked };
+		throw Error("Invalid conversation or title change");
 	});
 	handle("workLink", ({ rig, node, previous, open }) => {
 		if (
@@ -587,7 +696,10 @@ function openWindow(diagnostics) {
 	});
 	handle(
 		"conversation",
-		({ page, action, key, acknowledged, provider, text, choice }, sender) => {
+		(
+			{ page, action, key, acknowledged, provider, text, choice, edit },
+			sender,
+		) => {
 			if (page !== null && !validPage(page)) throw new Error("Missing page");
 			let request;
 			const { preview, inventory: snapshot } = forms.get(sender) ?? {};
@@ -601,7 +713,7 @@ function openWindow(diagnostics) {
 						!acknowledged.every((id) => valid(id))
 					)
 						throw new Error("Invalid start");
-					request = { action, key, text, acknowledged, choice };
+					request = { action, key, text, acknowledged, choice, edit };
 					break;
 				case "browse":
 					request = { action };

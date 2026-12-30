@@ -60,7 +60,7 @@ test("Nodes counts Markdown tasks, shares the menu and returns to the folded bra
 	await button("Back").click();
 	await expect(button("Unfold Coast")).toBeVisible();
 	await button("New conversation on Coast").click();
-	await expect(win.locator(".node-start textarea")).toBeFocused();
+	await expect(win.locator(".ready-chat textarea")).toBeFocused();
 	await d.close();
 });
 

@@ -30,6 +30,7 @@ pub enum Snapshot {
     Caller {
         id: String,
         nodes: Vec<i64>,
+        home: Option<i64>,
         source: Bound,
     },
     Sidebar(Vec<Attachment>),
@@ -111,6 +112,7 @@ impl Query {
                 };
                 Snapshot::Caller {
                     nodes: placement(&tx, &id)?.nodes,
+                    home: super::home::visible_home(&tx, &id)?,
                     source: cli::saved_bound(&tx, &id)?,
                     id,
                 }

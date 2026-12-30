@@ -17,6 +17,8 @@ export function inside(
 	{ node, ended }: Pick<NodeMiddle, "node" | "ended">,
 	rows: Conversation[],
 	now: number,
+	visitors = new Set<string>(),
+	main = new Set<string>(),
 ) {
 	const here: Conversation[] = [];
 	const recent: Conversation[] = [];
@@ -28,7 +30,7 @@ export function inside(
 	function place(row: Conversation, section?: Conversation[]) {
 		const done = row.activity === "Done";
 		if (row.nodes.some((path) => path.at(-1)?.id === node.id)) {
-			if (!done) section = here;
+			if (!done || main.has(row.id)) section = here;
 			else
 				section =
 					row.since !== null && now - row.since < 3 * 86400 ? recent : older;
@@ -55,7 +57,22 @@ export function inside(
 	}
 	const newest = (a: Conversation, b: Conversation) =>
 		(b.since ?? 0) - (a.since ?? 0);
-	add("Here now", here);
+	const visiting = new Set<string>();
+	const current = branches(here);
+	function classify(row: Conversation, away: boolean) {
+		if (away) visiting.add(row.id);
+		for (const child of current.children.get(row.id) ?? [])
+			classify(child, away);
+	}
+	for (const root of current.roots) classify(root, visitors.has(root.id));
+	add(
+		"Conversations",
+		here.filter((r) => !visiting.has(r.id)),
+	);
+	add(
+		"Also working here",
+		here.filter((r) => visiting.has(r.id)),
+	);
 	add("Finished lately", recent.sort(newest), "line");
 	add("Moved elsewhere", moved);
 	add("Older", older.sort(newest), "older");

@@ -105,6 +105,9 @@ function initialDocument({ id, body }: Page) {
 	};
 }
 
+import { MainChat, NodeSummary } from "./nodes/Home";
+import { Titles } from "./nodes/Titles";
+
 function Editor({
 	page,
 	sessions,
@@ -339,24 +342,6 @@ function NodeBody({
 			<div className="side-middle" inert={workspace.frozen(page.id)}>
 				<NodePage
 					node={{ kind: "node", id: String(page.id), name: nameOf(page) }}
-					draft={workspace.beginning(page.id)}
-					launch={
-						flank || passive
-							? undefined
-							: (request, check) => workspace.launch(page.id, request, check)
-					}
-					open={(target) => {
-						if (workspace.active?.id !== page.id) return;
-						workspace.panel(page.id, target.id);
-						requestAnimationFrame(() => {
-							if (document.activeElement?.closest(".node-start"))
-								document
-									.querySelector<HTMLTextAreaElement>(
-										'.here .chat textarea[aria-label="Message"]',
-									)
-									?.focus({ preventScroll: true });
-						});
-					}}
 					heading={
 						<div className="page-heading">
 							<input
@@ -384,6 +369,12 @@ function NodeBody({
 									}
 								}}
 							/>
+							<Titles
+								key={page.id}
+								workspace={workspace}
+								page={page}
+								disabled={passive}
+							/>
 							<Marks target={target} />
 							{catalog !== undefined && (
 								<AppAction node={page.id} catalog={catalog} />
@@ -391,6 +382,21 @@ function NodeBody({
 						</div>
 					}
 				>
+					{!flank && (
+						<MainChat
+							workspace={workspace}
+							node={page.id}
+							disabled={passive || !workspace.canManage}
+						/>
+					)}
+					{!flank && (
+						<NodeSummary
+							key={page.id}
+							node={page.id}
+							workspace={workspace}
+							disabled={passive}
+						/>
+					)}
 					{issue && (
 						<div role="alert" className="app-notice">
 							{issue}

@@ -451,18 +451,10 @@
 	}
 }
 
-/* Keep the editor visible as the draft composer grows below it. */
+/* Keep the native view inside its allocated space. */
 .side-middle:has([data-application]) {
 	container: app-pane / size;
 }
-.node-page:has([data-application]) .node-start textarea {
-	max-height: clamp(40px, 100cqh - 160px, 30vh);
-}
-.node-page:has(.app-slot, [data-app-drawer]) .node-start textarea {
-	max-height: max(40px, 20cqh);
-}
-/* The native view cannot be clipped by an outer scrolling pane. In a short
-   window, give it the composer's space and keep a direct way back. */
 @container app-pane (max-height: 470px) {
 	.node-copy:has([data-application]) {
 		min-height: 108px;
@@ -477,11 +469,8 @@
 	.node-documents[data-application] .document-tools button {
 		height: 28px;
 	}
-	.node-work:has(.app-slot, [data-app-drawer]) .node-start:not(:focus-within) {
-		height: 0;
-		overflow: hidden;
-		padding-block: 0;
-		border: none;
+	.node-work:has(.app-slot, [data-app-drawer]) :is(.node-summary, .main-chat) {
+		display: none;
 	}
 	.node-documents .document-tools .app-conversations {
 		display: flex;
@@ -501,9 +490,6 @@
 	}
 }
 @media (max-height: 470px) {
-	.node-work:has([data-application]) .node-start {
-		padding-block: 4px;
-	}
 	.desktop .node-work:not([data-flank]):has(.app-slot, [data-app-drawer]) {
 		grid-template-rows: minmax(0, 1fr);
 		padding-bottom: 0;
