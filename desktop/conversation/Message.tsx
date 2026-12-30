@@ -7,25 +7,35 @@ import { Reference } from "../reference";
 import { Delivered } from "../writing/Mail";
 import type { Item, Part, ReaderProps, Message as Speech } from "./contract";
 import { peer } from "./contract";
+import { edge, useStream } from "./Stream";
 
 type Links = Pick<ReaderProps, "links" | "open">;
+function LiveMarkdown({ text, ...links }: Links & { text: string }) {
+	const shown = useStream(text);
+	return <Markdown {...links} text={shown} live />;
+}
 export const Markdown = memo(function Markdown({
 	text,
+	live,
 	links,
 	open,
-}: Links & { text: string }) {
-	function render(tokens: Token[]): ReactNode {
+}: Links & { text: string; live?: boolean }) {
+	function render(tokens: Token[], tail = false): ReactNode {
 		// Tokens have no persistent IDs. Their positions refer only to this source.
 		return Array.from(tokens.entries(), ([offset, t]) => (
-			<Fragment key={offset}>{element(t)}</Fragment>
+			<Fragment key={offset}>
+				{element(t, tail && offset === tokens.length - 1)}
+			</Fragment>
 		));
 	}
-	function element(t: Token): ReactNode {
+	function element(t: Token, tail: boolean): ReactNode {
 		const children = () =>
 			"tokens" in t && t.tokens
-				? render(t.tokens)
+				? render(t.tokens, tail)
 				: "text" in t
-					? t.text
+					? tail && t.type === "text"
+						? edge(t.text)
+						: t.text
 					: t.raw;
 		switch (t.type) {
 			case "space":
@@ -116,7 +126,7 @@ export const Markdown = memo(function Markdown({
 	}
 	// A deeply nested file must not take down the editor that opened it.
 	try {
-		return render(marked.lexer(text, { breaks: true, gfm: true }));
+		return render(marked.lexer(text, { breaks: true, gfm: true }), live);
 	} catch {
 		return <pre>{text}</pre>;
 	}
@@ -207,6 +217,8 @@ export function Message({
 			{Array.from(parts.entries(), ([i, part]) =>
 				part.kind === "image" ? (
 					<Attachment key={i} part={part} />
+				) : item.writing && item.from === "agent" ? (
+					<LiveMarkdown key={i} text={part.text} links={links} open={open} />
 				) : (
 					<Markdown key={i} text={part.text} links={links} open={open} />
 				),

@@ -256,6 +256,59 @@ export function Conversation({
 	const returning = useRef(places?.get(id));
 	const later = panel?.later;
 	const head = useRef(panel?.head);
+	const glide = useRef<number | null>(null);
+	const lastItem = turns.at(-1)?.items.at(-1);
+	const streaming = lastItem?.kind === "message" && !!lastItem.writing;
+	// The paced message grows between provider events. Follow those layout
+	// changes only while pinned. A manual scroll immediately takes priority.
+	useLayoutEffect(() => {
+		const el = log.current;
+		if (!el || !streaming || later || panel?.hidden || !el.firstElementChild)
+			return;
+		let frame = 0;
+		let previous = 0;
+		const advance = (now: number) => {
+			frame = 0;
+			if (!follow.current || glide.current !== el.scrollTop) {
+				glide.current = null;
+				return;
+			}
+			const distance = el.scrollHeight - el.clientHeight - el.scrollTop;
+			const dt = now - previous;
+			previous = now;
+			if (
+				distance <= 2 ||
+				dt > 200 ||
+				matchMedia("(prefers-reduced-motion: reduce)").matches
+			) {
+				el.scrollTop = el.scrollHeight;
+				// The final scroll event can arrive after another line has wrapped.
+				glide.current = el.scrollTop;
+				return;
+			}
+			el.scrollTop += Math.max(1, distance * (1 - Math.exp(-dt / 70)));
+			glide.current = el.scrollTop;
+			frame = requestAnimationFrame(advance);
+		};
+		const resize = new ResizeObserver(() => {
+			if (
+				!follow.current ||
+				frame ||
+				el.scrollHeight - el.clientHeight <= el.scrollTop
+			)
+				return;
+			glide.current = el.scrollTop;
+			previous = performance.now();
+			frame = requestAnimationFrame(advance);
+		});
+		resize.observe(el);
+		resize.observe(el.firstElementChild);
+		return () => {
+			resize.disconnect();
+			cancelAnimationFrame(frame);
+			glide.current = null;
+		};
+	}, [streaming, panel?.hidden, later]);
 	const latest = useCallback(() => {
 		const el = log.current;
 		if (el) el.scrollTop = el.scrollHeight;
@@ -265,6 +318,7 @@ export function Conversation({
 	const syncPosition = useCallback(() => {
 		const el = log.current;
 		if (!el) return;
+		glide.current = null;
 		const top = el.getBoundingClientRect().top;
 		const list = Array.from(
 			el.querySelectorAll<HTMLElement>(".work-scroll[data-list]"),
@@ -392,7 +446,13 @@ export function Conversation({
 			}
 			returning.current = undefined;
 		}
-		if ((turns.length || panel) && follow.current && !later) latest();
+		if (
+			(turns.length || panel) &&
+			follow.current &&
+			!later &&
+			glide.current === null
+		)
+			latest();
 	}, [turns, first, later, latest, panel, syncPosition, places, id]);
 	const { reason, name, since, watch } = conversation;
 	const [inbox, setInbox] = useState(false);
@@ -535,10 +595,13 @@ export function Conversation({
 			<div className="read-viewport" hidden={inbox || panel?.hidden}>
 				<section
 					className="read-log history"
+					data-streaming={streaming && !away}
 					aria-label="Messages"
 					ref={log}
 					data-earlier={earlier ? "" : undefined}
-					onScroll={syncPosition}
+					onScroll={(e) => {
+						if (glide.current !== e.currentTarget.scrollTop) syncPosition();
+					}}
 				>
 					<div className="read-content">
 						{!turns.length && (

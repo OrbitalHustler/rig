@@ -1250,6 +1250,46 @@ test("Chat follows one turn, preserves its anchor and ignores an old stream", as
 	await expect
 		.poll(() => page.evaluate(() => window.subscriptions.length))
 		.toBe(1);
+	// One provider burst should paint in order across multiple frames.
+	const burst =
+		"The ferry leaves the north bank at noon. ".repeat(3) +
+		"\n\nThe return service leaves from the next landing. ".repeat(2);
+	const live = log.locator('[data-writing="true"]');
+	await page.evaluate(
+		(text) => window.emit({ item: "burst", delta: text }),
+		burst,
+	);
+	await expect(live).toContainText("The");
+	const first = await live.textContent();
+	assert.ok(burst.startsWith(first) && first.length < burst.length);
+	await expect(live).toHaveText(burst);
+	await expect
+		.poll(() =>
+			log.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight),
+		)
+		.toBeLessThan(3);
+	await log.evaluate((el) => {
+		el.scrollTop -= 100;
+	});
+	await expect(page.locator(".read-latest")).toBeVisible();
+	const parked = await log.evaluate((el) => el.scrollTop);
+	await page.evaluate(() =>
+		window.emit({
+			item: "burst",
+			delta: "\n\n**Next stop** 🚢. The landing is on the left.",
+		}),
+	);
+	await expect(live.locator("strong")).toHaveText("Next stop");
+	await expect(live).toContainText("on the left.");
+	assert.equal(await log.evaluate((el) => el.scrollTop), parked);
+	await page.locator(".read-latest").click();
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	await page.evaluate(
+		(text) => window.emit({ item: "reduced", delta: text }),
+		burst.repeat(2),
+	);
+	await expect(live).toHaveText(burst.repeat(2), { timeout: 800 });
+	await page.emulateMedia({ reducedMotion: "no-preference" });
 	await page.evaluate(() => window.emit({ item: "live", delta: "First " }));
 	await expect(log.locator('[data-writing="true"]')).toHaveText("First");
 	await page.evaluate(() => {
