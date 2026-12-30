@@ -230,12 +230,13 @@ test("managed directories isolate duplicate siblings and profiles and explain Cl
 	]) {
 		if (dir === second) {
 			await close();
+			// The model catalog resolves the account as soon as the window opens.
+			flag("switch", false);
 			win = await launch(dir);
 		}
 		await create();
 		await title().fill("Plan");
 		if (id === "2") flag("switch");
-		else if (dir === second) flag("switch", false);
 		await click("All conversations");
 		await click("+ New");
 		await click("New Claude");

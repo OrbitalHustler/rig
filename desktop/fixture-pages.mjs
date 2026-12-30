@@ -351,6 +351,7 @@ function account(home) {
 	writeFileSync(
 		join(bin, "claude"),
 		`#!/bin/sh
+IFS= read -r request || exit 1
 echo '{"response":{"request_id":"catalog","response":{"models":[{"value":"opus","displayName":"Opus","supportedEffortLevels":["medium","high"]}]}}}'
 `,
 		{ mode: 0o700 },
