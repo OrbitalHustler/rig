@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { isPreview } from "./navigation";
 import { revealTab } from "./reveal";
 import "./tab-bar.css";
@@ -18,20 +18,13 @@ export function TabBar({
 	setSearch: (b: boolean) => void;
 }) {
 	const { navigation, pages, collapsed, canNavigate } = workspace;
-	const tabs = navigation.visible;
+	const tabs = navigation.visible.filter((id) => typeof id !== "number");
 	const [notice, report] = useState("");
 	const [rename, edit] = useState<(typeof tabs)[number]>();
 	const chats = new Map(workspace.conversations.map((row) => [row.key, row]));
 
-	const tree = indexTree(pages, collapsed);
-	function path(page: Page) {
-		return [...tree.ancestors(page.id)]
-			.reverse()
-			.map((id) => tree.byId.get(id))
-			.filter((p) => p !== undefined)
-			.map(nameOf)
-			.join("  ›  ");
-	}
+	const active = workspace.active;
+	const path = active ? nodePath(indexTree(pages, collapsed), active) : "";
 	useLayoutEffect(() => {
 		if (!canNavigate) setSearch(false);
 
@@ -167,6 +160,11 @@ export function TabBar({
 				>
 					All
 				</button>
+				{active && (
+					<div className="node-path" title={path}>
+						{path}
+					</div>
+				)}
 				<div
 					className="frame-tabs tabs"
 					role="tablist"
@@ -176,19 +174,16 @@ export function TabBar({
 					}}
 				>
 					{tabs.map((id) => {
-						const page = typeof id === "number" ? tree.byId.get(id) : undefined;
 						const file = isPreview(id) ? id.slice(5) : undefined;
 						const row =
 							typeof id === "string" ? chats.get(id.slice(5)) : undefined;
 						const name =
 							navigation.names.get(id) ??
 							file?.split("/").pop() ??
-							(page
-								? nameOf(page)
-								: (row?.name ??
-									(row ? `Codex #${row.number}` : "Unavailable")));
+							row?.name ??
+							(row ? `Codex #${row.number}` : "Unavailable");
 						const current = navigation.selected === id;
-						const failed = page && workspace.drafts.failed.has(page.id);
+
 						return (
 							<div
 								ref={current ? revealTab : null}
@@ -196,23 +191,11 @@ export function TabBar({
 								className={current ? "frame-tab tab current" : "frame-tab tab"}
 							>
 								{rename === id ? (
-									<input
-										aria-label="Tab name"
-										defaultValue={name}
-										ref={selectName}
-										onKeyDown={(e) => {
-											if (e.nativeEvent.isComposing) return;
-											if (e.key === "Escape") {
-												e.currentTarget.value = name;
-												edit(undefined);
-											}
-											if (e.key === "Enter") e.currentTarget.blur();
-										}}
-										onBlur={(e) => {
-											edit(undefined);
-											if (e.target.value !== name)
-												workspace.nameTab(id, e.target.value);
-										}}
+									<TabName
+										workspace={workspace}
+										id={id}
+										name={name}
+										close={() => edit(undefined)}
 									/>
 								) : (
 									<button
@@ -220,21 +203,13 @@ export function TabBar({
 										role="tab"
 										onDoubleClick={() => workspace.canManage && edit(id)}
 										aria-selected={current}
-										title={
-											page
-												? `${path(page)}${page.parent === null ? "" : "  ›  "}${name} · #${page.id}`
-												: (file ?? `${name} · #${row?.number ?? "?"}`)
-										}
+										title={file ?? `${name} · #${row?.number ?? "?"}`}
 										onClick={() => workspace.selectTab(id)}
 										onAuxClick={(e) => {
 											if (e.button === 1) workspace.closeTab(id);
 										}}
 									>
-										{failed ? (
-											<strong aria-hidden="true">!</strong>
-										) : (
-											<Icon name={page || file ? "page" : "chat"} />
-										)}
+										<Icon name={file ? "page" : "chat"} />
 										<span>
 											{name}
 											{file && workspace.updatedPreviews.has(file) && (
@@ -349,4 +324,152 @@ export function TabBar({
 
 function selectName(el: HTMLInputElement | null) {
 	el?.select();
+}
+
+function nodePath(
+	tree: ReturnType<typeof indexTree>,
+	page: Page,
+	name = nameOf(page),
+) {
+	return [
+		...Array.from(tree.ancestors(page.id))
+			.reverse()
+			.map((id) => tree.byId.get(id))
+			.filter((p) => p !== undefined)
+			.map(nameOf),
+		name,
+	].join("  ›  ");
+}
+
+export function RecentNodes({
+	workspace,
+	pages,
+	now,
+}: {
+	workspace: Workspace;
+	pages: Page[];
+	now: number;
+}) {
+	const { navigation, collapsed } = workspace;
+	const tree = indexTree(workspace.pages, collapsed);
+	const [rename, edit] = useState<number>();
+	const list = useRef<HTMLDivElement>(null);
+	// Keep stable slots for Alt+number and undo. Chromium follows visual order for keyboard traversal.
+	const order = new Map(
+		Array.from(navigation.recent.keys(), (id, i) => [id, -i - 1]),
+	);
+	const selected = navigation.selected;
+	const visited =
+		typeof selected === "number" ? navigation.recent.get(selected) : undefined;
+	useLayoutEffect(() => {
+		if (
+			typeof selected === "number" &&
+			visited !== undefined &&
+			list.current?.parentElement
+		)
+			list.current.parentElement.scrollTop = 0;
+	}, [selected, visited]);
+	return (
+		<div
+			ref={list}
+			className="recent-nodes"
+			role="tablist"
+			aria-orientation="vertical"
+			aria-label="Recent nodes"
+		>
+			{pages.map((page) => {
+				const id = page.id;
+				const name = navigation.names.get(id) ?? nameOf(page);
+				const current = navigation.selected === id;
+				const timestamp = navigation.recent.get(id);
+				const minutes = timestamp
+					? Math.floor((now - timestamp / 1000) / 60)
+					: 0;
+				const age =
+					minutes < 1
+						? "now"
+						: minutes < 60
+							? `${minutes}m`
+							: minutes < 1440
+								? `${Math.floor(minutes / 60)}h`
+								: `${Math.floor(minutes / 1440)}d`;
+				return (
+					<div
+						key={id}
+						className={current ? "tab current" : "tab"}
+						style={{ order: order.get(id) }}
+					>
+						{rename === id ? (
+							<TabName
+								workspace={workspace}
+								id={id}
+								name={name}
+								close={() => edit(undefined)}
+							/>
+						) : (
+							<button
+								type="button"
+								role="tab"
+								aria-selected={current}
+								title={`${nodePath(tree, page, name)} · #${id}`}
+								onClick={() => workspace.select(id)}
+								onDoubleClick={() => workspace.canManage && edit(id)}
+								onAuxClick={(e) => {
+									if (e.button === 1) workspace.closeTab(id);
+								}}
+							>
+								{workspace.drafts.failed.has(id) ? (
+									<strong aria-hidden="true">!</strong>
+								) : (
+									<Icon name="history" />
+								)}
+								<span>{name}</span>
+							</button>
+						)}
+						{timestamp && <small aria-hidden="true">{age}</small>}
+						<button
+							type="button"
+							title="Remove from recent nodes"
+							aria-label={`Close ${name}`}
+							onClick={() => workspace.closeTab(id)}
+						>
+							<Icon name="close" />
+						</button>
+					</div>
+				);
+			})}
+		</div>
+	);
+}
+
+function TabName({
+	workspace,
+	id,
+	name,
+	close,
+}: {
+	workspace: Workspace;
+	id: import("./navigation").Tab;
+	name: string;
+	close: () => void;
+}) {
+	return (
+		<input
+			aria-label="Tab name"
+			defaultValue={name}
+			ref={selectName}
+			onKeyDown={(e) => {
+				if (e.nativeEvent.isComposing) return;
+				if (e.key === "Escape") {
+					e.currentTarget.value = name;
+					close();
+				}
+				if (e.key === "Enter") e.currentTarget.blur();
+			}}
+			onBlur={(e) => {
+				close();
+				if (e.target.value !== name) workspace.nameTab(id, e.target.value);
+			}}
+		/>
+	);
 }

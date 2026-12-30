@@ -164,7 +164,7 @@ export function Rail({
 							? null
 							: (items ?? (
 									<p>
-										{i === 3
+										{name === "Workspaces"
 											? "No active workspaces"
 											: `No ${name.toLowerCase()} yet`}
 									</p>

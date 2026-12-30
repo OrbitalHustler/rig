@@ -517,3 +517,42 @@
 	min-width: 0;
 	border-bottom-right-radius: 0;
 }
+
+/* Keep a row accessible in each section even in a short window. */
+@media (max-height: 480px) {
+	.desktop .rail {
+		overflow-y: auto;
+		overflow-x: hidden;
+		scrollbar-width: none;
+	}
+	.desktop .rail-find {
+		margin-block: 3px;
+		height: 28px;
+	}
+	.desktop .rail-label,
+	.desktop .rail-label button {
+		height: 23px;
+	}
+	.desktop .rail > section {
+		min-height: 52px;
+	}
+	.desktop .rail > section:has(nav) {
+		min-height: 64px;
+	}
+	.desktop .rail > section:has(.recent-nodes) {
+		min-height: 78px;
+	}
+	.desktop .rail > section[data-folded="true"] {
+		min-height: 23px;
+	}
+	.recent-nodes [role="tab"] {
+		padding-block: 4px;
+		font-size: 12px;
+		line-height: 18px;
+	}
+}
+@media (max-width: 680px) {
+	.recent-nodes [role="tab"] svg {
+		display: none;
+	}
+}

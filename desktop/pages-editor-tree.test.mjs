@@ -475,6 +475,14 @@ test("only the space below the tree accepts a root-end drop", async (t) => {
 	win = await launch();
 	await expect(rows().first()).toHaveText("Atlas");
 
+	await win
+		.getByRole("button", { name: "Fill sidebar with Nodes", exact: true })
+		.click();
+	await win.locator(".rail").evaluate(async (rail) => {
+		await Promise.all(
+			rail.getAnimations({ subtree: true }).map((a) => a.finished),
+		);
+	});
 	const space = await nav().boundingBox();
 	const tree = await nav().locator("ul").first().boundingBox();
 	const bottom = tree.y + tree.height - space.y;
@@ -570,6 +578,7 @@ test("tabs, Go to anything and history track moved descendants across restart an
 	let win = await launch();
 	await win.locator("button.page").first().click();
 	const tabs = () => win.getByRole("tab");
+	const recent = () => win.getByRole("tablist", { name: "Recent nodes" });
 	const row = (id) => win.locator(`#page-${id}`);
 	const button = (name) => win.getByRole("button", { name, exact: true });
 	const selected = async (id, text) => {
@@ -580,6 +589,16 @@ test("tabs, Go to anything and history track moved descendants across restart an
 			new RegExp(`#${id}$`),
 		);
 		await expect(win.locator(".tab.current")).toBeInViewport({ ratio: 1 });
+		await expect(win.locator(".frame-top [role=tab]")).toHaveCount(0);
+		await expect
+			.poll(() =>
+				recent().evaluate(
+					(list) =>
+						list.querySelector(".current").getBoundingClientRect().top -
+						list.getBoundingClientRect().top,
+				),
+			)
+			.toBe(0);
 	};
 	await row(3).click({ button: "middle" });
 	await row(3).click({ button: "middle" });
@@ -682,4 +701,57 @@ test("tabs, Go to anything and history track moved descendants across restart an
 		db.prepare("SELECT parent_id FROM pages WHERE id=2").get().parent_id,
 		null,
 	);
+});
+
+test("Recent nodes scroll independently, resize and remember visit order", async (t) => {
+	const d = desktop(t);
+	seedTree(
+		t,
+		d.profile,
+		d.database,
+		Array.from({ length: 18 }, (_, i) => [
+			i + 1,
+			`node${i}`,
+			`Node ${i + 1}`,
+			"",
+			null,
+		]),
+	);
+	let win = await d.launch();
+	const region = () =>
+		win.getByRole("region", { name: "Recent nodes", exact: true });
+	const list = () => region().locator(".rail-items");
+	const top = () => region().getByRole("tab", { name: "Node 3", exact: true });
+	for (let i = 1; i <= 18; i++) await win.locator(`#page-${i}`).click();
+	const tree = win.getByRole("navigation");
+	const before = await tree.evaluate((el) => el.scrollTop);
+	await top().scrollIntoViewIfNeeded();
+	await expect
+		.poll(() => list().evaluate((el) => el.scrollTop))
+		.toBeGreaterThan(0);
+	assert.equal(await tree.evaluate((el) => el.scrollTop), before);
+	await top().click();
+	await expect(region().getByRole("tab")).toHaveCount(18);
+	await expect(top()).toBeInViewport({ ratio: 1 });
+	const divider = region().getByRole("button", {
+		name: "Resize above Recent nodes",
+	});
+	const box = await divider.boundingBox();
+	const height = (await list().boundingBox()).height;
+	await win.mouse.move(box.x + 20, box.y + 3);
+	await win.mouse.down();
+	await win.mouse.move(box.x + 20, box.y - 47);
+	await win.mouse.up();
+	await expect
+		.poll(async () => (await list().boundingBox()).height)
+		.toBeGreaterThan(height + 35);
+	await d.close();
+	win = await d.launch();
+	await expect(top()).toBeInViewport({ ratio: 1 });
+	await expect
+		.poll(async () =>
+			Math.abs((await top().boundingBox()).y - (await list().boundingBox()).y),
+		)
+		.toBeLessThan(2);
+	await d.close();
 });

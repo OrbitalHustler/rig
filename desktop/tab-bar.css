@@ -3,9 +3,6 @@
 	align-items: center;
 	min-width: 0;
 }
-.frame-tabs .tab.current button:first-child svg {
-	color: var(--accent);
-}
 .tab strong {
 	color: #ffbe91;
 }
@@ -101,4 +98,74 @@
 	footer:has([role="alert"]) span {
 		display: none;
 	}
+}
+.node-path {
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	color: #b5becb;
+	border-left: 1px solid #292b31;
+	padding-inline: 12px;
+}
+.recent-nodes {
+	display: flex;
+	flex-direction: column;
+	reading-flow: flex-visual;
+	overflow-anchor: none;
+}
+.recent-nodes .tab {
+	position: relative;
+	display: flex;
+	align-items: center;
+	border-radius: 6px;
+	font-size: 13.5px;
+}
+.recent-nodes .tab:hover {
+	background: #24272d;
+}
+.recent-nodes .tab.current {
+	background: #1b2b42;
+	color: #bad6ff;
+}
+.recent-nodes [role="tab"] {
+	flex: 1;
+	height: auto;
+	min-height: 31px;
+	align-items: flex-start;
+	line-height: 19px;
+	text-align: left;
+	overflow-wrap: anywhere;
+	padding: 6px 3px 6px 9px;
+}
+.recent-nodes [role="tab"] svg {
+	margin-top: 1px;
+	color: #969dab;
+}
+.recent-nodes .current svg {
+	color: inherit;
+}
+.recent-nodes small {
+	position: absolute;
+	right: 6px;
+	font-size: 11px;
+	pointer-events: none;
+}
+.recent-nodes button:last-child {
+	opacity: 0;
+	padding: 6px 8px;
+}
+.recent-nodes .tab:is(:hover, :focus-within) small {
+	visibility: hidden;
+}
+.recent-nodes .tab:is(:hover, :focus-within) button:last-child {
+	opacity: 1;
+}
+.recent-nodes input {
+	flex: 1;
+	padding-left: 9px;
+}
+
+.frame-tabs .tab.current button:first-child svg {
+	color: var(--accent);
 }

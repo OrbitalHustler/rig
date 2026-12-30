@@ -7,6 +7,7 @@ import { FolderList, folders, openFolder } from "../folders";
 import { Icon } from "../icon";
 import { Marks } from "../marks";
 import { NodeTree, type ShowMenu } from "../node-tree";
+import { RecentNodes } from "../tab-bar";
 import type { Workspace } from "../workspace";
 import { Editor } from "./Panels";
 import { Rail } from "./Rail";
@@ -30,6 +31,7 @@ export function Side({
 	const close = () => edit(undefined);
 	const scope = scopes[workspace.spaces.indexOf(workspace.current)];
 	const rail = navigation.rail;
+	const recent = navigation.tabs;
 	const roots = folders(workspace).filter(
 		(f) =>
 			workspace.all ||
@@ -257,6 +259,18 @@ export function Side({
 								alerts={alerts}
 							/>
 						),
+					},
+					{
+						name: "Recent nodes",
+						count: recent.length,
+						items: recent.length ? (
+							<RecentNodes
+								key={scope.id}
+								workspace={workspace}
+								pages={recent}
+								now={now}
+							/>
+						) : null,
 					},
 					{
 						name: "Workspaces",

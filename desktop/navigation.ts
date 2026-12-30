@@ -94,6 +94,7 @@ type Side = { open?: string; extra: { target: Target; source: Target }[] };
 export type Layout = {
 	reading?: [string, import("./conversation/Conversation").ReadingPlace][];
 	second?: { currentSpace: string; views: Layout[] };
+	recent?: [number, number][];
 	history?: Pick<State, "back" | "forward">;
 	choice?: import("./frame/spaces").Choice;
 	sides?: [string, Side][];
@@ -118,9 +119,13 @@ export class Navigation {
 		forward: [],
 	};
 	private strip: {
+		recent: Map<number, number>;
 		names: Map<Tab, string>;
 		closed?: { tab: Tab; index: number; name?: string };
-	} = { names: new Map() };
+	} = { names: new Map(), recent: new Map() };
+	get recent() {
+		return this.strip.recent;
+	}
 	private peer?: Navigation;
 	get names() {
 		return this.strip.names;
@@ -139,7 +144,7 @@ export class Navigation {
 		peer.state.tabs = this.state.tabs;
 	}
 	place = { tree: 0 } as { tree: number; focus?: string };
-	readonly rail: import("./frame/Rail").Sizing = { folded: [3], folders: true };
+	readonly rail: import("./frame/Rail").Sizing = { folded: [4], folders: true };
 	readonly collapsed = new Set<number>();
 	get selected() {
 		return this.state.selected;
@@ -238,6 +243,7 @@ export class Navigation {
 			reading: [...this.reading],
 			journals: [...this.journals],
 			rail: this.rail,
+			recent: [...this.recent],
 			names: [...this.names].filter(([id]) => !isPreview(id)),
 			sides: [...this.sides],
 		};
@@ -247,10 +253,22 @@ export class Navigation {
 		if (!layout) return;
 		for (const [id, place] of layout.reading ?? []) this.reading.set(id, place);
 		Object.assign(this.rail, layout.rail);
-		if (!layout.rail?.folders) {
-			this.rail.folded = [...new Set([...(this.rail.folded ?? []), 3])];
-			this.rail.folders = true;
-		}
+		if (!layout.recent) {
+			// Workspaces moved down one slot when Recent nodes joined the rail.
+			const shift = (i: number) => (i === 3 ? 4 : i);
+			const rail = this.rail;
+			rail.folded = (rail.folded ?? []).map(shift);
+			if (!layout.rail?.folders && !rail.folded.includes(4))
+				rail.folded.push(4);
+			if (rail.full !== undefined) rail.full = shift(rail.full);
+			if (rail.sizes) {
+				const sizes = rail.sizes.slice();
+				const nodes = sizes.length >= 3 ? 2 : 1;
+				sizes[nodes] /= 2;
+				sizes.splice(nodes, 0, sizes[nodes]);
+				rail.sizes = sizes;
+			}
+		} else this.strip.recent = new Map(layout.recent);
 		if (restore && layout.history) {
 			Object.assign(this.state, layout.history);
 		}
@@ -290,7 +308,18 @@ export class Navigation {
 			this.collapsed.delete(parent);
 	}
 	private send(action: Action) {
+		const previous = this.selected;
 		this.state = reduce(this.state, action);
+		if (action.kind === "close" && typeof action.tab === "number")
+			this.recent.delete(action.tab);
+		if (
+			typeof this.selected === "number" &&
+			(previous !== this.selected ||
+				(action.kind === "visit" && !action.background))
+		) {
+			this.recent.delete(this.selected);
+			this.recent.set(this.selected, Date.now());
+		}
 		if (this.peer) {
 			if (action.kind === "close")
 				this.peer.state = reduce(this.peer.state, action);

@@ -1139,7 +1139,7 @@ export class Workspace {
 			if (!layout?.spaces && layout?.rail) {
 				const rail = this.navigation.rail;
 				if (rail.folded)
-					rail.folded = rail.folded.map((i) => (i === 3 ? 3 : i + 1));
+					rail.folded = rail.folded.map((i) => (i === 4 ? 4 : i + 1));
 				if (rail.full !== undefined) rail.full++;
 				if (rail.sizes) rail.sizes.unshift(75);
 			}
