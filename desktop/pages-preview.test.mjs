@@ -1,6 +1,7 @@
 import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import { expect } from "@playwright/test";
 import { busyConversation } from "./fixture-pages.mjs";
 
@@ -80,5 +81,41 @@ test("chat opens interactive local previews", async (t) => {
 	await expect(win.getByRole("tab", { name: "notes.html" })).toHaveCount(1);
 	await expect(field).toHaveValue("Keep my draft");
 	await win.getByRole("img", { name: "Shot" }).click();
+	await expect(win.locator(".preview-pane:visible img")).toBeVisible();
+});
+
+test("chat opens local file URLs for links and inline images", async (t) => {
+	const { d, win, daemon, end } = await busyConversation(t);
+	const dir = join(d.profile, "nodes", "142");
+	mkdirSync(dir, { recursive: true });
+	const file = join(dir, "implemented.png");
+	copyFileSync("desktop/rig.png", file);
+	const encoded = join(dir, "example #1.png");
+	copyFileSync(file, encoded);
+	const outside = join(d.profile, "private.png");
+	copyFileSync(file, outside);
+	const [thread] = daemon.threads.values();
+	const text = [
+		`[See the implemented UI](${pathToFileURL(file)})`,
+		`![Example](${pathToFileURL(encoded)})`,
+		`[Outside](${pathToFileURL(outside)})`,
+		"[Remote](file://server/share/image.png)",
+	].join("\n\n");
+	end({
+		items: [
+			...thread.turns[0].items,
+			{ type: "agentMessage", phase: "final_answer", text },
+		],
+	});
+	const link = (name) => win.getByRole("link", { name, exact: true });
+	await expect(link("See the implemented UI")).toBeVisible();
+	await expect(win.getByRole("img", { name: "Example" })).toBeVisible();
+	await expect(link("Remote")).toHaveCount(0);
+	await link("Outside").click();
+	await expect(win.getByText("Preview unavailable")).toBeVisible();
+	await link("See the implemented UI").click();
+	await expect(
+		win.getByRole("tab", { name: "implemented.png", selected: true }),
+	).toBeVisible();
 	await expect(win.locator(".preview-pane:visible img")).toBeVisible();
 });

@@ -20,7 +20,7 @@ Choose **Show files → Git** to inspect checkouts recorded during work on this 
 
 ## Links in chat
 
-Use ordinary Markdown links and images. Relative paths start in the conversation’s working directory. Rig accepts local HTML and raster images in that directory or the profile’s nodes and conversations folders. Web links open in the default browser.
+Use ordinary Markdown links and images. Relative paths start in the conversation’s working directory. Absolute paths and local `file:///` URLs work too. Rig accepts local HTML and raster images in that directory or the profile’s nodes and conversations folders. Web links open in the default browser.
 
 Click an HTML link to run a mockup in a sandboxed tab. The mockup can use scripts, temporary browser storage and supported web assets under its own folder. Network resources, symlinks and files over 32 MiB are unavailable. Use the tab menu to reload, open in the browser, reveal the file or copy its path.
 

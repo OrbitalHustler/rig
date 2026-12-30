@@ -16,8 +16,18 @@ export const LinkContext = createContext<{
 	cwd: string;
 } | null>(null);
 function local(href: string) {
-	if (!href || /^(?:[a-z][\w+.-]*:|#|\/\/)/i.test(href)) return;
 	try {
+		if (/^file:\//i.test(href)) {
+			const url = new URL(href);
+			if (
+				url.host ||
+				url.pathname.startsWith("//") ||
+				/%2f/i.test(url.pathname)
+			)
+				return;
+			return decodeURIComponent(url.pathname);
+		}
+		if (!href || /^(?:[a-z][\w+.-]*:|#|\/\/)/i.test(href)) return;
 		return decodeURIComponent(href.split(/[?#]/)[0]);
 	} catch {
 		return;
