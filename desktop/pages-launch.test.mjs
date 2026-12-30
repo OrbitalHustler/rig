@@ -320,10 +320,11 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 		win.getByRole("button", { name, exact: true }).click();
 	await create();
 	await title().fill("Authentication");
-	await win.locator(".node-start textarea").fill("Check the draft");
-	await expect(win.locator("form.node-start")).toContainText("Codex offline");
-	await expect(win.locator(".node-start button[type=submit]")).toBeDisabled();
-	await expect(win.locator(".node-start textarea")).toHaveValue(
+	await win.locator(".make-conversation").click();
+	await win.locator(".ready-chat textarea").fill("Check the draft");
+	await expect(win.locator(".ready-chat")).toContainText("Codex offline");
+	await expect(win.locator(".ready-chat .write-send")).toBeDisabled();
+	await expect(win.locator(".ready-chat textarea")).toHaveValue(
 		"Check the draft",
 	);
 	const daemon = await sharedDaemon(t, home);
@@ -344,13 +345,13 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 			.all();
 	daemon.fault = "home";
 	await writeOnNode(win, "Check the draft");
-	await expect(win.locator(".node-start [role=status]")).toContainText(
+	await expect(win.locator(".ready-chat [role=status]")).toContainText(
 		/Codex|started/,
 	);
 	assert.deepEqual(rows(), []);
 	daemon.fault = "config";
 	await writeOnNode(win, "Check the draft");
-	await expect(win.locator(".node-start [role=status]")).toContainText(
+	await expect(win.locator(".ready-chat [role=status]")).toContainText(
 		/Check the Rig executable/,
 	);
 	assert.deepEqual(rows(), []);
@@ -366,9 +367,10 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 		"Codex",
 	].entries()) {
 		await seedChat(win, provider.toLowerCase());
+		if (index === 3) await win.locator(".more-here").click();
 		await expect(
 			win
-				.getByRole("group", { name: `${provider} #${index + 1}`, exact: true })
+				.getByRole("group", { name: `${provider} #${index + 3}`, exact: true })
 				.locator(".session-open"),
 		).toBeVisible();
 	}
@@ -403,47 +405,47 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 	await win.getByRole("tab").nth(1).click();
 	await expect(title()).toHaveValue("Renderer");
 	await expect(body()).toHaveText("Private body marker");
-	assert.deepEqual(rows().slice(0, 4), original);
-	assert.equal(rows()[4].session, null);
-	await expect(win.getByRole("button", { name: /Codex #5/ })).toBeDisabled();
+	assert.deepEqual(rows().slice(1, 5), original);
+	assert.equal(rows()[0].session, null);
+	await expect(win.getByRole("button", { name: /Codex #2/ })).toBeDisabled();
 	const check = async (identity) => {
 		const more = win.locator(".more-here").filter({ hasText: /\d+ more/ });
 		if (await more.isVisible()) await more.click();
 		await rowAction(win, identity);
 	};
-	await check("Codex #5");
+	await check("Codex #2");
 	await expect(win.getByText(/still uncertain/)).toBeVisible();
 	await writeOnNode(win, "Check this too");
-	await expect(win.locator(".node-start button[type=submit]")).toHaveText(
+	await expect(win.getByRole("button", { name: "Start another" })).toHaveText(
 		"Start another",
 	);
 	assert.equal(daemon.threads.size, 3);
 	daemon.fault = "id";
-	await check("Codex #2");
+	await check("Codex #4");
 	await expect(win.getByText(/Session unavailable/)).toBeVisible();
 	daemon.fault = "";
-	await check("Codex #4");
+	await check("Codex #6");
 	await expect(win.getByText(/Codex thread found/)).toBeVisible();
 	assert.equal(
 		daemon.calls.findLast((call) => !call.observer).params.threadId,
 		original[3].session,
 	);
 	await win.locator("#page-1").click();
-	await expect(win.locator(".session")).toHaveCount(0);
+	await expect(win.locator(".session")).toHaveCount(1);
 	await win.locator("#page-2").click();
 	daemon.fault = "stall";
 	await writeOnNode(win, "Start a different task");
 	await click("Start another");
-	await expect(win.getByText(/Codex launch uncertain/)).toBeVisible({
-		timeout: 8000,
+	await expect(win.getByText(/Codex launch uncertain/)).toHaveCount(2, {
+		timeout: 9000,
 	});
-	await check("Claude #1");
+	await check("Claude #3");
 	await expect(win.getByText(/Live session found/)).toBeVisible();
 	assert.equal(daemon.threads.size, 4);
 	daemon.fault = "lost-name";
 	await writeOnNode(win, "One further task");
 	await click("Start another");
-	await expect(win.getByText(/Codex launch uncertain/)).toBeVisible();
+	await expect(win.getByText(/Codex launch uncertain/)).toHaveCount(3);
 	await close();
 	win = await reopenTab(await launch(), 1);
 	assert.equal(rows()[6].session, null);
@@ -451,14 +453,14 @@ test("Codex and Claude stay distinct through page changes, lost receipts and res
 		[...daemon.threads.values()].at(-1).name,
 		`rig-${rows()[6].rig}`,
 	);
-	await check("Codex #7");
+	await check("Codex #8");
 	await expect(win.getByText(/still uncertain/)).toBeVisible();
 	assert.equal(daemon.threads.size, 5);
 	assert.doesNotMatch(
 		JSON.stringify(daemon.calls),
 		/Private body marker|Rendering shaders|Renderer/,
 	);
-	const folders = rows()
+	const folders = [...original, rows()[0], ...rows().slice(5)]
 		.filter((row) => row.provider === "codex")
 		.map((row) => join(profile, row.cwd));
 	for (const [i, call] of daemon.calls
@@ -605,11 +607,15 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 		win.getByRole("button", { name: /Claude .*Uncertain/ }),
 	).toBeDisabled();
 	await shot("claude-uncertain");
+	await win.locator(".make-conversation").click();
 	await win
-		.locator(".node-start select[aria-label=Model]")
+		.locator(".ready-chat select[aria-label=Model]")
 		.selectOption("claude/opus");
+	await expect(
+		win.getByRole("group", { name: "Claude #4", exact: true }),
+	).toBeVisible();
 	await writeOnNode(win, "Check before launching");
-	await expect(win.locator(".node-start button[type=submit]")).toHaveText(
+	await expect(win.getByRole("button", { name: "Start another" })).toHaveText(
 		"Start another",
 	);
 	assert.deepEqual(
@@ -648,6 +654,7 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 	await shot("claude-list");
 	await resize(560, 360);
 	await shot("claude-narrow");
+	await win.getByRole("button", { name: "Close conversation" }).click();
 	flag("remap");
 	await rowAction(win, "Claude #2", "Open in Herdr ↗");
 	await expect(win.getByText(/Session unavailable/)).toBeVisible();
@@ -661,7 +668,7 @@ test("Claude launches stay on their page and uncertain replies never relaunch", 
 	).cwd;
 	await expect(
 		win
-			.getByRole("group", { name: "Claude #4", exact: true })
+			.getByRole("group", { name: "Claude #5", exact: true })
 			.locator(".session-open"),
 	).toBeVisible();
 	assert.equal(inventory()[3].cwd, fourth);
@@ -728,11 +735,10 @@ test("Rig keeps explicit defaults across drafts and blocks a retired model", asy
 	const daemon = await sharedDaemon(t, d.home);
 	const w = await d.launch();
 	await d.create();
+	await w.locator(".make-conversation").click();
 	const gear = w.getByRole("button", { name: "Conversation defaults" });
 	const dialog = w.getByRole("dialog", { name: "Conversation defaults" });
-	const effort = w.locator(
-		"form.node-start select[aria-label='Reasoning effort']",
-	);
+	const effort = w.locator(".ready-chat select[aria-label='Reasoning effort']");
 	await expect(effort).toHaveValue("medium");
 	await gear.click();
 	await dialog.getByLabel("Codex Reasoning effort").selectOption("high");
@@ -742,16 +748,17 @@ test("Rig keeps explicit defaults across drafts and blocks a retired model", asy
 	await expect(effort).toHaveValue("high");
 	await effort.selectOption("medium");
 	await d.create();
+	await w.locator(".make-conversation").click();
 	await expect(effort).toHaveValue("high");
 	daemon.model = "gpt-replacement";
 	await gear.click();
 	await expect(dialog).toContainText("Choose an available model");
 	await dialog.getByText("Cancel").click();
-	await w.locator("form.node-start textarea").fill("Stay here");
-	await expect(w.locator("form.node-start button[type=submit]")).toBeDisabled();
+	await w.locator(".ready-chat textarea").fill("Stay here");
+	await expect(w.locator(".ready-chat .write-send")).toBeDisabled();
 	await gear.click();
 	await dialog.getByLabel("Codex Model").selectOption("codex/gpt-replacement");
 	await dialog.getByText("Save defaults").click();
-	await expect(w.locator("form.node-start button[type=submit]")).toBeEnabled();
+	await expect(w.locator(".ready-chat .write-send")).toBeEnabled();
 	await d.close();
 });

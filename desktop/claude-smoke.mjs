@@ -20,6 +20,7 @@ await app.evaluate(({ BrowserWindow }) =>
 win.on("pageerror", (e) => console.error(e));
 try {
 	await win.getByRole("button", { name: "New node" }).first().click();
+	await win.locator(".make-conversation").click();
 	await win.getByRole("button", { name: "Conversation defaults" }).click();
 	const settings = win.getByRole("dialog", { name: "Conversation defaults" });
 	await settings.getByLabel("Start with").selectOption("claude");
@@ -43,7 +44,7 @@ try {
 	await expect(win.getByLabel("Model", { exact: true })).toHaveValue(opus);
 	await win.getByLabel("Model", { exact: true }).selectOption(sonnet);
 	await win.getByLabel("Reasoning effort").selectOption("medium");
-	const field = win.locator(".node-start textarea");
+	const field = win.locator(".ready-chat textarea");
 	await field.fill("FIRST-QUESTION");
 
 	await field.press("Enter");

@@ -711,9 +711,11 @@ async function seedChat(win, provider = "codex", inspect = () => {}) {
 }
 
 async function writeOnNode(win, words) {
-	const field = win.locator(".node-start textarea");
+	if (!(await win.locator(".ready-chat").count()))
+		await win.locator(".make-conversation").click();
+	const field = win.locator(".ready-chat textarea");
 	await field.fill(words);
-	await expect(win.locator(".node-start button[type=submit]")).toBeEnabled();
+	await expect(win.locator(".ready-chat .write-send")).toBeEnabled();
 	await field.press("Enter");
 }
 

@@ -6,6 +6,7 @@ import { expect } from "@playwright/test";
 import { openRenderer } from "./renderer-fixture.mjs";
 
 function fixture({
+	homes,
 	unnamed,
 	teams,
 	reported,
@@ -284,6 +285,45 @@ function fixture({
 			return { outcome: window.result };
 		},
 	};
+	if (homes) {
+		pages[0].title = "Claude support";
+		pages[0].body =
+			"Send a message to Claude from the node editor. Keep replies and drafts together.";
+		Object.assign(rows[0], {
+			home: 1,
+			main: true,
+			name: "Claude integration",
+			beginning: 1,
+		});
+		Object.assign(rows[1], { home: 1, name: "Protocol investigation" });
+		Object.assign(rows[2], { home: 2, name: "Architect" });
+		pages[1].title = "Architecture";
+		let sequence = 0;
+		let lockedTitles = [];
+		window.pages.snapshot = async () => ({
+			...(await window.pages.list()),
+			rows: structuredClone(rows),
+			sequence,
+			lockedTitles,
+			proposals: { 1: ["Claude conversations in Rig"] },
+		});
+		window.pages.organize = async (change) => {
+			if (change.action === "choose")
+				for (const r of rows) r.main = r.key === change.rig;
+			if (change.action === "lockNode")
+				lockedTitles = change.locked ? [change.node] : [];
+			window.refreshList(++sequence);
+			return true;
+		};
+		window.pages.suggestTitles = async (request) => {
+			window.lastNames = request;
+			return [
+				"Claude chat support",
+				"Claude in the editor",
+				"Conversations with Claude",
+			];
+		};
+	}
 	if (teams) {
 		pages[0].title = "Live pages";
 		pages[0].body = "Check the page sequence and migration tests.";
@@ -396,6 +436,9 @@ function fixture({
 			});
 	}
 	if (inside) {
+		window.pages.models = async () => ({
+			models: [{ id: "test", name: "Test model", efforts: ["high"] }],
+		});
 		pages[0].title = "Coastal walks";
 		pages[0].body =
 			"## North shore\n\nAllow an hour for the crossing. Leave time for the walk up to the lighthouse.\n\n## Winter edition\n\n- [x] Check the coastal path\n- [ ] Confirm the last ferry\n- [ ] Update the map\n\nThe old harbour path is closed after heavy rain.";
@@ -404,10 +447,27 @@ function fixture({
 		dashboard.lastTurns = { 41: { at: 1 } };
 		dashboard.settled = { 41: null };
 		dashboard.checkedIds = ["41"];
+		window.pages.snapshot = window.pages.list;
+		window.pages.organize = async ({ rig, node }) => {
+			rows.push({
+				key: rig,
+				number: 102,
+				home: node,
+				main: true,
+				ready: node,
+				bound: false,
+				provider: "codex",
+				name: pages[0].title,
+				nodes: [],
+				cwd: "",
+			});
+			return true;
+		};
 		window.writes = 0;
 		window.pages.conversation = async (request) => {
 			if (request.action === "write") {
 				window.writes++;
+				rows.pop();
 				const now = Math.floor(Date.now() / 1000);
 				for (const [number, name, activity, line] of [
 					[
@@ -2141,7 +2201,7 @@ for (const width of [1440, 760])
 		};
 		const dir = mkdtempSync(resolve("artifacts/node-"));
 		console.log(dir);
-		const box = p.locator(".node-start textarea");
+		const box = p.locator(".ready-chat textarea");
 		const list = p.locator(".here");
 		await p.locator("#page-1").click();
 		await expect(list.locator(".older button")).toHaveText(/Older · 1/);
@@ -2153,13 +2213,14 @@ for (const width of [1440, 760])
 		await expect(list).toContainText("No conversations found");
 		await find.fill("41");
 		await expect(list.locator(".session-open")).toContainText("Earlier survey");
+		await p.locator(".make-conversation").click();
 		await box.fill("Check the winter ferry timetable");
 		await p.locator("#page-2").click();
-		await expect(box).toHaveValue("");
+		await expect(box).toHaveCount(0);
 		await p.locator("#page-1").click();
 		await expect(box).toHaveValue("Check the winter ferry timetable");
 		await box.press("Enter");
-		await expect(p.locator("form.node-start")).toContainText("Check launch");
+		await expect(p.locator(".ready-chat")).toContainText("Check launch");
 		await expect(list).toContainText("Older · 1");
 		if (width === 760) {
 			await p.evaluate(() => {
@@ -2172,15 +2233,13 @@ for (const width of [1440, 760])
 			await expect(list.locator(".session-open").first()).toContainText(
 				"Check the winter ferry timetable",
 			);
-			await expect(box).toBeEditable();
-			await expect(box).toHaveValue("");
-			await list.locator(".session-open").first().click();
+			await expect(box).toHaveCount(0);
 		} else {
 			await p.locator("#page-2").click();
 			await p.locator("#page-1").click();
 			await p.getByRole("button", { name: "Check launch" }).click();
 		}
-		await expect(box).toHaveValue("");
+		await expect(box).toHaveCount(0);
 		await expect(p.locator(".started-on")).toContainText(
 			"Started on: Coastal walks #1",
 		);
@@ -2189,15 +2248,12 @@ for (const width of [1440, 760])
 		);
 		await expect(list.locator(".chat")).toBeVisible();
 		await expect(
-			list
-				.locator(".chat button")
-				.filter({ hasText: /^Send$/ })
-				.last(),
+			list.getByRole("button", { name: "Send", exact: true }),
 		).toBeInViewport({ ratio: 1 });
 		await shot("launched");
 		await list.getByRole("button", { name: "Close conversation" }).click();
 		await expect(list.locator("h2")).toHaveText([
-			"Here now",
+			"Conversations",
 			"Finished lately",
 			"Moved elsewhere",
 		]);
@@ -2310,7 +2366,8 @@ for (const accepted of [false, true])
 				});
 			};
 		});
-		const box = p.locator(".node-start textarea");
+		const box = p.locator(".ready-chat textarea");
+		await p.locator(".make-conversation").click();
 		await box.fill("Review Friday's timetable");
 		await box.press("Enter");
 		await p.waitForFunction(() => !!window.releaseStart);
@@ -2323,9 +2380,7 @@ for (const accepted of [false, true])
 			accepted,
 		);
 		if (accepted) return;
-		await expect(p.locator("form.node-start")).toContainText(
-			"Cannot start now.",
-		);
+		await expect(p.locator(".ready-chat")).toContainText("Cannot start now.");
 		await expect(box).toBeEditable();
 		await expect(box).toHaveValue("Review Friday's timetable");
 	});
@@ -2338,7 +2393,8 @@ test("an unsaved node draft blocks close and retries the latest edit", async (t)
 		{ inside: true },
 	);
 	await p.locator("#page-1").click();
-	const field = p.locator("form.node-start textarea");
+	await p.locator(".make-conversation").click();
+	const field = p.locator(".ready-chat textarea");
 	await p.evaluate(() => {
 		window.pages.nodeDraft = async () => {
 			throw Error("Disk full");
@@ -2818,4 +2874,103 @@ test("A folded team keeps the path to a nested approval", async (t) => {
 	await expect(rail).toHaveCount(8);
 	await p.getByRole("button", { name: "Hide workers of Rig pilot #1" }).click();
 	await expect(rail.nth(2)).toContainText("Migration tests");
+});
+
+test("Main keeps drafts with their recipients and title hints never apply without a choice", async (t) => {
+	const { page: p, errors } = await openRenderer(
+		t,
+		{ width: 1380, height: 815 },
+		fixture,
+		{ homes: true, extra: 1 },
+	);
+	await p.locator("#page-1").click();
+	const main = p.getByLabel("Main conversation");
+	const draft = p.locator(".here .chat textarea");
+	const openMain = p.locator(".main-chat button");
+	await openMain.click();
+	await expect(main).toHaveValue("a");
+	await expect(
+		p.getByRole("heading", { name: "Also working here" }),
+	).toBeVisible();
+	await expect(draft).toBeEditable();
+	await draft.fill("Keep this with Claude integration");
+	await main.selectOption("b");
+	await expect(main).toHaveValue("b");
+	await expect(draft).toHaveValue("Keep this with Claude integration");
+	await openMain.click();
+	await expect(draft).toHaveValue("");
+	await main.selectOption("a");
+	await expect(main).toHaveValue("a");
+	await openMain.click();
+	await expect(draft).toHaveValue("Keep this with Claude integration");
+	await p.screenshot({ path: "artifacts/home-main.png" });
+	await p.getByLabel("Suggest titles for this node").click();
+	const dialog = p.getByRole("dialog", { name: "Title suggestions" });
+	await dialog.getByLabel("Naming hint").fill("Emphasize chat");
+	await dialog.getByText("Try again", { exact: true }).click();
+	await expect(
+		dialog.getByText("Claude chat support", { exact: true }),
+	).toBeVisible();
+	await expect(p.getByLabel("Node title", { exact: true })).toHaveValue(
+		"Claude support",
+	);
+	await p.screenshot({ path: "artifacts/home-titles.png" });
+	await dialog.getByText("Close", { exact: true }).click();
+	await p.evaluate(() => {
+		window.pages.suggestTitles = () =>
+			new Promise((resolve) => {
+				window.releaseNames = resolve;
+			});
+	});
+	await p.getByLabel("Suggest titles for this node").click();
+	await dialog.getByText("Try again", { exact: true }).click();
+	await p.waitForFunction(() => !!window.releaseNames);
+	await p.evaluate(async () => {
+		await window.pages.organize({ action: "lockNode", node: 1, locked: true });
+		window.releaseNames(["Late suggestion"]);
+	});
+	await expect(dialog.getByRole("alert")).toContainText("lock changed");
+	await expect(dialog.getByText("Late suggestion")).toHaveCount(0);
+	await dialog.getByText("Close", { exact: true }).click();
+	await expect(p.getByLabel("Unlock title for this node")).toBeVisible();
+	await expect(p.getByLabel("Suggest titles for this node")).toHaveCount(0);
+	await p.setViewportSize({ width: 760, height: 740 });
+	await p.screenshot({ path: "artifacts/home-small.png" });
+	assert.deepEqual(errors, []);
+});
+
+test("Title reader filters repeated, multiline and unchanged names in a single call", async () => {
+	const { default: suggest } = await import("./title-reader.cjs");
+	const input = {
+		evidence: { title: "Rough" },
+		hint: "Keep short",
+		previous: ["Old idea"],
+	};
+	let calls = 0;
+	const result = await suggest(
+		input,
+		new AbortController().signal,
+		async (words, signal, prompt) => {
+			calls++;
+			assert.deepEqual(JSON.parse(words), input);
+			assert.equal(signal.aborted, false);
+			assert.equal(prompt.outputSchema.additionalProperties, false);
+			return {
+				answer: {
+					titles: [
+						"Rough",
+						"First ",
+						"First",
+						"bad\nname",
+						null,
+						"Second",
+						"Third",
+						"Fourth",
+					],
+				},
+			};
+		},
+	);
+	assert.equal(calls, 1);
+	assert.deepEqual(result, ["First", "Second", "Third"]);
 });

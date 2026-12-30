@@ -343,7 +343,7 @@ export function Documents({
 									flushSync(() => set("note"));
 									pane
 										?.querySelector<HTMLElement>(
-											".node-start textarea, .here button:enabled",
+											".here .chat textarea, .here .make-conversation",
 										)
 										?.focus();
 								}}

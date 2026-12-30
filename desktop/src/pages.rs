@@ -129,15 +129,18 @@ impl Pages {
             "sequence": versions::sequence(&tx)?,
             "tree": read_tree(&tx)?,
             "rows": crate::conversations::summaries(&tx)?,
+            "reviews":crate::conversations::review::saved(&tx)?,
+            "proposals":crate::conversations::titles::proposals(&tx)?,
+            "lockedTitles": tx.prepare("SELECT node FROM node_title_lock")?.query_map([],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?,
             "apps": crate::apps::catalog(&tx)?,
         });
         if initial {
             value["layout"] = json!(self.layout()?);
-            let mut drafts = tx.prepare("SELECT node,request,text FROM node_draft")?;
+            let mut drafts = tx.prepare("SELECT edit,request,text FROM node_draft")?;
             let starts = drafts
                 .query_map([], |r| {
                     Ok((
-                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(0)?,
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
                     ))

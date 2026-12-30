@@ -158,7 +158,23 @@ def migrate(tree, path, version, baseline):
         return migrated
 
 
-def rehearse(source, previous, candidate, opening=True):
+def expect_draft_chats(path, baseline, old, new):
+    # Schema 25 gives each old node draft an identity in node order. Predict
+    # the entire two added rows from the *old* copy before candidate startup.
+    if not (21 <= old < 25 and new == 25):
+        return
+    with closing(read(path)) as db:
+        number, = db.execute("SELECT coalesce(max(number),0) FROM conversations").fetchone()
+        for request, name in db.execute("""SELECT request,substr(trim(title),1,96)
+                FROM node_draft JOIN pages ON pages.id=node ORDER BY node"""):
+            number += 1
+            row = (number, request, "conversations/" + request, "", "", None, None, None, "codex", None)
+            baseline["conversations"].add(hashlib.sha256(repr(row).encode()).digest())
+            if name:
+                baseline["conversation_names"].add(hashlib.sha256(repr((request, name)).encode()).digest())
+
+
+def rehearse(source, previous, candidate, opening=True, rollback=None):
     with TemporaryDirectory() as tmp:
         path = Path(tmp) / "profile/pages.sqlite"
         path.parent.mkdir()
@@ -166,6 +182,12 @@ def rehearse(source, previous, candidate, opening=True):
             src.backup(dst)
         old, new = deploy.schema(previous), deploy.schema(candidate)
         baseline = inspect(path, old)
+        if rollback is not None:
+            # Restoring the backup also restores the pre-migration row sets.
+            rollback.update(baseline)
+            for table in ("conversations", "conversation_names"):
+                baseline[table] = baseline[table].copy()
+        expect_draft_chats(path, baseline, old, new)
         if opening:
             deploy.trial(previous, path, old)
             print("Previous release opened the copy", flush=True)
@@ -278,6 +300,7 @@ def release():
                 step = "private rehearsal"
                 rehearse(deploy.database(profile), previous, candidate)
                 baseline = {}
+                rollback = {}
 
                 was_open = False
                 checking = False
@@ -287,7 +310,7 @@ def release():
                     nonlocal step, backup, was_open, checking
                     was_open = bool(editor)
                     step, backup = "final backup", path
-                    baseline.update(rehearse(path, previous, candidate, opening=False))
+                    baseline.update(rehearse(path, previous, candidate, opening=False, rollback=rollback))
                     require(not any(profile.glob(".draft-*.json")), "Recover loose drafts first")
                     print("Final backup verified", flush=True)
                     step = "outgoing scan"
@@ -313,7 +336,7 @@ def release():
                             failed = step
                             step = f"rollback after {failed}"
                             deploy.rollback_to(current, profile, state.active, lock)
-                            health(profile, previous, baseline)
+                            health(profile, previous, rollback)
                             verified = previous
                             step = failed
                             print("Previous release restored and checked", flush=True)

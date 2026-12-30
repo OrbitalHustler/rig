@@ -29,15 +29,16 @@ pub(super) struct Job {
     pub cursor: Option<String>,
     pub window: Option<u64>,
     pub nodes: Value,
+    pub naming: Value,
 }
 
 fn nodes_for(db: &Connection, rig: &str) -> Result<Value> {
     let mut q = db.prepare(
         "WITH candidates(node) AS (
-        SELECT node FROM links WHERE rig=?1 UNION SELECT page FROM publication WHERE rig=?1)
+        SELECT node FROM links WHERE rig=?1 UNION SELECT node FROM conversation_home WHERE rig=?1 UNION SELECT page FROM publication WHERE rig=?1)
         SELECT p.id,p.title,p.revision,l.id,l.ended IS NULL AND l.id IS NOT NULL,l.source,
          l.first_turn,l.last_turn,s.line,s.at,
-         (SELECT turn FROM publication WHERE page=p.id AND rig=?1 ORDER BY revision DESC LIMIT 1)
+         (SELECT turn FROM publication WHERE page=p.id AND rig=?1 ORDER BY revision DESC LIMIT 1),EXISTS(SELECT 1 FROM node_title_lock WHERE node=p.id),coalesce((SELECT epoch FROM node_epoch WHERE node=p.id),0)
         FROM candidates c JOIN pages p ON p.id=c.node
         LEFT JOIN links l ON l.id=(SELECT max(id) FROM links WHERE rig=?1 AND node=c.node)
         LEFT JOIN node_status s ON s.node=c.node WHERE p.deleted IS NULL ORDER BY p.id",
@@ -48,7 +49,7 @@ fn nodes_for(db: &Connection, rig: &str) -> Result<Value> {
         "revision":r.get::<_,i64>(2)?,"visit":r.get::<_,Option<i64>>(3)?,"open":r.get::<_,bool>(4)?,
         "source":r.get::<_,Option<String>>(5)?,"first":r.get::<_,Option<String>>(6)?,
         "last":r.get::<_,Option<String>>(7)?,"status":r.get::<_,Option<String>>(8)?,
-        "updated":r.get::<_,Option<u64>>(9)?,"editTurn":r.get::<_,Option<String>>(10)?}),
+        "updated":r.get::<_,Option<u64>>(9)?,"editTurn":r.get::<_,Option<String>>(10)?,"titleLocked":r.get::<_,bool>(11)?,"epoch":r.get::<_,i64>(12)?}),
         )
     })?;
     Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
@@ -66,6 +67,7 @@ fn next(db: &Connection) -> Result<Option<Job>> {
     let imported = r.get(4)?;
     Ok(Some(Job {
         nodes: nodes_for(db, &rig)?,
+        naming:db.query_one("SELECT (SELECT name FROM conversation_names WHERE rig=?1),EXISTS(SELECT 1 FROM chat_title_lock WHERE rig=?1),coalesce((SELECT epoch FROM chat_epoch WHERE rig=?1),0)",[&rig],|r|Ok(json!({"title":r.get::<_,Option<String>>(0)?,"locked":r.get::<_,bool>(1)?,"epoch":r.get::<_,i64>(2)?})))?,
         rig,
         root: r.get(1)?,
         thread: r.get(2)?,
@@ -87,6 +89,8 @@ struct Change {
     last: usize,
     reason: String,
     status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
 }
 
 fn line(s: &str) -> bool {
@@ -102,7 +106,10 @@ fn apply(db: &Connection, job: &Job, messages: &[Message], c: &Change) -> Result
         .find(|n| n["node"] == c.node)
         .context("Unknown node")?;
     ensure!(
-        n["source"] != "manual" && c.first <= c.last && c.last < messages.len() && line(&c.reason)
+        (n["source"] != "manual" || c.action == "status")
+            && c.first <= c.last
+            && c.last < messages.len()
+            && line(&c.reason)
     );
     let first = &messages[c.first];
     let last = &messages[c.last];
@@ -136,6 +143,15 @@ fn apply(db: &Connection, job: &Job, messages: &[Message], c: &Change) -> Result
         "status" if c.status.is_some() => (),
         _ => anyhow::bail!("Invalid visit"),
     }
+    let proposal = c
+        .title
+        .as_deref()
+        .and_then(|t| SavedName::cli(t).ok())
+        .map(|n| n.0)
+        .filter(|t| n["titleLocked"] == false && n["title"] != *t);
+    db.execute("INSERT INTO node_observation(node,rig,at,fact,proposed) VALUES(?,?,unixepoch(),?,?)
+       ON CONFLICT(node,rig) DO UPDATE SET at=excluded.at,fact=excluded.fact,proposed=excluded.proposed",
+       params![c.node,rig,c.status.as_ref().unwrap_or(&c.reason),proposal])?;
     if let Some(status) = &c.status {
         ensure!(line(status));
         db.execute(
@@ -170,7 +186,19 @@ fn finish(
         due=CASE WHEN generation!=?2 THEN unixepoch()+300 END
         WHERE rig=?3 AND cursor IS ?4 AND EXISTS(SELECT 1 FROM conversations WHERE rig=?3 AND session=?5)",
         params![cursor,job.generation,job.rig,job.cursor,job.thread])?==1);
-    let changed = !changes.is_empty();
+    let mut changed = !changes.is_empty();
+    if job.naming["locked"] == false
+        && let Some(title) = reply["conversationTitle"]
+            .as_str()
+            .and_then(|s| SavedName::cli(s).ok())
+        && job.naming["title"] != title.0
+    {
+        changed |= tx.execute("INSERT INTO chat_proposal(rig,proposed)
+          SELECT ?1,?2 WHERE NOT EXISTS(SELECT 1 FROM chat_title_lock WHERE rig=?1)
+          AND (SELECT name FROM conversation_names WHERE rig=?1) IS ?3 AND coalesce((SELECT epoch FROM chat_epoch WHERE rig=?1),0)=?4
+          ON CONFLICT(rig) DO UPDATE SET proposed=excluded.proposed WHERE proposed<>excluded.proposed",
+          params![job.rig,title.0,job.naming["title"].as_str(),job.naming["epoch"].as_i64()])?>0;
+    }
     let outcome = if changed {
         "applied"
     } else if messages.is_empty() {
@@ -267,7 +295,7 @@ mod tests {
             text: "aside".into(),
             at: 10,
         }];
-        let reply = json!({"changes":[{"node":126,"action":"visit","first":0,"last":0,"reason":"Deferred"}]});
+        let reply = json!({"conversationTitle":"Review support","changes":[{"node":126,"title":"Switch accounts","action":"visit","first":0,"last":0,"reason":"Deferred"}]});
         let mut invalid = reply.clone();
         invalid["changes"]
             .as_array_mut()
@@ -279,6 +307,15 @@ mod tests {
         schedule(&db, "a", 381, false, None)?;
         assert!(finish(&mut db, &job, &msg, &reply, &Value::Null)?);
         assert!(deadline(&db)?.is_some());
+        assert_eq!(titles::proposals(&db)?["126"], json!(["Switch accounts"]));
+        assert_eq!(
+            db.query_one(
+                "SELECT proposed FROM chat_proposal WHERE rig='a'",
+                [],
+                |r| r.get::<_, String>(0)
+            )?,
+            "Review support"
+        );
         assert!(finish(&mut db, &job, &msg, &reply, &Value::Null).is_err());
         assert_eq!(work::stretches(&db, "a")?.len(), 2);
         schedule(&db, "a", 410, true, None)?;

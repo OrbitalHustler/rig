@@ -174,9 +174,11 @@ export function directory(
 				return [];
 			const heading = when ? group(when) : "Date unknown";
 			const earlier = new Set(row.stretches?.map((s) => s.node));
-			for (const id of row.nodes) earlier.delete(id);
+			const current = new Set(row.nodes);
+			if (row.home) current.add(row.home);
+			for (const id of current) earlier.delete(id);
 			const nodes =
-				[...row.nodes, ...earlier]
+				[...current, ...earlier]
 					.map((id) => {
 						if (!tree.byId.has(id)) return "Put away";
 						const path = [id, ...tree.ancestors(id)]

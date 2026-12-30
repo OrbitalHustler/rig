@@ -63,7 +63,8 @@ test("Files keeps the note, draft and selected path through changes and node swi
 	writeFileSync(denied, "private");
 	chmodSync(denied, 0);
 	symlinkSync(d.database, join(folder, "outside"));
-	const chat = w.locator("form.node-start textarea");
+	await w.locator(".make-conversation").click();
+	const chat = w.locator(".ready-chat textarea");
 	await chat.fill("Check the tide");
 	await w
 		.locator(".document-tree summary")

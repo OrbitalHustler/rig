@@ -442,18 +442,19 @@ test("external children refresh in order without disturbing the editor or previe
 	flag("lost");
 	flag("hidden");
 	assert.match((await seedChat(win, "claude")).message, /Launch uncertain/);
+	await win.locator(".make-conversation").click();
 	await win
-		.locator(".node-start select[aria-label=Model]")
+		.locator(".ready-chat select[aria-label=Model]")
 		.selectOption("claude/opus");
 	await writeOnNode(win, "Review");
-	const approval = win.locator(".node-start button[type=submit]");
+	const approval = win.getByRole("button", { name: "Start another" });
 	await approval.focus();
 	add("Third");
 	await expect(rows()).toHaveText(["Root", "Alpha", "Zulu", "Third"]);
 	await expect(approval).toHaveText("Start another");
 	await expect(approval).toBeFocused();
 	await shot("external-children");
-	await win.locator(".node-start textarea").fill("");
+	await win.locator(".ready-chat textarea").fill("");
 	await click("Collapse Root");
 	add("Fourth");
 	add("Other", null);

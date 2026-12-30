@@ -43,7 +43,8 @@ test("paste into node and chat, restore draft and hand image to Codex", async (t
 		await field.press("Control+v");
 		await expect(w.locator(".screenshots img").first()).toBeVisible();
 	};
-	const start = () => w.locator("form.node-start textarea");
+	const start = () => w.locator(".ready-chat textarea");
+	await w.locator(".make-conversation").click();
 	await start().fill("Fix this");
 	await paste(start());
 	await expect(start()).toHaveValue("Fix this");

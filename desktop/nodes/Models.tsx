@@ -118,6 +118,20 @@ export function refreshModels() {
 function useCatalog() {
 	useSyncExternalStore(subscribe, () => version);
 }
+// Schema 25 converts the single saved node draft into a chat. Only that
+// original draft can claim a model choice stored under the old node ID.
+export function draftChoice(key: string, legacyNode?: number) {
+	const id = `rig.model.${key}`;
+	const choice = read<Choice>(id);
+	if (choice || !legacyNode) return choice;
+	const old = `rig.model.${legacyNode}`;
+	const prior = read<Choice>(old);
+	if (prior) {
+		localStorage.setItem(id, JSON.stringify(prior));
+		localStorage.removeItem(old);
+	}
+	return prior;
+}
 export function useSelection(
 	node: string,
 	override?: Choice,
@@ -126,10 +140,7 @@ export function useSelection(
 	useCatalog();
 	const d = defaults();
 	const choice =
-		override ??
-		(provider
-			? d[provider]
-			: (read<Choice>(`rig.model.${node}`) ?? d[d.provider]));
+		override ?? (provider ? d[provider] : (draftChoice(node) ?? d[d.provider]));
 	return { choice, ready: valid(choice) };
 }
 function effortName(e: string) {

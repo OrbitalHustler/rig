@@ -15,7 +15,7 @@ use std::{
 };
 
 pub const USAGE: &str =
-    "rig conversation add (WHO | --name NAME [--provider codex|claude] [--model MODEL] [--effort LEVEL]) --why TEXT --request-id UUID [--profile DIR]
+    "rig conversation add (WHO | --name NAME [--node ID] [--provider codex|claude] [--model MODEL] [--effort LEVEL]) --why TEXT --request-id UUID [--profile DIR]
 rig conversation send WHO|up|user [TEXT] --why TEXT --request-id UUID [--profile DIR]
 rig conversation wait [WHO...] [--in 20m] [--profile DIR] [--request-id UUID]
 rig conversation read [WHO] [--profile DIR] [--request-id UUID]
@@ -92,6 +92,8 @@ pub(super) fn unique_binding(db: &Connection, root: &str, thread: &str) -> Resul
 
 #[derive(serde::Serialize)]
 struct Caller {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    home: Option<i64>,
     id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     page: Option<i64>,
@@ -205,6 +207,7 @@ fn origin(store: &Store, access: Access) -> Result<Option<(Caller, Bound)>> {
         id,
         source: link,
         nodes,
+        home,
     } = result
     else {
         bail!("Expected caller")
@@ -217,6 +220,7 @@ fn origin(store: &Store, access: Access) -> Result<Option<(Caller, Bound)>> {
     Ok(Some((
         Caller {
             id,
+            home,
             page: single(&nodes).copied(),
             nodes,
             profile: store.path.clone(),
@@ -520,6 +524,10 @@ pub struct ConversationList {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct ListItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    home: Option<i64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    main: bool,
     pub id: String,
     pub number: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -546,7 +554,7 @@ impl super::RollbackReader {
         check_schema(&tx)?;
         let source = super::NAMED_ROWS;
         let mut query = tx.prepare(&format!(
-            "SELECT rig,number,name,pilot FROM {source}
+            "SELECT rig,number,name,pilot,EXISTS(SELECT 1 FROM main_chat m JOIN pages p ON p.id=m.node WHERE m.rig=conversations.rig AND p.deleted IS NULL) FROM {source}
          WHERE session IS NOT NULL AND (provider='codex' OR rig IN (SELECT rig FROM see)) ORDER BY number"
         ))?;
         let mut rows = query.query([])?;
@@ -554,18 +562,21 @@ impl super::RollbackReader {
         while let Some(row) = rows.next()? {
             let id = row.get_ref(0)?.as_str()?;
             let place = placement(&tx, id)?;
+            let home = super::home::visible_home(&tx, id)?;
             let title = single(&place.titles);
             let name = row.get_ref(2)?.as_str_or_null()?;
             budget = budget
                 .checked_sub(id.len() + title.map_or(0, String::len) + name.map_or(0, str::len))
                 .context("Conversation list too large")?;
             conversations.push(ListItem {
+                home,
+                main: row.get(4)?,
                 id: id.to_owned(),
                 number: row.get(1)?,
                 pilot: row.get(3)?,
                 page: single(&place.nodes).copied(),
                 nodes: place.nodes,
-                put_away: place.put_away,
+                put_away: place.put_away && home.is_none(),
                 title: title.cloned(),
                 name: name.map(str::to_owned),
             });

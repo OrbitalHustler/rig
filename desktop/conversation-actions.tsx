@@ -93,6 +93,11 @@ export function ConversationActions({
 				</div>
 				{check && <div className="folder-path">{row.cwd}</div>}
 				<div className="actions">
+					{row.ready && (
+						<button type="button" onClick={() => read(row.key)}>
+							Read in Rig
+						</button>
+					)}
 					{row.bound && row.provider === "codex" && (
 						<>
 							<button

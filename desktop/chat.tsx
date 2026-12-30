@@ -11,6 +11,7 @@ import { Handover } from "./handover";
 import { Icon } from "./icon";
 import { Marks } from "./marks";
 import { Models } from "./nodes/Models";
+import { Titles } from "./nodes/Titles";
 import { LinkContext } from "./Previews";
 import { WorkNodes } from "./work-links";
 import type { Conversation, Workspace } from "./workspace";
@@ -19,9 +20,16 @@ import "./chat.css";
 import { peopleLinks } from "./conversation/contract";
 import { Journal } from "./journal";
 import type { JournalSettings } from "./journal-settings";
+import { ReadyChat } from "./nodes/ReadyChat";
 import { Outgoing, useWriting, WriteBox } from "./writing/Panel";
-
-export function Chat({
+export function Chat(props: Parameters<typeof BoundChat>[0]) {
+	return props.row.ready ? (
+		<ReadyChat key={props.row.key} {...props} node={props.row.ready} />
+	) : (
+		<BoundChat {...props} />
+	);
+}
+function BoundChat({
 	workspace,
 	inline,
 	links: neighbors,
@@ -258,10 +266,11 @@ export function Chat({
 						</button>
 					</>
 				)}
+				<Titles key={row.key} row={row} workspace={workspace} />
 				<WorkNodes workspace={workspace} row={row} />
 			</div>
 			{silence && <small className="quiet-time">{silence}</small>}
-			{!journal && row.beginning && (
+			{!journal && row.beginning && row.home !== row.beginning && (
 				<div className="started-on">
 					Started on:{" "}
 					{workspace.pages.find((p) => p.id === row.beginning)?.title ||

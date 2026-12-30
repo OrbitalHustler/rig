@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { TeamTree } from "./beside/TeamTree";
 import { Chat } from "./chat";
 import { ConversationActions } from "./conversation-actions";
@@ -21,7 +21,7 @@ import type { Conversation, Provider, Reply, Workspace } from "./workspace";
 import "./conversations.css";
 
 function boundConversation(row: Conversation) {
-	return row.bound;
+	return row.bound || !!row.ready;
 }
 
 function relative(updated: number | null) {
@@ -97,7 +97,7 @@ export function Conversations({
 	// Losing eligibility ends the interaction, even if a save retry restores it.
 	if (actions && !target) setActions(undefined);
 	const pending = (page === null ? workspace.conversations : rows).filter(
-		(row) => !row.bound,
+		(row) => !row.bound && !row.ready,
 	);
 	const keys = pending.map((row) => row.key);
 	const [approval, setApproval] = useState("");
@@ -155,20 +155,54 @@ export function Conversations({
 		localStorage.setItem("rig.hiddenTeams", [...next].join(","));
 	}
 	// Follow the open card through priority changes until the user scrolls away.
+	const focusChat = useRef<string | undefined>(undefined);
 	const anchor = useRef<{ root: string; top: number } | undefined>(undefined);
-	function remember() {
+	const remember = useCallback(() => {
 		const card = opened.current;
 		const list = card?.parentElement;
 		anchor.current = undefined;
 		if (!root || middle || !card || !list) return;
 		const top =
 			card.getBoundingClientRect().top - list.getBoundingClientRect().top;
-		if (top >= -1 && top + card.offsetHeight <= list.clientHeight + 1)
+		if (top >= -2 && top + card.offsetHeight <= list.clientHeight + 2)
 			anchor.current = { root, top };
-	}
+	}, [root, middle]);
 	useLayoutEffect(() => {
-		if (root && !middle) opened.current?.scrollIntoView({ block: "nearest" });
-	}, [middle, root]);
+		const card = opened.current;
+		const list = card?.parentElement;
+		if (!root || middle || !card || !list) return;
+		let follow = true;
+		let height = list.clientHeight;
+		const scrolled = () => {
+			if (height !== list.clientHeight) return;
+			const rect = card.getBoundingClientRect();
+			const pane = list.getBoundingClientRect();
+			follow = rect.bottom <= pane.bottom + 2 && rect.bottom > pane.top;
+		};
+		const reveal = () => {
+			card.scrollIntoView({ block: "nearest" });
+			card.querySelector(".write-send")?.scrollIntoView({ block: "nearest" });
+			remember();
+		};
+		if (focusChat.current === chat?.key) {
+			focusChat.current = undefined;
+			card
+				.querySelector<HTMLTextAreaElement>(".ready-chat textarea")
+				?.focus({ preventScroll: true });
+		}
+		reveal();
+		list.addEventListener("scroll", scrolled);
+		// Only follow a visible card. Scrolling the list deliberately releases it.
+		const observer = new ResizeObserver(() => {
+			height = list.clientHeight;
+			if (follow) reveal();
+		});
+		observer.observe(list);
+		return () => {
+			observer.disconnect();
+			list.removeEventListener("scroll", scrolled);
+		};
+	}, [middle, root, chat?.key, remember]);
 	useLayoutEffect(() => {
 		const card = opened.current;
 		const list = card?.parentElement;
@@ -187,12 +221,10 @@ export function Conversations({
 				workspace={workspace}
 				inline={page !== null}
 				links={
-					!middle && page !== null ? (
-						<Neighbors
-							workspace={workspace}
-							from={chatTarget(chat)}
-							exclude={chat.beginning === page ? workspace.owner : undefined}
-						/>
+					!middle &&
+					page !== null &&
+					(chat.home !== page || chat.nodes.some((n) => n !== page)) ? (
+						<Neighbors workspace={workspace} from={chatTarget(chat)} />
 					) : undefined
 				}
 				places={workspace.navigation.reading}
@@ -218,8 +250,29 @@ export function Conversations({
 	);
 	const first = useRef<string | undefined>(undefined);
 	const newId = useId();
+	async function create() {
+		if (page === null) return;
+		setNotice("");
+		focusChat.current = crypto.randomUUID();
+		const rig = await workspace.createChat(page, focusChat.current);
+		if (!rig) {
+			setNotice("Creation unconfirmed. Check the list before trying again.");
+			return;
+		}
+	}
 	const actionsBar = (
 		<div className="new-conversation">
+			{page !== null && (
+				<button
+					type="button"
+					className="make-conversation"
+					onClick={create}
+					disabled={!workspace.canManage}
+				>
+					<Icon name="plus" />
+					{rows.length ? "New conversation" : "Create conversation"}
+				</button>
+			)}
 			{page === null &&
 				(["claude", "codex"] as const).map((provider) => (
 					<button
@@ -260,14 +313,15 @@ export function Conversations({
 		part?: "member" | "heading",
 	) {
 		const visit =
-			page !== null && !row.nodes.includes(page)
+			page !== null && row.home !== page && !row.nodes.includes(page)
 				? row.stretches?.find((s) => s.node === page)
 				: undefined;
 		const identity = label(row);
 		const state = states.get(String(row.number));
 		const done = see.snapshot?.settled?.[String(row.number)];
-		const status =
-			page !== null && !state && typeof done === "number"
+		const status = row.ready
+			? "Ready"
+			: page !== null && !state && typeof done === "number"
 				? "Done"
 				: activity(row);
 
@@ -323,14 +377,14 @@ export function Conversations({
 											identity,
 											row.provider === "claude" && row.profile,
 											row.imported && "Linked",
-											row.bound ? status : "Uncertain",
+											boundConversation(row) ? status : "Uncertain",
 										]
 											.filter(Boolean)
 											.join(" ")
 									: undefined
 						}
 						aria-expanded={row.key === selected}
-						disabled={!row.bound || !workspace.canNavigate}
+						disabled={!boundConversation(row) || !workspace.canNavigate}
 						title={local ? (row.name ?? identity) : `Read in Rig · ${row.cwd}`}
 						onAuxClick={(e) => {
 							if (e.button === 1) workspace.middle(row.key, true);
@@ -351,6 +405,15 @@ export function Conversations({
 								state={state}
 								details={details}
 								until={visit?.ended ?? undefined}
+								location={
+									row.home === page
+										? row.main
+											? "Main"
+											: undefined
+										: row.home && row.nodes.includes(page)
+											? `from ${workspace.pages.find((p) => p.id === row.home)?.title || `#${row.home}`}`
+											: undefined
+								}
 								line={member ? undefined : line}
 							/>
 						) : (
@@ -363,12 +426,13 @@ export function Conversations({
 								/>
 							)
 						)}
-						{!row.bound ? (
+						{!boundConversation(row) ? (
 							<span className="uncertain">
 								{state?.reason === "Starting" ? "Starting" : "Uncertain"}
 							</span>
 						) : (
 							(local ||
+								row.ready ||
 								(status &&
 									["Working", "Asleep", "Asks permission", "Checking"].includes(
 										status,
@@ -429,6 +493,12 @@ export function Conversations({
 					)}
 				</fieldset>
 				{row.unsent && !heading && (
+					<div className="conversation-notice" role="status">
+						{row.provider === "codex" ? "Codex" : "Claude"} launch uncertain.
+						Check before starting another conversation.
+					</div>
+				)}
+				{row.unsent && !heading && (
 					<details className="unsent-first">
 						<Summary>First message · Not sent</Summary>
 						<p>{row.unsent}</p>
@@ -445,7 +515,7 @@ export function Conversations({
 		const filter = search.trim().toLowerCase();
 		const visible = cards.filter((card, index) =>
 			card.lines.some(({ row, member: r }) => {
-				if (!r.bound || r === chat) return true;
+				if (!r.bound || r === chat || r.main) return true;
 				if (history)
 					return (
 						(older || chosen) &&
@@ -569,6 +639,7 @@ export function Conversations({
 				page === null ? "conversations directory" : "conversations here"
 			}
 		>
+			{page !== null && !rows.length && <h2>Conversations</h2>}
 			{page !== null && <FolderChips workspace={workspace} node={page} />}
 
 			{picker && (
@@ -742,10 +813,14 @@ export function Conversations({
 			{links.dialog}
 			{target && (
 				<ConversationActions
-					check={() => {
-						setActions(undefined);
-						void act({ action: "check", key: target.key });
-					}}
+					check={
+						target.ready
+							? undefined
+							: () => {
+									setActions(undefined);
+									void act({ action: "check", key: target.key });
+								}
+					}
 					key={target.key}
 					marks={
 						selectedCard?.lines.some((l) => l.member === target) && (

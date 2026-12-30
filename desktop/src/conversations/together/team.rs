@@ -25,7 +25,7 @@ impl Request {
         turn: TurnId,
         name: &str,
     ) -> Result<Value> {
-        let Command::New { choice, .. } = &self.command else {
+        let Command::New { choice, node, .. } = &self.command else {
             anyhow::bail!("Expected worker")
         };
         let mut choice = choice.clone().unwrap_or_default();
@@ -54,7 +54,7 @@ impl Request {
         };
         let preview = Preview {
             key: self.id.clone(),
-            nodes: vec![],
+            nodes: node.iter().copied().collect(),
             cwd,
             profile,
         };
@@ -68,7 +68,7 @@ impl Request {
         store.see.observing(|live| -> Result<()> {
             let tx = db.transaction_with_behavior(Immediate)?;
             self.begin(&tx, live, pilot, turn)?;
-            match state::reserve(&tx, &preview, &[], Some(name), Some(pilot))? {
+            match state::reserve(&tx, &preview, &[], Some(name), Some(pilot), None)? {
                 Reservation::Fresh => choice.save(&tx, &preview.key)?,
                 Reservation::Existing => {
                     return Err(

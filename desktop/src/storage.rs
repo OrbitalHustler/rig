@@ -22,6 +22,12 @@ pub enum PageOperation {
         rig: Option<String>,
     },
     SetJournalLink(journal::links::Change),
+    TitleEvidence(conversations::titles::Source),
+    NodeReview {
+        node: i64,
+    },
+    SaveReview(conversations::review::Commit),
+    Organize(conversations::home::Change),
     WorkLink(conversations::work::Change),
     JournalAuto(journal::auto::Request),
     Journal {
@@ -73,7 +79,7 @@ pub enum PageOperation {
         command: PageCommand,
     },
     NodeDraft {
-        node: i64,
+        edit: String,
         request: String,
         text: String,
     },
@@ -104,6 +110,10 @@ impl PageOperation {
             Self::State { request } => request.kind(),
             Self::JournalLinks { .. } => "journalLinks",
             Self::WorkLink(_) => "workLink",
+            Self::Organize(_) => "organize",
+            Self::TitleEvidence(_) => "titleEvidence",
+            Self::NodeReview { .. } => "nodeReview",
+            Self::SaveReview(_) => "saveReview",
             Self::SetJournalLink(_) => "setJournalLink",
             Self::JournalAuto(Status { .. }) => "status",
             Self::JournalAuto(Set { .. }) => "set",
@@ -203,6 +213,10 @@ impl PageOperation {
                 | Self::Summaries { .. }
                 | Self::PauseWakes { .. }
                 | Self::DashboardAction { .. }
+                | Self::NodeReview { .. }
+                | Self::SaveReview(_)
+                | Self::TitleEvidence(_)
+                | Self::Organize(_)
                 | Self::WorkLink(_)
                 | Self::SeeHistory { .. }
                 | Self::NodeDraft { .. }
@@ -276,6 +290,14 @@ impl PageOperation {
                 result
             }
             Self::JournalLinks { page, rig } => journal::links::list(&mut pages.0, page, rig)?,
+            Self::NodeReview { node } => conversations::review::read(&pages.0, node)?,
+            Self::SaveReview(result) => conversations::review::commit(&mut pages.0, result)?,
+            Self::TitleEvidence(source) => conversations::titles::evidence(&pages.0, source)?,
+            Self::Organize(change) => {
+                let result = conversations::home::change(&mut pages.0, change)?;
+                store.see.changed();
+                result
+            }
             Self::WorkLink(change) => {
                 let result = store.see.watched(&change.rig, |watch| {
                     conversations::work::change(&mut pages.0, &change, watch)
@@ -301,21 +323,21 @@ impl PageOperation {
             }
             Self::List | Self::Snapshot => pages.snapshot(matches!(self, Self::List))?,
             Self::NodeDraft {
-                node,
+                edit,
                 request,
                 text,
             } => {
                 ensure!(
-                    node > 0 && conversations::valid_uuid(&request),
-                    "Invalid node draft"
+                    conversations::valid_uuid(&edit) && conversations::valid_uuid(&request),
+                    "Invalid chat draft"
                 );
-                if text.is_empty() {
-                    pages
-                        .0
-                        .execute("DELETE FROM node_draft WHERE node=?", [node])?;
-                } else {
-                    pages.0.execute("INSERT INTO node_draft(node,request,text) VALUES(?,?,?) ON CONFLICT(node) DO UPDATE SET request=excluded.request,text=excluded.text",rusqlite::params![node,request,text])?;
-                }
+                ensure!(
+                    pages.0.execute(
+                        "UPDATE node_draft SET edit=?,text=? WHERE request=?",
+                        rusqlite::params![edit, text, request]
+                    )? == 1,
+                    "Draft already submitted"
+                );
                 Value::Null
             }
             Self::Remember { layout } => json!(pages.remember(layout)?),

@@ -16,6 +16,7 @@ pub(super) fn reserve(
     acknowledged: &[String],
     name: Option<&str>,
     pilot: Option<u64>,
+    draft: Option<(&str, &str)>,
 ) -> Result<Reservation> {
     let refuse = |message: &str| Ok(Reservation::Refused(message.into()));
     if inspect(tx, Some(&p.key), &p.nodes)? {
@@ -32,6 +33,31 @@ pub(super) fn reserve(
     if !approved(tx, &p.nodes, acknowledged)? {
         return refuse("Check the uncertain launch before starting another conversation.");
     }
+    if let Some((edit, text)) = draft {
+        let [node] = p.nodes.as_slice() else {
+            anyhow::bail!("Expected launch node")
+        };
+        if !visible(tx, *node)?
+            || tx.execute(
+                "DELETE FROM node_draft WHERE request=? AND node=? AND edit=? AND text=?",
+                params![p.key, node, edit, text],
+            )? != 1
+        {
+            return refuse("The message changed. Review it before sending.");
+        }
+        tx.execute(
+            "UPDATE conversations SET account=?,root=?,provider=? WHERE rig=? AND session IS NULL",
+            params![account, root, provider, p.key],
+        )?;
+        link_nodes(tx, &p.key, &p.nodes)?;
+        return Ok(Reservation::Fresh);
+    }
+    if tx
+        .prepare("SELECT 1 FROM node_draft WHERE request=?")?
+        .exists([&p.key])?
+    {
+        return refuse("That request belongs to a draft.");
+    }
     tx.execute(
         "INSERT INTO conversations(rig,cwd,account,root,provider,pilot) VALUES(?,?,?,?,?,?)",
         params![
@@ -44,6 +70,7 @@ pub(super) fn reserve(
         ],
     )?;
     link_nodes(tx, &p.key, &p.nodes)?;
+    home::place(tx, &p.key, &p.nodes, pilot)?;
     if let Some(name) = name {
         save_name(tx, &p.key, SavedName(name))?;
     }
@@ -188,7 +215,15 @@ impl Request {
                     Origin::Cli { name } => (&[][..], name.as_deref()),
                 };
                 let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-                let result = reserve(&tx, &preview, acknowledged, name, None)?;
+                let draft = match &origin {
+                    Origin::Desktop {
+                        first: Some(text),
+                        edit,
+                        ..
+                    } => Some((edit.as_deref().unwrap_or_default(), text.as_str())),
+                    _ => None,
+                };
+                let result = reserve(&tx, &preview, acknowledged, name, None, draft)?;
                 if matches!(result, Reservation::Fresh)
                     && let Origin::Desktop { choice, .. } = &origin
                 {

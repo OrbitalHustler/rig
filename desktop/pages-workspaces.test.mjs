@@ -461,8 +461,9 @@ test("node Send preserves the editor and gives Codex one first assignment", asyn
 	await d.title().fill("Crossing");
 	await d.body().fill("Note body stays private until read");
 	const words = "Check the ferry times for the morning.\nInclude Friday.";
-	const start = win.locator("form.node-start");
-	await expect(start.locator("button[type=submit]")).toBeDisabled();
+	await win.locator(".make-conversation").click();
+	const start = win.locator(".ready-chat");
+	await expect(start.locator(".write-send")).toBeDisabled();
 	const folder = join(d.profile, "nodes");
 	mkdirSync(folder, { recursive: true });
 	chmodSync(folder, 0o500);
@@ -477,14 +478,12 @@ test("node Send preserves the editor and gives Codex one first assignment", asyn
 		chmodSync(folder, 0o700);
 	}
 	await writeOnNode(win, words);
-	await expect(win.locator(".started-on")).toHaveText(
-		"Started on: Crossing #2",
-	);
-	await expect(d.title()).toHaveValue("Crossing");
-	await expect(start.locator("textarea")).toHaveValue("");
+	await expect(win.locator(".here .from-home")).toHaveText("Main");
 	await expect(win.locator(".here .reference bdi").first()).toHaveText(
-		"Check the ferry times for the",
+		"Crossing",
 	);
+	await expect(win.locator(".started-on")).toHaveCount(0);
+	await expect(d.title()).toHaveValue("Crossing");
 	await expect.poll(() => queue.length, { timeout: 14000 }).toBe(1);
 	assert.deepEqual(queue[0].input, [{ type: "text", text: words }]);
 	const instructions = daemon.calls.find(
@@ -520,10 +519,10 @@ test("node Send preserves the editor and gives Codex one first assignment", asyn
 	assert.equal(daemon.threads.size, 1);
 	assert.equal(queue.length, 1);
 	await expect(win.locator(".here .activity")).toHaveText("Starting");
-	await expect(win.locator(".rail-chat")).toContainText("Check the ferry");
+	await expect(win.locator(".rail-chat")).toContainText("Crossing");
 	await expect(
 		win.locator('.here .chat textarea[aria-label="Message"]'),
-	).toHaveAttribute("placeholder", "Write to Codex");
+	).toHaveAttribute("placeholder", "Write to Crossing");
 	await d.shot("first-letter");
 	await win.getByRole("button", { name: "Conversations", exact: true }).click();
 	await expect(win.locator(".db-row[data-id='1']")).toHaveAttribute(
@@ -531,11 +530,16 @@ test("node Send preserves the editor and gives Codex one first assignment", asyn
 		"Starting",
 	);
 	await win.getByRole("button", { name: "Nodes", exact: true }).first().click();
-	await expect(win.locator(".node-people")).toContainText("Check the ferry");
+	await expect(win.locator(".node-people")).toContainText("Crossing");
 	await d.close();
 	const againWin = await d.launch();
 	await againWin.locator("#page-2").click();
-	await expect(againWin.locator("form.node-start textarea")).toHaveValue("");
+	await expect(againWin.locator(".from-home")).toHaveText("Main");
+	await againWin.locator(".make-conversation").click();
+	await expect(againWin.locator(".main-chat option:checked")).toContainText(
+		"#1",
+	);
+	await expect(againWin.locator(".ready-chat textarea")).toHaveValue("");
 	assert.equal(queue.length, 1);
 	await d.close();
 });
@@ -550,8 +554,11 @@ test("a node start survives editor takeover and a lost reply", async (t) => {
 	await a.keyboard.press("Control+Shift+n");
 	const b = await secondWindow(d);
 	await b.getByRole("tab", { name: "Pier", exact: true }).click();
-	const take = (w) => w.getByRole("button", { name: "Edit here" });
-	const field = (w) => w.locator(".node-start textarea");
+	await a.locator(".make-conversation").click();
+	await b.locator(".session-open").click();
+	const take = (w) =>
+		w.locator(".ready-chat").getByRole("button", { name: "Edit here" });
+	const field = (w) => w.locator(".ready-chat textarea");
 	const gate = Promise.withResolvers();
 	daemon.holdStart = gate.resolve;
 	await writeOnNode(a, "Check the schedule");
@@ -563,11 +570,8 @@ test("a node start survives editor takeover and a lost reply", async (t) => {
 	await take(a).click();
 	await expect(field(a)).not.toBeEditable();
 	lose();
-	await expect(field(a)).toBeEditable();
-	await expect(field(a)).toHaveValue("Check the schedule");
-	await expect(a.locator("form.node-start")).toContainText(
-		"Codex launch uncertain",
-	);
+	await expect(a.locator(".unsent-first p")).toHaveText("Check the schedule");
+	await expect(a.locator(".here")).toContainText("Codex launch uncertain");
 	assert.equal(daemon.threads.size, 1);
 	await d.close();
 });
@@ -620,16 +624,17 @@ test("unsent words on a node survive closing Rig", async (t) => {
 	await d.create();
 	await d.title().fill("Island");
 	const words = "The last ferry\nfrom the island";
-	await w.locator("form.node-start textarea").fill(words);
+	await w.locator(".make-conversation").click();
+	await w.locator(".ready-chat textarea").fill(words);
 	await d.close();
 	w = await d.launch();
 	await w.locator("#page-1").click();
-	await expect(w.locator("form.node-start textarea")).toHaveValue(words);
-	await w.locator("form.node-start textarea").fill("");
+	await expect(w.locator(".ready-chat textarea")).toHaveValue(words);
+	await w.locator(".ready-chat textarea").fill("");
 	await d.close();
 	w = await d.launch();
 	await w.locator("#page-1").click();
-	await expect(w.locator("form.node-start textarea")).toHaveValue("");
+	await expect(w.locator(".ready-chat textarea")).toHaveValue("");
 	await d.close();
 });
 
@@ -648,24 +653,38 @@ for (const edit of [true, false])
 		await d.crash();
 		w = await d.launch();
 		await w.locator("#page-1").click();
-		const box = w.locator("form.node-start textarea");
+		await w.locator(".session-open").click();
+		const box = w.locator(".ready-chat textarea");
 		await expect(box).toHaveValue(words);
 		if (edit) {
 			await box.fill("Review the evening route");
 			await d.close();
 		}
 		release();
-		await expect.poll(() => daemon.threads.size).toBe(1);
-		if (!edit) {
-			await expect(box).toHaveValue("");
-			await d.close();
+		if (edit) {
+			w = await d.launch();
+			await w.locator("#page-1").click();
+			if (!(await w.locator(".ready-chat").count()))
+				await w.locator(".session-open").click();
+			await expect(w.locator(".ready-chat textarea")).toHaveValue(
+				"Review the evening route",
+			);
+			await writeOnNode(w, "Review the evening route");
 		}
-		w = await d.launch();
-		await w.locator("#page-1").click();
-		await expect(w.locator("form.node-start textarea")).toHaveValue(
-			edit ? "Review the evening route" : "",
-		);
-		assert.equal(daemon.threads.size, 1);
+		await expect.poll(() => daemon.threads.size).toBe(1);
+		await expect(w.locator(".ready-chat")).toHaveCount(0);
+		const db = fixtureDatabase(d.database);
+		try {
+			assert.deepEqual(
+				db
+					.prepare("SELECT words FROM team_mail")
+					.all()
+					.map((r) => r.words),
+				[edit ? "Review the evening route" : words],
+			);
+		} finally {
+			db.close();
+		}
 		await d.close();
 	});
 

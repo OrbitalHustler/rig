@@ -45,7 +45,9 @@ class Release(unittest.TestCase):
             db.execute("""INSERT INTO conversations(number,rig,cwd,account,root)
                 VALUES(7,'rig-seven','/work','test','/root')""")
             db.execute("INSERT INTO draft(rig,text) VALUES('rig-seven','keep me')")
-            db.execute("INSERT INTO node_draft(node,request,text) VALUES(7,'first','unsent question for the harbour schedules')")
+            db.execute("""INSERT INTO conversations(number,rig,cwd,account,root)
+                VALUES(8,'first','conversations/first','','')""")
+            db.execute("INSERT INTO node_draft(node,request,text,edit) VALUES(7,'first','unsent question for the harbour schedules','first')")
         self.d.stage = lambda: fixture.prepare(self.api["local"]() + "-build", "ok").name
 
     def commit(self, line):
@@ -64,6 +66,35 @@ class Release(unittest.TestCase):
         self.assertEqual(code, expected, log)
         self.assertIn("Selected ", log)
         return log
+
+    def test_exact_draft_upgrade(self):
+        path = self.file.parent / "prior" / "pages.sqlite"
+        path.parent.mkdir()
+        path.write_bytes(test_activation.schema(24))
+        with closing(sqlite3.connect(path)) as db, db:
+            db.executescript("""INSERT INTO pages(token,title) VALUES('a','  Ferry  '),('b','');
+                INSERT INTO conversations(number,rig,cwd,account,root) VALUES(6,'existing','work','local','root');
+                INSERT INTO node_draft VALUES(2,'b','two'),(1,'a','one');""")
+        rollback = {}
+        with patch.object(self.d, "schema", side_effect=[24, 25]):
+            expected = self.api["rehearse"](path, self.previous, self.previous,
+                                             opening=False, rollback=rollback)
+        self.api["compare"](rollback, self.api["inspect"](path, 24))
+        migrated = self.api["migrate"](self.previous, path, 25, expected)
+        self.api["compare"](expected, migrated)
+        upgraded = path.read_bytes()
+        for sql in ("UPDATE conversation_names SET name='Wrong'",
+                    "UPDATE conversations SET cwd='elsewhere' WHERE rig='a'",
+                    "UPDATE conversations SET root='other' WHERE rig='existing'",
+                    "INSERT INTO conversations(rig,cwd,account,root) VALUES('extra','','','')",
+                    "UPDATE node_draft SET text='changed'"):
+            with self.subTest(sql=sql), closing(sqlite3.connect(path)) as db:
+                db.execute(sql)
+                db.commit()
+                with self.assertRaises(self.api["Stop"]):
+                    self.api["compare"](expected, self.api["inspect"](path, 25, expected))
+                # Restore independent inputs for the next corruption.
+            path.write_bytes(upgraded)
 
     def test_publish_after_last_save(self):
         result = self.run_ship(0)

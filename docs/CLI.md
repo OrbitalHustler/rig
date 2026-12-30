@@ -83,7 +83,7 @@ No instructions are injected on link. Give the coordinator this command with bot
 
 Start a new Codex conversation from desktop or the CLI. Ask it “Which Rig conversation are you in and which pages link to it?” Its [thread instructions](../desktop/src/conversations/codex/guidance.md) include an absolute command for `rig whoami` and examples for coordinating workers. Installed chats use `~/.local/bin/rig`, which follows the selected release. If old instructions name a release directory, run `~/.local/bin/rig whoami` instead. Development chats use the checkout’s own binary. Keep the built binaries together. Rig checks for the CLI before starting a thread.
 
-In an active Codex turn, run the advertised command with `exec_command` from the original working directory. The JSON fields are `id` (Rig UUID), `nodes` (live page IDs), `page` (only when exactly one page is live), `profile` (absolute directory) and `executable` (absolute CLI path). A successful `whoami` also includes a `hint` for waiting. Use these values for the examples below. No PATH setup or agent-specific files are required.
+In an active Codex turn, run the advertised command with `exec_command` from the original working directory. The JSON fields are `id` (Rig UUID), `home` (when visible), `nodes` (live work links), `page` (only when exactly one page is live), `profile` (absolute directory) and `executable` (absolute CLI path). A successful `whoami` also includes a `hint` for waiting. Use these values for the examples below. No PATH setup or agent-specific files are required.
 
 Stop unless verification succeeds. A sandbox can hide the local Core process (`Rig Core process is not visible`) or deny socket access (`Rig Core socket access is restricted` or `Permission denied connecting to the Codex daemon socket`). Only these exact errors warrant requesting one-time approval for the identical read-only command in the original directory. Explain which access the check needs. Never request persistent permission. If approval is denied or unavailable, or the retry fails, report the error and stop.
 
@@ -93,7 +93,9 @@ Exit 1 returns an error without identity fields. An ordinary shell, conflicting 
 
 Start in **All conversations** to work without a page, or start on a page to link it there. The CLI also accepts several initial links. Use one `--node ID` per page, or omit it for none. `--page` is an alias. Quick open and tab tooltips show numeric IDs.
 
-Use the same home for desktop and CLI. A fresh creation can [start the shared daemon through Codex](../README.md) if needed. Replaying a saved request only checks the existing association. Save a fresh lowercase UUID for each intended conversation before invoking the command.
+A conversation can live on one node and work on several. A single initial node becomes its home. Several initial nodes leave home unset. In the desktop, **Create conversation** opens a Ready draft. Choose the provider, model and effort in that chat. First Send starts the session and links the original node, even if you moved home before sending. Main identifies the primary resident. Choosing None keeps it clear until you choose another.
+
+Run desktop and CLI under the same user account. A fresh creation can [start the shared daemon through Codex](../README.md) if needed. Replaying a saved request only checks the existing association. Save a fresh lowercase UUID for each intended conversation before invoking the command.
 
 ```sh
 page=1
@@ -117,7 +119,9 @@ Launch reservations and bindings require Core. The CLI proves read access to `pa
 
 ## Find a conversation
 
-In a Codex conversation, choose **Nodes** beside Chat to start or end work on a node. Several nodes can be active at once. The bookkeeper can record a closed visit for a side discussion and open another stretch when work resumes. Manual choices take precedence. Done and mentions leave membership alone. Earlier visits remain searchable in All and appear on the node under **Moved elsewhere** or **Older**. Journal shows the available turn links. Node History includes entries whose whole turn range belongs to a visit. Existing links from before this release have unknown start dates.
+The bound rows in `conversation list` include `home` when visible and `main: true` for the chosen resident. Deleting the home hides both until restoration. Work links still determine `nodes` and the single-link `page`.
+
+Choose **Nodes** beside Chat (or **Home** or **Work on…** with no active links) to move or clear the home. Moving Main clears the old choice. Visits, authorship, pilot, directories and permissions stay unchanged. After first Send the same control starts or ends work on a node. Several nodes can be active at once. The bookkeeper can record a closed visit for a side discussion and open another stretch when work resumes. Manual choices take precedence. Done and mentions leave membership alone. Earlier visits remain searchable in All and appear on the node under **Moved elsewhere** or **Older**. Journal shows the available turn links. Node History includes entries whose whole turn range belongs to a visit. Existing links from before this release have unknown start dates.
 
 **All**, beside Nodes, finds conversations by name, #number, node or the latest stored reply excerpt. Last activity filters by local date, including both endpoints. Search everywhere includes other spaces without changing membership. The row menu offers Check and Open in Herdr. Journal includes recorded stops, interruptions, resumptions, Done and Undo even with automatic journaling off. Click a timed line to read that turn in Chat. A row opens the same chat and journal you see on the page. Following a link to a peer on a different page opens that view. Returning to the note restores its own panel. Drafts belong to the conversation in both places.
 
@@ -207,7 +211,9 @@ From an active Codex or Rig-managed Claude turn in its original directory, use `
 "$rig" conversation add 3 --why "Coordinate the existing trace" --request-id "$other_request"
 ```
 
-A new worker has its own folder and no page. Send its first assignment with `send`. Commands that require a fresh observation wait up to three seconds for Rig to catch up. If Rig replies `Still checking`, wait until the conversation is visible and try with a new request UUID. A confirmed refusal stays attached to its original UUID. Adding an existing conversation leaves it running where it is. The name and reason each fit on one line of up to 96 characters. Cycles are refused. If another pilot is already responsible, `approvalRequired` means Mathieu must decide in the dashboard. Check `conversation list` for the current numeric `pilot`. Without one the result goes to Mathieu.
+A new worker inherits the pilot’s provider and visible home at creation. Inheritance creates no work link. With `--name`, pass `--node ID` to choose another home and start a work link there. You can also set `--provider codex` or `--provider claude`, `--model` and `--effort`. Adopting an existing worker leaves its home alone.
+
+Run coordination commands from the original conversation directory. It identifies the session and holds private scratch work. Put shared deliverables in the assigned node folder (`$profile/nodes/ID`) and code in the assigned checkout. Follow existing access grants. Send its first assignment with `send`. Commands that require a fresh observation wait up to three seconds for Rig to catch up. If Rig replies `Still checking`, wait until the conversation is visible and try with a new request UUID. A confirmed refusal stays attached to its original UUID. Adding an existing conversation leaves it running where it is. The name and reason each fit on one line of up to 96 characters. Cycles are refused. If another pilot is already responsible, `approvalRequired` means Mathieu must decide in the dashboard. Check `conversation list` for the current numeric `pilot`. Without one the result goes to Mathieu.
 
 Repeat a lost request exactly, including its UUID. A replay returns the original answer even after a pilot change. If launch is uncertain, inspect the saved conversation and its native session before doing anything else. Never issue another launch to recover the first.
 

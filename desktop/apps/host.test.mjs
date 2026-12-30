@@ -288,12 +288,13 @@ test("a release switch replaces only the selected attachment in every window", a
 	const body = b.getByLabel("Markdown");
 	await body.press("Control+End");
 	await b.keyboard.insertText(" water");
-	const draft = b.locator(".node-start textarea");
+	await b.locator(".make-conversation").click();
+	const draft = b.locator(".ready-chat textarea");
 	await draft.fill("Unsent message");
 	await expect(b.locator("footer output")).toHaveText("Saved");
 	await selectDocument(b, "Sample");
 	const other = await loaded(d, b);
-	await b.locator(".session-open").click();
+
 	const chat = b.locator(".here .chat");
 	await expect(chat).toBeVisible();
 	const originalChat = await chat.elementHandle();

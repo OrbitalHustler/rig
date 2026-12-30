@@ -67,6 +67,7 @@ pub(crate) fn command(
     let mut inline = None;
     let mut after = None;
     let mut name = None;
+    let mut node = None;
     let mut choice = super::super::bridge::Choice::default();
     let mut why = None;
     let mut targets = vec![];
@@ -88,6 +89,16 @@ pub(crate) fn command(
                     "Invalid worker option"
                 );
                 *slot = (*value).to_owned();
+                rest = next;
+            }
+            "--node" if *verb == "add" && node.is_none() => {
+                let (s, next) = more.split_first().context("Expected a node number")?;
+                node = Some(
+                    s.parse::<i64>()
+                        .ok()
+                        .filter(|id| *id > 0)
+                        .context("Expected a positive node number")?,
+                );
                 rest = next;
             }
             "--name" if *verb == "add" && name.is_none() => {
@@ -173,7 +184,7 @@ pub(crate) fn command(
             (!choice.provider.is_empty() || !choice.model.is_empty() || !choice.effort.is_empty())
                 .then_some(choice);
         ensure!(
-            choice.is_none() || name.is_some(),
+            (choice.is_none() && node.is_none()) || name.is_some(),
             "Worker options require --name"
         );
         match (name, targets.as_slice()) {
@@ -183,7 +194,12 @@ pub(crate) fn command(
                 text: super::super::cli::message(inline)?,
             },
             _ if *verb == "send" => anyhow::bail!("Supply one conversation, up or user"),
-            (Some(name), []) => Command::New { name, why, choice },
+            (Some(name), []) => Command::New {
+                name,
+                why,
+                choice,
+                node,
+            },
             (None, [target]) => Command::Add {
                 target: target.clone(),
                 why,

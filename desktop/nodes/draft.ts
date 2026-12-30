@@ -1,21 +1,29 @@
-import type { Draft, Result } from "./NodePage";
+import type { Choice } from "./Models";
+import type { Draft, Result, Start } from "./NodePage";
 
-// One writer across both windows. The edit ID doubles as the launch key,
-// so even a surviving bridge can consume only the submitted draft.
+// One writer across both windows. The creation key stays fixed. Only the
+// matching edit can be consumed by a surviving launch bridge.
 export class NodeDraft implements Draft {
 	text = "";
-	key?: string;
+	revision = "";
+	choice?: Choice;
+	error?: string;
+	uncertain?: Start;
+	pending?: string[];
 	busy?: Promise<Result>;
 	failed = false;
 	private dirty = false;
 	private writing?: Promise<boolean>;
 	constructor(
-		readonly node: number,
+		readonly key: string,
 		readonly changed: () => void,
 	) {}
 	edit(text: string) {
 		this.text = text;
-		this.key = crypto.randomUUID();
+		this.revision = crypto.randomUUID();
+		this.pending = undefined;
+		this.error = undefined;
+		this.changed();
 		this.dirty = true;
 		void this.flush();
 	}
@@ -27,14 +35,14 @@ export class NodeDraft implements Draft {
 	}
 	private async save() {
 		try {
-			while (this.dirty && this.key) {
-				const request = this.key;
+			while (this.dirty) {
+				const edit = this.revision;
 				await window.pages.nodeDraft({
-					node: this.node,
-					request,
+					edit,
+					request: this.key,
 					text: this.text,
 				});
-				this.dirty = request !== this.key;
+				this.dirty = edit !== this.revision;
 			}
 			this.failed = false;
 			return true;
