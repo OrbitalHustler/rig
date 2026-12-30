@@ -118,7 +118,7 @@ Require all request fields echoed exactly, plus numeric `pid` matching the peer,
 
 To close, send `op` equal to `close` with the same paths, fresh nonce and the observed `instance`. Pin the process with pidfd before submitting and verify the peer again. Require both `drained` (edits and layout saved, window connection closed) and observed exit. A `veto` leaves the window open for recovery. Stop on `unavailable`, invalid or missing reply, mismatch or timeout. A submitted close may finish after disconnection. Never force exit or infer success. Recheck selection under serialization before acting on a result.
 
-After `mise run desktop-build`, run `node --test desktop/control.test.mjs` for disposable Electron checks using the [Python client fixture](../desktop/control.py).
+After `mise run desktop-build`, run `node --test --test-concurrency=1 desktop/control*.test.mjs` for disposable Electron checks using the [Python client fixture](../desktop/control.py).
 
 ## Running from the checkout
 

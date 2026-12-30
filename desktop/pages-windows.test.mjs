@@ -15,6 +15,7 @@ import {
 	seedChat,
 	seedTree,
 	sharedDaemon,
+	sharedEditor,
 } from "./fixture-pages.mjs";
 
 test("two windows share a node and restore independent places", async (t) => {
@@ -353,7 +354,7 @@ test("two windows returning to one during a close veto leaves no blank child", a
 
 for (const size of [3, 97])
 	test(`All searches stored replies and former nodes with ${size} conversations`, async (t) => {
-		const d = desktop(t);
+		const d = sharedEditor(t);
 		const db = seedTree(t, d.profile, d.database, [
 			[1, "a", "New kitchen", "", null],
 			[2, "b", "Lighting", "", null],
@@ -476,7 +477,7 @@ for (const size of [3, 97])
 	});
 
 test("All distinguishes matching names by parent through deletion", async (t) => {
-	const d = desktop(t);
+	const d = sharedEditor(t);
 	const db = seedTree(t, d.profile, d.database, [
 		[1, "a", "Kitchen", "", null],
 		[2, "b", "Garage", "", null],

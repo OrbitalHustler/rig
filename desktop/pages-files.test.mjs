@@ -13,7 +13,12 @@ import {
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { expect } from "@playwright/test";
-import { desktop, desktopCheckout, seedTree } from "./fixture-pages.mjs";
+import {
+	desktop,
+	desktopCheckout,
+	seedTree,
+	sharedEditor,
+} from "./fixture-pages.mjs";
 
 test("Files keeps the note, draft and selected path through changes and node switches", async (t) => {
 	const checkout = desktopCheckout(t);
@@ -113,7 +118,7 @@ test("Files keeps the note, draft and selected path through changes and node swi
 });
 
 test("a leased file cannot stall saves and recovers on refresh", async (t) => {
-	const d = desktop(t);
+	const d = sharedEditor(t);
 	seedTree(t, d.profile, d.database, [[1, "a", "North", "", null]]);
 	const folder = join(d.profile, "nodes/1");
 	mkdirSync(folder, { recursive: true });
@@ -157,7 +162,7 @@ sys.stdin.readline()`,
 });
 
 test("folder refresh releases missing paths and title Enter always edits the note", async (t) => {
-	const d = desktop(t);
+	const d = sharedEditor(t);
 	seedTree(t, d.profile, d.database, [[1, "a", "One", "My draft", null]]);
 	const root = join(d.profile, "nodes/1");
 	mkdirSync(root, { recursive: true });

@@ -19,7 +19,12 @@ test("desktop E2E reports both batches and fails if either fails", (t) => {
 	for (const name of ["window", "diagnostics", "incidents", "live-editor"]) {
 		writeFileSync(join(desktop, `${name}.test.mjs`), "");
 	}
-	for (const name of ["pages-launch", "control", "pages-timing"]) {
+	for (const name of [
+		"pages-launch",
+		"control-start",
+		"control",
+		"pages-timing",
+	]) {
 		writeFileSync(
 			join(desktop, `${name}.test.mjs`),
 			`
@@ -34,17 +39,25 @@ test("desktop E2E reports both batches and fails if either fails", (t) => {
 	}
 	const env = { ...process.env, XDG_RUNTIME_DIR: cwd };
 	delete env.NODE_TEST_CONTEXT;
-	for (const fail of ["", "pages-launch", "control", "pages-launch,control"]) {
+	for (const fail of [
+		"",
+		"pages-launch",
+		"control-start",
+		"control",
+		"pages-launch,control",
+	]) {
 		const result = spawnSync("sh", [resolve("desktop/run-e2e.sh")], {
 			cwd,
 			encoding: "utf8",
 			env: { ...env, FAIL: fail },
 		});
 		assert.equal(result.status, fail ? 1 : 0, result.stderr + result.stdout);
-		assert.equal(
-			readFileSync(join(cwd, "order"), "utf8"),
-			"pages-launch control pages-timing ",
-		);
+		const order = readFileSync(join(cwd, "order"), "utf8").trim().split(" ");
+		assert.deepEqual(order.slice(0, 2).sort(), [
+			"control-start",
+			"pages-launch",
+		]);
+		assert.deepEqual(order.slice(2), ["control", "pages-timing"]);
 		writeFileSync(join(cwd, "order"), "");
 		const summary = result.stdout.split("Desktop E2E failures:\n")[1];
 		if (!fail) assert.equal(summary, undefined);

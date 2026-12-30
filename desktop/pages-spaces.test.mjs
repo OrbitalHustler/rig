@@ -7,12 +7,13 @@ import {
 	seeDesktop,
 	seedTree,
 	sharedDaemon,
+	sharedEditor,
 	stopTrial,
 	trial,
 } from "./fixture-pages.mjs";
 
 test("Nodes counts Markdown tasks, shares the menu and returns to the folded branch", async (t) => {
-	const d = desktop(t);
+	const d = sharedEditor(t);
 	seedTree(t, d.profile, d.database, [
 		[
 			1,
@@ -209,7 +210,7 @@ test("frame buttons stay reachable with overflowing tabs and close still drains"
 });
 
 test("Go to anything adds background tabs without changing the node or Forward", async (t) => {
-	const d = desktop(t);
+	const d = sharedEditor(t);
 	seedTree(
 		t,
 		d.profile,
@@ -401,7 +402,7 @@ test("starting without a node saves the destination before launch, even across a
 });
 
 test("a space follows a moved branch, and an outside visit never adds it", async (t) => {
-	const d = desktop(t);
+	const d = sharedEditor(t);
 	seedTree(t, d.profile, d.database, [
 		[1, "a", "Island", "", null],
 		[2, "b", "Bay", "", 1],
@@ -474,7 +475,7 @@ test("space and tab edits survive a Core outage", async (t) => {
 });
 
 test("indent by menu and keyboard skips hidden siblings in a space", async (t) => {
-	const d = desktop(t);
+	const d = sharedEditor(t);
 	seedTree(t, d.profile, d.database, [
 		[1, "a", "Island", "", null],
 		[2, "b", "Bay", "", null],

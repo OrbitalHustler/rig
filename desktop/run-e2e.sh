@@ -14,7 +14,7 @@ runner=$(dirname "$0")/run-e2e.mjs
 case ${1:-desktop} in
     desktop)
         exec node "$runner" desktop desktop/window.test.mjs desktop/diagnostics.test.mjs \
-            desktop/incidents.test.mjs desktop/live-editor.test.mjs \
+            desktop/incidents.test.mjs desktop/live-editor.test.mjs desktop/control-start.test.mjs \
             desktop/pages-*.test.mjs desktop/control.test.mjs
         ;;
     apps)

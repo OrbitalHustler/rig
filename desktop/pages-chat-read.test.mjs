@@ -25,6 +25,7 @@ import {
 	fixtureRequest,
 	seedChat,
 	seedTree,
+	sharedEditor,
 	waitingForLock,
 	writeOnNode,
 } from "./fixture-pages.mjs";
@@ -484,7 +485,7 @@ test("external saves refresh inactive notes without reviving stale history or re
 		saved,
 		retry,
 		close,
-	} = desktop(t);
+	} = sharedEditor(t);
 	const db = seedTree(t, profile, database, [
 		[1, "a", "First", "Before", null],
 		[2, "b", "Second", "", null],
@@ -531,7 +532,7 @@ test("external saves refresh inactive notes without reviving stale history or re
 });
 
 test("external renames keep Go to anything on a valid page", async (t) => {
-	const { home, profile, database, launch, title, close } = desktop(t);
+	const { home, profile, database, launch, title, close } = sharedEditor(t);
 	seedTree(t, profile, database, [
 		[1, "a", "Root", "", null],
 		[2, "b", "Target A", "", null],

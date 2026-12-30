@@ -27,6 +27,7 @@ import {
 	seedChat,
 	seedTree,
 	sharedDaemon,
+	sharedEditor,
 	stopTrial,
 	trial,
 } from "./fixture-pages.mjs";
@@ -191,7 +192,7 @@ test("narrow restore focuses the visible Journal control", async (t) => {
 });
 
 test("restoring the sole hidden tab selects its editor", async (t) => {
-	const d = desktop(t);
+	const d = sharedEditor(t);
 	seedTree(t, d.profile, d.database, [[1, "a", "A", "Before", null]]);
 	const win = await d.launch();
 	await d.rows().first().click();
@@ -624,7 +625,7 @@ test("Page history compares saved text and refuses a displaced preview", async (
 		shot,
 		close,
 		saved,
-	} = desktop(t);
+	} = sharedEditor(t);
 	const win = await launch();
 	const button = (name) => win.getByRole("button", { name, exact: true });
 	await create();

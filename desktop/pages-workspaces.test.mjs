@@ -19,12 +19,13 @@ import {
 	secondWindow,
 	seedTree,
 	sharedDaemon,
+	sharedEditor,
 	stopTrial,
 	writeOnNode,
 } from "./fixture-pages.mjs";
 
 test("Working nodes keep overlapping stretches, return visits and a worker journal", async (t) => {
-	const d = desktop(t);
+	const d = sharedEditor(t);
 	const db = seedTree(t, d.profile, d.database, [
 		[1, "a", "Sea routes", "", null],
 		[2, "b", "Lamps", "", null],
@@ -719,7 +720,7 @@ test("node start shows a failed preflight until the first delivery", {
 });
 
 test("History interleaves linked journal entries once across revision pages", async (t) => {
-	const d = desktop(t);
+	const d = sharedEditor(t);
 	const db = seedTree(t, d.profile, d.database, [
 		[1, "a", "Sea routes", "Today", null],
 	]);
