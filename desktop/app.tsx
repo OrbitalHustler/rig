@@ -636,7 +636,9 @@ function App() {
 				: focus.startsWith("page-")
 					? document.getElementById(focus)
 					: focus === "reply"
-						? area.querySelector<HTMLElement>(".chat .composer textarea")
+						? area.querySelector<HTMLElement>(
+								".chat .composer textarea[aria-label='Message']",
+							)
 						: focus === "title"
 							? area.querySelector<HTMLElement>('[aria-label="Node title"]')
 							: null;
@@ -984,7 +986,7 @@ workspace.capture = () => {
 		? "journal"
 		: active?.matches(".page")
 			? active.id
-			: active?.matches(".composer textarea")
+			: active?.matches(".composer textarea[aria-label='Message']")
 				? "reply"
 				: active?.matches('[aria-label="Node title"]')
 					? "title"

@@ -11,6 +11,7 @@ import { RowAction } from "../RowAction";
 import { withinPanel } from "../reveal";
 import { caption, useScreenshots } from "../Screenshots";
 import type { Action, Attempt, Request, Writing } from "./contract";
+import { Notes } from "./Notes";
 import "./writing.css";
 
 type Props = {
@@ -361,6 +362,23 @@ export function Composer(
 							send(!!active && (!canSteer || !(e.ctrlKey || e.metaKey)));
 					}}
 				/>
+				{!props.first && (
+					<Notes
+						key={conversation.id}
+						owner={conversation.id}
+						append={
+							props.loading || revision || writing.sending
+								? undefined
+								: (text) => {
+										act({
+											kind: "edit",
+											text: draft ? `${draft}\n\n${text}` : text,
+										});
+										field.current?.focus();
+									}
+						}
+					/>
+				)}
 				{active && work ? (
 					<RowAction
 						key={JSON.stringify([work, writing.change])}

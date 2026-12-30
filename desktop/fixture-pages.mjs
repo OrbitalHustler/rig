@@ -200,7 +200,8 @@ function desktop(t, main = "desktop/main.cjs", host) {
 					assert.fail("Editor did not drain"),
 				),
 			]);
-			assert.equal(app.windows().length, 0);
+			// Playwright receives the window removal separately from Electron’s drain.
+			await expect.poll(() => app.windows().length).toBe(0);
 			finished = true;
 			app = undefined;
 			return;

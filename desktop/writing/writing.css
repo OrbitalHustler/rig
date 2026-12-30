@@ -125,6 +125,8 @@
 }
 
 .input-shell {
+	anchor-name: --message;
+	anchor-scope: --message;
 	display: flex;
 	align-items: flex-end;
 	padding: 6px;
