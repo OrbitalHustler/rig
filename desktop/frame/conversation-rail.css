@@ -1,0 +1,119 @@
+.conversation-rail button {
+	border-radius: 5px;
+}
+.conversation-rail .rail-section + .rail-section {
+	border-top: 1px solid var(--line);
+	margin-top: 5px;
+	padding-top: 3px;
+}
+.conversation-rail .rail-fold {
+	color: #b2b9c4;
+	min-width: 0;
+	font-size: 12px;
+	padding: 4px 1px;
+	gap: 4px;
+	height: auto;
+}
+.rail-section > .rail-fold {
+	width: 100%;
+	font-weight: 550;
+}
+.rail-section > .rail-fold[aria-label="Needs you"] {
+	color: #f5cb86;
+}
+.rail-section > .rail-fold small {
+	font-weight: 400;
+}
+.rail-section > .rail-fold small + small {
+	margin-left: auto;
+	padding-right: 6px;
+}
+.conversation-rail .rail-fold svg {
+	width: 14px;
+	height: 14px;
+	flex: none;
+}
+.conversation-rail .rail-fold[aria-expanded="true"] svg {
+	transform: rotate(90deg);
+}
+.rail-branch {
+	display: flex;
+	align-items: center;
+}
+.rail-branch .rail-fold {
+	flex: 1;
+}
+.rail-branch button + button {
+	font-size: 11px;
+	color: var(--accent);
+	flex: none;
+	padding: 2px;
+}
+.rail-branch span,
+.rail-chat bdi {
+	overflow: hidden;
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	text-align: left;
+}
+.rail-chat > i,
+.rail-chat > .rail-fold {
+	flex: none;
+	width: 16px;
+}
+.desktop .conversation-rail .rail-row {
+	padding: 5px 4px;
+	min-height: 29px;
+	height: auto;
+	line-height: 17px;
+	gap: 6px;
+}
+.conversation-rail .rail-chat[data-main="true"] bdi {
+	font-weight: 600;
+}
+.conversation-rail .rail-chat .rail-row > svg {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.8;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+	color: #acb5c3;
+}
+.conversation-rail [data-state="Working"] .rail-row > svg {
+	color: #73cda7;
+}
+.conversation-rail [data-state="Needs you"] .rail-row > svg {
+	color: #f1be6b;
+}
+.conversation-rail [data-state="Interrupted"] .rail-row > svg {
+	color: #f18f81;
+}
+.conversation-rail .rail-row span small {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	font-size: 11px;
+}
+.conversation-rail .rail-workers {
+	font-size: 11px;
+	flex: none;
+	min-width: 21px;
+	height: 20px;
+	justify-content: center;
+	color: #b8c9e6;
+	border: 1px solid #ffffff24;
+	padding: 1px 3px;
+	margin-right: 3px;
+}
+.conversation-rail .rail-workers[aria-expanded="true"] {
+	background: #344259;
+}
+.desktop .rail .conversation-rail .rail-chat:has(.rail-workers) .frame-marks {
+	right: 34px;
+}

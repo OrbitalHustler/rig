@@ -1,14 +1,13 @@
 import { type ReactNode, useState } from "react";
-import { Badge } from "../dashboard/Badge";
-import { attention, groups, reasonText, teamView } from "../dashboard/groups";
-import { age, full, TeamGuides } from "../dashboard/TeamCard";
+import { attention } from "../dashboard/groups";
 import { useSeconds } from "../date";
 import { FolderList, folders, openFolder } from "../folders";
 import { Icon } from "../icon";
-import { Marks } from "../marks";
 import { NodeTree, type ShowMenu } from "../node-tree";
 import { RecentNodes } from "../tab-bar";
 import type { Workspace } from "../workspace";
+import { ConversationRail } from "./ConversationRail";
+import { conversationList } from "./conversationList";
 import { Editor } from "./Panels";
 import { Rail } from "./Rail";
 import { spaceRows } from "./SpaceRows";
@@ -41,23 +40,13 @@ export function Side({
 					u.nodes.some((id) => scope.ids.has(String(id))),
 			),
 	);
-	const [expanded, expand] = useState(new Set<string>());
-	const teams = groups(workspace.dashboard?.rows ?? []).flatMap((s) =>
-		s.groups.flatMap((g) => g.teams),
-	);
-	const needs = teams
-		.flatMap((t) => t.lines)
-		.map((l) => l.row)
-		.filter(attention);
+	const snapshot = workspace.dashboard;
+	const data = conversationList(scope, workspace.conversations, snapshot, now);
+	const needs = snapshot?.rows.filter(attention) ?? [];
 	const alerts = new Set(
 		needs.flatMap((r) =>
 			r.nodes.flatMap((path) => path.map((n) => Number(n.id))),
 		),
-	);
-	const keys = new Map(
-		workspace.conversations
-			.filter((r) => r.bound)
-			.map((r) => [String(r.number), r.key]),
 	);
 	return (
 		<>
@@ -134,107 +123,16 @@ export function Side({
 					},
 					{
 						name: "Conversations",
-						count: teams.length,
-						items: teams.length
-							? teams.flatMap(({ root, lines }) => {
-									const closed = !expanded.has(root.id);
-									const selected = lines.find(
-										(l) =>
-											navigation.middle !== undefined &&
-											keys.get(l.row.id) === navigation.middle,
-									);
-									const { compact, summary } = teamView(
-										lines,
-										selected?.row.id,
-									);
-									return (closed ? compact : lines).map(
-										({ row, ancestors, depth }) => {
-											const parent = !depth && compact.length < lines.length;
-											const key = keys.get(row.id);
-											return (
-												<div
-													className="rail-chat"
-													key={row.id}
-													style={
-														{
-															"--depth": Math.min(depth, 5),
-														} as React.CSSProperties
-													}
-												>
-													<TeamGuides ancestors={ancestors} />
-													{parent && (
-														<button
-															type="button"
-															className="team-fold"
-															aria-expanded={!closed}
-															aria-label={`${closed ? "Show" : "Hide"} workers of ${row.name} #${row.id}`}
-															onClick={() => {
-																const next = new Set(expanded);
-																if (closed) next.add(row.id);
-																else next.delete(row.id);
-																expand(next);
-															}}
-														>
-															<Icon name="chevron" />
-														</button>
-													)}
-													<button
-														type="button"
-														className="rail-row"
-														disabled={
-															!canNavigate ||
-															(!key && row.reason !== "Launch unconfirmed")
-														}
-														aria-current={
-															key !== undefined && navigation.middle === key
-														}
-														title={[
-															`${row.name} #${row.id}`,
-															reasonText(row),
-															row.since !== null
-																? full.format(row.since * 1000)
-																: "",
-														]
-															.filter(Boolean)
-															.join("\n")}
-														onClick={(e) =>
-															key
-																? workspace.middle(key, e.ctrlKey || e.metaKey)
-																: workspace.panel(null)
-														}
-														onAuxClick={(e) => {
-															if (key && e.button === 1)
-																workspace.middle(key, true);
-														}}
-													>
-														<Badge row={row} />
-														<span>
-															{row.name}
-															{parent && closed && (
-																<small className="team-total">{summary}</small>
-															)}
-														</span>
-														{row.reason === "Starting" ? (
-															<small>Starting</small>
-														) : (
-															row.since !== null && (
-																<small>{age(now, row.since)}</small>
-															)
-														)}
-													</button>
-													<Marks
-														target={{
-															kind: "conversation",
-															id: row.id,
-															name: row.name,
-														}}
-													/>
-												</div>
-											);
-										},
-									);
-								})
-							: null,
+						count: data.count,
+						items: data.count ? (
+							<ConversationRail
+								key={scope.id}
+								workspace={workspace}
+								scope={scope}
+								data={data}
+								now={now}
+							/>
+						) : null,
 					},
 					{
 						name: "Nodes",

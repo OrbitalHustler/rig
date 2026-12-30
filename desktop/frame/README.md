@@ -10,7 +10,9 @@ One linked member brings the team. Two projects can share a team, counted once i
 
 ## Four lists
 
-Below Go to anything show Spaces with attention and working counts, Conversations in dashboard order with workers indented, Nodes and active Workspaces (folded, empty today). Temporarily reveal an outside branch or team reached by link without changing counts. Use 12 px steps, guides, brighter ancestors and hover overflow. Start at 236 to 330 px, narrow below 1100 px. Ctrl+B switches to letters and badges. Arrows fold, headings fill and restore. Drag dividers and right edge, double click resets. Respect reduced motion.
+The [conversation sidebar](conversationList.ts) lists requests and interruptions newest first. A normal completed reply stays with its node until marked Done. Other conversations form one tree ordered by the newest activity in each sibling branch. The main chat takes the node name. Its chevron toggles the branch. A separate count reveals workers, excluding requests already visible above. Omit empty branches and the redundant heading of a space configured with exactly one root. All keeps root headings. Recently done uses the Done receipt time for both ordering and the three-hour cutoff.
+
+Below Go to anything show Spaces with attention and working counts, Conversations grouped by attention and home node, Nodes and active Workspaces (folded, empty today). Temporarily reveal an outside branch or team reached by link without changing counts. Use 12 px steps, guides, brighter ancestors and hover overflow. Start at 236 to 330 px, narrow below 1100 px. Ctrl+B switches to letters and badges. Arrows fold, headings fill and restore. Drag dividers and right edge, double click resets. Respect reduced motion.
 
 Keep For you behind the dashboard count. Its unique job is jumping to an urgent row, even deep down. Show all in page order with reason and pilot. Sidebar clicks open tabs.
 

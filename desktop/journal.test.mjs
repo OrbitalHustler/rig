@@ -6,6 +6,7 @@ import { expect } from "@playwright/test";
 import { openRenderer } from "./renderer-fixture.mjs";
 
 function fixture({
+	sidebar,
 	homes,
 	unnamed,
 	teams,
@@ -434,6 +435,66 @@ function fixture({
 			new Promise((_, reject) => {
 				window.loseLink = () => reject(Error());
 			});
+	}
+	if (sidebar) {
+		pages[0].title = "Studio";
+		Object.assign(pages[1], { title: "Sidebar design", parent: 1 });
+		pages[2].title = "Empty root";
+		const now = Math.floor(Date.now() / 1000);
+		const names = [
+			"Old title",
+			"Keyboard shortcuts",
+			"Migration tests",
+			"Approve build",
+			"Release notes",
+			"Layout review",
+			"Fresh result",
+			"Old result",
+			"Quiet worker",
+		];
+		rows.forEach((r, i) => {
+			const home = i === 4 ? 1 : 2;
+			Object.assign(r, {
+				name: names[i],
+				nodes: [home],
+				home,
+				main: i === 0,
+				pilot: [2, 5, 8].includes(i) ? "a" : undefined,
+			});
+			Object.assign(dashboard.rows[i], {
+				name: r.name,
+				pilot: r.pilot ? "1" : undefined,
+				since: now - 60 * (i === 3 ? 1 : i + 2),
+			});
+		});
+		Object.assign(dashboard.rows[3], {
+			activity: "Interrupted",
+			section: "Interrupted",
+			reason: "Cut off",
+		});
+		Object.assign(dashboard.rows[8], {
+			activity: "Finished",
+			section: "Member",
+			reason: "Finished",
+		});
+		dashboard.settled = { 7: now - 600, 8: now - 10801 };
+		dashboard.rows.splice(6, 2);
+		const view = { tabs: [], selected: "dashboard", collapsed: [] };
+		const spaces = ["Studio only", "Both roots"].map((name, i) => ({
+			choice: {
+				id: name,
+				name,
+				roots: i ? ["1", "3"] : ["1"],
+				chats: [],
+				pins: [],
+			},
+			view,
+		}));
+		const list = window.pages.list;
+		window.pages.list = async () => ({
+			...(await list()),
+			layout: { ...view, spaces },
+		});
 	}
 	if (inside) {
 		window.pages.models = async () => ({
@@ -2847,7 +2908,10 @@ test("Reported workers stay available without filling the sidebar, dashboard or 
 		[before, dashboard, await tree.locator(".session-open").count()],
 		[1, 1, 2],
 	);
-	await expect(rail).toContainText("1 working · 14 finished");
+	await expect(rail.locator(".rail-workers")).toHaveAttribute(
+		"title",
+		"1 active · 14 finished",
+	);
 	await tree.getByText("Finished · 14").click();
 	await tree.locator(".session-open").last().click();
 	await expect(list.locator(".team-heading")).toContainText("Review 16");
@@ -2859,7 +2923,7 @@ test("Reported workers stay available without filling the sidebar, dashboard or 
 	assert.deepEqual(errors, []);
 });
 
-test("A folded team keeps the path to a nested approval", async (t) => {
+test("A nested approval stays visible exactly once even with its team folded", async (t) => {
 	const { page: p } = await openRenderer(
 		t,
 		{ width: 1440, height: 900 },
@@ -2867,13 +2931,13 @@ test("A folded team keeps the path to a nested approval", async (t) => {
 		{ teams: true, extra: 6, reader: true },
 	);
 	const rail = p.locator(".rail-chat");
-	await expect(rail).toHaveCount(4);
-	await expect(rail.nth(2)).toContainText("Migration tests");
+	await expect(rail).toHaveCount(3);
+	await expect(rail.first()).toContainText("Migration tests");
 	await expect(p.locator(".db-row[data-id='3']")).toBeVisible();
 	await p.getByRole("button", { name: "Show workers of Rig pilot #1" }).click();
 	await expect(rail).toHaveCount(8);
 	await p.getByRole("button", { name: "Hide workers of Rig pilot #1" }).click();
-	await expect(rail.nth(2)).toContainText("Migration tests");
+	await expect(rail.first()).toContainText("Migration tests");
 });
 
 test("Main keeps drafts with their recipients and title hints never apply without a choice", async (t) => {
@@ -2973,4 +3037,90 @@ test("Title reader filters repeated, multiline and unchanged names in a single c
 	);
 	assert.equal(calls, 1);
 	assert.deepEqual(result, ["First", "Second", "Third"]);
+});
+
+test("Conversation sidebar keeps home branches stable across spaces and attention changes", async (t) => {
+	const { page: p, errors } = await openRenderer(
+		t,
+		{ width: 1320, height: 940 },
+		fixture,
+		{ reader: true, teams: true, extra: 7, sidebar: true },
+	);
+	const list = p.locator('.rail section[aria-label="Conversations"]');
+	await p
+		.getByRole("button", { name: "Fill sidebar with Conversations" })
+		.click();
+	await p.mouse.move(500, 50);
+	await expect(list.getByText("Recently done")).toBeInViewport();
+	await p.screenshot({ path: "artifacts/sidebar.png" });
+	await expect(list.getByText("Needs you", { exact: true })).toBeVisible();
+	const titles = () => list.locator(".rail-chat bdi");
+	await expect(titles()).toHaveText([
+		"Approve build",
+		"Migration tests",
+		"Sidebar design",
+		"Keyboard shortcuts",
+		"Release notes",
+	]);
+	await expect(list.getByText("Studio", { exact: true })).toHaveCount(1);
+	await expect(list.getByText("Empty root", { exact: true })).toHaveCount(0);
+	await list.getByText("Recently done").click();
+	await expect(titles()).toHaveText([
+		"Approve build",
+		"Migration tests",
+		"Sidebar design",
+		"Keyboard shortcuts",
+		"Release notes",
+		"Fresh result",
+	]);
+	await list.getByRole("button", { name: /Show workers/ }).click();
+	await expect(list.getByText("Layout review")).toBeVisible();
+	await p
+		.getByRole("button", {
+			name: "Fill sidebar with Conversations",
+			exact: false,
+		})
+		.first()
+		.click();
+	for (const name of ["Studio only", "Both roots"]) {
+		await p.getByRole("button", { name, exact: true }).click();
+		await expect(list.getByText("Studio", { exact: true })).toHaveCount(
+			name === "Studio only" ? 0 : 1,
+		);
+		await expect(list.getByText("Empty root", { exact: true })).toHaveCount(0);
+	}
+	await p.evaluate(() => {
+		Object.assign(window.board.rows[0], {
+			section: "Your turn",
+			reason: "Needs an answer",
+			activity: "Waiting",
+			since: Date.now() / 1000,
+		});
+		window.publish();
+	});
+	await expect(titles().first()).toHaveText("Sidebar design");
+	await expect(list.getByText("Needs you ↗")).toBeVisible();
+	await expect(list.getByText("Keyboard shortcuts")).toBeVisible();
+	await list.getByText("Needs you ↗").click();
+	await expect(list.locator(".rail-row[aria-current=true] bdi")).toHaveText(
+		"Sidebar design",
+	);
+	await p.evaluate(() => {
+		const r = window.board.rows[0];
+		Object.assign(r, {
+			section: "Your turn",
+			activity: "Finished",
+			reason: "Finished",
+		});
+		window.publish();
+	});
+	await expect(list.getByText("Needs you ↗")).toHaveCount(0);
+	await expect(list.locator(".rail-row[aria-current=true] bdi")).toHaveText(
+		"Sidebar design",
+	);
+	await list
+		.getByRole("button", { name: "Other conversations on Sidebar design" })
+		.click();
+	await expect(list.getByText("Keyboard shortcuts")).toHaveCount(0);
+	assert.deepEqual(errors, []);
 });
