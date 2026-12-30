@@ -9,6 +9,7 @@ import {
 	reopenTab,
 	savedTabs,
 	seedTree,
+	sharedEditor,
 } from "./fixture-pages.mjs";
 
 test("a rejected save stays paused after a window crash, including later typing", async (t) => {
@@ -274,7 +275,7 @@ test("close veto and failed startup preserve prior layout", async (t) => {
 });
 
 test("Back skips deleted entries and the page already shown as fallback", async (t) => {
-	const { launch, profile, database, rows, body, close } = desktop(t);
+	const { launch, profile, database, rows, body, close } = sharedEditor(t);
 	seedTree(t, profile, database, [
 		[1, "a", "Atlas", "A", null],
 		[2, "b", "Build", "B", null],
@@ -296,7 +297,7 @@ test("Back skips deleted entries and the page already shown as fallback", async 
 });
 
 test("history shortcuts override caret movement only for plain Alt arrows", async (t) => {
-	const { launch, profile, database, rows, body, close } = desktop(t);
+	const { launch, profile, database, rows, body, close } = sharedEditor(t);
 	seedTree(t, profile, database, [
 		[1, "a", "One", "First body", null],
 		[2, "b", "Two", "Second body", null],
@@ -327,7 +328,8 @@ test("history shortcuts override caret movement only for plain Alt arrows", asyn
 });
 
 test("filtering scrolled results reveals the target and distinguishes long duplicate paths", async (t) => {
-	const { launch, profile, database, title, resize, close, shot } = desktop(t);
+	const { launch, profile, database, title, resize, close, shot } =
+		sharedEditor(t);
 	seedTree(t, profile, database, [
 		[1, "a", "Documentation for the product beta", "", null],
 		[2, "b", "Daily implementation and verification milestones", "", 1],
@@ -366,7 +368,7 @@ test("filtering scrolled results reveals the target and distinguishes long dupli
 });
 
 test("reopening the sole tab keeps each intervening dashboard visit", async (t) => {
-	const { launch, profile, database, rows, body, close } = desktop(t);
+	const { launch, profile, database, rows, body, close } = sharedEditor(t);
 	seedTree(t, profile, database, [
 		[1, "a", "One", "A", null],
 		[2, "b", "Two", "B", null],
@@ -491,7 +493,8 @@ test("Markdown undo and redo follow the page, including closed tabs and restored
 });
 
 test("Markdown scroll, selection and cursor return with their page", async (t) => {
-	const { launch, profile, database, rows, body, shot, close } = desktop(t);
+	const { launch, profile, database, rows, body, shot, close } =
+		sharedEditor(t);
 	const lines = Array.from(
 		{ length: 120 },
 		(_, i) => `Paragraph ${i + 1}`,

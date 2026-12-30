@@ -2,13 +2,7 @@ const { randomUUID } = require("node:crypto");
 const { once } = require("node:events");
 const { readFileSync } = require("node:fs");
 const { basename, join } = require("node:path");
-const {
-	BrowserWindow,
-	dialog,
-	ipcMain,
-	session,
-	WebContentsView,
-} = require("electron");
+const { BrowserWindow, dialog, session, WebContentsView } = require("electron");
 const recovery = require("../recovery.cjs");
 const { createGateway, hasPending } = require("./gateway.cjs");
 const { directory } = require("./runtime-releases.cjs");
@@ -91,6 +85,7 @@ const resume = `for (const el of document.querySelectorAll('[data-rig-paused]'))
 document.dispatchEvent(new Event("visibilitychange"));`;
 
 module.exports = function host({
+	ipcMain,
 	root,
 	primary,
 	trusted,

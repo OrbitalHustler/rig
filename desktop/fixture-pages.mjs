@@ -18,7 +18,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach } from "node:test";
+import { after, afterEach } from "node:test";
 import { promisify } from "node:util";
 import { _electron, expect } from "@playwright/test";
 import { serve, status } from "./fixture-core.mjs";
@@ -99,22 +99,52 @@ async function reopenTab(win, index = 0) {
 	return win;
 }
 
-function desktop(t, main = "desktop/main.cjs") {
-	const home = mkdtempSync(join(tmpdir(), "rig-editor-"));
+let worker;
+async function discardWorker() {
+	const old = worker;
+	worker = undefined;
+	if (!old) return;
+	await exitFixture(old.app);
+	rmSync(old.home, { recursive: true, force: true });
+}
+after(discardWorker);
+
+// Only opt in single-window editor scenarios. Keep the real Electron lock
+// for the file, but never reuse a renderer, database or Core process.
+function sharedEditor(t) {
+	worker ??= { home: mkdtempSync(join(tmpdir(), "rig-editor-")), uses: 0 };
+	assert(!worker.busy, "Concurrent editor fixtures");
+	worker.busy = true;
+	return desktop(t, "desktop/fixture-editor.cjs", worker);
+}
+
+function desktop(t, main = "desktop/main.cjs", host) {
+	const home = host?.home ?? mkdtempSync(join(tmpdir(), "rig-editor-"));
 	const profile = join(home, "profile");
 	const database = join(profile, "pages.sqlite");
 	mkdirSync("artifacts", { recursive: true });
 	const artifacts = mkdtempSync(resolve("artifacts/desktop-"));
 	console.log(artifacts);
-	let app, win;
+	let app,
+		win,
+		finished = false;
 	t.after(async () => {
 		if (app && app.process().exitCode === null) {
 			await win
 				?.screenshot({ path: join(artifacts, "failure.png"), timeout: 2000 })
 				.catch(() => {});
-			await exitFixture(app);
+			if (!host) await exitFixture(app);
 		}
-		rmSync(home, { recursive: true, force: true });
+		if (!host) return rmSync(home, { recursive: true, force: true });
+		await stopTrial(profile, "SIGKILL");
+		if (!finished || t.error || ++host.uses >= 8) return discardWorker();
+		for (const file of readdirSync(profile)) {
+			if (
+				!["SingletonLock", "SingletonSocket", "SingletonCookie"].includes(file)
+			)
+				rmSync(join(profile, file), { recursive: true, force: true });
+		}
+		host.busy = false;
 	});
 	async function launch(
 		dir = profile,
@@ -122,20 +152,34 @@ function desktop(t, main = "desktop/main.cjs") {
 		size = [1120, 760],
 		start = true,
 	) {
+		if (host)
+			assert(
+				!app && !finished && dir === profile && start && !dataHome,
+				"Use desktop() for relaunch or custom profiles",
+			);
 		if (start) trial(dir ?? join(dataHome, "rig"), home);
-		app = await _electron.launch({
-			executablePath: resolve("node_modules/electron/dist/electron"),
-			args: ["--ozone-platform=headless", "--disable-gpu", main],
-			env: {
-				HOME: home,
-				PATH: process.env.PATH,
-				RIG_PROFILE_DIR: dir ?? undefined,
-				XDG_DATA_HOME: dataHome,
-			},
-			chromiumSandbox: true,
-			timeout: 10000,
-		});
-		win = await app.firstWindow({ timeout: 5000 });
+		if (host?.app) {
+			app = host.app;
+			[win] = await Promise.all([
+				app.waitForEvent("window", { timeout: 5000 }),
+				app.evaluate(() => globalThis.nextEditor()),
+			]);
+		} else {
+			app = await _electron.launch({
+				executablePath: resolve("node_modules/electron/dist/electron"),
+				args: ["--ozone-platform=headless", "--disable-gpu", main],
+				env: {
+					HOME: home,
+					PATH: process.env.PATH,
+					RIG_PROFILE_DIR: dir ?? undefined,
+					XDG_DATA_HOME: dataHome,
+				},
+				chromiumSandbox: true,
+				timeout: 10000,
+			});
+			if (host) host.app = app;
+			win = await app.firstWindow({ timeout: 5000 });
+		}
 		win.setDefaultTimeout(4000);
 		await resize(...size);
 		win.on("pageerror", console.error);
@@ -147,6 +191,20 @@ function desktop(t, main = "desktop/main.cjs") {
 			BrowserWindow.getAllWindows()[0].close();
 		});
 	async function close(quit = false) {
+		if (host) {
+			assert.equal(quit, false);
+			await requestClose();
+			await Promise.race([
+				app.evaluate(() => globalThis.editorClosed),
+				once(AbortSignal.timeout(6000), "abort").then(() =>
+					assert.fail("Editor did not drain"),
+				),
+			]);
+			assert.equal(app.windows().length, 0);
+			finished = true;
+			app = undefined;
+			return;
+		}
 		const exited = once(app.process(), "exit", {
 			signal: AbortSignal.timeout(6000),
 		});
@@ -259,7 +317,7 @@ function desktopCheckout(t) {
 }
 
 function seedTree(t, profile, database, pages) {
-	mkdirSync(profile);
+	mkdirSync(profile, { recursive: true, mode: 0o700 });
 	fixtureRequest(dirname(profile), database, { op: "list" });
 	const db = fixtureDatabase(database);
 	t.after(() => db.close());
@@ -1505,6 +1563,7 @@ export {
 	seedChat,
 	seedTree,
 	sharedDaemon,
+	sharedEditor,
 	stopTrial,
 	trial,
 	waitingForLock,

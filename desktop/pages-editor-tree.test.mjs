@@ -8,11 +8,12 @@ import {
 	fixtureRequest,
 	reopenTab,
 	seedTree,
+	sharedEditor,
 } from "./fixture-pages.mjs";
 
 test("Node actions routes shortcuts to the invoking row and returns focus", async (t) => {
 	const { launch, rows, profile, database, title, body, close, shot } =
-		desktop(t);
+		sharedEditor(t);
 	const db = seedTree(t, profile, database, [
 		[1, "a", "Atlas", "Notes", null],
 		[2, "b", "Review", "", null],
@@ -66,7 +67,7 @@ test("Node actions routes shortcuts to the invoking row and returns focus", asyn
 
 test("collapsed deletion requires the exact confirmed pages even after refresh", async (t) => {
 	const { home, launch, rows, profile, database, title, close, shot, resize } =
-		desktop(t);
+		sharedEditor(t);
 	const name = `Research ${"notes ".repeat(12).trim()}`;
 	const db = seedTree(t, profile, database, [
 		[1, "a", "Atlas", "Notes", null],
@@ -122,7 +123,7 @@ test("collapsed deletion requires the exact confirmed pages even after refresh",
 });
 
 test("retry cannot expand a confirmed deletion", async (t) => {
-	const { home, profile, database, launch, rows, close } = desktop(t);
+	const { home, profile, database, launch, rows, close } = sharedEditor(t);
 	const db = seedTree(t, profile, database, [[1, "a", "Atlas", "", null]]);
 	const win = await launch();
 	await expect(rows()).toHaveCount(1);
@@ -143,7 +144,8 @@ test("retry cannot expand a confirmed deletion", async (t) => {
 });
 
 test("keyboard moves keep the focused row within the scrolling sidebar", async (t) => {
-	const { launch, rows, resize, shot, close, profile, database } = desktop(t);
+	const { launch, rows, resize, shot, close, profile, database } =
+		sharedEditor(t);
 	seedTree(t, profile, database, [
 		[1, "a", "Atlas", "", null],
 		[2, "b", "Workbench", "", null],
@@ -188,7 +190,7 @@ test("keyboard moves keep the focused row within the scrolling sidebar", async (
 });
 
 test("shrinking the window keeps the Go to anything highlight and focused tree row visible", async (t) => {
-	const d = desktop(t);
+	const d = sharedEditor(t);
 	seedTree(
 		t,
 		d.profile,
@@ -496,7 +498,8 @@ test("only the space below the tree accepts a root-end drop", async (t) => {
 });
 
 test("page menu cannot target a pending deletion", async (t) => {
-	const { launch, create, title, saved, rows, database, close } = desktop(t);
+	const { launch, create, title, saved, rows, database, close } =
+		sharedEditor(t);
 	const win = await launch();
 	for (const name of ["A", "B"]) {
 		await create();
@@ -534,7 +537,7 @@ test("page menu cannot target a pending deletion", async (t) => {
 });
 
 test("Go to anything ranks exact and partial page numbers before matching titles", async (t) => {
-	const { launch, profile, database, title, close, shot } = desktop(t);
+	const { launch, profile, database, title, close, shot } = sharedEditor(t);
 	seedTree(t, profile, database, [
 		[1, "a", "Release 17", "", null, 0],
 		[1170, "b", "Follow-up", "", 1, 1],

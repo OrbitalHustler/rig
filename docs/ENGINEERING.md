@@ -90,6 +90,8 @@ Apply these checks to every active milestone. Report unavailable checks honestly
 
 `mise run app-e2e` runs four files at a time after automatic [app setup](APPLICATIONS.md#verify-with-disposable-profiles). Use `RIG_DESKTOP_TEST_CONCURRENCY` or `RIG_APP_TEST_CONCURRENCY` to change these limits. Set the corresponding value to 1 to debug serially.
 
+Use `sharedEditor(t)` for single-window editor interactions that need one launch and one normal close. Each file can reuse an Electron host for up to eight cases. The fixture drains the window, clears browser storage and starts a fresh database and Core under the same profile lock. Use `desktop(t)` for startup, exit, restart, crash, custom profiles, apps, clipboard, multiple windows or changes to process-wide state.
+
 Full browser suites use `flock` from util-linux to take turns across local checkouts. Each successful run records file durations in `target/desktop-test-times.json` or `target/apps-test-times.json`. The next run schedules the longest files first. The current file list always determines coverage, even when the timing file is absent or stale.
 
 ## Grow the tooling with the product

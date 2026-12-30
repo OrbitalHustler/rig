@@ -7,7 +7,7 @@ const {
 	ClipboardItem,
 	nativeImage,
 	Menu,
-	ipcMain,
+	ipcMain: ipc,
 	screen,
 	shell,
 } = require("electron");
@@ -37,6 +37,10 @@ app.setName("Rig");
 app.setDesktopName("dev.rig.Rig.desktop");
 app.setPath("userData", directory);
 if (require("./admission.cjs")(app)) {
+	module.exports = start;
+	start();
+}
+function start() {
 	const release = dirname(__dirname);
 	const diagnostics = createDiagnostics(
 		directory,
@@ -126,6 +130,18 @@ function boundedJob(binary, args, timeout, input, signal) {
 
 function openWindow(diagnostics) {
 	Menu.setApplicationMenu(null);
+	// These registrations belong to the window pair, not the lifetime of Electron.
+	const cleanup = [];
+	const ipcMain = {
+		handle(channel, handler) {
+			ipc.handle(channel, handler);
+			cleanup.push(() => ipc.removeHandler(channel));
+		},
+		on(channel, handler) {
+			ipc.on(channel, handler);
+			cleanup.push(() => ipc.off(channel, handler));
+		},
+	};
 	const state = windowState(directory, screen);
 	// Only the checkout's disposable desktop harness may run local bundles.
 	const fixture = process.env.RIG_APP_FIXTURE;
@@ -220,7 +236,8 @@ function openWindow(diagnostics) {
 		);
 	}
 
-	previews.install(directory, trusted);
+	previews.install(directory, trusted, ipcMain);
+	cleanup.push(() => previews.uninstall());
 	ipcMain.handle("copyFolder", (event, path) => {
 		if (
 			!trusted(event) ||
@@ -272,7 +289,8 @@ function openWindow(diagnostics) {
 	const clean = () =>
 		shots.clean().catch(() => console.warn("Screenshot cleanup deferred"));
 	void clean();
-	setInterval(clean, 3600000).unref();
+	const cleaner = setInterval(clean, 3600000).unref();
+	cleanup.push(() => clearInterval(cleaner));
 	ipcMain.handle("screenshot", async (event, op, value) => {
 		if (!trusted(event) || stopping || closing) throw Error("Unavailable");
 		if (op === "save") return shots.save(value);
@@ -315,6 +333,7 @@ function openWindow(diagnostics) {
 	const snapshot = () => readWindow({ op: "snapshot" });
 	const host = (root, production) =>
 		require("./apps/host.cjs")({
+			ipcMain,
 			root,
 			production,
 			primary: win,
@@ -775,6 +794,7 @@ function openWindow(diagnostics) {
 		if (drained) acknowledge?.("drained");
 		second?.destroy();
 		if (!win.isDestroyed()) win.destroy();
+		for (const dispose of cleanup) dispose();
 		if (failed) app.exit(1);
 		else app.quit();
 	}
@@ -826,10 +846,13 @@ function openWindow(diagnostics) {
 	});
 	// Electron's default Linux SIGINT handler is gone after the first
 	// interrupt, even when a failed save vetoes that close.
-	if (process.platform === "linux")
-		process.on("SIGINT", () => {
+	if (process.platform === "linux") {
+		const interrupt = () => {
 			if (!win.isDestroyed()) win.close();
-		});
+		};
+		process.on("SIGINT", interrupt);
+		cleanup.push(() => process.off("SIGINT", interrupt));
+	}
 	function lost(reason) {
 		if (stopping) return;
 		diagnostics.fail(reason);
@@ -848,7 +871,7 @@ function openWindow(diagnostics) {
 		!stopping &&
 		contents.mainFrame.url === pathToFileURL(file).href;
 	if (process.platform === "linux") {
-		listen(async (op, current, respond) => {
+		listen(cleanup, async (op, current, respond) => {
 			const reply = (status) =>
 				op === "probe"
 					? respond(closing || stopping ? "closing" : status, handoff())
@@ -942,7 +965,7 @@ function validAction(r) {
 
 // Only the profile lock holder reaches here. Keep the socket private even
 // for older profiles created with a permissive umask.
-function listen(dispatch) {
+function listen(cleanup, dispatch) {
 	const unavailable = () => console.error("Rig desktop control unavailable.");
 	try {
 		const release = realpathSync.native(dirname(__dirname));
@@ -953,10 +976,11 @@ function listen(dispatch) {
 			folder,
 			fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW,
 		);
+		cleanup.push(() => fs.closeSync(fd));
 		const stat = fs.fstatSync(fd);
 		if (stat.uid !== process.getuid() || (stat.mode & 0o777) !== 0o700)
 			return unavailable();
-		// Linux limits Unix socket paths to 107 bytes. Hold fd until exit.
+		// Linux limits Unix socket paths to 107 bytes. Hold fd until the listener closes.
 		const path = `/proc/self/fd/${fd}/desktop.sock`;
 		const old = fs.lstatSync(path, { throwIfNoEntry: false });
 		if (old) {
@@ -975,6 +999,7 @@ function listen(dispatch) {
 		server.maxConnections = 8;
 		server.on("error", unavailable);
 		server.listen(path);
+		cleanup.unshift(() => server.close());
 	} catch {
 		unavailable();
 	}

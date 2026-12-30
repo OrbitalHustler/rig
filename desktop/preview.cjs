@@ -9,7 +9,7 @@ const {
 	isAbsolute,
 } = require("node:path");
 const { pathToFileURL } = require("node:url");
-const { protocol, ipcMain, shell } = require("electron");
+const { protocol, shell } = require("electron");
 
 protocol.registerSchemesAsPrivileged([
 	{ scheme: "rig-preview", privileges: { standard: true, secure: true } },
@@ -101,7 +101,7 @@ function nodeDocument() {
 		},
 	);
 }
-function install(directory, trusted) {
+function install(directory, trusted, ipcMain) {
 	// A fresh origin per mount only serves web assets below the chosen file's folder.
 	const roots = new Map();
 	protocol.handle("rig-preview", async (request) => {
@@ -181,4 +181,8 @@ function install(directory, trusted) {
 		}
 	});
 }
-module.exports = { install, guard };
+module.exports = {
+	install,
+	guard,
+	uninstall: () => protocol.unhandle("rig-preview"),
+};
