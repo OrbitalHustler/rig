@@ -24,6 +24,7 @@ export type Chat = {
 	pilot?: string;
 	workers: Chat[];
 	state: State;
+	row?: Conversation;
 	reason: string;
 	at: number | null;
 };
@@ -56,11 +57,10 @@ export function conversationList(
 	]);
 	const states = new Map(snapshot?.rows.map((r) => [r.id, r]));
 	const ids = new Set(states.keys());
-	const cutoff = now - 3 * 3600;
+
 	for (const [id, at] of Object.entries(snapshot?.settled ?? {})) {
 		const m = known.get(id);
-		if (at != null && at >= cutoff && m && scope.members.has(m.key))
-			ids.add(id);
+		if (at != null && m && scope.members.has(m.key)) ids.add(id);
 	}
 	const chats = new Map<string, Chat>();
 	for (const id of ids) {
@@ -71,7 +71,7 @@ export function conversationList(
 			state === "Done"
 				? (snapshot?.settled?.[id] ?? null)
 				: (row?.since ?? null);
-		if (state === "Done" && (at === null || at < cutoff)) continue;
+		if (state === "Done" && at === null) continue;
 		const home = m?.home ? String(m.home) : undefined;
 		const node =
 			home && scope.ids.has(home)
@@ -93,6 +93,7 @@ export function conversationList(
 			main,
 			path,
 			pilot: row?.pilot,
+			row,
 			workers: [],
 			state,
 			at,
@@ -114,7 +115,7 @@ export function conversationList(
 			continue;
 		}
 		if (chat.state === "Done") {
-			done.push(chat);
+			if (done.length < 10) done.push(chat);
 			continue;
 		}
 		let parent = chat.pilot && chats.get(chat.pilot);
@@ -150,10 +151,33 @@ export function conversationList(
 			if (branch) branch.main = chat;
 		} else list.push(chat);
 	}
+	// A branch can fold only when every conversation below it is quiet.
+	const older = new Map<Branch | Chat, number>();
+	function inspect(entry: Branch | Chat): number {
+		if ("state" in entry) {
+			if (
+				entry.state === "Working" ||
+				entry.at === null ||
+				entry.at >= now - 7200 ||
+				entry.workers.some((w) => w.state === "Working")
+			)
+				return 0;
+			older.set(entry, 1);
+			return 1;
+		}
+		const sizes = entry.children.map(inspect);
+		if (entry.main) sizes.push(inspect(entry.main));
+		if (sizes.includes(0)) return 0;
+		const size = sizes.reduce((a, b) => a + b, 0);
+		older.set(entry, size);
+		return size;
+	}
+	other.forEach(inspect);
 	const elsewhere = new Map<string, Chat>();
 	for (const c of [...needs, ...done])
 		if (c.main) elsewhere.set(c.path.at(-1)?.id ?? "", c);
 	return {
+		older,
 		needs,
 		other,
 		done,

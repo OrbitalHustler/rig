@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Conversation as Reader } from "./conversation/Conversation";
 import { project, useLog } from "./conversation/talk";
 import { Badge } from "./dashboard/Badge";
+import { Completion } from "./dashboard/Completion";
 import type { Navigate, Conversation as Row } from "./dashboard/contract";
 import type { See } from "./dashboard/see";
 import { quiet } from "./dashboard/TeamCard";
@@ -218,6 +219,7 @@ function BoundChat({
 							</span>
 						</span>
 					</button>
+					<Completion row={badge} see={see} />
 					<Marks
 						target={{ kind: "conversation", id: badge.id, name: badge.name }}
 					/>

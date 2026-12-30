@@ -3072,6 +3072,7 @@ test("Conversation sidebar keeps home branches stable across spaces and attentio
 		"Keyboard shortcuts",
 		"Release notes",
 		"Fresh result",
+		"Old result",
 	]);
 	await list.getByRole("button", { name: /Show workers/ }).click();
 	await expect(list.getByText("Layout review")).toBeVisible();
@@ -3122,5 +3123,78 @@ test("Conversation sidebar keeps home branches stable across spaces and attentio
 		.getByRole("button", { name: "Other conversations on Sidebar design" })
 		.click();
 	await expect(list.getByText("Keyboard shortcuts")).toHaveCount(0);
+	await list
+		.getByRole("button", { name: "Other conversations on Sidebar design" })
+		.click();
+	await p.evaluate(() => {
+		const r = window.board.rows[1];
+		Object.assign(r, {
+			activity: "Finished",
+			section: "Your turn",
+			reason: "Finished",
+			since: Date.now() / 1000 - 7900,
+			action: "Done",
+			history: "4",
+		});
+		window.pages.dashboardAction = async (click) => {
+			window.clicked = click;
+			Object.assign(r, {
+				activity: "Done",
+				section: "Done recently",
+				reason: "Done",
+				action: "Undo",
+			});
+			window.board.settled[r.id] = Math.floor(Date.now() / 1000);
+			return "applied";
+		};
+		window.publish();
+	});
+	const more = list.getByRole("button", { name: /1 more…/ });
+	await expect(more).toBeVisible();
+	await more.click();
+	const older = list.getByText("Keyboard shortcuts");
+	await expect(older).toBeVisible();
+	await p.mouse.move(600, 100);
+	await expect(older).toBeHidden();
+	await more.click();
+	await older.click();
+	await expect(list.locator(".rail-row[aria-current=true] bdi")).toHaveText(
+		"Keyboard shortcuts",
+	);
+	await expect(p.locator(".chat-bar .chat-completion").first()).toHaveText(
+		"Mark done",
+	);
+	await older.hover();
+	await p.screenshot({ path: "artifacts/sidebar-done.png" });
+	await list
+		.getByRole("button", { name: "Mark done Keyboard shortcuts" })
+		.click();
+	await expect(
+		list.locator(".rail-section").last().locator("bdi").first(),
+	).toHaveText("Keyboard shortcuts");
+	assert.deepEqual(await p.evaluate(() => window.clicked), {
+		id: "2",
+		turn: "current",
+		history: "4",
+		action: "Done",
+	});
+	await p.evaluate(() => {
+		const board = window.board;
+		const row = board.rows.find((r) => r.id === "2");
+		for (let i = 0; i < 10; i++) {
+			const id = String(100 + i);
+			board.settled[id] = board.settled["2"] - 86400 * (i + 1);
+			board.rows.push({ ...row, id, name: `Earlier ${i}` });
+		}
+		window.publish();
+	});
+	const recent = list.locator(".rail-section").last().locator("bdi");
+	await expect(recent).toHaveCount(3);
+	await p
+		.getByRole("button", { name: "All of this computer", exact: true })
+		.click();
+	await list.getByText("Recently done").click();
+	await expect(recent).toHaveCount(10);
+	await expect(recent.last()).toHaveText("Earlier 6");
 	assert.deepEqual(errors, []);
 });

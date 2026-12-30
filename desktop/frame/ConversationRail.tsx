@@ -1,9 +1,11 @@
 import { type ReactNode, useLayoutEffect, useState } from "react";
+import { Completion } from "../dashboard/Completion";
 import { age, full } from "../dashboard/TeamCard";
 import { Icon } from "../icon";
 import { Marks } from "../marks";
 import type { Workspace } from "../workspace";
 import type { Branch, Chat, conversationList } from "./conversationList";
+import { Older } from "./Older";
 import type { Membership } from "./spaces";
 import "./conversation-rail.css";
 
@@ -30,7 +32,7 @@ export function ConversationRail({
 	data: ReturnType<typeof conversationList>;
 	now: number;
 }) {
-	const { needs, other, done, chats, elsewhere, activeCount } = data;
+	const { older, needs, other, done, chats, elsewhere, activeCount } = data;
 	const [folded, setFolded] = useState(new Set(["Recently done"]));
 	const [expanded, setExpanded] = useState(new Set<string>());
 
@@ -163,13 +165,52 @@ export function ConversationRail({
 							{live.length ? `+${live.length}` : `✓ ${c.workers.length}`}
 						</button>
 					)}
-					<Marks target={{ kind: "conversation", id, name }} />
+					<span className="rail-tools">
+						<Completion compact row={c.row} see={workspace.see} />
+						<Marks target={{ kind: "conversation", id, name }} />
+					</span>
 				</div>
 				{show && c.workers.map((w) => row(w, depth + 1))}
 			</div>
 		);
 	}
-	function item(b: Branch | Chat, depth: number): ReactNode {
+	function tree(entries: (Branch | Chat)[], depth: number, allowFold = true) {
+		const visible: ReactNode[] = [],
+			hidden: ReactNode[] = [];
+		let count = 0;
+		for (const entry of entries) {
+			const size = older.get(entry);
+			const selectedBranch =
+				"state" in entry
+					? entry === focus
+					: focus?.path.some((n) => n.id === entry.id);
+			const root =
+				"children" in entry &&
+				single &&
+				scope.roots[0] === entry.id &&
+				!entry.main;
+			const fold = allowFold && size && !selectedBranch && !root;
+			if (fold) {
+				count += size;
+				hidden.push(item(entry, 0, false));
+			} else visible.push(item(entry, depth, allowFold));
+		}
+		return (
+			<>
+				{visible}
+				{count > 0 && (
+					<Older depth={depth} count={count}>
+						{hidden}
+					</Older>
+				)}
+			</>
+		);
+	}
+	function item(
+		b: Branch | Chat,
+		depth: number,
+		allowFold: boolean,
+	): ReactNode {
 		if ("state" in b) return row(b, depth);
 		const omit = single && scope.roots[0] === b.id && !b.main;
 		const main = elsewhere.get(b.id);
@@ -197,7 +238,7 @@ export function ConversationRail({
 							</div>
 						)}
 				{(omit || !folded.has(key)) &&
-					b.children.map((child) => item(child, omit ? depth : depth + 1))}
+					tree(b.children, omit ? depth : depth + 1, allowFold)}
 			</div>
 		);
 	}
@@ -215,13 +256,16 @@ export function ConversationRail({
 					<>
 						<span>{name}</span>
 						<small>{count}</small>
-						{entries === done && <small>Last 3 h</small>}
+						{entries === done && <small>Last 10</small>}
 					</>,
 				)}
-				{!folded.has(name) &&
-					entries.map((c) =>
-						"state" in c ? row(c, 0, undefined, true) : item(c, 0),
-					)}
+				{!folded.has(name) && (
+					<div className="rail-entries">
+						{entries === other
+							? tree(entries, 0)
+							: entries.map((c) => "state" in c && row(c, 0, undefined, true))}
+					</div>
+				)}
 			</div>
 		);
 	}
