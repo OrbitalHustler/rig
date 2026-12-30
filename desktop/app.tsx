@@ -632,7 +632,7 @@ function App() {
 		const area = document.querySelector(pane) ?? document;
 		const target =
 			focus === "journal"
-				? area.querySelector<HTMLElement>('.chat-views [aria-pressed="true"]')
+				? area.querySelector<HTMLElement>(".journal-toggle")
 				: focus.startsWith("page-")
 					? document.getElementById(focus)
 					: focus === "reply"
@@ -646,7 +646,7 @@ function App() {
 		const preferred = target ?? area.querySelector<HTMLElement>(".cm-content");
 		const visible = preferred?.checkVisibility({ visibilityProperty: true })
 			? preferred
-			: area.querySelector<HTMLElement>('.chat-views [aria-pressed="true"]');
+			: area.querySelector<HTMLElement>(".journal-toggle");
 		(visible ?? document.getElementById("new-page"))?.focus({
 			preventScroll: true,
 		});
@@ -982,7 +982,7 @@ workspace.capture = () => {
 	for (const capture of captures) capture();
 	const active = document.activeElement;
 	const tree = document.querySelector("nav")?.scrollTop ?? 0;
-	const focus = active?.closest(".chat-views")
+	const focus = active?.closest(".journal-toggle,.journal-pane")
 		? "journal"
 		: active?.matches(".page")
 			? active.id

@@ -247,6 +247,7 @@ test("See dashboard follows Core through lost replies, navigation and put-away U
 	assert.ok(top > 0);
 	await last.click();
 	await button("Journal").click();
+	await button("Actions").click();
 	const events = win.locator(".see-event strong");
 	await expect(events).toHaveText([
 		"Interrupted by you",
@@ -259,17 +260,18 @@ test("See dashboard follows Core through lost replies, navigation and put-away U
 	];
 	await publish({ ...initial, events: updated });
 	await expect(events).toHaveText([
-		"Done by you",
 		"Interrupted by you",
 		"Resumed",
 		"Interrupted by you",
+		"Done by you",
 	]);
 	assert.equal((await log()).histories.at(-1), "10");
 	await button("Back").click();
 	await expect(last).toBeFocused();
 	assert.equal(await scroll(), top);
 	await last.click();
-	await button("Journal").click();
+	await expect(button("Journal")).toHaveAttribute("aria-pressed", "true");
+	await button("Actions").click();
 	const arrivals = Array.from({ length: 10 }, (_, i) => ({
 		...rows[0],
 		id: String(12 + i),
@@ -285,10 +287,10 @@ test("See dashboard follows Core through lost replies, navigation and put-away U
 	});
 	await expect(win.locator(".db-row")).toHaveCount(20);
 	await expect(events).toHaveText([
-		"Done by you",
 		"Interrupted by you",
 		"Resumed",
 		"Interrupted by you",
+		"Done by you",
 	]);
 	await button("Back").click();
 	await expect(last).toBeFocused();
@@ -441,12 +443,12 @@ test("Act panel sends once, keeps drafts and exposes the exact approval and unce
 	await expect(field).toHaveValue("Keep this draft");
 	await field.press("Enter");
 	await expect(win.locator(".outgoing")).toContainText("Queued");
-	await button("Stop").click();
+	await button("Stop reply").click();
 	await expect(win.getByText(/1 message waits/)).toBeVisible();
 	await button("Remove").click();
 	await expect(win.locator(".outgoing")).toHaveCount(0);
 	await button("Resume").click();
-	await button("Stop").click();
+	await button("Stop reply").click();
 	await expect(button("Resume")).toBeVisible();
 	await win.evaluate(() => {
 		window.actTrial.lose();
@@ -542,7 +544,7 @@ test("Act panel sends once, keeps drafts and exposes the exact approval and unce
 		.poll(() => win.evaluate(() => window.actTrial.snapshot().draft))
 		.toBe("My local draft");
 	// A pressed control belongs to the change that was on screen.
-	const stop = button("Stop");
+	const stop = button("Stop reply");
 	const before = (await calls("stop")).length;
 	await stop.hover();
 	await win.mouse.down();

@@ -76,7 +76,7 @@ try {
 	);
 	await reply.fill("STOP-TEST");
 	await reply.press("Enter");
-	await win.getByRole("button", { name: "Stop", exact: true }).click();
+	await win.getByRole("button", { name: "Stop reply", exact: true }).click();
 	await win.getByRole("button", { name: "Resume", exact: true }).click();
 	await expect(win.locator(".chat")).toContainText("RESUMED", {
 		timeout: 10000,

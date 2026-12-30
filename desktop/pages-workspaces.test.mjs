@@ -105,6 +105,7 @@ test("Working nodes keep overlapping stretches, return visits and a worker journ
 	).toBeVisible();
 	await click("Done");
 	await click("Journal");
+	await click("Actions");
 	const row = (kind) =>
 		w.locator(".work-action summary").filter({ hasText: kind });
 	await row("Started Survey").click();
@@ -127,6 +128,7 @@ test("Working nodes keep overlapping stretches, return visits and a worker journ
 	);
 	await d.shot("work-journal");
 	await d.resize(560, 520);
+	await unknown.scrollIntoViewIfNeeded();
 	await expect(unknown).toBeInViewport();
 	await d.shot("work-narrow");
 	await d.resize(1120, 760);
@@ -145,6 +147,7 @@ test("Working nodes keep overlapping stretches, return visits and a worker journ
 	await w.keyboard.press("Escape");
 	await w.locator(".here .session-open").click();
 	await expect(unknown).toBeFocused();
+	await click("Close journal");
 	await click("Working nodes");
 	await click("Work on Sea routes");
 	await expect(
@@ -523,7 +526,7 @@ test("node Send preserves the editor and gives Codex one first assignment", asyn
 	await expect(win.locator(".rail-chat")).toContainText("Crossing");
 	await expect(
 		win.locator('.here .chat textarea[aria-label="Message"]'),
-	).toHaveAttribute("placeholder", "Write to Crossing");
+	).toHaveAttribute("placeholder", "Write to Crossing…");
 	await d.shot("first-letter");
 	await win.getByRole("button", { name: "Conversations", exact: true }).click();
 	await expect(win.locator(".db-row[data-id='1']")).toHaveAttribute(

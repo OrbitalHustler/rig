@@ -183,6 +183,7 @@ function range(
 	follow: (turn: string | null) => void,
 ) {
 	let requested = 0;
+	let destination: { turn: string; item: string } | undefined;
 	let value: Log = { read: 0, error: false };
 	const drop = () => {
 		value = { read: 0, error: false };
@@ -233,6 +234,29 @@ function range(
 			action = direction;
 			direction = undefined;
 			const old = value.page;
+			// A Journal link can point thousands of items beyond the mounted range.
+			// Read the same bounded window used to restore a saved position.
+			if (!action && destination) {
+				const { turn, item } = destination;
+				destination = undefined;
+				if (
+					old?.more ||
+					!old?.turns.some(
+						(t) => t.id === turn && t.items.some((i) => i.id === item),
+					)
+				) {
+					reading = requested;
+					catchingUp = false;
+					const next = await window.pages.talk(id, {
+						kind: "page",
+						before: null,
+						around: turn,
+						item,
+					});
+					if (!next || closed) throw Error("Unavailable");
+					return { ...next, reset: true };
+				}
+			}
 			const last = old?.turns.at(-1);
 			const back = action === "earlier" && old?.before;
 			if (!back) reading = requested;
@@ -323,6 +347,7 @@ function range(
 			reader.stop();
 			off();
 			refresh = undefined;
+			destination = undefined;
 			direction = undefined;
 			if (value.pending) publish({ pending: undefined });
 		};
@@ -355,7 +380,9 @@ function range(
 				}
 			};
 		},
-		refresh() {
+		refresh(target?: { turn: string; item: string }) {
+			destination = target;
+			if (target) direction = undefined;
 			const request = ++requested;
 			refresh?.();
 			return request;

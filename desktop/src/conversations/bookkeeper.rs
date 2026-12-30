@@ -1,4 +1,4 @@
-//! Core owns all writes. A fork can propose visits only for this conversation.
+//! Core owns all writes. Forks propose changes and story highlights by local message index.
 use super::*;
 use codex::audit::{self, Message};
 use std::{sync::Arc, time::Instant};
@@ -26,6 +26,7 @@ pub(super) struct Job {
     pub imported: bool,
     generation: i64,
     compact: bool,
+    pub catch_up: bool,
     pub cursor: Option<String>,
     pub window: Option<u64>,
     pub nodes: Value,
@@ -65,12 +66,19 @@ fn next(db: &Connection) -> Result<Option<Job>> {
     };
     let rig: String = r.get(0)?;
     let imported = r.get(4)?;
+    // Existing visit cursors predate stories. Include recent context once, even
+    // if the visit cursor is already at the tip. Quiet reviews count too.
+    let thread: String = r.get(2)?;
+    let catch_up = !db.query_one(
+        "SELECT EXISTS(SELECT 1 FROM book_log WHERE rig=?1 AND json_extract(metrics,'$.storyThread')=?2)",
+        params![rig,thread], |row| row.get::<_,bool>(0))?;
     Ok(Some(Job {
+        catch_up,
         nodes: nodes_for(db, &rig)?,
         naming:db.query_one("SELECT (SELECT name FROM conversation_names WHERE rig=?1),EXISTS(SELECT 1 FROM chat_title_lock WHERE rig=?1),coalesce((SELECT epoch FROM chat_epoch WHERE rig=?1),0)",[&rig],|r|Ok(json!({"title":r.get::<_,Option<String>>(0)?,"locked":r.get::<_,bool>(1)?,"epoch":r.get::<_,i64>(2)?})))?,
         rig,
         root: r.get(1)?,
-        thread: r.get(2)?,
+        thread,
         cwd: working_directory(db, r.get_ref(3)?.as_str()?, imported)?,
         imported,
         generation: r.get(5)?,
@@ -163,6 +171,73 @@ fn apply(db: &Connection, job: &Job, messages: &[Message], c: &Change) -> Result
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Highlight {
+    first: usize,
+    title: String,
+    body: String,
+}
+
+fn highlights(job: &Job, messages: &[Message], reply: &Value) -> Vec<Value> {
+    let mut start = job.story_start(messages);
+    let mut result = Vec::new();
+    for value in reply["stories"].as_array().into_iter().flatten() {
+        let Ok(Highlight { first, title, body }) = serde_json::from_value(value.clone()) else {
+            continue;
+        };
+        let Some(message) = messages.get(first) else {
+            continue;
+        };
+        if first < start
+            || !line(&title)
+            || title.chars().count() > 80
+            || !line(&body)
+            || title.trim() == body.trim()
+        {
+            continue;
+        }
+        result.push(
+            json!({"title":title.trim(),"body":body.trim(),"turn":message.turn,
+            "item":message.id,"at":message.at}),
+        );
+        start = first + 1;
+    }
+    result
+}
+
+impl Job {
+    pub fn story_start(&self, messages: &[Message]) -> usize {
+        if self.catch_up {
+            return 0;
+        }
+        messages
+            .iter()
+            .position(|m| self.cursor.as_deref() == Some(&m.key()))
+            .map_or(0, |i| i + 1)
+    }
+}
+
+pub(super) fn stories(db: &Connection, rig: &str) -> Result<Vec<Value>> {
+    let mut q = db.prepare(
+        "SELECT s.value FROM book_log b JOIN conversations c USING(rig),
+            json_each(b.metrics,'$.stories') s
+         WHERE b.rig=?1 AND json_extract(b.metrics,'$.storyThread')=c.session
+         ORDER BY b.id,s.key",
+    )?;
+    let mut rows = q.query([rig])?;
+    let mut seen = std::collections::HashSet::new();
+    let mut result = Vec::new();
+    while let Some(row) = rows.next()? {
+        let story: Value = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
+        if seen.insert((story["turn"].clone(), story["item"].clone())) {
+            result.push(story);
+        }
+    }
+    result.sort_by_key(|s| s["at"].as_u64());
+    Ok(result)
+}
+
 fn finish(
     db: &mut Connection,
     job: &Job,
@@ -171,6 +246,12 @@ fn finish(
     metrics: &Value,
 ) -> Result<bool> {
     let changes: Vec<Change> = serde_json::from_value(reply["changes"].clone())?;
+    let stories = highlights(job, messages, reply);
+    let mut metrics = metrics.clone();
+    if !messages.is_empty() {
+        metrics["storyThread"] = json!(job.thread);
+        metrics["stories"] = json!(stories);
+    }
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     ensure!(nodes_for(&tx, &job.rig)? == job.nodes, "Work changed");
     let mut seen = std::collections::HashSet::new();
@@ -186,7 +267,7 @@ fn finish(
         due=CASE WHEN generation!=?2 THEN unixepoch()+300 END
         WHERE rig=?3 AND cursor IS ?4 AND EXISTS(SELECT 1 FROM conversations WHERE rig=?3 AND session=?5)",
         params![cursor,job.generation,job.rig,job.cursor,job.thread])?==1);
-    let mut changed = !changes.is_empty();
+    let mut changed = !changes.is_empty() || !stories.is_empty();
     if job.naming["locked"] == false
         && let Some(title) = reply["conversationTitle"]
             .as_str()
@@ -271,6 +352,63 @@ mod tests {
     use super::*;
 
     #[test]
+    fn story_catch_up_and_incremental_anchors() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Pages::open(&dir.path().join("pages.sqlite"))?.0;
+        db.execute_batch("INSERT INTO conversations(rig,provider,session,cwd,account,root) VALUES('a','codex','one','d','a','a');
+            INSERT INTO bookkeeping(rig,due,compact,cursor) VALUES('a',1,0,'turn/request');
+            INSERT INTO book_log(rig,outcome,metrics,changes) VALUES('a','no_change','{}','[]');")?;
+        let messages = [
+            Message {
+                turn: "turn".into(),
+                id: "request".into(),
+                at: 1700000000123,
+                text: "Save the board".into(),
+                user: true,
+            },
+            Message {
+                turn: "turn".into(),
+                id: "answer".into(),
+                at: 1700000000456,
+                text: "Saved".into(),
+                user: false,
+            },
+        ];
+        let job = next(&db)?.unwrap();
+        assert_eq!(job.story_start(&messages), 0);
+        let first = json!({"first":0,"title":"Board storage","body":"Asked to save the board."});
+        let reply = json!({"changes":[],"stories":[first,first]});
+        assert!(finish(&mut db, &job, &messages[..1], &reply, &json!({}))?);
+        assert_eq!(
+            stories(&db, "a")?,
+            [json!({"turn":"turn","item":"request","at":1700000000123u64,
+            "title":"Board storage","body":"Asked to save the board."})]
+        );
+
+        schedule(&db, "a", 1, true, None)?;
+        let job = next(&db)?.unwrap();
+        assert_eq!(job.story_start(&messages), 1);
+        let reply = json!({"changes":[],"stories":[first,
+            {"first":1,"title":"Bad","body":"multi\nline"},
+            {"first":2,"title":"Missing","body":"Out of bounds"},
+            {"first":1,"title":"Forged","body":"Wrong reference","item":"other"},
+            {"first":1,"title":"Board saved","body":"Saved the current board."}]});
+        assert!(finish(&mut db, &job, &messages, &reply, &json!({}))?);
+        let saved = stories(&db, "a")?;
+        assert_eq!(saved.len(), 2);
+        assert_eq!(
+            saved[1],
+            json!({"turn":"turn","item":"answer","at":1700000000456u64,
+            "title":"Board saved","body":"Saved the current board."})
+        );
+        assert!(finish(&mut db, &job, &messages, &reply, &json!({})).is_err());
+        assert_eq!(stories(&db, "a")?, saved);
+        db.execute("UPDATE conversations SET session='two' WHERE rig='a'", [])?;
+        assert!(stories(&db, "a")?.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn cadence_and_atomic_visits() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut db = Pages::open(&dir.path().join("pages.sqlite"))?.0;
@@ -293,6 +431,7 @@ mod tests {
             turn: "turn".into(),
             id: "msg".into(),
             text: "aside".into(),
+            user: false,
             at: 10,
         }];
         let reply = json!({"conversationTitle":"Review support","changes":[{"node":126,"title":"Switch accounts","action":"visit","first":0,"last":0,"reason":"Deferred"}]});
@@ -321,6 +460,7 @@ mod tests {
         schedule(&db, "a", 410, true, None)?;
         let job = next(&db)?.unwrap();
         assert_eq!(job.cursor.as_deref(), Some("turn/msg"));
+        assert!(!job.catch_up);
         let close =
             json!({"changes":[{"node":125,"action":"close","first":0,"last":0,"reason":"Moved"}]});
         db.execute("UPDATE links SET source='manual' WHERE node=125", [])?;

@@ -6,6 +6,8 @@ import {
 	useRef,
 	useState,
 } from "react";
+import type { Turn } from "../conversation/contract";
+import { Badge } from "../dashboard/Badge";
 import type { Conversation } from "../dashboard/contract";
 import { RowAction } from "../RowAction";
 import { withinPanel } from "../reveal";
@@ -172,7 +174,7 @@ function Elapsed({ started }: { started?: number | null }) {
 	return (
 		<time>
 			{elapsed >= 60 && `${Math.floor(elapsed / 60)}m `}
-			{elapsed % 60}s
+			{String(elapsed % 60).padStart(elapsed >= 60 ? 2 : 1, "0")}s
 		</time>
 	);
 }
@@ -185,9 +187,16 @@ function ContextMeter({
 }) {
 	const id = useId();
 	const left = Math.max(0, size - used);
+	const label = `${Math.round((100 * left) / size)}% context left`;
 	return (
 		<>
-			<button type="button" className="context-trigger" popoverTarget={id}>
+			<button
+				type="button"
+				className="context-trigger"
+				popoverTarget={id}
+				title={label}
+				aria-label={label}
+			>
 				<span
 					style={{
 						background:
@@ -196,7 +205,7 @@ function ContextMeter({
 							"%, #444955 0)",
 					}}
 				/>
-				{Math.round((100 * left) / size)}% context left
+				{label}
 			</button>
 			<div id={id} popover="auto" className="context-detail">
 				<strong>Context window</strong>
@@ -217,19 +226,75 @@ function ContextMeter({
 		</>
 	);
 }
+export type ComposerExtras = {
+	completion?: ReactNode;
+	badge?: Conversation;
+	latest?: Turn;
+};
+
+function ReplyIndicator({
+	badge,
+	latest,
+	writing,
+	conversation,
+}: Props & ComposerExtras) {
+	const step =
+		latest &&
+		latest.id === writing.work?.turn &&
+		latest.items.findLast(
+			(item) =>
+				item.kind === "step" &&
+				item.state === "running" &&
+				item.action !== "thinking",
+		);
+	if (writing.work?.kind === "stopping")
+		return <span role="status">Stopping…</span>;
+	if (writing.requests.length)
+		return <span role="status">Awaiting approval</span>;
+	if (step && step.kind === "step")
+		return (
+			<span className="reply-tool" role="status" title={step.label}>
+				<span dir="auto">{step.label || "Using a tool"}</span>
+			</span>
+		);
+	return (
+		<span className="reply-typing" role="status">
+			{badge && (
+				<span aria-hidden="true">
+					<Badge row={badge} />
+				</span>
+			)}
+			<span className="reply-dots" aria-hidden="true">
+				<i />
+				<i />
+				<i />
+			</span>
+			<span className="reply-label">
+				{badge?.agent === "claude"
+					? "Claude"
+					: badge?.agent === "codex"
+						? "Codex"
+						: conversation.name}{" "}
+				is composing a reply
+			</span>
+		</span>
+	);
+}
+
 export function Composer(
-	props: Props & {
-		loading?: boolean;
-		first?: boolean;
-		revision?: {
-			waiting: boolean;
-			other: boolean;
-			save: () => void;
-			keep: () => void;
-		};
-		children?: ReactNode;
-		focus?: () => void;
-	},
+	props: Props &
+		ComposerExtras & {
+			loading?: boolean;
+			first?: boolean;
+			revision?: {
+				waiting: boolean;
+				other: boolean;
+				save: () => void;
+				keep: () => void;
+			};
+			children?: ReactNode;
+			focus?: () => void;
+		},
 ) {
 	const { conversation, writing, revision } = props;
 	const { work, draft, requests } = writing;
@@ -247,6 +312,10 @@ export function Composer(
 	const act = (action: Action) => writing.act(conversation.id, action);
 	const turn = conversation.turn;
 	const waiting = writing.queued;
+	const sendLabel = active ? "Send after this reply" : "Send";
+	const hasDraft = !!draft.trim();
+	const steer = active && canSteer && hasDraft;
+	const sendKey = JSON.stringify([conversation.id, work, draft]);
 	const tooLong = new TextEncoder().encode(draft).length > 65536;
 	const shots = useScreenshots(
 		conversation.id,
@@ -273,7 +342,7 @@ export function Composer(
 		!(writing.canSend ?? !disabled) ||
 		writing.sending ||
 		tooLong ||
-		!draft.trim();
+		!hasDraft;
 	function send(later: boolean) {
 		if (sendDisabled) return;
 		if (revision) {
@@ -302,32 +371,49 @@ export function Composer(
 					))}
 				</div>
 			)}
-			{work?.kind === "stopped" && waiting > 0 && (
-				<div className="waiting" role="status">
-					{waiting === 1
-						? "1 message waits. It follows"
-						: `${waiting} messages wait. They follow`}{" "}
-					after your next message, or Resume.
-				</div>
-			)}
 			{tooLong && <div role="status">Message exceeds 64 KiB</div>}
 			{writing.warning && <div role="status">{writing.warning}</div>}
 			{props.children}
 			{shots.tray}
 			{(work || writing.context) && (
 				<div className="turn-status">
-					{work && (
+					{active && work && (
 						<>
-							<span role="status" className={active ? "active" : ""}>
-								{work.kind === "stopping"
-									? "Stopping…"
-									: work.kind === "stopped"
-										? "Stopped"
-										: requests.length
-											? "Awaiting approval"
-											: "Thinking"}
+							<ReplyIndicator {...props} />
+							<Elapsed started={writing.started} />
+							<RowAction
+								key={JSON.stringify([work, writing.change])}
+								className="stop"
+								disabled={disabled}
+								aria-label={
+									work.kind === "stopping" ? "Stopping…" : "Stop reply"
+								}
+								onClick={() => act({ kind: "stop", turn: work.turn })}
+							>
+								<span aria-hidden="true" />
+								Stop reply
+							</RowAction>
+						</>
+					)}
+					{work?.kind === "stopped" && (
+						<>
+							<span className="reply-stopped" role="status">
+								Reply stopped
 							</span>
-							{active && <Elapsed started={writing.started} />}
+							<RowAction
+								key={JSON.stringify([work, writing.change])}
+								className="resume"
+								disabled={disabled}
+								title="Continue the previous work without sending your draft"
+								onClick={() => act({ kind: "resume", turn: work.turn })}
+							>
+								Resume
+							</RowAction>
+							<span className="waiting" role="status">
+								{waiting
+									? `${waiting} ${waiting === 1 ? "message waits" : "messages wait"} until you resume or send.`
+									: "Your draft stays here when you resume."}
+							</span>
 						</>
 					)}
 					{writing.context && <ContextMeter context={writing.context} />}
@@ -347,7 +433,11 @@ export function Composer(
 					aria-label="Message"
 					{...shots.field}
 					placeholder={
-						active ? "Add a follow-up…" : `Write to ${conversation.name}`
+						active
+							? "Add a follow-up…"
+							: work?.kind === "stopped"
+								? "Send new instructions…"
+								: `Write to ${conversation.name}…`
 					}
 					onKeyDown={(e) => {
 						if (
@@ -379,56 +469,29 @@ export function Composer(
 						}
 					/>
 				)}
-				{active && work ? (
+				{!revision && (
 					<RowAction
-						key={JSON.stringify([work, writing.change])}
-						className="turn-control stop"
-						disabled={disabled}
-						aria-label={work.kind === "stopping" ? "Stopping…" : "Stop"}
-						title="Stop"
-						onClick={() => act({ kind: "stop", turn: work.turn })}
+						className="turn-control write-send"
+						key={sendKey}
+						disabled={sendDisabled}
+						aria-label={sendLabel}
+						title={`${sendLabel} (Enter)`}
+						onClick={() => send(active)}
 					>
-						<span />
+						<svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+							<path
+								d="M10 17V3M4 9l6-6 6 6"
+								stroke="currentColor"
+								fill="none"
+								strokeWidth="2"
+								strokeLinecap="round"
+								strokeLinejoin="round"
+							/>
+						</svg>
 					</RowAction>
-				) : (
-					!revision && (
-						<RowAction
-							className="turn-control write-send"
-							key={draft}
-							disabled={sendDisabled}
-							aria-label="Send"
-							title="Send"
-							onClick={() => send(false)}
-						>
-							<svg
-								viewBox="0 0 20 20"
-								width="20"
-								height="20"
-								aria-hidden="true"
-							>
-								<path
-									d="M10 17V3M4 9l6-6 6 6"
-									stroke="currentColor"
-									fill="none"
-									strokeWidth="2"
-									strokeLinecap="round"
-									strokeLinejoin="round"
-								/>
-							</svg>
-						</RowAction>
-					)
 				)}
 			</div>
-			<div className="write-actions composer-actions">
-				{work?.kind === "stopped" && (
-					<RowAction
-						key={JSON.stringify([work, writing.change])}
-						disabled={disabled}
-						onClick={() => act({ kind: "resume", turn: work.turn })}
-					>
-						Resume
-					</RowAction>
-				)}
+			<div className="composer-actions">
 				{revision ? (
 					<RowAction
 						className="write-send"
@@ -443,31 +506,60 @@ export function Composer(
 					</RowAction>
 				) : (
 					<>
-						{!props.first && (
+						<span className="shortcut">
+							{active ? "After this reply" : "Send"} <kbd>Enter</kbd>
+						</span>
+						{steer && (
 							<RowAction
-								key={`later${draft}`}
-								className={active ? "write-send" : "queue-send"}
-								aria-label="Queue"
-								title="Send when available while Rig is open"
-								disabled={sendDisabled}
-								onClick={() => send(true)}
-							>
-								Queue {active && <kbd>↵</kbd>}
-							</RowAction>
-						)}
-						{active && canSteer && (
-							<RowAction
-								key={`now${draft}`}
+								className="shortcut steer"
+								key={sendKey}
 								aria-label="Send now"
+								aria-keyshortcuts="Control+Enter Meta+Enter"
 								disabled={sendDisabled}
 								onClick={() => send(false)}
 							>
-								Send now <kbd>{shortcut} ↵</kbd>
+								Send now{" "}
+								<span className="keys">
+									<kbd>{shortcut}</kbd>+<kbd>Enter</kbd>
+								</span>
+							</RowAction>
+						)}
+						{!active && !props.first && hasDraft && (
+							<RowAction
+								className="shortcut queue-send"
+								key={sendKey}
+								aria-label="Queue"
+								title="Queue for delivery when available while Rig is open"
+								disabled={sendDisabled}
+								onClick={() => send(true)}
+							>
+								<svg
+									width="15"
+									height="15"
+									viewBox="0 0 24 24"
+									aria-hidden="true"
+									fill="none"
+									stroke="currentColor"
+									strokeWidth="1.7"
+									strokeLinecap="round"
+								>
+									<path d="M3 5h15M3 10h7M3 15h4" />
+									<circle cx="16" cy="16" r="5.5" />
+									<path d="M16 13v3l2 1" />
+								</svg>
 							</RowAction>
 						)}
 					</>
 				)}
-				<span>Shift ↵ New line</span>
+				<span className="shortcut newline">
+					New line{" "}
+					<span className="keys">
+						<kbd>Shift</kbd>+<kbd>Enter</kbd>
+					</span>
+				</span>
+				{!active && !revision && props.completion && (
+					<div className="composer-completion">{props.completion}</div>
+				)}
 			</div>
 		</div>
 	);

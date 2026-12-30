@@ -170,7 +170,9 @@ declare global {
 				id: string,
 			): Promise<{ outcome: import("./journal").JournalResult }>;
 			usage(id: string): Promise<{ usage?: Usage }>;
-			talk: import("./conversation/talk").Bridge["talk"];
+			talk: import("./conversation/talk").Bridge["talk"] &
+				import("./Background").BackgroundTalk &
+				import("./conversation/transfers").TransferTalk;
 			onTalk: import("./conversation/talk").Bridge["onTalk"];
 			onConnection(listener: (connected: boolean) => void): void;
 			nodeDraft(draft: {
@@ -917,6 +919,24 @@ export class Workspace {
 		this.panel(home, key);
 	}
 	departure?: { key: string; visit: number };
+	openTransfer(
+		key: string,
+		turn?: string,
+		item?: string,
+		background = false,
+		card?: string,
+	) {
+		if (
+			!this.canNavigate ||
+			!this.conversations.some((r) => r.key === key && r.bound)
+		)
+			return;
+		const nav = this.navigation;
+		nav.journals.delete(key);
+		if (turn) nav.transfers.set(key, { turn, item, card });
+		else nav.transfers.delete(key);
+		this.middle(key, background);
+	}
 	middle(key: string, background = false, visit?: number) {
 		if (
 			!this.canNavigate ||

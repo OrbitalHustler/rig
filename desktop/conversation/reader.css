@@ -423,3 +423,45 @@ summary.work-toggle {
 	padding: 1px 4px;
 	border-radius: 4px;
 }
+.reader .read-transfer {
+	height: auto;
+	max-width: 100%;
+	display: flex;
+	align-items: flex-start;
+	gap: 7px;
+	text-align: left;
+	color: #adb7c6;
+	background: transparent;
+	border: 0;
+	font: inherit;
+	line-height: 1.55;
+	cursor: pointer;
+	padding: 5px 8px;
+	margin-left: -8px;
+	border-radius: 7px;
+	overflow-wrap: anywhere;
+}
+.read-transfer b {
+	color: #b5d2ff;
+	font-weight: 510;
+}
+.read-transfer small {
+	display: block;
+	color: #9ea7b6;
+	white-space: pre-wrap;
+}
+.reader .read-transfer:hover {
+	background: #293242;
+}
+.read-transfer:hover b {
+	text-decoration: underline;
+}
+.reader .read-entry:focus {
+	outline: 2px solid #759acb;
+	outline-offset: 3px;
+	border-radius: 5px;
+}
+.reader .read-transfer:focus {
+	outline: 2px solid #759acb;
+	outline-offset: 2px;
+}

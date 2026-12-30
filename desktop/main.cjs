@@ -830,6 +830,15 @@ function openWindow(diagnostics) {
 			return;
 		const id = (s) => typeof s === "string" && s.length > 0 && s.length <= 1024;
 		if (
+			talk?.kind === "background" ||
+			(talk?.kind === "backgroundOutput" &&
+				id(talk.item) &&
+				(talk.turn === null || valid(talk.turn))) ||
+			(talk?.kind === "stopBackground" &&
+				valid(talk.thread) &&
+				id(talk.item) &&
+				id(talk.process)) ||
+			talk?.kind === "transfers" ||
 			(talk?.kind === "page" &&
 				(talk.before === null || valid(talk.before)) &&
 				(talk.after === undefined || (!talk.before && valid(talk.after))) &&

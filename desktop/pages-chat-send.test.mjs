@@ -64,7 +64,7 @@ for (const phase of ["status", "resume", "saturated", "disconnect"])
 			await expect.poll(() => daemon.details.length).toBe(3);
 		}
 		if (phase === "disconnect") await d.crash();
-		else await click("Journal");
+		else await click("Close conversation");
 		await expect.poll(() => daemon.left, { timeout: 1800 }).toBe(true);
 		for (const release of daemon.details) release();
 		assert.equal(resumed(), daemon.holdStatus ? 0 : 1);
@@ -143,9 +143,11 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 	await expect(history).toContainText("<img src=x>");
 	await expect(history.locator("img")).toHaveCount(0);
 	await draft.fill(text);
-	daemon.hold = a.id;
 	await button("Journal").click();
-	await button("Chat").click();
+	await expect(draft).toHaveValue(text);
+	await button("Close journal").click();
+	daemon.hold = a.id;
+	daemon.changed(a);
 	await expect.poll(() => typeof daemon.release).toBe("function");
 	await open(2);
 	await expect(history).toContainText("Both tabs");
@@ -160,7 +162,10 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 	await expect(draft).toHaveValue(text);
 	let finish;
 	daemon.add = (params, reply) => {
-		finish = () => reply({ queuedSubmission: { ...params, id: "accepted" } });
+		finish = () => {
+			daemon.queue = [{ ...params, id: "accepted" }];
+			reply({ queuedSubmission: daemon.queue[0] });
+		};
 	};
 	await send.dblclick();
 	await expect.poll(() => adds().length).toBe(1);
@@ -191,12 +196,13 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 	await expect(panel).toContainText("Queued");
 	await expect(draft).toHaveValue("");
 	await expect(history).toContainText("Updated result");
-	daemon.fault = "id";
-	await button("Journal").click();
-	await button("Chat").click();
+	// A live refresh reads turn headers without reopening the thread.
+	a.turns.push(a.turns[0]);
+	daemon.changed(a);
 	await expect(panel).toContainText("Showing earlier history");
 	await expect(panel).toContainText("Queued");
-	daemon.fault = "";
+	a.turns.pop();
+	daemon.queue = [];
 	a.turns.push(
 		turn(
 			text,
@@ -249,7 +255,7 @@ test("Reply settles just its question at acceptance and Remove reopens it in bot
 	await question(win, id).getByRole("button", { name: "Reply" }).click();
 	await expect(field).toBeFocused();
 	await expect(
-		win.getByRole("button", { name: "Queue", exact: true }),
+		win.getByRole("button", { name: "Send after this reply", exact: true }),
 	).toBeVisible();
 	const sibling = await askPerson(chat, "One more choice?");
 	await expect(
@@ -346,7 +352,9 @@ test("an opposite-window Done prevents a stale Reply and keeps the draft until C
 	await expect(question(other, id)).toHaveCount(0);
 	const words = "Leave this with me.";
 	await field.fill(words);
-	await win.getByRole("button", { name: "Queue", exact: true }).click();
+	await win
+		.getByRole("button", { name: "Send after this reply", exact: true })
+		.click();
 	const db = fixtureDatabase(d.database);
 	t.after(() => db.close());
 	await expect
@@ -396,11 +404,15 @@ test("a restored reply keeps the question and only a generated preview hides the
 	const restored = w.getByRole("textbox", { name: "Message" });
 	await expect(restored).toHaveValue("After restart");
 
-	await w.getByRole("button", { name: "Queue", exact: true }).click();
+	await w
+		.getByRole("button", { name: "Send after this reply", exact: true })
+		.click();
 	await expect(w.locator(".remove-queued")).toBeEnabled();
 	await restored.fill("Measure the height too");
 
-	await w.getByRole("button", { name: "Queue", exact: true }).click();
+	await w
+		.getByRole("button", { name: "Send after this reply", exact: true })
+		.click();
 	await expect(w.locator(".remove-queued")).toHaveCount(2);
 	const db = fixtureDatabase(d.database);
 	t.after(() => db.close());
@@ -794,7 +806,7 @@ test("changing Codex effort during a turn updates the next turn only", async (t)
 		[{ threadId: thread.id, model: "gpt-test", effort: "high" }],
 	);
 	await expect(
-		win.getByRole("button", { name: "Stop", exact: true }),
+		win.getByRole("button", { name: "Stop reply", exact: true }),
 	).toBeVisible();
 	end();
 	await expect(panel).not.toContainText("Next turn");
@@ -851,13 +863,44 @@ test("a slow steer never reports failure before its receipt", async (t) => {
 	daemon.changed(thread);
 	await expect.poll(scans).toBeGreaterThan(before);
 	await expect(
-		win.getByRole("button", { name: "Stop", exact: true }),
+		win.getByRole("button", { name: "Stop reply", exact: true }),
 	).toBeEnabled();
 	assert.deepEqual(await win.evaluate(() => [...window.flash]), []);
 	end();
 	await expect(win.locator(".outgoing")).toContainText(
 		"This may not have arrived",
 	);
+	await d.close();
+});
+
+test("Running tools replace the typing dots without disturbing the draft", async (t) => {
+	const { win, field, d, daemon } = await busyConversation(t);
+	const [thread] = daemon.threads.values();
+	const dots = win.locator(".turn-status .reply-dots");
+	await expect(dots).toBeVisible();
+	await field.fill("Keep this follow-up");
+	const command = {
+		type: "commandExecution",
+		command: "npm test",
+		commandActions: [],
+		cwd: thread.cwd,
+		status: "inProgress",
+	};
+	thread.turns[0].items.push(command);
+	const event = {
+		threadId: thread.id,
+		turnId: thread.turns[0].id,
+		item: command,
+	};
+	daemon.notify("item/started", event);
+	await expect(win.locator(".turn-status .reply-tool")).toHaveText(
+		command.command,
+	);
+	await expect(dots).toHaveCount(0);
+	command.status = "completed";
+	daemon.notify("item/completed", event);
+	await expect(dots).toBeVisible();
+	await expect(field).toHaveValue("Keep this follow-up");
 	await d.close();
 });
 
@@ -871,7 +914,9 @@ test("Enter queues, promotion steers once and keeps a new draft", async (t) => {
 		threadId: thread.id,
 		tokenUsage: { modelContextWindow: 100000, last: { totalTokens: 24000 } },
 	});
-	await expect(win.locator(".turn-status")).toContainText("Thinking");
+	await expect(win.locator(".turn-status")).toContainText(
+		"is composing a reply",
+	);
 	await win.getByRole("button", { name: "76% context left" }).click();
 	await expect(win.locator(".context-detail")).toBeInViewport();
 	await win.keyboard.press("Escape");

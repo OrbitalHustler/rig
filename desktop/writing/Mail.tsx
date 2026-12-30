@@ -124,24 +124,35 @@ export function Letter({
 }
 
 export function Delivered({
+	transfer,
 	cards,
 	raw,
 	links,
 	open,
-}: Links & { cards?: Cards; raw: string }) {
+}: Links & {
+	transfer?: (id: string) => React.ReactNode;
+	cards?: Cards;
+	raw: string;
+}) {
 	const count = (cards?.reports.length ?? 0) + (cards?.messages.length ?? 0);
 	return (
 		<div className="read-delivery">
-			{cards?.messages.map((m) => (
-				<Letter key={m.requestId} message={m} links={links} open={open} />
-			))}
+			{cards?.messages.map(
+				(m) =>
+					transfer?.(`mail:${m.requestId}`) ?? (
+						<Letter key={m.requestId} message={m} links={links} open={open} />
+					),
+			)}
 			{cards?.reason && <div className="read-note">{cards.reason}</div>}
 			{cards?.paused && (
 				<div className="read-note">Your goal is still paused.</div>
 			)}
-			{cards?.reports.map((m) => (
-				<Letter key={m.id} message={m} links={links} open={open} />
-			))}
+			{cards?.reports.map(
+				(m) =>
+					transfer?.(`stop:${m.id}`) ?? (
+						<Letter key={m.id} message={m} links={links} open={open} />
+					),
+			)}
 			<details>
 				<Summary>
 					{count || cards?.reason

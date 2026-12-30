@@ -599,3 +599,40 @@ fn first_assignment_is_not_a_batch_even_when_more_arrives_during_launch() -> Res
     assert!(later.text.contains("Later") && !later.text.contains("Do this first"));
     Ok(())
 }
+
+#[test]
+fn transfers_join_the_exact_read_on_both_sides_and_ignore_pending_mail() -> Result<()> {
+    use crate::conversations::work::transfers;
+    let mut db = assignment()?;
+    assert_eq!(transfers(&db, "a")?, json!([]));
+    db.execute(
+        "UPDATE attempt SET evidence='read',read_turn=?,item='assignment-item'",
+        [NEXT],
+    )?;
+    let tx = db.transaction()?;
+    delivery::entered(&tx, "client")?;
+    tx.commit()?;
+    apply(&mut db, &send("again", "a", "2", "Get started"))?;
+    db.execute(
+        "UPDATE see SET turn=?,phase=json_object('Running',null) WHERE rig='b'",
+        [TURN],
+    )?;
+    apply(&mut db, &read("manual", "b"))?;
+    let edges = transfers(&db, "a")?;
+    assert_eq!(transfers(&db, "b")?, edges);
+    assert_eq!(transfers(&db, "c")?, json!([]));
+    let find = |id: &str| {
+        edges
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == id)
+            .unwrap()
+    };
+    assert_eq!(find("mail:assignment")["origin"], TURN);
+    assert_eq!(find("mail:assignment")["received"], NEXT);
+    assert_eq!(find("mail:assignment")["item"], "assignment-item");
+    assert_eq!(find("mail:again")["received"], TURN);
+    assert!(find("mail:again")["item"].is_null());
+    Ok(())
+}

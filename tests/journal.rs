@@ -172,7 +172,7 @@ fn quiet_coverage_survives_restart_and_competing_writers() {
         .unwrap();
     assert_eq!(
         send(path, list(RIG))["value"],
-        json!({"rig":RIG,"threadId":THREAD,"observed":0,"published":0,"entries":[],"edits":[],"actions":[],"stretches":[{"id":1,"node":1,"opened":opened,"ended":null,"first":null,"last":null}]})
+        json!({"rig":RIG,"threadId":THREAD,"observed":0,"published":0,"entries":[],"edits":[],"actions":[],"stories":[],"stretches":[{"id":1,"node":1,"opened":opened,"ended":null,"first":null,"last":null}]})
     );
     assert_eq!(
         db.query_row("SELECT count(*) FROM journal", [], |r| r.get::<_, i64>(0))

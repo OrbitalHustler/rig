@@ -5,7 +5,7 @@ import { watch } from "../dashboard/see";
 import { useEditor } from "../frame/windows";
 import { RowAction } from "../RowAction";
 import { caption } from "../Screenshots";
-import { Composer, Delivery } from "./Composer";
+import { Composer, type ComposerExtras, Delivery } from "./Composer";
 import type { Attempt, Writing } from "./contract";
 import type { DeliveryState, Outgoing as Submission } from "./generated";
 import { Delivered, Letter } from "./Mail";
@@ -88,7 +88,10 @@ export function useWriting(id: string, name: string, connected: boolean) {
 }
 type Panel = NonNullable<ReturnType<typeof useWriting>>;
 
-export function WriteBox({ panel }: { panel: Panel }) {
+export function WriteBox({
+	panel,
+	...extras
+}: { panel: Panel } & ComposerExtras) {
 	const { editor } = panel;
 	const queued = editor.snapshot?.messages?.filter((m) => m.sender === null);
 	return (
@@ -147,11 +150,11 @@ export function WriteBox({ panel }: { panel: Panel }) {
 					))}
 				</section>
 			)}
-			<EditorBox panel={panel} />
+			<EditorBox panel={panel} {...extras} />
 		</>
 	);
 }
-function EditorBox({ panel }: { panel: Panel }) {
+function EditorBox({ panel, ...extras }: { panel: Panel } & ComposerExtras) {
 	const { editor } = panel;
 	const take = editor.focus === replyFocus;
 	const takeover = useEditor(`chat/${editor.id}`, take);
@@ -174,6 +177,7 @@ function EditorBox({ panel }: { panel: Panel }) {
 	return (
 		<Composer
 			{...panel.props}
+			{...extras}
 			loading={!editor.snapshot || (!!revision && editor.busy)}
 			revision={
 				revision

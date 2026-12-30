@@ -1,4 +1,5 @@
 //! Only the admitted window has a reader. Its live socket dies with it.
+mod background;
 use super::*;
 use crate::conversations::{
     CoreStore,
@@ -15,6 +16,17 @@ use tokio_tungstenite::tungstenite::Message;
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Request {
+    Transfers,
+    Background,
+    BackgroundOutput {
+        item: String,
+        turn: Option<String>,
+    },
+    StopBackground {
+        thread: String,
+        item: String,
+        process: String,
+    },
     Receipts {
         clients: Vec<String>,
     },
@@ -81,6 +93,9 @@ impl Window {
         {
             let pages = store.writer()?;
             let db = &pages.0;
+            if matches!(request, Request::Transfers) {
+                return crate::conversations::work::transfers(db, rig);
+            }
             if crate::conversations::bridge::is_claude(db, rig)? {
                 return match request {
                     Request::Page { before, .. } => {
@@ -100,9 +115,13 @@ impl Window {
                         }
                         Ok(page)
                     }
+                    Request::Transfers => unreachable!(),
                     Request::Receipts { .. } => Ok(json!([])),
                     Request::Follow { .. } => Ok(json!(true)),
-                    Request::Detail { .. } => Ok(Value::Null),
+                    Request::Detail { .. }
+                    | Request::Background
+                    | Request::BackgroundOutput { .. }
+                    | Request::StopBackground { .. } => Ok(Value::Null),
                 };
             }
         }
@@ -187,6 +206,26 @@ impl Window {
             known: &|_, _, _| None,
         };
         let edge = match request {
+            Request::Background => return background::list(&mut session),
+            Request::BackgroundOutput { item, turn } => {
+                return background::output(&mut session, &item, turn);
+            }
+            Request::StopBackground {
+                thread,
+                item,
+                process,
+            } => {
+                let lane = store.see.lanes.get(rig);
+                let _guard = lane
+                    .provider
+                    .try_lock()
+                    .map_err(|_| anyhow::anyhow!("Busy"))?;
+                ensure!(
+                    lane::binding(db, rig)? == b && b.thread == thread,
+                    "Conversation changed"
+                );
+                return background::stop(&mut session, &item, &process);
+            }
             Request::Detail { turn, item } => {
                 return Ok(json!(reader.output(
                     &session.budget,
@@ -212,7 +251,9 @@ impl Window {
                     around: center,
                 })
             }
-            Request::Receipts { .. } | Request::Follow { .. } => unreachable!(),
+            Request::Transfers | Request::Receipts { .. } | Request::Follow { .. } => {
+                unreachable!()
+            }
         };
         let mut read = |edge| {
             reader.read(edge, |method, params| {

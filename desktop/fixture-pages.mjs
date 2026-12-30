@@ -233,7 +233,7 @@ function desktop(t, main = "desktop/main.cjs", host) {
 			.toEqual(["Saved"]);
 	const retry = () => win.getByRole("button", { name: "Retry" }).click();
 	const shot = (name) =>
-		win.screenshot({ path: join(artifacts, `${name}.png`) });
+		win.screenshot({ path: join(artifacts, `${name}.png`), timeout: 10000 });
 	async function resize(width, height) {
 		await app.evaluate(
 			({ BrowserWindow }, size) =>
@@ -526,6 +526,8 @@ async function sharedDaemon(t, home) {
 					}
 					return send(result);
 				}
+				case "thread/backgroundTerminals/list":
+					return send({ data: [], nextCursor: null });
 				case "thread/images/read":
 					return fixture.image(params, send);
 				case "thread/items/read":
@@ -854,11 +856,11 @@ async function busyConversation(t, accountEffort) {
 	thread.status = { type: "active", activeFlags: [] };
 	daemon.changed(thread);
 	await win.locator(".session-open").click();
-	await expect(button("Stop")).toBeVisible();
+	await expect(button("Stop reply")).toBeVisible();
 	const field = win.getByRole("textbox", { name: "Message" });
 	async function later(words) {
 		await field.fill(words);
-		await button("Queue").click();
+		await button("Send after this reply").click();
 		await expect(field).toHaveValue("");
 		await expect(
 			win

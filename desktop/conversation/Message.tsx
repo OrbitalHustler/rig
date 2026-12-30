@@ -161,6 +161,36 @@ export function Time({ at, label }: { at: number | null; label: string }) {
 		</time>
 	) : null;
 }
+function Transfer({ link }: { link: import("./transfers").TransferLink }) {
+	return (
+		<button
+			type="button"
+			className="read-transfer"
+			data-picked={link.picked || undefined}
+			data-report={link.report || undefined}
+			onClick={(event) => link.follow(event.ctrlKey || event.metaKey)}
+			onAuxClick={(event) => {
+				if (event.button === 1) link.follow(true);
+			}}
+		>
+			<span aria-hidden="true">
+				{link.label === "Worker finished" ? "✓" : "✉"}
+			</span>
+			<span>
+				{link.label}{" "}
+				<b>
+					<bdi>{link.name}</bdi> ↗
+				</b>
+				{link.reason && (
+					<small>
+						<strong>{link.reason}</strong>
+					</small>
+				)}
+				{link.text && <small>{link.text}</small>}
+			</span>
+		</button>
+	);
+}
 export function Message({
 	item,
 	first,
@@ -169,11 +199,21 @@ export function Message({
 	open,
 }: Links & { item: Item & Speech; first: boolean; label: string }) {
 	const { parts } = item;
+	if (item.transfer) return <Transfer link={item.transfer} />;
 	if (item.cards || item.provisional) {
 		const raw = parts.map((p) => (p.kind === "text" ? p.text : "")).join("\n");
 		return (
 			<>
-				<Delivered cards={item.cards} raw={raw} links={links} open={open} />
+				<Delivered
+					transfer={(id) => {
+						const link = item.transfers?.[id];
+						return link && <Transfer key={id} link={link} />;
+					}}
+					cards={item.cards}
+					raw={raw}
+					links={links}
+					open={open}
+				/>
 				{Array.from(
 					parts.entries(),
 					([i, part]) =>

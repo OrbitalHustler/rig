@@ -812,6 +812,7 @@ test("Open Journal recovers an agent edit without a turn or change notice", asyn
 	const view = await reopenTab(await d.launch());
 	await view.locator(".session-open").click();
 	await view.getByRole("button", { name: "Journal", exact: true }).click();
+	await view.getByRole("button", { name: "Actions", exact: true }).click();
 	await expect(view.locator(".timeline")).toContainText("On Sailing times #1");
 	const response = await new Promise((done) => {
 		const child = execFile(
@@ -933,6 +934,7 @@ test("Bookkeeper records a closed aside and survives fork compaction", async (t)
 				},
 				{
 					id: "aside",
+					startedAtMs: 1740000000123,
 					type: "agentMessage",
 					text: "Save account switching for later.",
 					phase: "commentary",
@@ -976,9 +978,21 @@ test("Bookkeeper records a closed aside and survives fork compaction", async (t)
 		assert.equal(params.ephemeral, true);
 		send({ thread: { id: fork, ephemeral: true }, model: "test" });
 	};
+	const story = {
+		title: "Account switching deferred",
+		body: "Saved account switching for later to focus on Claude support.",
+	};
 	d.daemon.start = (params, send) => {
 		assert.equal(params.threadId, fork);
 		assert.match(params.input[0].text, /Save account switching for later/);
+		const evidence = JSON.parse(params.input[0].text.split("\n").at(-1));
+		assert.equal(evidence.storyStart, 0);
+		assert.deepEqual(evidence.messages[1], [
+			1,
+			`${turn}/aside`,
+			"assistant",
+			"Save account switching for later.",
+		]);
 		send({ turn: { id: audit } });
 		const common = { threadId: fork, turnId: audit };
 		d.daemon.notify("item/started", {
@@ -986,6 +1000,7 @@ test("Bookkeeper records a closed aside and survives fork compaction", async (t)
 			item: { type: "contextCompaction" },
 		});
 		const answer = {
+			stories: [{ first: 1, ...story }],
 			changes: [
 				{
 					node: 2,
@@ -1025,6 +1040,13 @@ test("Bookkeeper records a closed aside and survives fork compaction", async (t)
 	await expect.poll(latest).toBeTruthy();
 	assert.equal(latest().outcome, "applied", latest().metrics);
 	assert.equal(JSON.parse(latest().metrics).compacted, true);
+	const snapshot = fixtureRequest(d.home, d.database, {
+		op: "journal",
+		rig: query("SELECT rig FROM bookkeeping").rig,
+	});
+	assert.deepEqual(snapshot.stories, [
+		{ ...story, turn, item: "aside", at: 1740000000123 },
+	]);
 	assert.equal(query("SELECT node FROM current_links").node, 1);
 	assert.equal(query("SELECT count(*) n FROM current_links").n, 1);
 	assert.equal(

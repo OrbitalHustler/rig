@@ -236,13 +236,14 @@ module.exports = function createJournal({ profile, run, closing, execute }) {
 			return result;
 		}
 		if (action === "journalSource") return source(rig, to);
-		const { observed, published, entries, edits, actions, stretches } =
+		const { observed, published, entries, edits, actions, stretches, stories } =
 			await snapshot(rig);
 		return {
 			observed,
 			published,
 			entries,
 			edits,
+			...(stories?.length ? { stories } : {}),
 			...(stretches?.length ? { stretches } : {}),
 			...(actions?.length ? { actions } : {}),
 		};

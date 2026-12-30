@@ -70,8 +70,9 @@ pub(crate) fn list(db: &mut Connection, rig: &str) -> Result<Value> {
     let stretches = super::work::stretches(&tx, rig)?;
     let actions = super::work::actions(&tx, rig)?;
     let edits = crate::pages::history::journal(&tx, rig)?;
+    let stories = super::bookkeeper::stories(&tx, rig)?;
     Ok(
-        json!({"rig":rig,"threadId":id,"observed":observed,"published":published,"entries":entries,"edits":edits,"actions":actions,"stretches":stretches}),
+        json!({"rig":rig,"threadId":id,"observed":observed,"published":published,"entries":entries,"edits":edits,"stories":stories,"actions":actions,"stretches":stretches}),
     )
 }
 

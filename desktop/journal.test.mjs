@@ -620,6 +620,8 @@ function fixture({
 			return () => {};
 		};
 		w.pages.talk = async (_, r) => {
+			if (r.kind === "transfers") return [];
+			if (r.kind === "background") return null;
 			if (r.kind === "follow") {
 				w.view = r.view;
 				return true;
@@ -792,7 +794,7 @@ test("two interrupted journal resolutions and a hidden draft each veto close ind
 		await click("Journal options");
 		await click("Resolve…");
 	}
-	await click("Chat");
+	await click("Close journal");
 	await page
 		.getByRole("textbox", { name: "Message" })
 		.fill("Preserve this reply");
@@ -909,7 +911,7 @@ test("journal in the desktop renderer", async (t) => {
 	await click("Journal options");
 	await expect(page.getByText("Reviewed through turn 7")).toBeVisible();
 	await expect(panel.locator(".journal-entry button:first-of-type")).toHaveText(
-		["Turns 6–7", "Turn 5", "Turns 2–4", "Turn 1"],
+		["Turn 1", "Turns 2–4", "Turn 5", "Turns 6–7"],
 	);
 	await expect(panel.locator("img")).toHaveCount(0);
 	await shot("timeline");
@@ -986,7 +988,7 @@ test("journal in the desktop renderer", async (t) => {
 			),
 	);
 	await expect(button("Refresh")).toBeFocused();
-	await click("Chat");
+	await click("Close journal");
 	await expect(draft).toHaveValue("Keep this draft");
 	await page.evaluate(() => {
 		window.fail = true;
@@ -1070,7 +1072,7 @@ test("journal in the desktop renderer", async (t) => {
 	await click("Refresh");
 	await expect(button("Turns 2–4")).toBeVisible();
 	await generate();
-	await click("Chat");
+	await click("Close journal");
 	await click("Journal");
 	await click("Journal options");
 	await expect(button("Generating…")).toBeDisabled();
@@ -1104,13 +1106,13 @@ test("journal in the desktop renderer", async (t) => {
 			});
 	});
 	await click("Refresh");
-	await click("Turn 1");
+	await click("Turn 7");
 	await page.setViewportSize({ width: 560, height: 360 });
 	await back();
-	await expect(button("Turn 1")).toBeFocused();
-	await expect(button("Turn 1")).toBeInViewport({ ratio: 1 });
+	await expect(button("Turn 7")).toBeFocused();
+	await expect(button("Turn 7")).toBeInViewport({ ratio: 1 });
 	await page.setViewportSize({ width: 560, height: 460 });
-	await button("Turn 1").focus();
+	await button("Turn 7").focus();
 	await shot("compact");
 	const timeline = panel.locator(".timeline");
 	const position = () => timeline.evaluate((el) => el.scrollTop);
@@ -1122,7 +1124,7 @@ test("journal in the desktop renderer", async (t) => {
 	await page.keyboard.press("Enter");
 	await expect(button("Back to journal")).toBeFocused();
 	await page.keyboard.press("Enter");
-	await expect(button("Turn 1")).toBeFocused();
+	await expect(button("Turn 7")).toBeFocused();
 	assert.equal(await position(), y);
 	await page.evaluate(() => {
 		window.pages.journalSource = window.original;
@@ -1130,14 +1132,22 @@ test("journal in the desktop renderer", async (t) => {
 	await click("Turn 2");
 	await expect(page.getByText(/Exact source unavailable/)).toBeVisible();
 	await page.evaluate(async () => {
-		window.release({ turns: [{ id: "1", messages: [], status: "late" }] });
+		window.release({ turns: [{ id: "7", messages: [], status: "late" }] });
 		await new Promise(requestAnimationFrame);
 	});
 	await expect(page.getByText(/Exact source unavailable/)).toBeVisible();
 	await back();
 	await page.evaluate(() => {
-		window.pages.talk = () =>
-			new Promise((resolve) => {
+		const { talk, act } = window.pages;
+		window.pages.act = async (...args) => {
+			const result = await act(...args);
+			result.snapshot.change = "1";
+			return result;
+		};
+		let pending;
+		window.pages.talk = (id, request) => {
+			if (request.kind !== "page") return talk(id, request);
+			pending ??= new Promise((resolve) => {
 				const page = {
 					reset: true,
 					turns: Array.from({ length: 30 }, (_, i) => ({
@@ -1157,18 +1167,24 @@ test("journal in the desktop renderer", async (t) => {
 					running: null,
 					revision: null,
 				};
-				window.finish = () => {
-					window.pages.talk = async () => page;
-					resolve(page);
-				};
+				window.finish = () => resolve(page);
 			});
+			return pending;
+		};
 	});
-	await click("Chat");
+	await click("Close journal");
+	await page.evaluate(() => window.publish());
 	await page.waitForFunction(() => !!window.finish);
 	await click("Journal");
+	// Journal keeps the conversation live while a previously requested page arrives.
+	await expect(panel.locator(".read-entry")).toContainText([
+		"Question 8",
+		"Answer 8",
+	]);
 	await page.evaluate(() => window.finish());
-	await expect(panel.locator(".read-entry")).not.toHaveCount(30);
-	await click("Chat");
+	await expect(panel.locator(".read-entry")).toHaveCount(30);
+	await expect(panel.locator(".journal-pane")).toBeVisible();
+	await click("Close journal");
 	await expect(panel.locator(".read-entry")).toHaveCount(30);
 	await expect(panel.locator(".read-entry").last()).toBeInViewport();
 	await expect(draft).toHaveValue("Keep this draft");
@@ -1479,21 +1495,15 @@ test("Chat follows one turn, preserves its anchor and ignores an old stream", as
 		el.scrollTop = 0;
 	});
 	await expect(log.getByText(/^Station -12 /)).toHaveCount(1);
+	const before = await page.evaluate(() => window.subscriptions.length);
 	await button("Journal").click();
-	await expect
-		.poll(() => page.evaluate(() => window.subscriptions.at(-1).turn))
-		.toBeNull();
-	await button("Chat").click();
+	await button("Messages").click();
+	await expect(page.locator(".journal-pane")).toBeVisible();
 	await expect(log).toBeVisible();
-	await expect
-		.poll(() => page.evaluate(() => window.subscriptions.length))
-		.toBe(2);
+	await button("Close journal").click();
+	assert.equal(await page.evaluate(() => window.subscriptions.length), before);
 	await page.evaluate(() =>
-		window.listener({
-			view: window.subscriptions[0].view,
-			item: "x",
-			delta: "stale word",
-		}),
+		window.listener({ view: "stale", item: "x", delta: "stale word" }),
 	);
 	await expect(log).not.toContainText("stale word");
 	await log.getByText(/^Station 12 /).scrollIntoViewIfNeeded();
@@ -1720,6 +1730,7 @@ for (const recovered of [true, false])
 		).toBeVisible();
 		await button("Journal").click();
 		await page.evaluate(() => window.hold());
+		await button("Actions").click();
 		await button("Done by you").click();
 		await page.waitForFunction(() => window.release !== undefined);
 		await expect(page.getByText(/Finding this turn/)).toBeVisible();
@@ -3168,7 +3179,7 @@ test("Conversation sidebar keeps home branches stable across spaces and attentio
 	).toContainText("Keyboard shortcuts");
 	await p.getByRole("button", { name: "Open in middle", exact: true }).click();
 	await expect(
-		p.locator(".chat .model-options .chat-completion").first(),
+		p.locator(".chat .composer-completion .chat-completion").first(),
 	).toHaveText("Mark done");
 	const tools = list
 		.locator(".rail-chat")
@@ -3265,5 +3276,81 @@ test("sidebar workers use their own Home and Done opens the exact chat in a narr
 		"Keep this with the worker",
 	);
 	await expect(title).toHaveCount(0);
+	assert.deepEqual(errors, []);
+});
+
+test("Journal groups replies and jumps to an exact message beside a live draft", async (t) => {
+	const { page, errors } = await openRenderer(
+		t,
+		{ width: 1580, height: 940 },
+		fixture,
+		{ reader: true },
+	);
+	const button = (name) => page.getByRole("button", { name, exact: true });
+	await page.locator("#page-1").click();
+	await page.locator(".session-open").first().click();
+	await button("Open in middle").click();
+	const draft = page.getByRole("textbox", { name: "Message" });
+	await draft.fill("Keep this follow-up");
+	await button("Journal").click();
+	await button("Messages").click();
+	const journal = page.locator(".journal-pane");
+	await expect(page.locator(".journal-shade")).toBeHidden();
+	await expect(journal.locator(".journal-fold")).toContainText("2 messages");
+	await journal.locator(".journal-fold").click();
+	const target = journal
+		.locator(".journal-card")
+		.filter({ hasText: "Please send the paint code." });
+	await target.click();
+	await expect(page.locator(".read-entry:focus")).toContainText(
+		"Please send the paint code.",
+	);
+	await expect(page.locator(".read-entry:focus")).toBeInViewport();
+	await expect(journal).toBeVisible();
+	await expect(draft).toHaveValue("Keep this follow-up");
+	await page.screenshot({ path: "artifacts/journal-integrated.png" });
+	await page.getByRole("searchbox").fill("hinges");
+	await expect(journal.locator(".journal-card")).toHaveCount(1);
+	await page.setViewportSize({ width: 720, height: 760 });
+	await expect(page.locator(".journal-shade")).toBeVisible();
+	await journal.locator(".journal-card").click();
+	await expect(journal).toHaveCount(0);
+	await expect(page.locator(".read-entry:focus")).toContainText(
+		"The hinges are in.",
+	);
+	await expect(draft).toHaveValue("Keep this follow-up");
+	assert.deepEqual(errors, []);
+});
+
+test("Searching older messages leaves the chat in place and reads only the selected window", async (t) => {
+	const { page, errors } = await openRenderer(
+		t,
+		{ width: 1320, height: 820 },
+		fixture,
+		{ large: true },
+	);
+	await page.locator("#page-1").click();
+	await page.locator(".session-open").first().click();
+	const chat = page.locator(".read-log");
+	await expect(chat.locator('[data-moment="7999"]')).toBeInViewport();
+	await page.getByRole("button", { name: "Journal", exact: true }).click();
+	await page.getByRole("button", { name: "Messages", exact: true }).click();
+	await page.getByRole("searchbox").fill("Section 7610.");
+	const card = page.locator("button.journal-card");
+	await expect(card).toHaveCount(1);
+	await expect(chat.locator('[data-moment="7610"]')).toHaveCount(0);
+	await card.click();
+	await expect(chat.locator(".read-entry:focus")).toContainText(
+		"Section 7610.",
+	);
+	await expect(chat.locator(".read-entry:focus")).toBeInViewport();
+	assert.equal(
+		await page.evaluate(
+			() =>
+				window.calls.filter((c) => c.around === "12" && c.item === "7610")
+					.length,
+		),
+		1,
+	);
 	assert.deepEqual(errors, []);
 });

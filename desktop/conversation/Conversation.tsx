@@ -80,6 +80,7 @@ type Embedded = {
 	empty: string;
 };
 type Content = {
+	reveal?: string;
 	earlier?: () => void;
 	later?: () => void;
 	syncPosition: () => void;
@@ -89,6 +90,7 @@ type Content = {
 	"writing" | "conversation" | "now" | "links" | "open" | "detail"
 >;
 const Transcript = memo(function Transcript({
+	reveal,
 	earlier,
 	later,
 	place,
@@ -141,14 +143,26 @@ const Transcript = memo(function Transcript({
 								key={entry.id}
 								data-turn={turn.id}
 								data-entry={
-									entry.kind === "attempt" || !entry.id
+									entry.kind === "attempt" ||
+									!entry.id ||
+									(entry.kind === "message" && entry.transfer)
 										? undefined
 										: JSON.stringify([turn.id, key])
 								}
-								data-moment={entry.id}
+								data-moment={
+									entry.kind === "work" &&
+									entry.steps.some((step) => step.id === reveal)
+										? reveal
+										: entry.id
+								}
 							>
 								{entry.kind === "work" ? (
 									<Work
+										reveal={
+											entry.steps.some((step) => step.id === reveal)
+												? reveal
+												: undefined
+										}
 										earlier={
 											entry.steps[0] === turn.items[0] ? earlier : undefined
 										}
@@ -367,10 +381,55 @@ export function Conversation({
 		}
 	}, [places, id, later]);
 
+	// Keep automatic page loads and live tail following suspended while moving
+	// to a source. A new page can otherwise replace the target mid-scroll.
+	const [landing, land] = useState<HTMLElement>();
+	useLayoutEffect(() => {
+		const box = log.current;
+		if (!landing || !box) return;
+		const start = box.scrollTop;
+		const began = performance.now();
+		let frame = 0;
+		const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+		function finish() {
+			land(undefined);
+			syncPosition();
+		}
+		const move = (now: number) => {
+			if (!box.contains(landing)) return finish();
+			const entry = landing.getBoundingClientRect();
+			const offset =
+				entry.top -
+				box.getBoundingClientRect().top -
+				Math.max(8, (box.clientHeight - entry.height) / 2);
+			const progress = reduced
+				? 1
+				: Math.min(1, Math.max(0, now - began) / 260);
+			box.scrollTop =
+				start + (box.scrollTop + offset - start) * (1 - (1 - progress) ** 3);
+			if (progress < 1) frame = requestAnimationFrame(move);
+			else finish();
+		};
+		const stop = () => {
+			cancelAnimationFrame(frame);
+			finish();
+		};
+		const cancel = new AbortController();
+		for (const event of ["wheel", "touchstart", "pointerdown", "keydown"])
+			box.addEventListener(event, stop, {
+				signal: cancel.signal,
+				passive: true,
+			});
+		frame = requestAnimationFrame(move);
+		return () => {
+			cancelAnimationFrame(frame);
+			cancel.abort();
+		};
+	}, [landing, syncPosition]);
 	// Changing width reflows the visible entry.
 	const layout = panel?.hidden ? null : panel?.middle ? "middle" : "panel";
 	useLayoutEffect(() => {
-		if (!first || !layout || follow.current) return;
+		if (!first || !layout || follow.current || landing) return;
 		const point = anchor.current;
 		if (point && log.current) {
 			const key = places?.get(id)?.entry;
@@ -383,7 +442,7 @@ export function Conversation({
 					element.getBoundingClientRect().top - point.top;
 			}
 		}
-	}, [first, layout, places, id]);
+	}, [first, layout, places, id, landing]);
 	useLayoutEffect(() => {
 		if (panel?.hidden) return;
 		if (head.current !== panel?.head) {
@@ -396,15 +455,37 @@ export function Conversation({
 			const entries = log.current?.querySelectorAll<HTMLElement>(
 				`[data-turn="${CSS.escape(panel.turn)}"]`,
 			);
-			const last = panel.item
+			const match = panel.item
 				? Array.from(entries ?? []).find((e) => e.dataset.moment === panel.item)
 				: entries?.[entries.length - 1];
+			// Several letters can share one provider message. Keep its durable
+			// anchor, but reveal the specific letter that was followed.
+			// Stops identify a turn. Its closing reply precedes our reverse link.
+			const reply = match?.querySelector(".read-transfer[data-report]")
+				? Array.from(entries ?? []).findLast((el) =>
+						el.querySelector('.read-message[data-voice="agent"]'),
+					)
+				: undefined;
+			const last =
+				reply ??
+				match?.querySelector<HTMLElement>(".read-transfer[data-picked]") ??
+				match;
 			if (last) {
 				returning.current = undefined;
-				last.tabIndex = -1;
+				if (last.tabIndex < 0) last.tabIndex = -1;
 				last.focus({ preventScroll: true });
-				last.scrollIntoView({ block: "center" });
-				syncPosition();
+				follow.current = false;
+				glide.current = null;
+				const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+				land(last);
+				if (!reduced)
+					last.animate(
+						[
+							{ backgroundColor: "#85b7ff2b" },
+							{ backgroundColor: "transparent" },
+						],
+						{ duration: 1450, delay: 280 },
+					);
 				panel.found();
 				return;
 			}
@@ -485,6 +566,7 @@ export function Conversation({
 		} else reveal(null);
 	}, [target, turns, earlier, panel?.failed?.earlier, syncPosition]);
 	const blocked = !!(
+		landing ||
 		inbox ||
 		panel?.hidden ||
 		panel?.seeking ||
@@ -600,7 +682,8 @@ export function Conversation({
 					ref={log}
 					data-earlier={earlier ? "" : undefined}
 					onScroll={(e) => {
-						if (glide.current !== e.currentTarget.scrollTop) syncPosition();
+						if (!landing && glide.current !== e.currentTarget.scrollTop)
+							syncPosition();
 					}}
 				>
 					<div className="read-content">
@@ -609,6 +692,7 @@ export function Conversation({
 						)}
 						{turns.map((turn) => (
 							<Transcript
+								reveal={panel?.turn === turn.id ? panel.item : undefined}
 								earlier={turn === turns[0] ? earlier : undefined}
 								later={turn === turns.at(-1) ? later : undefined}
 								place={places?.get(id)}

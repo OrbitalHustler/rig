@@ -102,6 +102,7 @@ export function Work({
 	earlier,
 	later,
 	initial,
+	reveal,
 	syncPosition,
 	steps,
 	turn,
@@ -110,6 +111,7 @@ export function Work({
 }: {
 	earlier?: () => void;
 	later?: () => void;
+	reveal?: string;
 	initial?: { id: string; offset: number };
 	steps: Action[];
 	turn: string;
@@ -125,6 +127,12 @@ export function Work({
 	const list = useRef<HTMLDivElement>(null);
 
 	const saved = useRef(initial);
+	useLayoutEffect(() => {
+		if (!reveal) return;
+		setFilter("All");
+		setSelected(reveal);
+		setExpanded("saved");
+	}, [reveal]);
 	const declined = steps.filter((s) => s.state === "declined").length;
 	const failed = steps.filter((s) => s.state === "failed");
 	const filters = new Map([

@@ -964,6 +964,7 @@ function paneFixture(t, indirect = false, search = false) {
 							revision: "1",
 							running: id,
 						};
+					if (q.kind !== "follow") return;
 					if (q.turn) feeds.set(id, q.view);
 					else feeds.delete(id);
 					return true;

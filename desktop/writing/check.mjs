@@ -18,7 +18,9 @@ export async function writing(visit, proof, width) {
 	const p = await visit("write", width);
 	const field = p.getByRole("textbox");
 	const log = p.locator(".read-log");
-	await expect(button(p, "Queue")).toBeDisabled();
+	await expect(button(p, "Send after this reply")).toBeDisabled();
+	await expect(button(p, "Send now")).toHaveCount(0);
+	await expect(p.locator(".reply-dots")).toBeVisible();
 	await p.screenshot({ path: join(proof, `write-${width}.png`) });
 	const top = () => log.evaluate((el) => el.scrollTop);
 	const entryY = () =>
@@ -34,7 +36,12 @@ export async function writing(visit, proof, width) {
 	const y = await entryY();
 	const h = async () => (await field.boundingBox()).height;
 	const single = await h();
+	await field.fill("   ");
+	await expect(button(p, "Send now")).toHaveCount(0);
 	await field.fill("A route");
+	await expect(button(p, "Send now")).toBeEnabled();
+	await field.dispatchEvent("keydown", { key: "Enter", repeat: true });
+	await expect(field).toHaveValue("A route");
 	await field.press("Shift+Enter");
 	await expect(field).toHaveValue("A route\n");
 	assert((await h()) > single);
@@ -53,26 +60,27 @@ export async function writing(visit, proof, width) {
 	await p.getByRole("link", { name: "Open Map checks" }).last().click();
 	await button(p, "← Back").click();
 	await expect(field).toHaveValue("Check the tide");
-	await held(p, button(p, "Stop"), "next", () =>
+	await held(p, button(p, "Stop reply"), "next", () =>
 		expect(p.getByText("Next turn")).toBeVisible(),
 	);
-	await expect(button(p, "Stop")).toBeEnabled();
+	await expect(button(p, "Stop reply")).toBeEnabled();
 	await field.press("Control+Enter");
 	await expect(p.locator(".outgoing")).toContainText("Sending…");
 	await field.fill("Check the ferry");
 	await expect(p.locator(".outgoing")).toHaveCount(0);
 	await expect(p.getByText("Check the tide", { exact: true })).toHaveCount(1);
-	await field.press("Enter");
+	if (width === 760) await button(p, "Send after this reply").click();
+	else await field.press("Enter");
 	await expect(p.locator(".outgoing")).toContainText("Queued");
 	await field.fill("Next draft");
-	await button(p, "Stop").click();
+	await button(p, "Stop reply").click();
 	await expect(button(p, "Stopping…")).toBeDisabled();
 	await expect(p.locator(".outgoing")).toContainText("Waiting for you");
 	await expect(field).toHaveValue("Next draft");
 	await expect(button(p, "Send")).toBeEnabled();
 	await button(p, "Queue").click();
 	await expect(p.locator(".waiting")).toContainText(
-		"2 messages wait. They follow after your next message, or Resume",
+		"2 messages wait until you resume or send.",
 	);
 	await field.fill("Keep this draft");
 	await p.screenshot({ path: join(proof, `held-${width}.png`) });
@@ -99,7 +107,7 @@ export async function writing(visit, proof, width) {
 	await expect(p.getByText("Check the ferry", { exact: true })).toHaveCount(1);
 	await field.fill("Interrupted while sending");
 	await field.press("Control+Enter");
-	await button(p, "Stop").click();
+	await button(p, "Stop reply").click();
 	await expect(p.locator(".outgoing")).toContainText(
 		"This may not have arrived",
 	);
@@ -109,7 +117,7 @@ export async function writing(visit, proof, width) {
 	);
 	const original = await pending.locator("..").getAttribute("data-moment");
 	await button(p, "Resume").click();
-	await expect(button(p, "Stop")).toBeEnabled();
+	await expect(button(p, "Stop reply")).toBeEnabled();
 	await field.fill("After resuming");
 	await field.press("Control+Enter");
 	await expect(pending).toHaveCount(1);
@@ -130,7 +138,7 @@ export async function writing(visit, proof, width) {
 	const cut = await visit("cut", width);
 	await expect(cut.locator(".read-status")).toContainText("Cut off");
 	await button(cut, "Resume").click();
-	await button(cut, "Stop").click();
+	await button(cut, "Stop reply").click();
 	await expect(button(cut, "Resume")).toBeEnabled();
 	for (const text of ["First instruction", "Second instruction"]) {
 		await cut.getByRole("textbox").fill(text);
@@ -166,7 +174,7 @@ export async function writing(visit, proof, width) {
 	});
 	await expect(button(first, "Deny")).toBeDisabled();
 	await expect(button(first, "Allow")).toBeDisabled();
-	await expect(button(q, "Stop")).toBeDisabled();
+	await expect(button(q, "Stop reply")).toBeDisabled();
 	await q.reload();
 	const last = q.locator(".permission").last();
 	await button(last, "Allow").click();
@@ -177,7 +185,7 @@ export async function writing(visit, proof, width) {
 	await expect(q.locator(".permission")).toHaveCount(0);
 	await expect(q.getByText("Allowed once")).toHaveCount(1);
 	await expect(q.getByText("Denied")).toHaveCount(1);
-	await expect(button(q, "Stop")).toBeEnabled();
+	await expect(button(q, "Stop reply")).toBeEnabled();
 	await expect(dot).toHaveCSS("background-color", "rgb(95, 191, 138)");
 	await q.close();
 

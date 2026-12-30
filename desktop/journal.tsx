@@ -3,6 +3,7 @@ import {
 	useCallback,
 	useContext,
 	useEffect,
+	useEffectEvent,
 	useId,
 	useLayoutEffect,
 	useRef,
@@ -12,8 +13,14 @@ import type { SeeEvent } from "./dashboard/contract";
 import { watch } from "./dashboard/see";
 import { Icon } from "./icon";
 import { Automatic } from "./journal-auto";
+import type { JournalMessage, Position } from "./journal-messages";
 import type { JournalSettings, Setting } from "./journal-settings";
-import { type Action, Timeline } from "./journal-timeline";
+import {
+	type Action,
+	journalRows,
+	Timeline,
+	type View,
+} from "./journal-timeline";
 import type { Entry } from "./page-history";
 import { revealOnResize } from "./reveal";
 import { type Turn, Turns } from "./turns";
@@ -32,6 +39,13 @@ export type JournalEntry = {
 export type Snapshot = {
 	stretches?: Conversation["stretches"];
 	actions?: Action[];
+	stories?: {
+		title: string;
+		body: string;
+		turn: string;
+		item: string;
+		at: number;
+	}[];
 	observed: number;
 	published: number;
 	entries: JournalEntry[];
@@ -138,7 +152,15 @@ export function Journal({
 	jump,
 	id,
 	settings,
+	messages,
+	current,
+	onClose,
+	onMessages,
 }: {
+	messages?: JournalMessage[];
+	current?: Position;
+	onClose?: () => void;
+	onMessages?: (open: boolean) => void;
 	middle: boolean;
 	workspace: Workspace;
 
@@ -148,6 +170,19 @@ export function Journal({
 	connected: boolean;
 	jump: (turn: string, item?: string) => void;
 }) {
+	const [view, setView] = useState<View>(
+		middle && workspace.departure?.key === id ? "Actions" : "Story",
+	);
+	const [search, setSearch] = useState("");
+	const query = search.trim().toLowerCase();
+	const [replies, setReplies] = useState(true);
+	const [expanded, setExpanded] = useState(new Set<string>());
+	const notify = useEffectEvent((open: boolean) => onMessages?.(open));
+	useEffect(() => {
+		if (view !== "Messages") return;
+		notify(true);
+		return () => notify(false);
+	}, [view]);
 	const link = useContext(LinkAction);
 	const [events, setEvents] = useState<SeeEvent[]>([]);
 	const [unavailable, report] = useState(false);
@@ -176,18 +211,6 @@ export function Journal({
 		feed.current = el;
 		return trackFocus(el);
 	}, []);
-	useLayoutEffect(() => {
-		const target = workspace.departure;
-		if (!middle || target?.key !== id || !snapshot) return;
-		const line = feed.current?.querySelector<HTMLElement>(
-			`[data-departure="${target.visit}"]`,
-		);
-		if (line) {
-			workspace.departure = undefined;
-			line.focus();
-			line.scrollIntoView({ block: "center" });
-		}
-	}, [workspace, snapshot, middle, id]);
 	const origin = useRef<HTMLButtonElement>(null);
 	useLayoutEffect(() => {
 		if (!source && origin.current) {
@@ -261,10 +284,165 @@ export function Journal({
 		runs.set(id, generate(id));
 		refresh();
 	}
+	const rows = journalRows({
+		workspace,
+		snapshot,
+		events,
+		jump,
+		view,
+		query,
+		messages,
+		current,
+		replies,
+		expanded,
+		agent:
+			workspace.conversations.find((c) => c.key === id)?.provider === "claude"
+				? "Claude"
+				: "Codex",
+		toggle: (key) =>
+			setExpanded((previous) => {
+				const next = new Set(previous);
+				if (!next.delete(key)) next.add(key);
+				return next;
+			}),
+		controls: (entry) => (
+			<>
+				<button
+					type="button"
+					disabled={loading}
+					onClick={(event) => {
+						origin.current = event.currentTarget;
+						open(entry);
+					}}
+				>
+					<Icon name="link" />
+					{range(entry)}
+				</button>
+				{link?.({ rig: id, to: entry.to })}
+			</>
+		),
+	});
+	const selected = rows.find((row) => row.selected)?.key;
+	function filter(value: string) {
+		setSearch(value);
+		if (feed.current) feed.current.scrollTop = 0;
+	}
+	useLayoutEffect(() => {
+		if (selected && !query)
+			feed.current
+				?.querySelector('[aria-current="true"]')
+				?.scrollIntoView({ block: "nearest" });
+	}, [selected, query]);
+	useLayoutEffect(() => {
+		const target = workspace.departure;
+		if (!middle || target?.key !== id || !snapshot) return;
+		if (view !== "Actions" || search) {
+			setView("Actions");
+			setSearch("");
+			return;
+		}
+		const line = feed.current?.querySelector<HTMLElement>(
+			`[data-departure="${target.visit}"]`,
+		);
+		if (line) {
+			workspace.departure = undefined;
+			line.focus();
+			line.scrollIntoView({ block: "center" });
+		}
+	}, [workspace, snapshot, middle, id, view, search]);
 	return (
 		<>
 			{source && <Source id={id} entry={source} back={() => open(undefined)} />}
 			<div className="journal" hidden={!!source}>
+				<div className="journal-title">
+					Journal{" "}
+					<small>{rows.reduce((n, row) => n + (row.count ?? 1), 0)}</small>
+					{onClose && (
+						<button type="button" aria-label="Close journal" onClick={onClose}>
+							<Icon name="close" />
+						</button>
+					)}
+				</div>
+				<fieldset className="journal-views" aria-label="Journal views">
+					{(["Story", "Actions", "Messages"] as const).map((name) => (
+						<button
+							type="button"
+							key={name}
+							aria-pressed={view === name}
+							onClick={() => {
+								if (name !== view || search) {
+									setView(name);
+									filter("");
+								}
+							}}
+						>
+							{name}
+						</button>
+					))}
+				</fieldset>
+				<label className="journal-search">
+					<Icon name="search" />
+					<input
+						type="search"
+						placeholder="Find an entry…"
+						aria-label="Find a journal entry"
+						value={search}
+						onChange={(e) => filter(e.target.value)}
+						onKeyDown={(e) => {
+							if (e.key === "Escape" && search) {
+								e.preventDefault();
+								e.stopPropagation();
+								filter("");
+							}
+							if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+								e.preventDefault();
+								feed.current
+									?.querySelector<HTMLElement>("button:enabled,summary")
+									?.click();
+							}
+						}}
+					/>
+				</label>
+				<div className="journal-guide">
+					{view === "Story"
+						? "Highlights by the bookkeeper"
+						: view === "Actions"
+							? "Workers, changes and runs"
+							: "Your messages"}
+					{view === "Messages" && (
+						<label>
+							<input
+								type="checkbox"
+								checked={replies}
+								onChange={(e) => setReplies(e.target.checked)}
+							/>{" "}
+							Show replies
+						</label>
+					)}
+				</div>
+				{/* Keep focused entries mounted across background publication. */}
+				<div ref={focusFeed} className="timeline" data-view={view}>
+					{view === "Actions" && (!connected || unavailable) && (
+						<p role="status">
+							Conversation history unavailable.{" "}
+							{events.length > 0 && "Showing earlier events."}
+						</p>
+					)}
+					<Timeline rows={rows} />
+					{!rows.length && (snapshot || view === "Messages") && (
+						<p role="status">
+							{query
+								? "No matching entries"
+								: view === "Story"
+									? "No bookkeeping entries yet. Generate an entry to review completed turns. Routine updates may stay quiet."
+									: view === "Actions"
+										? "No actions yet."
+										: messages
+											? "No messages yet."
+											: "Reading messages…"}
+						</p>
+					)}
+				</div>
 				<div className="journal-tools">
 					<div className="journal-status" aria-live="polite">
 						{outcome && (
@@ -317,37 +495,6 @@ export function Journal({
 							refresh={refresh}
 						/>
 					</div>
-				</div>
-				{/* Keep focused entries mounted across background publication. */}
-				<div ref={focusFeed} className="timeline">
-					{(!connected || unavailable) && (
-						<p role="status">
-							Conversation history unavailable.{" "}
-							{events.length > 0 && "Showing earlier events."}
-						</p>
-					)}
-					<Timeline
-						workspace={workspace}
-						snapshot={snapshot}
-						events={events}
-						jump={jump}
-						controls={(entry) => (
-							<>
-								<button
-									type="button"
-									disabled={loading}
-									onClick={(event) => {
-										origin.current = event.currentTarget;
-										open(entry);
-									}}
-								>
-									<Icon name="link" />
-									{range(entry)}
-								</button>
-								{link?.({ rig: id, to: entry.to })}
-							</>
-						)}
-					/>
 				</div>
 			</div>
 		</>

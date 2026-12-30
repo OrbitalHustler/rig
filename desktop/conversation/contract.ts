@@ -7,6 +7,8 @@ type Link =
 import type * as Saved from "./generated";
 export type Part = Saved.Part & { source?: string };
 export type Message = Extract<Saved.Body, { kind: "message" }> & {
+	transfer?: import("./transfers").TransferLink;
+	transfers?: Record<string, import("./transfers").TransferLink>;
 	writing?: boolean;
 	source?: string;
 	cards?: import("../writing/generated").Cards;

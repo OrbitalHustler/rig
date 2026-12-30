@@ -1,0 +1,146 @@
+.background-jobs {
+	margin-left: auto;
+	flex: none;
+}
+.background-jobs button {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	border: 0;
+	background: none;
+	color: #b1c9e8;
+	font:
+		500 11.5px Inter,
+		sans-serif;
+	padding: 5px 7px;
+	border-radius: 7px;
+	cursor: pointer;
+}
+
+.background-jobs:where([data-quiet="true"]) > button {
+	color: var(--muted, #99a3b3);
+}
+.background-jobs[data-quiet="true"] > button :is(span, svg:last-child) {
+	display: none;
+}
+.background-jobs svg {
+	width: 14px;
+	height: 14px;
+	stroke: currentColor;
+	fill: none;
+	stroke-width: 1.7;
+	flex: none;
+}
+.background-jobs svg:last-child {
+	width: 12px;
+	transform: rotate(-90deg);
+}
+.background-jobs [aria-expanded="true"] svg:last-child {
+	transform: rotate(90deg);
+}
+.background-jobs > button[aria-expanded="true"] {
+	background: #2d3746;
+}
+.background-panel {
+	position: fixed;
+	inset: auto;
+	right: anchor(right);
+	bottom: calc(anchor(top) + 4px);
+	position-anchor: auto;
+	max-height: min(355px, 46vh);
+	max-width: calc(100vw - 16px);
+	margin: 0;
+	box-sizing: border-box;
+	background: #21242a;
+	border: 1px solid #3d424d;
+	box-shadow: 0 10px 42px #0007;
+	border-radius: 13px;
+	width: 352px;
+	padding: 9px;
+	overflow: auto;
+	color: #e7e9ee;
+	font:
+		13px Inter,
+		sans-serif;
+	white-space: normal;
+}
+.background-panel > div,
+.background-output > div {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+}
+.background-panel > div {
+	padding: 0 0 5px 8px;
+	font-weight: 570;
+}
+.background-panel > div button,
+.background-panel small {
+	color: #a1acbb;
+	font-size: 11px;
+}
+.background-panel section > button {
+	width: 100%;
+	padding: 10px 9px;
+	gap: 9px;
+	color: inherit;
+}
+.background-panel section span {
+	flex: 1;
+	text-align: left;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	overflow: hidden;
+}
+.background-panel i {
+	background: #83d6b0;
+	width: 7px;
+	height: 7px;
+	flex: none;
+	border-radius: 50%;
+}
+.background-output {
+	border-radius: 7px;
+	background: #16181d;
+	padding: 11px 10px 5px;
+	font-size: 11px;
+	color: #b5bfcf;
+	overflow-wrap: anywhere;
+	user-select: text;
+}
+.background-output pre {
+	white-space: pre-wrap;
+	color: #e2e7ec;
+}
+.background-output button:last-child {
+	color: #f5aea3;
+}
+.background-panel small {
+	display: block;
+	padding: 8px 7px 4px;
+	line-height: 1.5;
+}
+@container (max-width: 510px) {
+	.background-jobs > button span {
+		font-size: 0;
+	}
+	.background-jobs > button span:after {
+		content: attr(data-short);
+		font-size: 11.5px;
+	}
+	.background-jobs > button svg:last-child {
+		display: none;
+	}
+}
+
+.background-jobs button:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+.background-jobs button:hover:enabled {
+	background: #ffffff0e;
+}
+.background-output pre {
+	max-height: 145px;
+	overflow: auto;
+}

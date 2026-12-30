@@ -112,10 +112,16 @@ test("two windows keep one live chat and one draft through takeover", async (t) 
 	await expect(draft(a)).toHaveValue("Last words");
 	await d.windowShot(b, "chat");
 	await click(a, "Journal");
-	await expect(draft(a)).toHaveCount(0);
+	await expect(draft(a)).toHaveValue("Last words");
 	assert.equal(joins(), 1);
 	assert.ok(!daemon.left);
 	await click(b, "Journal");
+	await expect(draft(b)).toHaveValue("Last words");
+	for (const win of [a, b]) {
+		await click(win, "Close journal");
+		await click(win, "Close conversation");
+		if (win === a) assert.ok(!daemon.left);
+	}
 	await expect.poll(() => daemon.left).toBe(true);
 	await d.close();
 	const db = fixtureDatabase(d.database);
@@ -608,15 +614,18 @@ test("Journal interleaves saved facts and notes, jumps across pages and reports 
 	).toBeVisible();
 	await button("Journal").click();
 	const feed = w.locator(".timeline");
-	await expect(feed.locator(".see-event strong,.journal-entry p")).toHaveText([
-		"Cut off",
-		"Undone",
-		"Done by you",
-		"Interrupted by you",
-		"Resumed",
+	await expect(feed.locator(".journal-entry p")).toHaveText([
 		"Take the inland road after lunch.",
-		"Cut off",
+	]);
+	await button("Actions").click();
+	await expect(feed.locator(".see-event strong")).toHaveText([
 		"Finished",
+		"Cut off",
+		"Resumed",
+		"Interrupted by you",
+		"Done by you",
+		"Undone",
+		"Cut off",
 	]);
 	await expect(feed.locator("h3")).toHaveCount(2);
 	await d.shot("journal-facts");
@@ -642,14 +651,16 @@ test("Journal interleaves saved facts and notes, jumps across pages and reports 
 	await expect(b.getByText("Checkpoint 13 along the coastal path")).toHaveCount(
 		1,
 	);
-	await button("Journal").click();
+	if (!(await feed.isVisible())) await button("Journal").click();
+	await button("Actions").click();
 	await feed.getByText("The tide turns at noon.").click();
 	await expect(w.getByText("The tide turns at noon.")).toBeInViewport();
 	await expect(w.locator(".read-entry:focus")).toContainText(
 		"The tide turns at noon.",
 	);
-	await button("Journal").click();
-	await feed.getByText("Cut off").first().click();
+	if (!(await feed.isVisible())) await button("Journal").click();
+	await button("Actions").click();
+	await feed.getByText("Cut off").last().click();
 	await expect(w.getByText(/This turn is unavailable/)).toBeVisible();
 	await w.getByRole("tab", { name: "First island" }).click();
 	if (await w.locator(".older button").count())

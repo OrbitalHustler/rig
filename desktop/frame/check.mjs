@@ -322,7 +322,7 @@ try {
 			.filter({ hasText: "Live pages" });
 		await live.click();
 		await btn(rail, "Live page sequence").click();
-		await btn(middle, "Stop").click();
+		await btn(middle, "Stop reply").click();
 		await nav("Conversations");
 		await btn(view, "Done Live page sequence #2").click();
 		await expect(view.locator('.db-list [data-id="3"]')).toContainText(
@@ -331,7 +331,7 @@ try {
 		await expect(view.locator(".db-toggle")).toHaveText("For you 1");
 		await btn(rail, "Migration tests").click();
 		await btn(middle, "Deny").click();
-		await btn(middle, "Stop").click();
+		await btn(middle, "Stop reply").click();
 		await nav("Conversations");
 		await btn(view, "Done Migration tests #3").click();
 		await btn(view, "Undo Migration tests #3").click();

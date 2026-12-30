@@ -145,6 +145,64 @@ pub(super) fn actions(db: &Connection, rig: &str) -> Result<Vec<Value>> {
         "name":r.get::<_,Option<String>>(5)?, "why": r.get::<_,String>(6)?, "words":r.get::<_,Option<String>>(7)?, "kind":r.get::<_,String>(8)?
     })))?.collect::<rusqlite::Result<_>>()?)
 }
+// Resolve both ends from durable receipts. A synchronous CLI read has a
+// caller turn but no provider message. Never match by words or current pilot.
+pub(crate) fn transfers(db: &Connection, rig: &str) -> Result<Value> {
+    let mut query = db.prepare("WITH RECURSIVE me AS (SELECT number FROM conversations WHERE rig=?1),
+reports(stop,attempt) AS (
+    SELECT s.id,a.id FROM team_stop s JOIN attempt a ON a.client=s.client
+    WHERE s.subject IN me OR s.pilot IN me
+    UNION ALL
+    SELECT r.stop,a.id FROM reports r JOIN attempt a ON a.retry_of=r.attempt
+),
+direct AS (
+    SELECT q.caller,q.turn,'mail:'||json_extract(j.value,'$.requestId') AS ref
+    FROM team_request q,json_each(q.answer,'$.notice.messages') j
+    WHERE q.turn IS NOT NULL
+    UNION ALL
+    SELECT q.caller,q.turn,'stop:'||json_extract(j.value,'$.id')
+    FROM team_request q,json_each(q.answer,'$.notice.results') j
+    WHERE q.turn IS NOT NULL
+    UNION ALL
+    SELECT caller,turn,'stop:'||json_extract(answer,'$.result.id')
+    FROM team_request WHERE turn IS NOT NULL AND json_extract(answer,'$.result.id') IS NOT NULL
+),
+edges(ref,sender,recipient,origin,at,body,kind,client) AS (
+    SELECT 'mail:'||m.request,m.sender,m.recipient,q.turn,m.created,m.words,'Sent to',m.submission
+    FROM mail_status m JOIN team_request q ON q.id=m.request AND q.caller=m.sender
+    WHERE m.delivery='read' AND q.turn IS NOT NULL AND (m.sender IN me OR m.recipient IN me)
+    UNION ALL
+    SELECT 'stop:'||s.id,s.subject,s.pilot,s.turn,s.at*1000,s.words,s.reason,
+        (SELECT a.client FROM reports t JOIN attempt a ON a.id=t.attempt
+         WHERE t.stop=s.id AND a.evidence='read' AND a.conflict IS NULL ORDER BY a.id LIMIT 1)
+    FROM team_stop s WHERE s.pilot IS NOT NULL AND (s.subject IN me OR s.pilot IN me)
+    UNION ALL
+    SELECT 'add:'||q.id,q.caller,w.number,q.turn,a.at,json_extract(q.command,'$.Add.why'),'Added',NULL
+    FROM adoption a JOIN team_request q ON q.id=a.request JOIN conversations w ON w.number=json_extract(q.answer,'$.number')
+    WHERE q.caller IN me AND q.turn IS NOT NULL
+    UNION ALL
+    SELECT 'start:'||q.id,q.caller,w.number,q.turn,q.created,json_extract(q.command,'$.New.why'),'Started',NULL
+    FROM team_request q JOIN conversations w ON w.rig=q.id
+    WHERE q.caller IN me AND q.turn IS NOT NULL AND json_type(q.command,'$.New') IS NOT NULL AND w.session IS NOT NULL
+)
+SELECT e.ref,s.rig,r.rig,e.origin,e.at,e.body,e.kind,coalesce(a.read_turn,min(d.turn)),a.item
+FROM edges e JOIN conversations s ON s.number=e.sender JOIN conversations r ON r.number=e.recipient
+LEFT JOIN attempt a ON a.client=e.client AND a.rig=r.rig AND a.evidence='read' AND a.conflict IS NULL
+LEFT JOIN direct d ON d.caller=e.recipient AND d.ref=e.ref AND a.item IS NULL
+GROUP BY e.ref
+ORDER BY e.at,e.ref
+")?;
+    let rows = query.query_map([rig], |row| {
+        let text = |i: usize| row.get::<_, Option<String>>(i);
+        Ok(json!({
+            "id":text(0)?, "from":text(1)?, "to":text(2)?, "origin":text(3)?,
+            "at":row.get::<_,i64>(4)?, "body":text(5)?, "kind":text(6)?,
+            "received":text(7)?, "item":text(8)?
+        }))
+    })?;
+    Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

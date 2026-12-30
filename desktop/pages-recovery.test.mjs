@@ -508,7 +508,7 @@ test("hidden Codex replies survive close veto, storage retry and journal reopen"
 	await d.close();
 	win = await reopenTab(await d.launch());
 	await expect(button("Journal")).toHaveAttribute("aria-pressed", "true");
-	await button("Chat").click();
+	await button("Close journal").click();
 	await expect(reply()).toHaveValue(texts[1]);
 	await expect(button("Send")).toBeDisabled();
 	await win.locator(".session-open").first().click();

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Conversation as Reader } from "./conversation/Conversation";
 import { project, useLog } from "./conversation/talk";
 import { Badge } from "./dashboard/Badge";
@@ -18,8 +18,10 @@ import { WorkNodes } from "./work-links";
 import type { Conversation, Workspace } from "./workspace";
 import "./chat.css";
 
+import { Background } from "./Background";
 import { peopleLinks } from "./conversation/contract";
-import { Journal } from "./journal";
+import { useTransfers } from "./conversation/transfers";
+import { JournalPane } from "./JournalPane";
 import type { JournalSettings } from "./journal-settings";
 import { ReadyChat } from "./nodes/ReadyChat";
 import { Outgoing, useWriting, WriteBox } from "./writing/Panel";
@@ -65,6 +67,30 @@ function BoundChat({
 }) {
 	const journal = requestedJournal && row.provider === "codex";
 	const id = row.key;
+	const shell = useRef<HTMLElement>(null);
+	const toggle = useRef<HTMLButtonElement>(null);
+	function closeJournal() {
+		showJournal(false);
+		toggle.current?.focus({ preventScroll: true });
+	}
+	useEffect(() => {
+		if (!journal) return;
+		function onEscape(event: KeyboardEvent) {
+			if (
+				event.key !== "Escape" ||
+				event.defaultPrevented ||
+				document.querySelector("dialog[open],:popover-open")
+			)
+				return;
+			if (!shell.current?.contains(document.activeElement)) return;
+			event.preventDefault();
+			showJournal(false);
+			toggle.current?.focus({ preventScroll: true });
+		}
+		document.addEventListener("keydown", onEscape);
+		return () => document.removeEventListener("keydown", onEscape);
+	}, [journal, showJournal]);
+
 	const provider = row.provider === "claude" ? "Claude" : "Codex";
 	const writer = useWriting(
 		id,
@@ -80,7 +106,7 @@ function BoundChat({
 		];
 	});
 	const reader = writer.editor.reader(places, String(row.number));
-	const log = useLog(reader, !journal && see.available, writer.history);
+	const log = useLog(reader, see.available, writer.history);
 	useEffect(() => {
 		if (
 			row.provider !== "claude" ||
@@ -117,17 +143,33 @@ function BoundChat({
 	const [missing, report] = useState(false);
 
 	const findTurn = useCallback(
-		(turn: string, item?: string) => {
+		(turn: string, item?: string, exact = false) => {
 			report(false);
-			seek({ turn, item, read: reader.refresh() });
+			seek({
+				turn,
+				item,
+				read: reader.refresh(exact && item ? { turn, item } : undefined),
+			});
 		},
 		[reader],
+	);
+	const projected = useMemo(
+		() => project(log.page, log.partial),
+		[log.page, log.partial],
+	);
+	const turns = useTransfers(
+		workspace,
+		row,
+		projected,
+		middle,
+		findTurn,
+		writer.history,
 	);
 	const fresh = jump && log.read >= jump.read;
 	const target =
 		fresh &&
 		!log.error &&
-		log.page?.turns.some(
+		turns.some(
 			(t) =>
 				t.id === jump.turn &&
 				(jump.item ? t.items.some((i) => i.id === jump.item) : t.items.length),
@@ -135,15 +177,13 @@ function BoundChat({
 			? jump.turn
 			: undefined;
 	useEffect(() => {
-		if (!jump || journal || target || log.pending || (!fresh && see.available))
-			return;
+		if (!jump || target || log.pending || (!fresh && see.available)) return;
 		if (!see.available || log.error || log.failed?.earlier || !log.earlier) {
 			report(true);
 			seek(undefined);
 		} else if (log.page) log.earlier();
 	}, [
 		jump,
-		journal,
 		target,
 		log.error,
 		log.failed?.earlier,
@@ -153,10 +193,6 @@ function BoundChat({
 		fresh,
 		see.available,
 	]);
-	const turns = useMemo(
-		() => project(log.page, log.partial),
-		[log.page, log.partial],
-	);
 	const { peers, badge } = useMemo(() => {
 		const all = new Map(see.snapshot?.rows.map((r) => [r.id, r]));
 		const contact = (chat: Conversation): Row =>
@@ -244,34 +280,11 @@ function BoundChat({
 			)}
 			{neighbors}
 			<div className="chat-views">
-				{row.provider === "codex" && (
-					<>
-						<button
-							type="button"
-							aria-pressed={journal}
-							onClick={() => {
-								seek(undefined);
-								report(false);
-								showJournal(true);
-							}}
-						>
-							<Icon name="page" />
-							Journal
-						</button>
-						<button
-							type="button"
-							aria-pressed={!journal}
-							onClick={() => showJournal(false)}
-						>
-							Chat
-						</button>
-					</>
-				)}
 				<Titles key={row.key} row={row} workspace={workspace} />
 				<WorkNodes workspace={workspace} row={row} />
 			</div>
 			{silence && <small className="quiet-time">{silence}</small>}
-			{!journal && row.beginning && row.home !== row.beginning && (
+			{row.beginning && row.home !== row.beginning && (
 				<div className="started-on">
 					Started on:{" "}
 					{workspace.pages.find((p) => p.id === row.beginning)?.title ||
@@ -280,20 +293,6 @@ function BoundChat({
 				</div>
 			)}
 			<FolderChips workspace={workspace} chat={String(row.number)} />
-			{journal && (
-				<Journal
-					middle={middle}
-					workspace={workspace}
-					id={id}
-					settings={settings}
-					number={row.number}
-					connected={see.available}
-					jump={(turn, item) => {
-						findTurn(turn, item);
-						showJournal(false);
-					}}
-				/>
-			)}
 			{!journal && (
 				<Handover
 					reader={see.snapshot?.reader}
@@ -301,7 +300,7 @@ function BoundChat({
 					jump={findTurn}
 				/>
 			)}
-			<div className="transcript" hidden={journal}>
+			<div className="transcript">
 				{(missing || jump) && (
 					<div className="chat-error" role="status">
 						{missing
@@ -349,73 +348,140 @@ function BoundChat({
 		<section
 			aria-label={`${provider} conversation`}
 			className="chat"
+			ref={shell}
 			data-middle={middle}
 		>
-			<LinkContext.Provider value={{ workspace, cwd: row.cwd }}>
-				<Reader
-					now={now}
-					turns={turns}
-					links={peers}
-					open={follow}
-					conversation={badge}
-					detail={detail}
-					earlier={log.earlier}
-					panel={{
-						head: log.head,
-						pending: log.pending,
-						failed: log.failed,
-						seeking: !!jump || !see.available,
-						later: log.later,
-						latest: log.latest,
-						places,
-						header,
-						hidden: journal,
-						middle,
-						outgoing: (
-							<Outgoing
-								panel={writer}
-								links={peers}
-								open={follow}
-								users={log.page?.users ?? []}
-							/>
-						),
-						turn: target,
-						item: jump?.item,
-						found: () => seek(undefined),
-						target: writer.editor.target,
-						reached: () => {
-							writer.editor.target = undefined;
-						},
-						empty: log.page
-							? writer.editor.snapshot?.attempts.length ||
-								writer.editor.snapshot?.messages?.length
-								? ""
-								: "No messages yet"
-							: !log.error && waiting === id
-								? "Reading…"
-								: "",
-					}}
-				/>
-			</LinkContext.Provider>
-			{!journal && writer.editor.snapshot && (
-				<Models
-					node={id}
-					key={id}
-					turn={
-						writer.editor.snapshot.work?.kind === "running"
-							? writer.editor.snapshot.work.turn
-							: undefined
-					}
-					saved={{
-						provider: row.provider,
-						model: writer.editor.snapshot.model ?? "",
-						effort: writer.editor.snapshot.effort ?? "",
-					}}
-				>
-					<Completion row={badge} see={see} />
-				</Models>
+			{journal && (
+				<>
+					<button
+						className="journal-shade"
+						type="button"
+						aria-label="Dismiss journal"
+						onClick={closeJournal}
+					/>
+					<JournalPane
+						key={id}
+						middle={middle}
+						workspace={workspace}
+						id={id}
+						settings={settings}
+						number={row.number}
+						connected={see.available}
+						turns={projected}
+						page={log.page}
+						onClose={closeJournal}
+						jump={(turn, item) => {
+							findTurn(turn, item, true);
+							if (
+								shell.current?.querySelector(".journal-shade")?.getClientRects()
+									.length
+							)
+								showJournal(false);
+						}}
+					/>
+				</>
 			)}
-			{!journal && <WriteBox panel={writer} />}
+			<div className="chat-column">
+				<LinkContext.Provider value={{ workspace, cwd: row.cwd }}>
+					<Reader
+						now={now}
+						turns={turns}
+						links={peers}
+						open={follow}
+						conversation={badge}
+						detail={detail}
+						earlier={log.earlier}
+						panel={{
+							head: log.head,
+							pending: log.pending,
+							failed: log.failed,
+							seeking: !!jump || !see.available,
+							later: log.later,
+							latest: log.latest,
+							places,
+							header,
+							hidden: false,
+							middle,
+							outgoing: (
+								<Outgoing
+									panel={writer}
+									links={peers}
+									open={follow}
+									users={log.page?.users ?? []}
+								/>
+							),
+							turn: target,
+							item: jump?.item,
+							found: () => seek(undefined),
+							target: writer.editor.target,
+							reached: () => {
+								writer.editor.target = undefined;
+							},
+							empty: log.page
+								? writer.editor.snapshot?.attempts.length ||
+									writer.editor.snapshot?.messages?.length
+									? ""
+									: "No messages yet"
+								: !log.error && waiting === id
+									? "Reading…"
+									: "",
+						}}
+					/>
+				</LinkContext.Provider>
+				{writer.editor.snapshot || row.provider === "codex" ? (
+					<Models
+						disabled={!writer.editor.snapshot}
+						provider={row.provider}
+						node={id}
+						key={id}
+						turn={
+							writer.editor.snapshot?.work?.kind === "running"
+								? writer.editor.snapshot.work.turn
+								: undefined
+						}
+						saved={
+							writer.editor.snapshot
+								? {
+										provider: row.provider,
+										model: writer.editor.snapshot.model ?? "",
+										effort: writer.editor.snapshot.effort ?? "",
+									}
+								: undefined
+						}
+					>
+						{row.provider === "codex" && (
+							<button
+								ref={toggle}
+								type="button"
+								title="Journal"
+								aria-label="Journal"
+								aria-pressed={journal}
+								className="journal-toggle"
+								onClick={() => showJournal(!journal)}
+							>
+								<svg viewBox="0 0 24 24" aria-hidden="true">
+									<rect x="3" y="4" width="18" height="16" rx="3" />
+									<path d="M10 4v16" />
+								</svg>
+							</button>
+						)}
+						<Background
+							key={id}
+							id={id}
+							turns={log.page?.turns}
+							jump={findTurn}
+							available={see.available}
+							provider={row.provider}
+						/>
+					</Models>
+				) : null}
+				<WriteBox
+					panel={writer}
+					badge={badge}
+					latest={turns.at(-1)}
+					completion={<Completion row={badge} see={see} />}
+				/>
+			</div>
 		</section>
 	);
 }

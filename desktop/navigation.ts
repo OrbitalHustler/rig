@@ -208,6 +208,10 @@ export class Navigation {
 		string,
 		import("./conversation/Conversation").ReadingPlace
 	>();
+	readonly transfers = new Map<
+		string,
+		{ turn: string; item?: string; card?: string }
+	>();
 	readonly journals = new Set<string>();
 	readonly positions = new Map<number, Position & { body: string }>();
 	readonly sides = new Map<string, Side>();
@@ -365,6 +369,8 @@ export class Navigation {
 			name: this.names.get(tab),
 		};
 		this.names.delete(tab);
+		if (typeof tab === "string" && tab.startsWith("chat:"))
+			this.transfers.delete(tab.slice(5));
 		this.send({ kind: "close", tab, fallback: tabs[i + 1] ?? tabs[i - 1] });
 	}
 	get back() {

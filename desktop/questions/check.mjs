@@ -133,7 +133,7 @@ export async function questions(visit, proof, width) {
 	await agent.close();
 	const broken = await visit("withdrawn", width);
 	async function heldNote(r) {
-		await button(r, "Stop").click();
+		await button(r, "Stop reply").click();
 		await expect(button(r, "Resume")).toBeEnabled();
 		await button(r, /^Inbox/).click();
 		await button(r, "Send now").click();
@@ -183,7 +183,7 @@ export async function questions(visit, proof, width) {
 
 	const link = await visit("questions", width);
 	await button(link, "Dune path").click();
-	await button(link, "Stop").click();
+	await button(link, "Stop reply").click();
 	await expect(button(link, "Resume")).toBeEnabled();
 	const message = link.getByRole("textbox", { name: "Message" });
 	await message.fill("Start again");
