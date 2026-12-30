@@ -6,7 +6,7 @@ The Linux app stores Markdown pages locally and opens Claude Code and Codex conv
 
 ## Try the desktop
 
-With the Linux tools below and a working Chromium sandbox, run `npm ci` once and `mise run desktop` to build and open Rig. The first build downloads the pinned Electron binary and Rust dependencies. Later launches can run offline. Rig stores notes in `pages.sqlite` under `$XDG_DATA_HOME/rig`, falling back to `$HOME/.local/share/rig` when XDG_DATA_HOME is unset, empty or relative. Keep these roots stable and outside the checkout. Use absolute paths without `..` components for the selected root or override.
+With the Linux tools below and a working Chromium sandbox, run `mise run desktop` to build and open Rig. The first build installs locked npm packages and downloads the pinned Electron binary and Rust dependencies. Later launches can run offline. Rig stores notes in `pages.sqlite` under `$XDG_DATA_HOME/rig`, falling back to `$HOME/.local/share/rig` when XDG_DATA_HOME is unset, empty or relative. Keep these roots stable and outside the checkout. Use absolute paths without `..` components for the selected root or override.
 
 Use `RIG_PROFILE_DIR` to choose another physical directory. The desktop never searches the checkout. Each new managed conversation has its own `conversations/<rig-uuid>/` folder in that profile, regardless of its page links. Existing conversations keep their folders, including `nodes/<page-id>/`. Imported conversations keep their absolute working directories.
 

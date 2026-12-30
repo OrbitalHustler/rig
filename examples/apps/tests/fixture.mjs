@@ -119,7 +119,7 @@ export async function fixture(t, id, fault) {
 	}
 	async function page(view, tree, instance) {
 		browser ??= await chromium.launch({
-			executablePath: process.env.CHROMIUM || "/usr/bin/chromium",
+			executablePath: process.env.RIG_CHROMIUM || process.env.CHROMIUM,
 		});
 		const g = await gateway(view, tree, instance);
 		const page = await browser.newPage({

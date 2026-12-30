@@ -1,5 +1,6 @@
-import { chromium } from "@playwright/test";
+import { after } from "node:test";
 import { build } from "vite";
+import { launchBrowser } from "./renderer-browser.mjs";
 
 export const emptyDashboard = {
 	checked: 0,
@@ -11,23 +12,33 @@ export const emptyDashboard = {
 	putAwayUndo: [],
 };
 
+// Only the immutable bundle and browser processes live for the test file.
+// Each scenario gets its own context with fresh storage, routes and scripts.
+let bundle;
+const browsers = new Map();
+after(async () => {
+	for (const browser of browsers.values()) await browser.close();
+});
+
 export async function openRenderer(t, viewport, fixture, data) {
-	const { output } = await build({
+	bundle ??= build({
 		root: "desktop",
 		configFile: "vite.config.ts",
 		build: { write: false },
 	});
-	const browser = await chromium.launch({
-		ignoreDefaultArgs: data?.large === 500 ? ["--hide-scrollbars"] : [],
-		executablePath: process.env.RIG_CHROMIUM,
-		env: { PATH: process.env.PATH },
-	});
-	t.after(() => browser.close());
+	const { output } = await bundle;
+	const scrollbars = data?.large === 500;
+	let browser = browsers.get(scrollbars);
+	if (!browser?.isConnected()) {
+		browser = await launchBrowser(scrollbars);
+		browsers.set(scrollbars, browser);
+	}
 	const page = await browser.newPage({
 		viewport,
 		timezoneId: "UTC",
 		locale: "en-US",
 	});
+	t.after(() => page.context().close());
 	const errors = [];
 	page.on("pageerror", (err) => errors.push(err.message));
 	await page.route("**/*", (route) => {

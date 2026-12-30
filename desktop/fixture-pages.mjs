@@ -165,7 +165,13 @@ function desktop(t, main = "desktop/main.cjs") {
 		await clickNewNode();
 		await expect(title()).toBeFocused();
 	};
-	const saved = () => expect(win.locator("footer output")).toHaveText("Saved");
+	// Playwright's default assertion backoff can sleep past the 300 ms autosave.
+	const saved = () =>
+		expect
+			.poll(() => win.locator("footer output").allTextContents(), {
+				intervals: [50],
+			})
+			.toEqual(["Saved"]);
 	const retry = () => win.getByRole("button", { name: "Retry" }).click();
 	const shot = (name) =>
 		win.screenshot({ path: join(artifacts, `${name}.png`) });

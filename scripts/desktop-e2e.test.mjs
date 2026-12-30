@@ -109,3 +109,13 @@ test("app scheduling uses timings only for order and preserves the last successf
 	writeFileSync(history, "broken");
 	assert.deepEqual(run(), files.toReversed());
 });
+
+test("desktop preflight identifies a missing Chromium executable", () => {
+	const result = spawnSync(process.execPath, ["desktop/renderer-browser.mjs"], {
+		encoding: "utf8",
+		env: { ...process.env, RIG_CHROMIUM: resolve("missing-chromium") },
+	});
+	assert.equal(result.status, 1);
+	assert.match(result.stderr, /missing-chromium/);
+	assert.match(result.stderr, /RIG_CHROMIUM/);
+});

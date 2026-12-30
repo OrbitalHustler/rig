@@ -1,11 +1,33 @@
-[tasks.setup]
+[tasks.node-deps]
+sources = ["package.json", "package-lock.json"]
+outputs = ["node_modules/.package-lock.json", "node_modules/.bin/playwright"]
+run = "npm ci --prefer-offline --no-audit --no-fund"
+
+[tasks.test-browser]
+depends = ["node-deps"]
 run = """
-npm ci
-git config --local core.hooksPath .githooks
+if [ -z "$RIG_CHROMIUM" ]; then
+    node_modules/.bin/playwright install --only-shell --no-remove chromium
+fi
+node desktop/renderer-browser.mjs
 """
+
+[tasks.app-deps]
+run = """
+if [ ! -x .rig/venv/bin/python ]; then
+    uv venv --python 3.12 .rig/venv
+fi
+uv pip install --python .rig/venv/bin/python -r examples/apps/requirements.txt
+"""
+
+[tasks.setup]
+depends = ["test-browser"]
+run = "git config --local core.hooksPath .githooks"
 [tasks.fmt]
+depends = ["node-deps"]
 run = "node scripts/files.mjs format"
 [tasks.test]
+depends = ["node-deps"]
 run = """
 cargo test --locked
 cargo build --locked --bins
@@ -13,6 +35,7 @@ python3 -B tests/wake/list.py --parallel
 node --test scripts/*.test.mjs desktop/cli/pages.test.mjs
 """
 [tasks.check]
+depends = ["node-deps"]
 run = """
 node scripts/files.mjs check
 cargo check --locked --all-targets
@@ -22,21 +45,23 @@ mise run test
 """
 
 [tasks.build]
+depends = ["node-deps"]
 run = """
 cargo build --locked
 node_modules/.bin/vite build
 """
 [tasks.dev]
-depends = ["build"]
+depends = ["build", "test-browser"]
 run = "exec target/debug/rig"
 [tasks.e2e]
-depends = ["build"]
+depends = ["build", "test-browser"]
 run = "node_modules/.bin/playwright test tests/chat.spec.ts"
 [tasks.test-live]
-depends = ["build"]
+depends = ["build", "test-browser"]
 run = "RIG_LIVE_TEST=1 node_modules/.bin/playwright test tests/live.spec.ts"
 
 [tasks.desktop-build]
+depends = ["node-deps"]
 run = """
 cargo build --locked
 node_modules/.bin/vite build desktop --config vite.config.ts --base=./ --outDir=../target/desktop --emptyOutDir
@@ -46,11 +71,11 @@ node_modules/.bin/install-electron
 depends = ["desktop-build"]
 run = "exec node_modules/electron/dist/electron desktop/dev.cjs"
 [tasks.desktop-e2e]
-depends = ["desktop-build"]
+depends = ["desktop-build", "test-browser"]
 run = "sh desktop/run-e2e.sh"
 
 [tasks.app-e2e]
-depends = ["desktop-build"]
+depends = ["desktop-build", "test-browser", "app-deps"]
 run = """
 export PATH="$PWD/.rig/venv/bin:$PATH"
 node examples/apps/sync.mjs --check

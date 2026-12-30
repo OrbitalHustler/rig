@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { relative } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { run } from "node:test";
@@ -11,7 +12,10 @@ if ((!desktop && suite !== "apps") || !files.length) {
 }
 
 const workers = desktop
-	? Number(process.env.RIG_DESKTOP_TEST_CONCURRENCY || 6)
+	? Number(
+			process.env.RIG_DESKTOP_TEST_CONCURRENCY ||
+				(availableParallelism() >= 24 ? 8 : 6),
+		)
 	: Number(process.env.RIG_APP_TEST_CONCURRENCY || 4);
 if (!Number.isSafeInteger(workers) || workers < 1) {
 	throw Error("Test concurrency must be a positive integer");

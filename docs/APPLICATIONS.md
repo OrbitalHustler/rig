@@ -41,14 +41,7 @@ Choose an unused output directory. The [static example](../examples/apps/static)
 
 ## Verify with disposable profiles
 
-Use the usual Linux desktop build dependencies plus uv, Python 3.12 and Chromium. Set CHROMIUM if Chromium lives outside /usr/bin. Install the test environment once in the worktree.
-
-```sh
-npm ci
-uv venv --python 3.12 .rig/venv
-uv pip sync --python .rig/venv/bin/python examples/apps/requirements.txt
-mise run app-e2e
-```
+Run `mise run app-e2e` with the usual Linux desktop build tools and uv. The task installs locked Node dependencies, prepares the Playwright browser, and creates the Python 3.12 environment in `.rig/venv` with the pinned app dependencies.
 
 The [fixture](../desktop/apps/fixture.mjs) creates temporary nodes, a catalog and a private trial Core. The [Kanban scenario](../desktop/apps/kanban.test.mjs) installs one bundle on Work and Kitchen. It prepares a second release with a visible empty-column hint, selects each pin separately and reopens the first board. Look for work-board.png in the printed artifacts directory. Chromium captures the native guest separately from the desktop document.
 
