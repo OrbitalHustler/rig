@@ -175,6 +175,8 @@ function Elapsed({ started }: { started?: number | null }) {
 		</time>
 	);
 }
+const tokenCount = new Intl.NumberFormat();
+
 function ContextMeter({
 	context: [size, used],
 }: {
@@ -199,13 +201,13 @@ function ContextMeter({
 				<strong>Context window</strong>
 				<meter min={0} max={size} value={used} aria-label="Tokens used" />
 				<div>
-					Remaining <b>{left.toLocaleString()}</b>
+					Remaining <b>{tokenCount.format(left)}</b>
 				</div>
 				<div>
-					Used <b>{used.toLocaleString()}</b>
+					Used <b>{tokenCount.format(used)}</b>
 				</div>
 				<div>
-					Window <b>{size.toLocaleString()}</b>
+					Window <b>{tokenCount.format(size)}</b>
 				</div>
 				<div>
 					Auto-compact <b>Not reported</b>
