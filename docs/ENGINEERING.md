@@ -86,6 +86,8 @@ Apply these checks to every active milestone. Report unavailable checks honestly
 
 `mise run test` runs the Core integration cases in four processes with separate temporary profiles. Use `python3 -B tests/wake/list.py Listing.test_offline_online_and_restart` to repeat one case. Set `RIG_CORE_TEST_CONCURRENCY` to change the worker count.
 
+For a focused rerun, use `mise run desktop-test desktop/pages-recovery.test.mjs 'hidden Codex replies'`. Omit the name pattern for the whole file. The task builds the desktop and checks Chromium. Ordinary reruns can run while another checkout tests. Deadline and paint files wait for the suite lock. Keep the full desktop check for releases.
+
 `mise run desktop-e2e` installs locked npm dependencies and the matching Playwright Chromium headless shell when needed. Browser tasks verify Chromium starts before joining the queue. Set `RIG_CHROMIUM` to skip the download and use a specific executable. The suite runs eight files at a time on machines with at least 24 available logical CPUs and six elsewhere. Control deadline and paint tests run alone with normal frame pacing. Control startup refusals use disposable profiles in the parallel batch.
 
 `mise run app-e2e` runs four files at a time after automatic [app setup](APPLICATIONS.md#verify-with-disposable-profiles). Use `RIG_DESKTOP_TEST_CONCURRENCY` or `RIG_APP_TEST_CONCURRENCY` to change these limits. Set the corresponding value to 1 to debug serially.

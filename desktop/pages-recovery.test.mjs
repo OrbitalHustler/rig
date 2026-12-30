@@ -483,23 +483,26 @@ test("hidden Codex replies survive close veto, storage retry and journal reopen"
 	await d.create();
 	const { instance } = d.probe();
 	const texts = ["  \n  ", `${"✓".repeat(23000)} \n`];
-	for (const [index, text] of texts.entries()) {
-		await seedChat(win, "codex");
-		await win
-			.getByRole("group", { name: `Codex #${index + 1}`, exact: true })
-			.locator(".session-open")
-			.click();
-		if (text === texts[1]) chmodSync(d.profile, 0o500);
-		await reply().fill(text);
+	try {
+		for (const [index, text] of texts.entries()) {
+			await seedChat(win, "codex");
+			await win
+				.getByRole("group", { name: `Codex #${index + 1}`, exact: true })
+				.locator(".session-open")
+				.click();
+			if (text === texts[1]) chmodSync(d.profile, 0o500);
+			await reply().fill(text);
+		}
+		await button("Journal").click();
+		// An autosave can already be showing the error. Keep writes denied
+		// until the close attempt itself has finished flushing both drafts.
+		assert.equal(d.probe(instance).status, "veto");
+		await expect(win.locator("footer").getByRole("alert")).toContainText(
+			"save Codex reply",
+		);
+	} finally {
+		chmodSync(d.profile, 0o700);
 	}
-	await button("Journal").click();
-	// An autosave can already be showing the error. Keep writes denied
-	// until the close attempt itself has finished flushing both drafts.
-	assert.equal(d.probe(instance).status, "veto");
-	await expect(win.locator("footer").getByRole("alert")).toContainText(
-		"save Codex reply",
-	);
-	chmodSync(d.profile, 0o700);
 	await d.retry();
 	await d.saved();
 	await d.close();

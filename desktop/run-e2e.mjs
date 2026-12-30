@@ -56,11 +56,21 @@ const failures = [];
 const times = new Map();
 async function batch(paths, concurrency) {
 	const tests = run({ files: paths, concurrency });
-	tests.on("test:complete", ({ file, entryFile, details }) => {
-		// File completions include startup and teardown. Nested tests have an entryFile.
-		if (file && !entryFile)
-			times.set(relative(process.cwd(), file), details.duration_ms);
-	});
+	tests.on(
+		"test:complete",
+		({ file, entryFile, details, name, line, todo }) => {
+			if (entryFile && details.error && !todo)
+				console.error(
+					relative(process.cwd(), file ?? entryFile),
+					line,
+					name,
+					details.error.message,
+				);
+			// File completions include startup and teardown. Nested tests have an entryFile.
+			if (file && !entryFile)
+				times.set(relative(process.cwd(), file), details.duration_ms);
+		},
+	);
 	tests.on("test:fail", ({ name, file, line, todo }) => {
 		if (todo) return;
 		const location = file ? `${relative(process.cwd(), file)}:${line} ` : "";

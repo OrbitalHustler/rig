@@ -52,6 +52,7 @@ test("desktop E2E reports both batches and fails if either fails", (t) => {
 			env: { ...env, FAIL: fail },
 		});
 		assert.equal(result.status, fail ? 1 : 0, result.stderr + result.stdout);
+		if (fail) assert.match(result.stderr, /fixture/);
 		const order = readFileSync(join(cwd, "order"), "utf8").trim().split(" ");
 		assert.deepEqual(order.slice(0, 2).sort(), [
 			"control-start",
@@ -131,4 +132,34 @@ test("desktop preflight identifies a missing Chromium executable", () => {
 	assert.equal(result.status, 1);
 	assert.match(result.stderr, /missing-chromium/);
 	assert.match(result.stderr, /RIG_CHROMIUM/);
+});
+
+test("focused desktop runs require a matching case and propagate failures", (t) => {
+	const cwd = mkdtempSync(join(tmpdir(), "rig-focus-"));
+	t.after(() => rmSync(cwd, { recursive: true, force: true }));
+	mkdirSync(join(cwd, "desktop"));
+	const file = "desktop/example.test.mjs";
+	writeFileSync(
+		join(cwd, file),
+		`
+		import test from "node:test";
+		test("good case", () => {});
+		test("bad case", () => { throw Error("fixture"); });
+	`,
+	);
+	const env = { ...process.env, XDG_RUNTIME_DIR: cwd };
+	delete env.NODE_TEST_CONTEXT;
+	function focus(...args) {
+		return spawnSync("sh", [resolve("desktop/run-e2e.sh"), "focus", ...args], {
+			cwd,
+			encoding: "utf8",
+			env,
+		});
+	}
+	assert.equal(focus(file, "good case").status, 0);
+	assert.equal(focus(file).status, 1);
+	const missing = focus(file, "absent");
+	assert.equal(missing.status, 1);
+	assert.match(missing.stderr, /No matching tests ran/);
+	assert.equal(focus().status, 1);
 });
