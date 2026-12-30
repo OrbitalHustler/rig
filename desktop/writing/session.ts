@@ -1,5 +1,5 @@
 import { historyReader } from "../conversation/talk";
-import type { Action, Mode } from "./contract";
+import type { Action } from "./contract";
 import type {
 	ActReply,
 	ActRequest,
@@ -80,11 +80,7 @@ export class Writer {
 	failed = false;
 	busy = false;
 	warning = "";
-	mode: Mode = "Now";
-	chooseMode(mode: Mode) {
-		this.mode = mode;
-		publish();
-	}
+
 	draft = "";
 	private saved = "";
 	revision?: Revision;
@@ -344,7 +340,13 @@ export class Writer {
 		clearTimeout(this.timer);
 		this.timer = window.setTimeout(() => void this.flush(), 300);
 	}
-	act(action: Action | { kind: "unsend"; request: string }, shown?: string) {
+	act(
+		action:
+			| Action
+			| { kind: "promote"; request: string; text: string }
+			| { kind: "unsend"; request: string },
+		shown?: string,
+	) {
 		if (frozen) return;
 		if (action.kind === "edit") {
 			if (this.revision) {
@@ -371,7 +373,7 @@ export class Writer {
 				const client = crypto.randomUUID();
 				if (action.text !== this.draft) return;
 				this.pending = { client, text: action.text, reply: this.reply };
-				this.mode = "Now";
+
 				this.draft = "";
 				this.reply = undefined;
 				request = {
@@ -393,6 +395,10 @@ export class Writer {
 					change,
 					client: crypto.randomUUID(),
 				};
+				break;
+			case "promote":
+				if (this.revision || !s.canSteer) return;
+				request = { ...action, client: crypto.randomUUID() };
 				break;
 			case "remove": {
 				const queue = s.attempts.find((a) => a.id === action.attempt)?.queue;

@@ -283,7 +283,8 @@ fn attach(db: &Connection, a: &Saved, user: &mut Value) -> Result<()> {
     user["source"] = json!(match a.request.source {
         Source::Agent { .. } => "Command",
         Source::Wake { .. } => "Wake",
-        Source::Window | Source::Again { .. } | Source::Resume { .. } => "Window",
+        Source::Promote { .. } | Source::Window | Source::Again { .. } | Source::Resume { .. } =>
+            "Window",
     });
     Ok(())
 }

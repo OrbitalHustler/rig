@@ -103,7 +103,6 @@ export async function questions(visit, proof, width) {
 	await expect(p.locator(".read-entry:focus")).toContainText(
 		"Check the margins",
 	);
-	await button(p, "When it has time").click();
 	await chat.fill("An extra note");
 	await chat.press("Enter");
 	await inbox.click();

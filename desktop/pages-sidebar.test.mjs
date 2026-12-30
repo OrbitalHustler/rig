@@ -439,7 +439,6 @@ test("Act panel sends once, keeps drafts and exposes the exact approval and unce
 	await button("Close conversation").click();
 	await row.click();
 	await expect(field).toHaveValue("Keep this draft");
-	await button("When it has time").click();
 	await field.press("Enter");
 	await expect(win.locator(".outgoing")).toContainText("Queued");
 	await button("Stop").click();
@@ -498,7 +497,7 @@ test("Act panel sends once, keeps drafts and exposes the exact approval and unce
 	await win.evaluate(() => window.actTrial.news(false));
 	await expect(button("Allow")).toBeDisabled();
 	await win.locator(".composer textarea").fill("New instruction");
-	await expect(button("Send")).toBeEnabled();
+	await expect(button("Send now")).toBeEnabled();
 	await win.locator(".composer textarea").fill("");
 	await expect
 		.poll(() => win.evaluate(() => window.actTrial.snapshot().draft))

@@ -1,4 +1,11 @@
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import {
+	type ReactNode,
+	useEffect,
+	useId,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import type { Conversation } from "../dashboard/contract";
 import { RowAction } from "../RowAction";
 import { withinPanel } from "../reveal";
@@ -152,6 +159,61 @@ export function Permission({
 		</section>
 	);
 }
+function Elapsed({ started }: { started?: number | null }) {
+	const [now, setNow] = useState(Date.now);
+	useEffect(() => {
+		if (!started) return;
+		const timer = setInterval(() => setNow(Date.now()), 1000);
+		return () => clearInterval(timer);
+	}, [started]);
+	if (!started) return null;
+	const elapsed = Math.max(0, Math.floor(now / 1000) - started);
+	return (
+		<time>
+			{elapsed >= 60 && `${Math.floor(elapsed / 60)}m `}
+			{elapsed % 60}s
+		</time>
+	);
+}
+function ContextMeter({
+	context: [size, used],
+}: {
+	context: [number, number];
+}) {
+	const id = useId();
+	const left = Math.max(0, size - used);
+	return (
+		<>
+			<button type="button" className="context-trigger" popoverTarget={id}>
+				<span
+					style={{
+						background:
+							"conic-gradient(var(--accent) " +
+							Math.min(100, (100 * used) / size) +
+							"%, #444955 0)",
+					}}
+				/>
+				{Math.round((100 * left) / size)}% context left
+			</button>
+			<div id={id} popover="auto" className="context-detail">
+				<strong>Context window</strong>
+				<meter min={0} max={size} value={used} aria-label="Tokens used" />
+				<div>
+					Remaining <b>{left.toLocaleString()}</b>
+				</div>
+				<div>
+					Used <b>{used.toLocaleString()}</b>
+				</div>
+				<div>
+					Window <b>{size.toLocaleString()}</b>
+				</div>
+				<div>
+					Auto-compact <b>Not reported</b>
+				</div>
+			</div>
+		</>
+	);
+}
 export function Composer(
 	props: Props & {
 		loading?: boolean;
@@ -166,7 +228,10 @@ export function Composer(
 	},
 ) {
 	const { conversation, writing, revision } = props;
-	const { work, draft, requests, mode } = writing;
+	const { work, draft, requests } = writing;
+	const active = work?.kind === "running" || work?.kind === "stopping";
+	const canSteer = writing.canSteer !== false;
+	const shortcut = navigator.platform.includes("Mac") ? "⌘" : "Ctrl";
 	const field = useRef<HTMLTextAreaElement>(null);
 	useLayoutEffect(() => {
 		if (props.focus && !props.loading) {
@@ -205,13 +270,18 @@ export function Composer(
 		writing.sending ||
 		tooLong ||
 		!draft.trim();
-	function send() {
+	function send(later: boolean) {
 		if (sendDisabled) return;
 		if (revision) {
 			if (revision.waiting) revision.save();
 			return;
 		}
-		act({ kind: "send", turn, text: draft, mode });
+		act({
+			kind: "send",
+			turn,
+			text: draft,
+			mode: later ? "When it has time" : "Now",
+		});
 		field.current?.focus();
 	}
 	return (
@@ -236,88 +306,145 @@ export function Composer(
 					after your next message, or Resume.
 				</div>
 			)}
-			{!revision && mode === "When it has time" && (
-				<div className="waiting">Goes when it has time, while Rig is open</div>
-			)}
 			{tooLong && <div role="status">Message exceeds 64 KiB</div>}
 			{writing.warning && <div role="status">{writing.warning}</div>}
 			{props.children}
 			{shots.tray}
-			<textarea
-				rows={1}
-				ref={field}
-				onFocus={(event) => {
-					// A short node panel can scroll the whole composer below the history.
-
-					event.currentTarget
-						.closest(".here .write-box")
-						?.scrollIntoView(withinPanel);
-				}}
-				aria-label="Message"
-				{...shots.field}
-				placeholder={`Write to ${conversation.name}`}
-				onKeyDown={(e) => {
-					if (
-						e.key !== "Enter" ||
-						e.shiftKey ||
-						e.nativeEvent.isComposing ||
-						e.keyCode === 229
-					)
-						return;
-					e.preventDefault();
-					if (!e.repeat) send();
-				}}
-			/>
-			<div className="write-actions">
-				{!revision &&
-					(["Now", "When it has time"] as const).map((label) => (
-						<button
-							type="button"
-							key={label}
-							aria-pressed={mode === label}
-							onClick={() => {
-								writing.chooseMode(label);
-								field.current?.focus();
-							}}
-						>
-							{label}
-						</button>
-					))}
-				<div className="write-end">
+			{(work || writing.context) && (
+				<div className="turn-status">
 					{work && (
-						<button
-							type="button"
-							key={JSON.stringify([work, writing.change])}
-							disabled={disabled}
-							onClick={() =>
-								act({
-									kind: work.kind === "stopped" ? "resume" : "stop",
-									turn: work.turn,
-								})
-							}
-						>
-							{work.kind === "stopped"
-								? "Resume"
-								: work.kind === "stopping"
+						<>
+							<span role="status" className={active ? "active" : ""}>
+								{work.kind === "stopping"
 									? "Stopping…"
-									: "Stop"}
-						</button>
+									: work.kind === "stopped"
+										? "Stopped"
+										: requests.length
+											? "Awaiting approval"
+											: "Thinking"}
+							</span>
+							{active && <Elapsed started={writing.started} />}
+						</>
 					)}
+					{writing.context && <ContextMeter context={writing.context} />}
+				</div>
+			)}
+			<div className="input-shell">
+				<textarea
+					rows={1}
+					ref={field}
+					onFocus={(event) => {
+						// A short node panel can scroll the whole composer below the history.
+
+						event.currentTarget
+							.closest(".here .write-box")
+							?.scrollIntoView(withinPanel);
+					}}
+					aria-label="Message"
+					{...shots.field}
+					placeholder={
+						active ? "Add a follow-up…" : `Write to ${conversation.name}`
+					}
+					onKeyDown={(e) => {
+						if (
+							e.key !== "Enter" ||
+							e.shiftKey ||
+							e.nativeEvent.isComposing ||
+							e.keyCode === 229
+						)
+							return;
+						e.preventDefault();
+						if (!e.repeat)
+							send(!!active && (!canSteer || !(e.ctrlKey || e.metaKey)));
+					}}
+				/>
+				{active && work ? (
+					<RowAction
+						key={JSON.stringify([work, writing.change])}
+						className="turn-control stop"
+						disabled={disabled}
+						aria-label={work.kind === "stopping" ? "Stopping…" : "Stop"}
+						title="Stop"
+						onClick={() => act({ kind: "stop", turn: work.turn })}
+					>
+						<span />
+					</RowAction>
+				) : (
+					!revision && (
+						<RowAction
+							className="turn-control write-send"
+							key={draft}
+							disabled={sendDisabled}
+							aria-label="Send"
+							title="Send"
+							onClick={() => send(false)}
+						>
+							<svg
+								viewBox="0 0 20 20"
+								width="20"
+								height="20"
+								aria-hidden="true"
+							>
+								<path
+									d="M10 17V3M4 9l6-6 6 6"
+									stroke="currentColor"
+									fill="none"
+									strokeWidth="2"
+									strokeLinecap="round"
+									strokeLinejoin="round"
+								/>
+							</svg>
+						</RowAction>
+					)
+				)}
+			</div>
+			<div className="write-actions composer-actions">
+				{work?.kind === "stopped" && (
+					<RowAction
+						key={JSON.stringify([work, writing.change])}
+						disabled={disabled}
+						onClick={() => act({ kind: "resume", turn: work.turn })}
+					>
+						Resume
+					</RowAction>
+				)}
+				{revision ? (
 					<RowAction
 						className="write-send"
-						key={JSON.stringify([mode, draft, revision?.waiting])}
 						disabled={sendDisabled}
-						onClick={revision && !revision.waiting ? revision.keep : send}
+						onClick={revision.waiting ? revision.save : revision.keep}
 					>
-						{!revision
-							? "Send"
-							: revision.waiting
-								? "Save changes"
-								: revision.other
-									? "Append to draft"
-									: "Keep as draft"}
+						{revision.waiting
+							? "Save changes"
+							: revision.other
+								? "Append to draft"
+								: "Keep as draft"}
 					</RowAction>
-				</div>
+				) : (
+					<>
+						<RowAction
+							key={`later${draft}`}
+							className={active ? "write-send" : "queue-send"}
+							aria-label="Queue"
+							title="Send when available while Rig is open"
+							disabled={sendDisabled}
+							onClick={() => send(true)}
+						>
+							Queue {active && <kbd>↵</kbd>}
+						</RowAction>
+						{active && canSteer && (
+							<RowAction
+								key={`now${draft}`}
+								aria-label="Send now"
+								disabled={sendDisabled}
+								onClick={() => send(false)}
+							>
+								Send now <kbd>{shortcut} ↵</kbd>
+							</RowAction>
+						)}
+					</>
+				)}
+				<span>Shift ↵ New line</span>
 			</div>
 		</div>
 	);

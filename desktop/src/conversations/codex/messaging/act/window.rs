@@ -47,6 +47,11 @@ pub enum ActRequest {
         #[serde(rename = "replyTo")]
         reply_to: Option<String>,
     },
+    Promote {
+        request: String,
+        text: String,
+        client: String,
+    },
     Unsend {
         request: String,
     },
@@ -149,6 +154,11 @@ enum Work {
 #[derive(Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 struct ActSnapshot {
+    #[ts(type = "number | null")]
+    started: Option<u64>,
+    #[ts(type = "[number, number] | null")]
+    context: Option<(u64, u64)>,
+    can_steer: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     model: Option<String>,
@@ -266,6 +276,7 @@ impl ActRequest {
         if matches!(
             self,
             Self::Send { .. }
+                | Self::Promote { .. }
                 | Self::ContinueGoal { .. }
                 | Self::Stop { .. }
                 | Self::Resume { .. }
@@ -322,6 +333,9 @@ impl ActRequest {
             });
             let settings = crate::conversations::bridge::Choice::read(&tx,rig)?;
             let snapshot = ActSnapshot {
+                started:view.started,
+                context:live.context.get(rig).copied(),
+                can_steer:settings.provider!="claude",
                 model: (!settings.model.is_empty()).then_some(settings.model),
                 effort: (!settings.effort.is_empty()).then_some(settings.effort),
                 change: c.view.change.to_string(),
@@ -430,7 +444,7 @@ impl ActRequest {
                     );
                     Ok(())
                 })?,
-                Self::Remove { .. } | Self::ContinueGoal { .. } => {
+                Self::Promote { .. } | Self::Remove { .. } | Self::ContinueGoal { .. } => {
                     anyhow::bail!("This action is unavailable for Claude")
                 }
                 _ => (),
@@ -526,6 +540,18 @@ impl ActRequest {
                     Mode::Now => lane::submit(see, state.current, db, request)?,
                     Mode::Later => see.observing(|live| defer(db, live, request))?,
                 }
+            }
+            Self::Promote {
+                request,
+                text,
+                client,
+            } => {
+                lane::submit(
+                    see,
+                    state.current,
+                    db,
+                    send(client, text, Mode::Now, Source::Promote { request }),
+                )?;
             }
             Self::Unsend { request } => mail::remove(db, rig, &request)?,
             Self::Receive { request, done } => {
@@ -662,6 +688,7 @@ fn outgoing(
             _ if a.conflict.is_some() || a.diagnostic.is_some() => DeliveryState::Checking,
             Evidence::Read(_) => DeliveryState::Delivered,
             Evidence::Queued => DeliveryState::Queued,
+            Evidence::Pending if a.confirmed => DeliveryState::Checking,
             Evidence::Pending => DeliveryState::Sending,
             Evidence::Refused => DeliveryState::Refused,
             _ => DeliveryState::Unknown,

@@ -253,8 +253,7 @@ for (const { scenario, recovery, send, stalled } of [
 				.click();
 			await expect(win.getByText("No messages yet")).toBeVisible();
 			await win.getByRole("textbox", { name: "Message" }).fill("Check this");
-			await button("When it has time").click();
-			await button("Send").click();
+			await button("Queue").click();
 			await expect.poll(() => !!finish).toBe(true);
 			await expect(win.locator(".outgoing")).toContainText("Sending");
 			const { rig, session } = db

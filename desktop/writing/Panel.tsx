@@ -40,8 +40,9 @@ export function useWriting(id: string, name: string, connected: boolean) {
 	const canSend = connected && editor.ready;
 	const current = canSend && s?.current;
 	const controls: Writing = {
-		mode: editor.mode,
-		chooseMode: (mode) => editor.chooseMode(mode),
+		started: s?.started,
+		context: s?.context,
+		canSteer: s?.canSteer,
 		draft: editor.revision?.text ?? editor.draft,
 		canSend,
 		sending: !!editor.sending,
@@ -88,6 +89,69 @@ export function useWriting(id: string, name: string, connected: boolean) {
 type Panel = NonNullable<ReturnType<typeof useWriting>>;
 
 export function WriteBox({ panel }: { panel: Panel }) {
+	const { editor } = panel;
+	const queued = editor.snapshot?.messages?.filter((m) => m.sender === null);
+	return (
+		<>
+			{!!queued?.length && (
+				<section className="queued-followups" aria-label="Queued messages">
+					{queued.map((m) => (
+						<div
+							key={JSON.stringify([m.requestId, m.text])}
+							className="outgoing"
+							data-voice="user"
+						>
+							<div>{caption(m.text)}</div>
+							<small title="Sends when available while Rig is open">
+								Queued in Rig
+							</small>
+							<div className="waiting-actions">
+								{editor.snapshot?.canSteer && (
+									<RowAction
+										className="edit-queued"
+										disabled={
+											!editor.ready ||
+											!!editor.revision ||
+											!editor.snapshot.current
+										}
+										onClick={() =>
+											editor.act({
+												kind: "promote",
+												request: m.requestId,
+												text: m.text,
+											})
+										}
+									>
+										Send now
+									</RowAction>
+								)}
+								<button
+									type="button"
+									className="edit-queued"
+									disabled={!editor.ready || !!editor.revision}
+									onClick={() => editor.beginRevision(m, replyFocus)}
+								>
+									Edit
+								</button>
+								<RowAction
+									className="remove-queued"
+									disabled={!editor.ready}
+									onClick={() =>
+										editor.act({ kind: "unsend", request: m.requestId })
+									}
+								>
+									Remove
+								</RowAction>
+							</div>
+						</div>
+					))}
+				</section>
+			)}
+			<EditorBox panel={panel} />
+		</>
+	);
+}
+function EditorBox({ panel }: { panel: Panel }) {
 	const { editor } = panel;
 	const take = editor.focus === replyFocus;
 	const takeover = useEditor(`chat/${editor.id}`, take);
@@ -220,35 +284,7 @@ export function Outgoing({
 						open={open}
 						waiting
 					/>
-				) : (
-					<div
-						key={m.requestId}
-						className="read-message outgoing"
-						data-voice="user"
-					>
-						<div>{caption(m.text)}</div>
-						<small>Goes when it has time, while Rig is open</small>
-						<div className="waiting-actions">
-							<button
-								type="button"
-								className="edit-queued"
-								disabled={!editor.ready || !!editor.revision}
-								onClick={() => editor.beginRevision(m, replyFocus)}
-							>
-								Edit
-							</button>
-							<RowAction
-								className="remove-queued"
-								disabled={!editor.ready}
-								onClick={() =>
-									editor.act({ kind: "unsend", request: m.requestId })
-								}
-							>
-								Remove
-							</RowAction>
-						</div>
-					</div>
-				),
+				) : null,
 			)}
 			{editor.sending && (
 				<div className="outgoing">

@@ -919,6 +919,8 @@ function validAction(r) {
 			);
 		case "receive":
 			return valid(r.request) && typeof r.done === "boolean";
+		case "promote":
+			return valid(r.request) && valid(r.client) && sendable(r.text);
 		case "unsend":
 			return valid(r.request);
 		case "continueGoal":

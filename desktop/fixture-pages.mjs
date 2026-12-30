@@ -791,8 +791,7 @@ async function busyConversation(t, accountEffort) {
 	const field = win.getByRole("textbox", { name: "Message" });
 	async function later(words) {
 		await field.fill(words);
-		await button("When it has time").click();
-		await button("Send").click();
+		await button("Queue").click();
 		await expect(field).toHaveValue("");
 		await expect(
 			win

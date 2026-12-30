@@ -235,7 +235,7 @@ test("deferred words survive a Core and window restart and pass Pause wakes at i
 	let win = initial;
 	const button = (name) => win.getByRole("button", { name, exact: true });
 	const text = "  Keep the trace.\nTry one change. ✓\n";
-	const pending = () => win.locator(".read-message .remove-queued");
+	const pending = () => win.locator(".outgoing .remove-queued");
 	await later(text);
 	const field = () => win.getByRole("textbox", { name: "Message" });
 	await field().fill("A new draft");
@@ -247,9 +247,7 @@ test("deferred words survive a Core and window restart and pass Pause wakes at i
 	await win.locator(".db-name a").first().click();
 	await expect(field()).toHaveValue("A new draft");
 	await expect(pending()).toBeVisible();
-	await expect(win.locator(".outgoing")).toContainText(
-		"Goes when it has time, while Rig is open",
-	);
+	await expect(win.locator(".outgoing")).toContainText("Queued in Rig");
 	const added = () =>
 		daemon.calls.filter((c) => c.method === "thread/queue/add");
 	assert.equal(added().length, 0);
@@ -257,9 +255,7 @@ test("deferred words survive a Core and window restart and pass Pause wakes at i
 		reply({ queuedSubmission: { ...params, id: "accepted" } });
 	end();
 	await expect.poll(() => added().length).toBe(1);
-	await expect(
-		win.getByText("Goes when it has time, while Rig is open"),
-	).toHaveCount(0);
+	await expect(win.getByText("Queued in Rig")).toHaveCount(0);
 	await expect(win.locator(".outgoing")).toContainText("Queued");
 	await expect(pending()).toBeVisible();
 	await expect(field()).toHaveValue("A new draft");
@@ -284,8 +280,7 @@ test("Core refuses an unsaved deferred message without clearing the editor or ca
 	);
 	const field = win.getByRole("textbox", { name: "Message" });
 	await field.fill("save first");
-	await button("When it has time").click();
-	await button("Send").click();
+	await button("Queue").click();
 	await expect(win.locator(".composer")).toContainText("Not sent");
 	await expect(field).toHaveValue("save first");
 	await d.close();

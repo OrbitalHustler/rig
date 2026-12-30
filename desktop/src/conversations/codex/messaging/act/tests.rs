@@ -715,3 +715,26 @@ pub(crate) fn outcome(db: &mut Connection, see: &See, client: &str, result: Outc
         Ok(())
     })
 }
+
+#[test]
+fn promotion_claims_only_the_displayed_waiting_revision_once() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    init(&mut db, &binding())?;
+    accept_words(&db, &Live::default(), &send(), 10)?;
+    save(&db, RIG, "new draft")?;
+    let promote = |text: &str, client: &str| Send {
+        client: client.into(),
+        mode: Mode::Now,
+        text: text.into(),
+        source: Source::Promote { request: ID.into() },
+        ..send()
+    };
+    mail::revise(&mut db, RIG, ID, WORDS, "edited")?;
+    assert!(attempt(&mut db, promote(WORDS, RIG)).is_err());
+    assert!(lookup(&db, RIG)?.is_none());
+    assert!(attempt(&mut db, promote("edited", RIG))?.is_some());
+    assert!(attempt(&mut db, promote("edited", ID)).is_err());
+    assert!(lookup(&db, ID)?.is_none());
+    assert_eq!(draft(&db, RIG)?, "new draft");
+    Ok(())
+}

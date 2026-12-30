@@ -60,7 +60,7 @@ type Entry = {
 	row: Conversation;
 	state: State;
 	draft: string;
-	mode: Writing["mode"];
+
 	previous?: Conversation;
 };
 function example(row: Conversation, first?: string): Entry {
@@ -140,7 +140,7 @@ function example(row: Conversation, first?: string): Entry {
 		});
 	return {
 		draft: "",
-		mode: "Now",
+
 		row: {
 			...row,
 			since: row.since === null ? null : now - (projectedNow - row.since),
@@ -297,8 +297,7 @@ export function useWorld(lot: boolean) {
 		const turn = state.turns.at(-1)?.id ?? id;
 		return {
 			draft,
-			mode: entry.mode,
-			chooseMode: (mode) => update(id, (old) => ({ ...old, mode })),
+
 			queued: attempts(state).filter((a) => a.state === "Queued").length,
 			requests: state.requests,
 			work:
@@ -321,7 +320,7 @@ export function useWorld(lot: boolean) {
 						next = tick(next);
 					return {
 						...changed(old, next),
-						mode: action.kind === "send" ? "Now" : old.mode,
+
 						draft: action.kind === "send" ? "" : old.draft,
 					};
 				});

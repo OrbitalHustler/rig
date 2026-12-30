@@ -35,6 +35,14 @@ const root = `${server.resolvedUrls.local[0]}conversation/`;
 const errors = [];
 async function visit(scene, width = 1440) {
 	const p = await browser.newPage({ viewport: { width, height: 1000 } });
+	if (scene === "node")
+		await p.addInitScript(() => {
+			window.pages = {
+				models: async (provider) => ({
+					models: [{ id: provider, name: provider, efforts: [] }],
+				}),
+			};
+		});
 	p.on("pageerror", (e) => errors.push(e.message));
 	p.on("console", (m) => {
 		if (["warning", "error"].includes(m.type())) errors.push(m.text());

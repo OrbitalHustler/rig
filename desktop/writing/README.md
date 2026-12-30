@@ -1,6 +1,6 @@
 # Writing in a conversation
 
-**At the foot of Chat.** Keep the reader mounted. Growing text field, Now selected, When it has time, Stop during work and Send (mockup conversation.js:245,331,614,827). Enter sends outside composition, Shift+Enter adds a line. Return to Now after submission. Keep drafts and reading position per Rig conversation. Paste an image into Chat or the node starter. Click × to remove it. Clicking the thumbnail copies the PNG to the clipboard.
+**At the foot of Chat.** Enter sends when idle and queues during a running turn. Ctrl+Enter or Command+Enter steers Codex immediately. Shift+Enter inserts a newline. Claude queues during work. Stop replaces the send arrow. Send now on a waiting Codex message claims that exact revision in the provider attempt transaction, preserving the current draft. A missing history item after acknowledgement stays in Checking while the turn runs. Reconciliation after the turn can still surface an uncertain delivery. The context meter uses the latest provider token event for this session. Keep drafts and reading position per Rig conversation. Paste an image into Chat or the node starter. Click × to remove it. Clicking the thumbnail copies the PNG to the clipboard.
 
 ### Screenshot lifetime
 

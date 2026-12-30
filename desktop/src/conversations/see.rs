@@ -31,6 +31,7 @@ pub(crate) use record::Selection;
 
 #[derive(Default)]
 pub(crate) struct Live {
+    pub(super) context: HashMap<String, (u64, u64)>,
     pub(super) claude: HashMap<String, super::bridge::Session>,
     pub(super) start_failures: std::collections::HashSet<String>,
     watches: HashMap<String, Watch>,
@@ -247,7 +248,27 @@ impl See {
     }
 
     fn receive(&self, db: &mut Connection, target: &Target, update: Update) -> bool {
-        if let Update::Book { compact, window } = update {
+        if let Update::Book {
+            compact,
+            window,
+            used,
+        } = update
+        {
+            if let (Some(size), Some(tokens)) = (window, used)
+                && size > 0
+            {
+                let pair = (size, tokens);
+                if self
+                    .live
+                    .lock()
+                    .unwrap()
+                    .context
+                    .insert(target.key.clone(), pair)
+                    != Some(pair)
+                {
+                    self.changed();
+                }
+            }
             if let Err(e) = super::bookkeeper::schedule(db, &target.key, now(), compact, window) {
                 eprintln!("Cannot schedule bookkeeper: {e}");
             }

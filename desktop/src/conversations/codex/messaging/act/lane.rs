@@ -35,6 +35,7 @@ impl Lanes {
 }
 
 pub(super) struct Observed {
+    pub started: Option<u64>,
     pub current: Current,
     pub need: Option<Need>,
 }
@@ -56,10 +57,19 @@ pub(super) fn binding(db: &Connection, rig: &str) -> Result<Binding> {
     })
 }
 
-pub(super) fn observed(db: &Connection, rig: &str) -> Result<Observed> {
+fn read_record(db: &Connection, rig: &str) -> Result<Record> {
     let mut stmt = db.prepare_cached(&format!("{SOURCE} AND c.rig=?"))?;
     let mut rows = stmt.query([rig])?;
-    let record = Record::read(rows.next()?.context("Unknown conversation")?)?;
+    Record::read(rows.next()?.context("Unknown conversation")?)
+}
+pub(super) fn running(db: &Connection, rig: &str) -> Result<bool> {
+    Ok(matches!(
+        read_record(db, rig)?.rows.latest().turn.map(|t| t.phase),
+        Some(Phase::Running(_))
+    ))
+}
+pub(super) fn observed(db: &Connection, rig: &str) -> Result<Observed> {
+    let record = read_record(db, rig)?;
     let turn = record.rows.latest().turn;
     let phase = turn.map(|t| t.phase);
     let resume = record.rows.held().then_some(match phase {
@@ -69,6 +79,7 @@ pub(super) fn observed(db: &Connection, rig: &str) -> Result<Observed> {
         _ => "Continue.",
     });
     Ok(Observed {
+        started: record.started,
         need: match phase {
             Some(Phase::Running(n)) => n,
             _ => None,

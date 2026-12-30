@@ -133,7 +133,7 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 	const draft = win.getByRole("textbox", { name: "Message" });
 	const panel = win.getByRole("region", { name: "Codex conversation" });
 	const history = panel.locator(".history");
-	const send = button("Send");
+	const send = button("Queue");
 
 	const adds = () =>
 		daemon.calls
@@ -158,7 +158,6 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 	daemon.release();
 	await expect(history).toContainText("Updated result");
 	await expect(draft).toHaveValue(text);
-	await button("When it has time").click();
 	let finish;
 	daemon.add = (params, reply) => {
 		finish = () => reply({ queuedSubmission: { ...params, id: "accepted" } });
@@ -214,7 +213,6 @@ test("Codex panel keeps drafts and receipts with their original conversation", a
 	await shot("chat-compact");
 	await resize(1120, 760);
 	daemon.add = (_params, _reply, drop) => drop();
-	await button("When it has time").click();
 	await send.click();
 	await expect(panel.locator(".outgoing")).toContainText("Checking");
 	assert.equal(adds().length, 2);
@@ -251,8 +249,8 @@ test("Reply settles just its question at acceptance and Remove reopens it in bot
 	await question(win, id).getByRole("button", { name: "Reply" }).click();
 	await expect(field).toBeFocused();
 	await expect(
-		win.getByRole("button", { name: "Now", exact: true }),
-	).toHaveAttribute("aria-pressed", "true");
+		win.getByRole("button", { name: "Queue", exact: true }),
+	).toBeVisible();
 	const sibling = await askPerson(chat, "One more choice?");
 	await expect(
 		other.locator('section[aria-label="Your turn"] h2 span'),
@@ -308,7 +306,7 @@ for (const [outcome, reason] of [
 						: refuse;
 		};
 		await field.fill("The northern pass");
-		await win.getByRole("button", { name: "Send", exact: true }).click();
+		await win.getByRole("button", { name: "Send now", exact: true }).click();
 		await expect.poll(() => !!finish).toBe(true);
 		await expect(question(other, id)).toHaveCount(0);
 		await expect(other.locator(".db-toggle")).toHaveText("For you 1");
@@ -346,10 +344,9 @@ test("an opposite-window Done prevents a stale Reply and keeps the draft until C
 	await expect(field).toBeFocused();
 	await question(other, id).getByRole("button", { name: "Done" }).click();
 	await expect(question(other, id)).toHaveCount(0);
-	await win.getByRole("button", { name: "When it has time" }).click();
 	const words = "Leave this with me.";
 	await field.fill(words);
-	await win.getByRole("button", { name: "Send", exact: true }).click();
+	await win.getByRole("button", { name: "Queue", exact: true }).click();
 	const db = fixtureDatabase(d.database);
 	t.after(() => db.close());
 	await expect
@@ -398,16 +395,12 @@ test("a restored reply keeps the question and only a generated preview hides the
 	await expect(w.locator(".reply-target")).toContainText("Back up?");
 	const restored = w.getByRole("textbox", { name: "Message" });
 	await expect(restored).toHaveValue("After restart");
-	await w
-		.getByRole("button", { name: "When it has time", exact: true })
-		.click();
-	await w.getByRole("button", { name: "Send", exact: true }).click();
+
+	await w.getByRole("button", { name: "Queue", exact: true }).click();
 	await expect(w.locator(".remove-queued")).toBeEnabled();
 	await restored.fill("Measure the height too");
-	await w
-		.getByRole("button", { name: "When it has time", exact: true })
-		.click();
-	await w.getByRole("button", { name: "Send", exact: true }).click();
+
+	await w.getByRole("button", { name: "Queue", exact: true }).click();
 	await expect(w.locator(".remove-queued")).toHaveCount(2);
 	const db = fixtureDatabase(d.database);
 	t.after(() => db.close());
@@ -733,9 +726,8 @@ for (const width of [760, 1120])
 		const log = list.locator(".read-log");
 		await expect(log).toContainText("Checking step 149");
 		const draft = list.getByRole("textbox", { name: "Message" });
-		const later = list.getByRole("button", { name: "When it has time" });
+		const later = list.getByRole("button", { name: "Queue", exact: true });
 		await draft.fill("For the pilot");
-		await later.click();
 		const top = (await tree.boundingBox()).y;
 		const rail = await tree.boundingBox();
 		const chat = await list.locator(".chat").boundingBox();
@@ -763,7 +755,6 @@ for (const width of [760, 1120])
 		await expect(tree.locator("[aria-current=true]")).toContainText("#3");
 		await expect(draft).toBeEditable();
 		await expect(draft).toHaveValue("");
-		await expect(later).toHaveAttribute("aria-pressed", "false");
 		await draft.fill("For the worker");
 		await d.shot("worker");
 		assert.equal((await tree.boundingBox()).y, top);
@@ -773,14 +764,11 @@ for (const width of [760, 1120])
 			reply({ queuedSubmission: { ...p, id: crypto.randomUUID() } });
 		};
 		await later.click();
-		await draft.press("Enter");
 		await expect.poll(() => sent).toEqual([[worker.id, "For the worker"]]);
-		await expect(later).toHaveAttribute("aria-pressed", "false");
 		await member(1).click();
 		await expect(draft).toHaveValue("For the pilot");
-		await expect(later).toHaveAttribute("aria-pressed", "true");
 		await expect.poll(offset).toBeCloseTo(0, 0);
-		await draft.press("Enter");
+		await later.click();
 		await expect
 			.poll(() => sent)
 			.toEqual([
@@ -825,5 +813,87 @@ test("the chat shows its own effort and refreshes when Rig regains focus", async
 	thread.reasoningEffort = "medium";
 	await win.evaluate(() => window.dispatchEvent(new Event("focus")));
 	await expect(effort).toHaveValue("medium");
+	await d.close();
+});
+
+test("a slow steer never reports failure before its receipt", async (t) => {
+	const { win, field, d, daemon, end } = await busyConversation(t);
+	let finish;
+	daemon.steer = (_, ok) => {
+		finish = () => ok({});
+	};
+	await field.fill("Keep the same layout");
+	await win.evaluate(() => {
+		window.flash = new Set();
+		new MutationObserver(() => {
+			for (const line of document.body.textContent.split("\n"))
+				if (
+					/fail|not sent|unavailable|could not|couldn.t|unconfirmed|may not have arrived/i.test(
+						line,
+					)
+				)
+					window.flash.add(line);
+		}).observe(document.body, {
+			subtree: true,
+			childList: true,
+			characterData: true,
+		});
+	});
+	await field.press("Control+Enter");
+	await expect.poll(() => !!finish).toBe(true);
+	await expect(win.locator(".outgoing")).toContainText("Sending");
+	finish();
+	await expect(win.locator(".outgoing")).toContainText("Checking");
+	const [thread] = daemon.threads.values();
+	const scans = () =>
+		daemon.calls.filter((c) => c.method === "thread/items/list").length;
+	const before = scans();
+	daemon.changed(thread);
+	await expect.poll(scans).toBeGreaterThan(before);
+	await expect(
+		win.getByRole("button", { name: "Stop", exact: true }),
+	).toBeEnabled();
+	assert.deepEqual(await win.evaluate(() => [...window.flash]), []);
+	end();
+	await expect(win.locator(".outgoing")).toContainText(
+		"This may not have arrived",
+	);
+	await d.close();
+});
+
+test("Enter queues, promotion steers once and keeps a new draft", async (t) => {
+	const { win, field, d, daemon, end } = await busyConversation(t);
+	const [thread] = daemon.threads.values();
+	thread.turns[0].startedAt = Math.floor(Date.now() / 1000) - 75;
+	daemon.changed(thread);
+	await expect(win.locator(".turn-status time")).toContainText("1m");
+	daemon.notify("thread/tokenUsage/updated", {
+		threadId: thread.id,
+		tokenUsage: { modelContextWindow: 100000, last: { totalTokens: 24000 } },
+	});
+	await expect(win.locator(".turn-status")).toContainText("Thinking");
+	await win.getByRole("button", { name: "76% context left" }).click();
+	await expect(win.locator(".context-detail")).toBeInViewport();
+	await win.keyboard.press("Escape");
+	await field.fill("The first follow-up");
+	await field.press("Enter");
+	const queued = win.locator(".outgoing");
+	await expect(queued).toContainText("Queued");
+	await field.fill("Keep my draft");
+	await d.shot("chat-queue");
+	daemon.steer = (_, ok) => ok({});
+	await queued.getByRole("button", { name: "Send now" }).click();
+	await expect(queued).toContainText("Checking");
+	await expect(field).toHaveValue("Keep my draft");
+	end();
+	await expect(
+		win.getByRole("button", { name: "Send", exact: true }),
+	).toBeVisible();
+	assert.deepEqual(
+		daemon.calls
+			.filter((c) => ["turn/steer", "thread/queue/add"].includes(c.method))
+			.map((c) => c.params.input[0].text),
+		["The first follow-up"],
+	);
 	await d.close();
 });

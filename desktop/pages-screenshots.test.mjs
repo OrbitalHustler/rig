@@ -139,7 +139,7 @@ test("paste into node and chat, restore draft and hand image to Codex", async (t
 	await expect(w.locator(".screenshots img")).toHaveCount(2);
 	await w.getByRole("button", { name: "Remove screenshot 1" }).click();
 	await expect(w.locator(".screenshots img")).toHaveCount(1);
-	await active.press("Enter");
+	await active.press("Control+Enter");
 	await expect.poll(() => steer?.input[1]?.type).toBe("image");
 	assert.equal(steer.input[1].url, first.input[1].url);
 	assert.equal(steer.expectedTurnId, turn.id);

@@ -18,7 +18,7 @@ export async function writing(visit, proof, width) {
 	const p = await visit("write", width);
 	const field = p.getByRole("textbox");
 	const log = p.locator(".read-log");
-	await expect(button(p, "Send")).toBeDisabled();
+	await expect(button(p, "Queue")).toBeDisabled();
 	await p.screenshot({ path: join(proof, `write-${width}.png`) });
 	const top = () => log.evaluate((el) => el.scrollTop);
 	const entryY = () =>
@@ -57,14 +57,12 @@ export async function writing(visit, proof, width) {
 		expect(p.getByText("Next turn")).toBeVisible(),
 	);
 	await expect(button(p, "Stop")).toBeEnabled();
-	await field.press("Enter");
+	await field.press("Control+Enter");
 	await expect(p.locator(".outgoing")).toContainText("Sending…");
 	await field.fill("Check the ferry");
 	await expect(p.locator(".outgoing")).toHaveCount(0);
 	await expect(p.getByText("Check the tide", { exact: true })).toHaveCount(1);
-	await button(p, "When it has time").click();
-	await button(p, "Send").click();
-	await expect(button(p, "Now")).toHaveAttribute("aria-pressed", "true");
+	await field.press("Enter");
 	await expect(p.locator(".outgoing")).toContainText("Queued");
 	await field.fill("Next draft");
 	await button(p, "Stop").click();
@@ -72,8 +70,7 @@ export async function writing(visit, proof, width) {
 	await expect(p.locator(".outgoing")).toContainText("Waiting for you");
 	await expect(field).toHaveValue("Next draft");
 	await expect(button(p, "Send")).toBeEnabled();
-	await button(p, "When it has time").click();
-	await field.press("Enter");
+	await button(p, "Queue").click();
 	await expect(p.locator(".waiting")).toContainText(
 		"2 messages wait. They follow after your next message, or Resume",
 	);
@@ -90,7 +87,7 @@ export async function writing(visit, proof, width) {
 		await button(p, "Resume").click();
 		await expect(field).toHaveValue("Keep this draft");
 	} else {
-		await field.press("Enter");
+		await field.press("Control+Enter");
 		await expect(
 			p
 				.locator(".read-entry .read-message:not(.outgoing)")
@@ -101,7 +98,7 @@ export async function writing(visit, proof, width) {
 	await expect(p.locator(".outgoing")).toHaveCount(0, { timeout: 8000 });
 	await expect(p.getByText("Check the ferry", { exact: true })).toHaveCount(1);
 	await field.fill("Interrupted while sending");
-	await field.press("Enter");
+	await field.press("Control+Enter");
 	await button(p, "Stop").click();
 	await expect(p.locator(".outgoing")).toContainText(
 		"This may not have arrived",
@@ -114,7 +111,7 @@ export async function writing(visit, proof, width) {
 	await button(p, "Resume").click();
 	await expect(button(p, "Stop")).toBeEnabled();
 	await field.fill("After resuming");
-	await field.press("Enter");
+	await field.press("Control+Enter");
 	await expect(pending).toHaveCount(1);
 	await expect(p.locator(".read-entry").last()).toContainText("After resuming");
 	await expect(pending.locator("..")).toHaveAttribute("data-moment", original);
@@ -137,7 +134,7 @@ export async function writing(visit, proof, width) {
 	await expect(button(cut, "Resume")).toBeEnabled();
 	for (const text of ["First instruction", "Second instruction"]) {
 		await cut.getByRole("textbox").fill(text);
-		await cut.getByRole("textbox").press("Enter");
+		await cut.getByRole("textbox").press("Control+Enter");
 	}
 	await expect(cut.locator(".outgoing")).toHaveCount(0);
 	await expect(cut.locator(".read-entry").nth(-2)).toContainText(
@@ -209,7 +206,7 @@ export async function writing(visit, proof, width) {
 	const u = await visit(uncertain ? "uncertain" : "refused", width);
 	const draft = u.getByRole("textbox");
 	await draft.fill("Give me a proof");
-	await draft.press("Enter");
+	await draft.press("Control+Enter");
 	await draft.fill("A different draft");
 	if (uncertain)
 		await expect(u.locator(".outgoing")).toContainText("Checking…");
@@ -228,12 +225,12 @@ export async function writing(visit, proof, width) {
 	const same = await visit("uncertain", width);
 	const text = same.getByRole("textbox");
 	await text.fill("Earlier");
-	await text.press("Enter");
+	await text.press("Control+Enter");
 	await expect(same.locator(".outgoing")).toContainText(
 		"This may not have arrived",
 	);
 	await text.fill("Later");
-	await text.press("Enter");
+	await text.press("Control+Enter");
 	await expect(same.locator(".outgoing")).toHaveCount(1);
 	const userRun = same.locator(".read-run").last();
 	await expect(

@@ -47,18 +47,17 @@ test("a dirty reply cannot show Saved before send preparation", async (t) => {
 	const text = "first reply before debounce";
 	const reply = win.locator(".composer textarea");
 	await expect(reply).toBeEditable();
-	await win.getByRole("button", { name: "When it has time" }).click();
 	// Editing is available during catch-up. Wait for Send before making the
 	// final edit and clicking in the same task, ahead of the draft debounce.
 	await reply.fill("first");
-	await expect(win.locator(".composer .write-send")).toBeEnabled();
+	await expect(win.locator(".composer .queue-send")).toBeEnabled();
 	await reply.evaluate((el, value) => {
 		Object.getOwnPropertyDescriptor(
 			HTMLTextAreaElement.prototype,
 			"value",
 		).set.call(el, value);
 		el.dispatchEvent(new Event("input", { bubbles: true }));
-		el.closest(".composer").querySelector(".write-send").click();
+		el.closest(".composer").querySelector(".queue-send").click();
 	}, text);
 	await expect(win.locator("body")).toHaveAttribute("data-held", "yes");
 	await expect(win.locator(".outgoing")).toContainText("Sending");

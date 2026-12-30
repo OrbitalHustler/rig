@@ -588,7 +588,6 @@ test("close refuses a racing send but saves its exact editable reply", async (t)
 	await win.locator(".session-open").click();
 	const text = "  pending ✓\n";
 	await win.locator(".composer textarea").fill(text);
-	await button("When it has time").click();
 	await expect(button("Send")).toBeEnabled();
 	await win.locator(".composer textarea").focus();
 	// Main has closed admission, but the renderer hasn't received close yet.

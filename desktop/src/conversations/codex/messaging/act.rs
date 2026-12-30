@@ -60,6 +60,9 @@ struct Stop {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 enum Source {
     Window,
+    Promote {
+        request: String,
+    },
     Again {
         view: View,
         parent: i64,
@@ -254,9 +257,14 @@ fn claim(
     // here and can contain several conversations' worth of replies.
     let state = current(&tx)?;
     let mut retry = None;
+    let mut promotion = None;
     match &request.source {
         Source::Window => {
             save(&tx, &request.rig, "")?;
+        }
+        Source::Promote { request: id } => {
+            promotion = Some(id.clone());
+            request.source = Source::Window;
         }
         Source::Again { view, parent } => {
             ensure!(view == &state.view, "Conversation changed");
@@ -312,6 +320,17 @@ fn claim(
             retry
         ],
     )?;
+    if let Some(id) = promotion {
+        // Compare the exact queued revision and claim it with the new attempt.
+        // Never clear a later draft or remove the message before dispatch is durable.
+        ensure!(
+            request.mode == Mode::Now && request.reply_to.is_none(),
+            "Invalid promotion"
+        );
+        let changed = tx.execute("UPDATE team_mail SET client=? WHERE id=(SELECT id FROM mail_waiting WHERE request=? AND recipient=? AND personal) AND words=?",
+                params![request.client,id,together::number(&tx,&request.rig)?,request.text])?;
+        ensure!(changed == 1, "Queued message changed or already sent");
+    }
     if request.reply_to.is_some() {
         accept_words(&tx, live, &request, now)?;
     }
@@ -378,6 +397,15 @@ fn record(
         {
             a.item = Some(item);
             Some(Evidence::Read(turn))
+        }
+        // A steer can be acknowledged before its user item is published.
+        // A fresh scan after the running turn ends can still establish loss.
+        Proof::Miss
+            if a.confirmed
+                && a.evidence == Evidence::Pending
+                && lane::running(&tx, &a.request.rig)? =>
+        {
+            None
         }
         Proof::Miss => Some(Evidence::Unknown),
         Proof::Refused => Some(Evidence::Refused),

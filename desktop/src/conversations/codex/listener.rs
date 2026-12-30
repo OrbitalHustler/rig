@@ -55,12 +55,20 @@ pub(crate) struct Reading {
 }
 
 pub(crate) enum Update {
-    Book { compact: bool, window: Option<u64> },
+    Book {
+        compact: bool,
+        window: Option<u64>,
+        used: Option<u64>,
+    },
     Checking,
     Lost,
     Read(Reading),
-    GoalChanged { paused: bool },
-    Input { client: Option<String> },
+    GoalChanged {
+        paused: bool,
+    },
+    Input {
+        client: Option<String>,
+    },
 }
 
 impl Update {
@@ -344,7 +352,15 @@ impl Session {
                     )))
                 && let Some(target) = params["threadId"].as_str().and_then(|id| threads.get(id))
             {
-                emit(target, Update::Book { compact, window });
+                let used = params["tokenUsage"]["last"]["totalTokens"].as_u64();
+                emit(
+                    target,
+                    Update::Book {
+                        compact,
+                        window,
+                        used,
+                    },
+                );
             }
             let message =
                 method == "item/completed" && msg["params"]["item"]["type"] == "userMessage";

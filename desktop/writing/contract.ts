@@ -40,8 +40,9 @@ export type Action =
 	| { kind: "answer"; key: string; decision: "accept" | "decline" };
 
 export type Writing = {
-	mode: Mode;
-	chooseMode: (mode: Mode) => void;
+	started?: number | null;
+	context?: [number, number] | null;
+	canSteer?: boolean;
 	change?: string;
 	draft: string;
 	canSend?: boolean;
