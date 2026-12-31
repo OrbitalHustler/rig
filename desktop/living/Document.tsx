@@ -1,6 +1,7 @@
 import { diffWords } from "diff";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { clock, date, full } from "../date";
 import { MarkdownPreview } from "../nodes/FilePreview";
 import { caption, useScreenshots } from "../Screenshots";
 import type { Workspace } from "../workspace";
@@ -201,7 +202,7 @@ function Reader({
 					<option value="">Current document</option>
 					{model.versions.map(({ entry }, i) => (
 						<option key={entry.seq} value={i + 1}>
-							Version {i + 1} · {new Date(entry.at).toLocaleString()}
+							Version {i + 1} · {date.format(entry.at)} {clock(entry.at / 1000)}
 						</option>
 					))}
 				</select>
@@ -213,7 +214,7 @@ function Reader({
 				<main>
 					{revision && (
 						<div className="living-bar">
-							Accepted by you · {new Date(revision.at).toLocaleString()}{" "}
+							Accepted by you · {full.format(revision.at)}{" "}
 							<button
 								type="button"
 								onClick={() => {
