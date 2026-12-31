@@ -361,7 +361,36 @@ impl Edit {
                 let saved = write(db, draft, Credit::new(db, None, "edit", "Edited")?)?;
                 Ok(json!({"status":"saved","revision":saved.revision}))
             }
-            Self::Command(command, publish) => command.apply(db, publish.as_ref()),
+            Self::Command(command, publish) => {
+                let Some(id) = publish.as_ref().and_then(|p| p.request.as_deref()) else {
+                    return command.apply(db, publish.as_ref());
+                };
+                use sha2::{Digest, Sha256};
+                ensure!(crate::valid_uuid(id));
+                let fingerprint = Sha256::digest(serde_json::to_vec(&(&command, &publish))?);
+                if let Some((saved, result)) = db
+                    .query_row(
+                        "SELECT fingerprint,reply FROM page_receipt WHERE request=?",
+                        [id],
+                        |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?)),
+                    )
+                    .optional()?
+                {
+                    if saved != fingerprint.as_slice() {
+                        return Err(crate::transport::Refusal(
+                            "Request ID already used for a different page command".into(),
+                        )
+                        .into());
+                    }
+                    return Ok(serde_json::from_str(&result)?);
+                }
+                let value = command.apply(db, publish.as_ref())?;
+                db.execute(
+                    "INSERT INTO page_receipt(request,fingerprint,reply) VALUES(?,?,?)",
+                    params![id, fingerprint.as_slice(), serde_json::to_string(&value)?],
+                )?;
+                Ok(value)
+            }
         }
     }
 }

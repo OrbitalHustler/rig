@@ -5,7 +5,7 @@ const { DatabaseSync } = require("node:sqlite");
 
 const screenshotId = /^[a-f0-9]{96}$/;
 const week = 7 * 86400000;
-module.exports = function screenshots(profile, nativeImage) {
+module.exports = function screenshots(profile, nativeImage, transfer) {
 	const root = join(profile, "screenshots");
 	function file(id) {
 		if (typeof id !== "string" || !screenshotId.test(id))
@@ -22,6 +22,14 @@ module.exports = function screenshots(profile, nativeImage) {
 		const id =
 			randomUUID().replaceAll("-", "") +
 			createHash("sha256").update(png).digest("hex");
+		if (transfer) {
+			await transfer({
+				op: "screenshot",
+				key: id,
+				png: png.toString("base64"),
+			});
+			return id;
+		}
 		await fs.mkdir(root, { recursive: true, mode: 0o700 });
 		await fs.writeFile(file(id), png, {
 			flag: "wx",
@@ -30,8 +38,14 @@ module.exports = function screenshots(profile, nativeImage) {
 		});
 		return id;
 	}
+	async function read(id) {
+		const path = file(id);
+		return transfer
+			? Buffer.from(await transfer({ op: "screenshot", key: id }), "base64")
+			: fs.readFile(path);
+	}
 	async function preview(id) {
-		const image = nativeImage.createFromBuffer(await fs.readFile(file(id)));
+		const image = nativeImage.createFromBuffer(await read(id));
 		if (image.isEmpty()) throw Error("Unreadable screenshot");
 		const { width, height } = image.getSize();
 		return image
@@ -39,7 +53,7 @@ module.exports = function screenshots(profile, nativeImage) {
 			.toDataURL();
 	}
 	async function original(id) {
-		return new Blob([await fs.readFile(file(id))], { type: "image/png" });
+		return new Blob([await read(id)], { type: "image/png" });
 	}
 	async function clean(now = Date.now()) {
 		const names = await fs.readdir(root).catch((e) => {

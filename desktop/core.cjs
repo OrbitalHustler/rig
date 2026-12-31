@@ -1,4 +1,5 @@
 const childProcess = require("node:child_process");
+const { Duplex } = require("node:stream");
 const { statSync } = require("node:fs");
 const { createConnection } = require("node:net");
 const { resolve } = require("node:path");
@@ -8,6 +9,26 @@ class Disconnected extends Error {}
 function start(directory, changed, dashboard = () => {}, talk = () => {}) {
 	const { dev, ino } = statSync(directory, { bigint: true });
 	const socket = createConnection(`\0rig-read-${dev}-${ino}`);
+	return session(socket, changed, dashboard, talk, directory);
+}
+
+// Registration can discover an identity. Subsequent sessions must pin it
+// before publishing events or dispatching requests.
+function relay(
+	child,
+	expected,
+	changed,
+	dashboard = () => {},
+	talk = () => {},
+) {
+	const socket = Duplex.from({ readable: child.stdout, writable: child.stdin });
+	child.once("error", () => socket.destroy());
+	child.once("exit", () => socket.destroy());
+	socket.once("close", () => child.kill());
+	return session(socket, changed, dashboard, talk, null, expected);
+}
+
+function session(socket, changed, dashboard, talk, directory, expected) {
 	socket.pause();
 	const ready = Promise.withResolvers();
 	const closed = Promise.withResolvers();
@@ -35,26 +56,47 @@ function start(directory, changed, dashboard = () => {}, talk = () => {}) {
 		waiting.length = 0;
 		closed.resolve();
 	});
-	// Only the greeting helper reads until it acknowledges the same socket.
-	socket.once("connect", () => {
-		helper = childProcess.spawn(
-			resolve(__dirname, "../target/debug/rig-core"),
-			["window", directory],
-			{
-				stdio: [socket, "ignore", "ignore"],
-				env: {},
-				timeout: 4500,
-				killSignal: "SIGKILL",
-			},
-		);
-		helper.on("error", abort);
-		helper.once("exit", (code) => {
-			helper = undefined;
-			if (code !== 0 || socket.destroyed) return abort();
+	let identity;
+	if (directory === null) {
+		// A cold connection can include a staged release transfer.
+		const deadline = setTimeout(abort, 180000);
+		socket.once("close", () => clearTimeout(deadline));
+		socket.on("readable", function greet() {
+			const bytes = socket.read(40);
+			if (!bytes) return;
+			clearTimeout(deadline);
+			socket.off("readable", greet);
+			const hello = bytes.toString();
+			if (!/^RIG1[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(hello))
+				return abort();
+			identity = hello.slice(4);
+			if (expected !== null && expected !== identity) return abort();
 			socket.on("readable", receive);
 			ready.resolve(true);
+			receive();
 		});
-	});
+	} else {
+		// Only the greeting helper reads until it acknowledges the same socket.
+		socket.once("connect", () => {
+			helper = childProcess.spawn(
+				resolve(__dirname, "../target/debug/rig-core"),
+				["window", directory],
+				{
+					stdio: [socket, "ignore", "ignore"],
+					env: {},
+					timeout: 4500,
+					killSignal: "SIGKILL",
+				},
+			);
+			helper.on("error", abort);
+			helper.once("exit", (code) => {
+				helper = undefined;
+				if (code !== 0 || socket.destroyed) return abort();
+				socket.on("readable", receive);
+				ready.resolve(true);
+			});
+		});
+	}
 	function receive() {
 		try {
 			while (true) {
@@ -97,11 +139,18 @@ function start(directory, changed, dashboard = () => {}, talk = () => {}) {
 		}
 	}
 	return {
+		get identity() {
+			return identity;
+		},
 		ready: ready.promise,
 		closed: closed.promise,
 		request(operation) {
 			return new Promise((resolve, reject) => {
-				if (socket.destroyed) throw new Disconnected();
+				if (
+					socket.destroyed ||
+					(directory === null && (!identity || identity !== expected))
+				)
+					throw new Disconnected();
 				const id = ++next;
 				const data = Buffer.from(JSON.stringify({ id, ...operation }));
 				if (data.length > 64 * 1024 * 1024)
@@ -123,7 +172,18 @@ function start(directory, changed, dashboard = () => {}, talk = () => {}) {
 					leave,
 					resolve,
 					reject,
-					timeout: setTimeout(abort, provider ? 15000 : 5000),
+					timeout: setTimeout(
+						abort,
+						["conversation", "suggestTitles", "summarizeNode"].includes(
+							operation.op,
+						)
+							? 125000
+							: operation.op === "usage"
+								? 10000
+								: provider
+									? 15000
+									: 5000,
+					),
 				});
 				function send() {
 					socket.write(prefix);
@@ -207,4 +267,4 @@ function supervise(
 	};
 }
 
-module.exports = { supervise, start, Disconnected };
+module.exports = { supervise, start, relay, Disconnected };

@@ -57,6 +57,24 @@ type EditorSessions = Map<
 	}
 >;
 
+function Machine() {
+	const [state, setState] = useState(() => window.pages.machines?.());
+	useLayoutEffect(() => window.pages.onMachines?.(setState), []);
+	if (!state || state.choices.length < 2) return null;
+	return (
+		<select
+			className="machine"
+			aria-label="Rig machine"
+			value={state.active}
+			onChange={(e) => window.pages.machine(e.currentTarget.value)}
+		>
+			{state.choices.map((name) => (
+				<option key={name}>{name}</option>
+			))}
+		</select>
+	);
+}
+
 const markdownStyle = syntaxHighlighting(
 	HighlightStyle.define([
 		...[
@@ -754,7 +772,8 @@ function App() {
 			>
 				<div className="frame-brand">
 					<Windows workspace={workspace} />
-					<span title={workspace.current.choice.name}>
+					<Machine />
+					<span className="machine-space" title={workspace.current.choice.name}>
 						{workspace.current.choice.name}
 					</span>
 				</div>

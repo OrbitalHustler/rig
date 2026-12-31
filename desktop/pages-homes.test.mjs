@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { chmodSync, copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 import { expect } from "@playwright/test";
 import { serve } from "./fixture-core.mjs";
@@ -102,33 +104,14 @@ test("isolated node refresh and title suggestions through the desktop bridge", a
 	await d.body().fill("Use the eastern crossing in winter.");
 	await d.saved();
 	// Replace only the final provider boundary, keeping real IPC, source selection and commit.
-	await d.evaluateHandle(() => {
-		const keeper = process.mainModule.require(
-			`${process.cwd()}/desktop/journal-keeper.cjs`,
-		);
-		globalThis.calls = [];
-		keeper.run = async (input, _signal, prompt) => {
-			globalThis.calls.push(JSON.parse(input));
-			if (prompt.outputSchema.properties.summary)
-				return {
-					answer: {
-						summary: "Take the eastern crossing in winter.",
-						title: "Winter crossings",
-					},
-				};
-			return {
-				answer: {
-					titles: [
-						"Winter route",
-						"Ferry plan",
-						"Winter route",
-						"East crossing",
-						"Extra",
-					],
-				},
-			};
-		};
-	});
+	const bin = join(d.home, ".local/bin/codex");
+	mkdirSync(join(d.home, ".local/bin"), { recursive: true });
+	mkdirSync(join(d.home, ".codex"), { recursive: true });
+	copyFileSync("tests/keeper/fixture.cjs", bin);
+	chmodSync(bin, 0o700);
+	const step = (name) =>
+		writeFileSync(join(d.home, ".codex/auth.json"), JSON.stringify(name));
+	step("review");
 	const button = (name) => w.getByRole("button", { name, exact: true });
 	const names = w.getByRole("dialog", { name: "Title suggestions" });
 	await button("Summarize node").click();
@@ -155,6 +138,7 @@ test("isolated node refresh and title suggestions through the desktop bridge", a
 	await button("Suggest titles for this node").click();
 	await expect(button("Winter crossings")).toBeVisible();
 	await names.getByLabel("Naming hint").fill("Include winter");
+	step("node");
 	await button("Try again").click();
 	await expect(names.locator("section button")).toHaveText([
 		"Winter route",
@@ -167,6 +151,7 @@ test("isolated node refresh and title suggestions through the desktop bridge", a
 	await d.saved();
 	await button("Lock title for this node").click();
 	await expect(button("Unlock title for this node")).toBeVisible();
+	step("refresh");
 	await button("Refresh summary").click();
 	const db = fixtureDatabase(d.database);
 	t.after(() => db.close());
@@ -188,6 +173,7 @@ test("isolated node refresh and title suggestions through the desktop bridge", a
 		"Test the ferry",
 	);
 	await button("Suggest titles for this conversation").click();
+	step("chat");
 	await button("Suggest").click();
 	await button("Ferry plan").click();
 	await expect(w.locator(".here .session-open")).toContainText("Ferry plan");
@@ -199,14 +185,6 @@ test("isolated node refresh and title suggestions through the desktop bridge", a
 	await names.getByText("Save", { exact: true }).click();
 	await expect(w.locator(".here .session-open")).toContainText("Morning ferry");
 	await expect(button("Unlock title for this conversation")).toBeVisible();
-	const calls = await (
-		await d.evaluateHandle(() => globalThis.calls)
-	).jsonValue();
-	assert.equal(calls.length, 4);
-	assert.equal(calls[1].hint, "Include winter");
-	assert.equal(calls[2].summary, "Take the eastern crossing in winter.");
-	assert.equal(calls[2].locked, true);
-	assert.equal(calls[3].evidence.title, "Test the ferry");
 	await d.close();
 });
 

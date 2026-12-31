@@ -1,8 +1,40 @@
 # Rig command line
 
+## Switch machines in the desktop
+
+Use a noninteractive OpenSSH alias with a trusted host key. The installed desktop launcher uses Python locally. The server needs Linux x86-64 or ARM64, a kernel supporting `SO_PEERPIDFD`, a persistent systemd user manager and its own authenticated providers. Check that the user manager survives logout. The SSH bootstrap uses a shell, GNU coreutils, tar and gzip. The two Rig executables link musl and SQLite statically. Rig requires neither Node.js nor Python on the host. Isolated summaries and title suggestions use Bubblewrap and the native Codex executable. Git inspection also requires Bubblewrap. Install it at /usr/bin/bwrap or ~/.local/lib/rig/bwrap. Registration creates ~/.local/bin/rig on the server if the path is free.
+
+The desktop release includes both server archives. For a checkout, install Zig 0.15.2 through mise, GNU binutils and both Rust targets. Run these commands from the checkout with the pinned Rust toolchain. The release build uses the frozen Cargo cache.
+
+```sh
+rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+cargo fetch --locked
+cargo build --locked
+mise run server-build
+```
+
+Use `target/debug/rig` from that checkout or the CLI from an installed release with machine support.
+
+```sh
+rig machine add work
+rig machine ls
+rig machine status work
+rig machine update work
+```
+
+Add stages the laptop's headless release on the selected host, starts the user service and pins the profile UUID after the first handshake. Running add again checks that registration. The picker appears in the top left when a machine is registered. Both windows switch together. The CLI's ordinary page and conversation commands continue to address local profiles.
+
+Each connection checks the release digest. Status reports `architecture`, `installed`, `desired`, `identity`, `running` and `recoveryPending`. Update repeats the deployment check. Activation runs in a separate systemd user unit. The server verifies a backup, tests the candidate on a copy and starts the selected Core under `rig-headless.service`. Forward migrations run transactionally. A failure can switch back while the database remains compatible. Once a newer schema commits, recovery keeps the upgraded database and retries the selected version. Inspect `journalctl --user -u rig-headless.service` on the host.
+
+Remote releases live under `~/.local/share/rig-server`. The `current` link selects a build and `profile` holds live data. The laptop keeps SSH registrations and a client ID in `~/.config/rig/machines` plus the last selected machine in the desktop profile. A remote window uses a memory-only Chromium partition. Remote notes, drafts and workspace layout are saved through Core. Unconfirmed edits can survive switching within the same desktop process. A crash before confirmation can lose them. Local profiles keep their existing disk recovery.
+
+During local and headless release switches, installed CLI commands wait up to 60 seconds before dispatch and follow the selected executable. Already admitted commands finish before the switch. Long provider turns run independently. For a page mutation use `--request-id UUID` to repeat an identical command after a lost reply. An uncertain result includes its request ID. Reuse the same profile, inputs and agent context. A changed payload under the same ID is rejected.
+
+Remote previews read regular files under the host profile's nodes and conversations directories up to 16 MiB. In Files, Upload file adds a non-hidden file to the selected node root. Select a file and choose Download file to save it on the laptop. Neither action replaces an existing file. Transfers are limited to 16 MiB. Pasted screenshots are stored on the selected host. Local applications, manual journal generation and journal source reads are unavailable remotely. The remote node file browser, conversation actions, summaries and journal links use Core. No profile files are mounted or databases replicated.
+
 ## Output contract
 
-Every `rig` command writes exactly one JSON object to stdout, including on failure. Only `--help` prints plain text. Parse stdout as a single document. A list and its metadata belong to one snapshot, so `page tree` returns `pages`, `treeVersion` and `undo` together. JSON Lines is reserved for future streaming watch commands.
+Except for the binary streams used by `rig connect` and the desktop's internal `rig machine connect`, every `rig` command writes exactly one JSON object to stdout, including on failure. Only `--help` prints plain text. Parse stdout as a single document. A list and its metadata belong to one snapshot, so `page tree` returns `pages`, `treeVersion` and `undo` together. JSON Lines is reserved for future streaming watch commands.
 
 | Exit | Meaning | What to do |
 | --- | --- | --- |

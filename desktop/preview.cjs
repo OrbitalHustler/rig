@@ -1,6 +1,6 @@
 const { randomUUID } = require("node:crypto");
 const { constants } = require("node:fs");
-const { open, realpath, stat } = require("node:fs/promises");
+const { open, realpath, stat, writeFile } = require("node:fs/promises");
 const {
 	dirname,
 	resolve,
@@ -9,7 +9,7 @@ const {
 	isAbsolute,
 } = require("node:path");
 const { pathToFileURL } = require("node:url");
-const { protocol, shell } = require("electron");
+const { protocol, shell, dialog } = require("electron");
 
 protocol.registerSchemesAsPrivileged([
 	{ scheme: "rig-preview", privileges: { standard: true, secure: true } },
@@ -101,10 +101,16 @@ function nodeDocument() {
 		},
 	);
 }
-function install(directory, trusted, ipcMain) {
+function install(directory, trusted, ipcMain, sessionProtocol, transfer) {
+	const asset = (path, content) =>
+		transfer({ op: "previewFile", path, content });
+	const bytes = async (file) =>
+		transfer
+			? Buffer.from((await asset(file, true)).data, "base64")
+			: read(file);
 	// A fresh origin per mount only serves web assets below the chosen file's folder.
 	const roots = new Map();
-	protocol.handle("rig-preview", async (request) => {
+	sessionProtocol.handle("rig-preview", async (request) => {
 		try {
 			if (request.url === "rig-preview://document/") return nodeDocument();
 			const url = new URL(request.url);
@@ -113,7 +119,7 @@ function install(directory, trusted, ipcMain) {
 			const file = resolve(root, `.${decodeURIComponent(url.pathname)}`);
 			const mime = types[extension(file)];
 			if (!mime || !file.startsWith(`${root}/`)) throw Error();
-			return new Response(await read(file), {
+			return new Response(await bytes(file), {
 				headers: {
 					"Content-Type": mime,
 					"Content-Security-Policy": policy,
@@ -141,6 +147,7 @@ function install(directory, trusted, ipcMain) {
 			if (!isAbsolute(cwd)) return;
 			const file = resolve(cwd, value);
 			if (
+				!transfer &&
 				![
 					resolve(cwd),
 					resolve(directory, "nodes"),
@@ -150,14 +157,31 @@ function install(directory, trusted, ipcMain) {
 				return;
 			const mime = types[extension(file)];
 			if (!mime || (op === "image" && !images[extension(file)])) return;
-			const info = await stat(file);
-			if (!info.isFile() || (await realpath(file)) !== file) return;
-			// An editor can replace the entire file without changing its mtime.
-			const version = `${info.ino}:${info.ctimeMs}:${info.mtimeMs}:${info.size}`;
+			let version;
+			if (transfer) {
+				if (op === "browser") return;
+				if (op === "reveal") {
+					const { canceled, filePath } = await dialog.showSaveDialog({
+						defaultPath: basename(file),
+					});
+					if (!canceled && filePath)
+						await writeFile(filePath, await bytes(file), {
+							flag: "wx",
+							mode: 0o600,
+						});
+					return;
+				}
+				version = (await asset(file, false)).version;
+			} else {
+				const info = await stat(file);
+				if (!info.isFile() || (await realpath(file)) !== file) return;
+				// An editor can replace the entire file without changing its mtime.
+				version = `${info.ino}:${info.ctimeMs}:${info.mtimeMs}:${info.size}`;
+			}
 			if (op === "image")
 				return {
 					version,
-					src: `data:${mime};base64,${(await read(file)).toString("base64")}`,
+					src: `data:${mime};base64,${(await bytes(file)).toString("base64")}`,
 				};
 			if (op === "version") return { version };
 			if (op === "browser" && mime === "text/html") {
@@ -183,9 +207,6 @@ function install(directory, trusted, ipcMain) {
 			return;
 		}
 	});
+	return () => sessionProtocol.unhandle("rig-preview");
 }
-module.exports = {
-	install,
-	guard,
-	uninstall: () => protocol.unhandle("rig-preview"),
-};
+module.exports = { install, guard };

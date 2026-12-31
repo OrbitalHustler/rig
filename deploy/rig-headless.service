@@ -1,0 +1,14 @@
+[Unit]
+Description=Rig headless Core
+
+[Service]
+Type=exec
+ExecStart=%h/.local/share/rig-server/current/target/debug/rig-core serve --profile %h/.local/share/rig-server/profile --headless
+Restart=on-failure
+RestartSec=3
+KillMode=process
+TimeoutStopSec=infinity
+UMask=0077
+
+[Install]
+WantedBy=default.target

@@ -11,15 +11,17 @@ pub(super) async fn listen(
     owner: &Owner,
     store: &Arc<CoreStore>,
     storage_stop: &CancellationToken,
+    headless: bool,
 ) -> Result<()> {
     let server = Arc::new(Storage {
+        headless,
         owner: owner.clone(),
         store: Arc::clone(store),
         grant: admission::grant(&owner.profile.path)
             .inspect_err(|error| eprintln!("Cannot prepare Core write access: {error}"))
             .ok(),
         stop: storage_stop.clone(),
-        window: tokio::sync::Mutex::new(()),
+        windows: Default::default(),
     });
     let mut clients = JoinSet::new();
     loop {
@@ -38,11 +40,14 @@ pub(super) async fn listen(
 }
 
 struct Storage {
+    headless: bool,
     owner: Owner,
     store: Arc<CoreStore>,
     grant: Option<admission::Identity>,
     stop: CancellationToken,
-    window: tokio::sync::Mutex<()>,
+    windows: std::sync::Mutex<
+        std::collections::HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>,
+    >,
 }
 
 impl Storage {
@@ -56,7 +61,17 @@ impl Storage {
         peer(&socket)?;
         let request: Request = timeout(IO, frame(&mut socket)).await??;
         ensure!(valid_uuid(&request.id) && *request.header.profile() == self.owner.profile);
-        let window = matches!(request.header, Header::Window(_));
+        let window = match request.header {
+            Header::Relay(_) => {
+                ensure!(self.headless);
+                true
+            }
+            Header::Window(_) => {
+                ensure!(!self.headless);
+                true
+            }
+            _ => false,
+        };
         let role = if matches!(request.header, Header::ListV1(_)) {
             None
         } else {
@@ -75,6 +90,22 @@ impl Storage {
         };
         admission::admit(&mut socket, self.owner.profile.database, grant, window).await?;
         if window {
+            // A relay greeting uses a stable laptop ID. Serialize replacements
+            // from that laptop while permitting independent authenticated peers.
+            let key = if self.headless {
+                request.id
+            } else {
+                String::new()
+            };
+            let session = {
+                let mut sessions = self.windows.lock().unwrap();
+                sessions.retain(|_, lock| lock.strong_count() > 0);
+                let entry = sessions.entry(key).or_default();
+                let mutex = entry.upgrade().unwrap_or_default();
+                *entry = Arc::downgrade(&mutex);
+                mutex
+            };
+            let _guard = session.lock().await;
             return self.serve_window(socket).await;
         }
         let bytes = tokio::task::spawn_blocking(move || -> Result<_> {
@@ -100,6 +131,7 @@ impl Storage {
     }
 }
 
+mod provider;
 mod window;
 
 async fn read_payload(socket: &mut UnixStream, limit: usize) -> Result<Vec<u8>> {

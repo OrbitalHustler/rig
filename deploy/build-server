@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+zig=$(mise where zig@0.15.2)/zig
+export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+for arch in x86_64 aarch64; do
+    target=$arch-unknown-linux-musl
+    # Rust supplies its own static runtime. Only bundled SQLite needs a C compiler.
+    CRATE_CC_NO_DEFAULTS=1 TARGET_CC="$zig cc -target $arch-linux-musl -O2 -fPIC" TARGET_AR=ar \
+        cargo build --frozen --release --target "$target" --bin rig --bin rig-core -j 10
+    python3 -I deploy/package_server.py "$arch"
+done

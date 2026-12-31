@@ -189,3 +189,17 @@ fn bridge(path: &std::path::Path) -> Result<()> {
     }
     Ok(())
 }
+
+pub use conversations::assets::Asset;
+
+pub fn bubblewrap() -> PathBuf {
+    let system = PathBuf::from("/usr/bin/bwrap");
+    if !system.exists()
+        && let Some(home) = env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    {
+        return home.join(".local/lib/rig/bwrap");
+    }
+    system
+}

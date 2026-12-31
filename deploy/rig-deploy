@@ -430,6 +430,10 @@ def assemble(source, tree, env, modules):
         target = tree / item
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(source / item, target, follow_symlinks=False)
+    shutil.copy(source / "desktop/reader-prompts.json", tree / "desktop")
+    for arch in ("x86_64", "aarch64"):
+        item = f"target/rig-server-linux-{arch}.tar.gz"
+        shutil.copy(source / item, tree / item, follow_symlinks=False)
     package_apps(source, tree, env)
     shutil.copy(source / "deploy/rig-deploy", tree / "launcher")
     shutil.copytree(source / "target/desktop", tree / "target/desktop", symlinks=True)
@@ -456,6 +460,7 @@ def build(source, tree):
     run("npm", "ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund",
         "--include=dev")
     run("cargo", "build", "--frozen")
+    run("sh", "deploy/build-server")
     run("node_modules/.bin/vite", "build", "desktop", "--config", "vite.config.ts",
         "--base=./", "--outDir=../target/desktop", "--emptyOutDir")
 
@@ -893,6 +898,17 @@ def rollback_to(state, profile, name, lock):
 
 
 def switch_desktop(state, profile, name, operation, lock, rollback, check_backup=None):
+    # deployment_lock already holds RELEASES throughout the build. Only
+    # block CLI calls for the actual handoff, including rollback.
+    gate = os.open(ROOT / ".handoff", os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        return activate_desktop(state, profile, name, operation, lock, rollback, check_backup)
+    finally:
+        os.close(gate)
+
+
+def activate_desktop(state, profile, name, operation, lock, rollback, check_backup):
     tree = release(name)
     supported = schema(tree)
     target = runpy.run_path(str(tree / "launcher")) if rollback else None

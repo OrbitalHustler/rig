@@ -18,14 +18,21 @@ enum Operation {
         rig: String,
         talk: rig_pages::talk::Request,
     },
+    Reader(Reader),
+    Asset(rig_pages::Asset),
+    Provider(provider::Job),
     Storage(PageOperation),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
+enum Reader {
+    SuggestTitles { data: Value },
+    SummarizeNode { data: Value },
 }
 
 impl Storage {
     pub(super) async fn serve_window(self: Arc<Self>, mut socket: UnixStream) -> Result<()> {
-        // The first read on a replacement socket must see all saves admitted
-        // on the previous one, even if their receipts were lost.
-        let _session = self.window.lock().await;
         let mut changes = self.store.changes();
         let mut dashboard = self.store.dashboard_changes();
         let mut activity = self.store.activity_changes();
@@ -56,11 +63,15 @@ impl Storage {
                         let frame = frame?;
                         let server = self.clone();
                         let talk=talk.clone();
+                        let runtime = tokio::runtime::Handle::current();
                         calls.spawn_blocking(move || -> Result<_> {
                             let Call { id, operation } = serde_json::from_slice(&frame)?;
                             let subscribe = matches!(operation, Operation::Storage(PageOperation::Dashboard));
                             let result=match operation {
                                 Operation::Talk{rig,talk:request}=>talk.execute(&server.store,id,&rig,request),
+                                Operation::Reader(reader)=>runtime.block_on(journal::suggest(serde_json::to_vec(&reader)?,server.headless)),
+                                Operation::Provider(job)=>runtime.block_on(job.run(&server.owner.profile.path)),
+                                Operation::Asset(asset)=>asset.execute(&server.owner.profile.path),
                                 Operation::Storage(operation)=>server.execute(operation, StoragePeer::Window),
                             };
                             let reply = match result {

@@ -76,11 +76,12 @@ class Release(unittest.TestCase):
                 INSERT INTO conversations(number,rig,cwd,account,root) VALUES(6,'existing','work','local','root');
                 INSERT INTO node_draft VALUES(2,'b','two'),(1,'a','one');""")
         rollback = {}
-        with patch.object(self.d, "schema", side_effect=[24, 25]):
+        latest = self.d.schema(self.previous)
+        with patch.object(self.d, "schema", side_effect=[24, latest]):
             expected = self.api["rehearse"](path, self.previous, self.previous,
                                              opening=False, rollback=rollback)
         self.api["compare"](rollback, self.api["inspect"](path, 24))
-        migrated = self.api["migrate"](self.previous, path, 25, expected)
+        migrated = self.api["migrate"](self.previous, path, latest, expected)
         self.api["compare"](expected, migrated)
         upgraded = path.read_bytes()
         for sql in ("UPDATE conversation_names SET name='Wrong'",
@@ -92,7 +93,7 @@ class Release(unittest.TestCase):
                 db.execute(sql)
                 db.commit()
                 with self.assertRaises(self.api["Stop"]):
-                    self.api["compare"](expected, self.api["inspect"](path, 25, expected))
+                    self.api["compare"](expected, self.api["inspect"](path, latest, expected))
                 # Restore independent inputs for the next corruption.
             path.write_bytes(upgraded)
 

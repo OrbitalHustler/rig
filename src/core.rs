@@ -93,6 +93,7 @@ async fn listen(listener: UnixListener, owner: &Owner, stop: &CancellationToken)
 
 pub(super) enum Start<'a> {
     Foreground,
+    Headless,
     Session(&'a str),
     Trial,
 }
@@ -138,7 +139,7 @@ pub(super) fn serve(dir: &Path, mode: Start<'_>, parent: Option<i32>) -> Result<
             service.event(dir, "start");
             (Some(service), false)
         }
-        Start::Foreground => (None, session::checkout(&path)?),
+        Start::Foreground | Start::Headless => (None, session::checkout(&path)?),
         Start::Trial => (None, true),
     };
     if bootstrap && !path.join("pages.sqlite").try_exists()? {
@@ -163,6 +164,7 @@ pub(super) fn serve(dir: &Path, mode: Start<'_>, parent: Option<i32>) -> Result<
         session.as_ref(),
         &store,
         matches!(mode, Start::Trial),
+        matches!(mode, Start::Headless),
     ))?;
     if let Some(service) = session {
         service.event(dir, "stop")
@@ -175,6 +177,7 @@ async fn run_executor(
     session: Option<&Session>,
     store: &Arc<CoreStore>,
     trial: bool,
+    headless: bool,
 ) -> Result<()> {
     let listener = UnixListener::bind(owner.profile.address())?;
     let reads = UnixListener::bind(transport::address(&owner.profile))?;
@@ -210,7 +213,7 @@ async fn run_executor(
         if trial {
             return Ok(());
         }
-        run(&stop, journal::poll(store, &stop)).await
+        run(&stop, journal::poll(store, &stop, headless)).await
     };
     // This thread keeps the profile lock until process exit. It watches even
     // the last admitted click and never delays shutdown for a provider reply.
@@ -232,7 +235,10 @@ async fn run_executor(
     };
     let (((), accepted, polled), listed) = tokio::join!(
         background,
-        run(&stop, list::listen(reads, &owner, store, &storage_stop)),
+        run(
+            &stop,
+            list::listen(reads, &owner, store, &storage_stop, headless)
+        ),
     );
     accepted.and(listed).and(polled).context(crate::Unconfirmed(
         "Core stopped after startup. Check pending work before retrying",

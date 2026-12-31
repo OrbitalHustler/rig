@@ -74,8 +74,19 @@ run = "exec node_modules/electron/dist/electron desktop/dev.cjs"
 depends = ["desktop-build", "test-browser"]
 run = "sh desktop/run-e2e.sh focus"
 
+[tasks.server-build]
+run = "sh deploy/build-server"
+
+[tasks.server-test]
+depends = ["desktop-build", "server-build"]
+run = """
+python3 -B deploy/test_machine.py
+python3 -B deploy/test_upgrade.py
+node --test desktop/pages-machines.test.mjs
+"""
+
 [tasks.desktop-e2e]
-depends = ["desktop-build", "test-browser"]
+depends = ["desktop-build", "test-browser", "server-build"]
 run = "sh desktop/run-e2e.sh"
 
 [tasks.app-e2e]

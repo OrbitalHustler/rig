@@ -13,6 +13,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 		});
 	if (method === "thread/start")
 		return reply({
+			model: params.model,
 			isolatedDynamicTools: true,
 			instructionSources: [],
 			modelProvider: "openai",
@@ -27,9 +28,45 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 			},
 		});
 	if (method !== "turn/start") throw Error("Unexpected RPC");
-	const entry = JSON.parse(readFileSync("/native/answer"));
-	appendFileSync("/native/calls", `${params.input[0].text}\n`);
-	if (entry === "block") return;
+	let answer;
+	if (params.outputSchema.properties.entry) {
+		const entry = JSON.parse(readFileSync("/native/answer"));
+		appendFileSync("/native/calls", `${params.input[0].text}\n`);
+		if (entry === "block") return;
+		answer = { entry };
+	} else {
+		// Private reader sandboxes only see this read-only fixture file.
+		const step = JSON.parse(readFileSync("/native/auth.json"));
+		const input = JSON.parse(params.input[0].text);
+		if (step === "review" || step === "refresh") {
+			if (!params.outputSchema.properties.summary)
+				throw Error("Expected node summary");
+			if (
+				step === "refresh" &&
+				(!input.locked ||
+					input.summary !== "Take the eastern crossing in winter.")
+			)
+				throw Error("Wrong summary evidence");
+			answer = {
+				summary: "Take the eastern crossing in winter.",
+				title: "Winter crossings",
+			};
+		} else {
+			if (step === "node" && input.hint !== "Include winter")
+				throw Error("Wrong hint");
+			if (step === "chat" && input.evidence.title !== "Test the ferry")
+				throw Error("Wrong chat");
+			answer = {
+				titles: [
+					"Winter route",
+					"Ferry plan",
+					"Winter route",
+					"East crossing",
+					"Extra",
+				],
+			};
+		}
+	}
 	const turn = { id: "review", status: "completed" };
 	reply({ turn });
 	const threadId = params.threadId;
@@ -41,7 +78,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 			item: {
 				type: "agentMessage",
 				phase: "final_answer",
-				text: JSON.stringify({ entry }),
+				text: JSON.stringify(answer),
 			},
 		},
 	});

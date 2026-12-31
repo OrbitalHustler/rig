@@ -76,6 +76,11 @@ def compared_columns(db, version):
         columns["team_mail"] = ("id", "sender", "recipient", "words")
     if names := column_names(db, "node_draft"):
         columns["node_draft"] = names
+    if version >= 26:
+        columns["document_events"] = column_names(db, "document_events")
+    if version >= 27:
+        for table in ("page_receipt", "conversation_note"):
+            columns[table] = column_names(db, table)
     return columns
 
 
@@ -161,7 +166,7 @@ def migrate(tree, path, version, baseline):
 def expect_draft_chats(path, baseline, old, new):
     # Schema 25 gives each old node draft an identity in node order. Predict
     # the entire two added rows from the *old* copy before candidate startup.
-    if not (21 <= old < 25 and new == 25):
+    if not (21 <= old < 25 <= new):
         return
     with closing(read(path)) as db:
         number, = db.execute("SELECT coalesce(max(number),0) FROM conversations").fetchone()
@@ -225,6 +230,10 @@ def scan(source, old, new):
     private, snippets = {}, set()
     with closing(read(source)) as db:
         extra = (" UNION ALL SELECT text,NULL,NULL FROM node_draft" if column_names(db, "node_draft") else "")
+        if column_names(db, "document_events"):
+            extra += " UNION ALL SELECT event,NULL,NULL FROM document_events"
+        if column_names(db, "conversation_note"):
+            extra += " UNION ALL SELECT body,NULL,NULL FROM conversation_note"
         for row in db.execute("""SELECT title,body,token FROM pages
             UNION ALL SELECT title,body,NULL FROM page_versions
             UNION ALL SELECT rig,session,NULL FROM conversations

@@ -84,6 +84,13 @@ export class Drafts {
 		});
 		return result;
 	}
+	async preserveOffline() {
+		if (!this.offline) return false;
+		const saved = await Promise.all(
+			[...this.pending.keys()].map((id) => this.checkpoint(id)),
+		);
+		return saved.every(Boolean) && !this.copyErrors.size;
+	}
 	async prepareCopy(id: number, copy: Draft["copy"]) {
 		const draft = this.pending.get(id);
 		if (!draft || !copy) return false;

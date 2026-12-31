@@ -132,6 +132,7 @@ except subprocess.CalledProcessError as error:
         (desktop / "main.cjs").write_text(
             'if (process.argv[2]) console.log(require("./journal.cjs"))'
         )
+        (desktop / "reader-prompts.json").write_text("{}")
         (desktop / "journal.cjs").write_text('module.exports = require("./journal-keeper.cjs")')
         (desktop / "journal-keeper.cjs").write_text('module.exports = require("./future.cjs")')
         (desktop / "future.cjs").write_text('module.exports = "loaded"')
@@ -141,6 +142,9 @@ except subprocess.CalledProcessError as error:
                     "journal.spec.cjs", "vite.config.cjs", "config.cjs", "secret.json")
         for name in excluded:
             (desktop / name).touch()
+
+        for arch in ("x86_64", "aarch64"):
+            (source / f"target/rig-server-linux-{arch}.tar.gz").write_text(arch)
 
         # Supply the offline inputs and stand in for the external build commands.
         archive = self.home / "electron/cache/electron-v1-linux-x64.zip"
@@ -164,6 +168,8 @@ except subprocess.CalledProcessError as error:
 
         tree = self.home / "release"
         assemble(tree)
+        for arch in ("x86_64", "aarch64"):
+            self.assertEqual((tree / f"target/rig-server-linux-{arch}.tar.gz").read_text(), arch)
         for name in ("admission.cjs", "window.cjs", "diagnostics.cjs"):
             self.assertTrue((tree / "desktop" / name).is_file())
         self.assertEqual((tree / "launcher").read_bytes(), before)

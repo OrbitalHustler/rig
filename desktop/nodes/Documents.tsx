@@ -133,6 +133,22 @@ export function Documents({
 	const app = selected && "app" in selected && selected.app === application?.id;
 	if (selected && "app" in selected && !app) set("note");
 	const files = useNodeFiles(node, path);
+	const [remote] = useState(
+		() => (window.pages.machines?.()?.active ?? "Local") !== "Local",
+	);
+	const [transfer, notice] = useState("");
+	async function moveFile(selected: string | null) {
+		if (!node) return;
+		notice("Transferring…");
+		try {
+			const done = await window.pages.transferFile(node, selected);
+			notice(done ? (selected ? "Downloaded" : "Uploaded") : "");
+		} catch {
+			notice(
+				"Could not confirm transfer. Check the destination. Use a new name and a file up to 16 MiB.",
+			);
+		}
+	}
 	const items = node ? files.items : sample;
 	const label = sample ? "README.md" : "Note";
 	const [copy, report] = useState("");
@@ -285,6 +301,27 @@ export function Documents({
 						)}
 					</div>
 					<div className="folder-scroll">
+						{node && remote && (
+							<>
+								<button
+									type="button"
+									disabled={transfer === "Transferring…"}
+									onClick={() => moveFile(null)}
+								>
+									Upload file
+								</button>
+								{path && (
+									<button
+										type="button"
+										disabled={transfer === "Transferring…"}
+										onClick={() => moveFile(path)}
+									>
+										Download file
+									</button>
+								)}
+								{transfer && <small role="status">{transfer}</small>}
+							</>
+						)}
 						{node && files.message && <small>{files.message}</small>}
 						{node && (files.missing || files.failed) && (
 							<button

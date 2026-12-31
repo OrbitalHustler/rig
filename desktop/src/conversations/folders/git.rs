@@ -5,7 +5,7 @@ use crate::conversations::command::Budget;
 use std::process::{Command, Output};
 
 fn run(b: &Budget, path: &str, args: &[&str]) -> Result<Output> {
-    let mut command = Command::new("/usr/bin/bwrap");
+    let mut command = Command::new(crate::bubblewrap());
     command
         .env_clear()
         .env("PATH", "/usr/bin")

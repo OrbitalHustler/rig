@@ -3,6 +3,21 @@
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
+.frame-brand .machine {
+	app-region: no-drag;
+	background: #222830;
+	color: #e2edff;
+	font: inherit;
+	border: 1px solid #384453;
+	border-radius: 6px;
+	padding: 3px 5px;
+	max-width: calc(100% - 42px);
+	flex: none;
+}
+
+:where(.frame-brand:has(.machine)) > span.machine-space {
+	display: none;
+}
 .desktop main {
 	container: stage / inline-size;
 	min-width: 0;

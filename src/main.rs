@@ -1,4 +1,6 @@
 mod chat;
+mod machine;
+mod server;
 
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -94,6 +96,29 @@ fn main() {
     rig_pages::install_cli_diagnostics();
     let mut args = env::args_os().skip(1);
     let live = match args.next() {
+        Some(arg) if arg == "machine" => {
+            std::process::exit(machine::main(env::args().skip(2).collect()))
+        }
+        Some(arg) if arg == "server-activate" || arg == "server-status" => {
+            if let Err(e) = server::run(arg == "server-status", env::args().skip(2).collect()) {
+                eprintln!("{e:#}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Some(arg) if arg == "connect" => {
+            if let [flag, dir] = args.collect::<Vec<_>>().as_slice()
+                && flag == "--profile"
+            {
+                if let Err(error) = rig_pages::transport::relay(dir.as_ref()) {
+                    eprintln!("Cannot connect to headless Core: {error}");
+                    std::process::exit(1);
+                }
+                return;
+            }
+            eprintln!("Usage: rig connect --profile DIR");
+            std::process::exit(1);
+        }
         None => false,
         Some(arg) if arg == "--live" && args.next().is_none() => true,
         _ => std::process::exit(rig::cli()),

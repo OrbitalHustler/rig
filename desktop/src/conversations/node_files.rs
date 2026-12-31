@@ -33,9 +33,10 @@ pub struct Request {
     selected: Option<String>,
     prepare: bool,
     known: Option<String>,
+    transfer: Option<Transfer>,
 }
 
-fn relative(path: &str) -> bool {
+pub(super) fn relative(path: &str) -> bool {
     path.len() <= 4095
         && !path.contains('\0')
         && path.split('/').count() <= 32
@@ -44,7 +45,7 @@ fn relative(path: &str) -> bool {
             .all(|part| !matches!(part, "" | "." | "..") && part.len() <= 255)
 }
 
-fn beneath(parent: &File, path: &str, flags: OFlags) -> rustix::io::Result<File> {
+pub(super) fn beneath(parent: &File, path: &str, flags: OFlags) -> rustix::io::Result<File> {
     openat2(
         parent,
         path,
@@ -55,7 +56,7 @@ fn beneath(parent: &File, path: &str, flags: OFlags) -> rustix::io::Result<File>
     .map(File::from)
 }
 
-fn folder(parent: &File, name: &str, prepare: bool) -> rustix::io::Result<File> {
+pub(super) fn folder(parent: &File, name: &str, prepare: bool) -> rustix::io::Result<File> {
     if prepare {
         match mkdirat(parent, name, Mode::RWXU) {
             Ok(()) | Err(Errno::EXIST) => (),
@@ -68,6 +69,47 @@ fn folder(parent: &File, name: &str, prepare: bool) -> rustix::io::Result<File> 
         rustix::fs::fsync(parent)?;
     }
     Ok(child)
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+enum Transfer {
+    Upload { name: String, data: String },
+    Download { path: String },
+}
+
+impl Transfer {
+    fn run(self, root: &File) -> Result<Value> {
+        const LIMIT: u64 = 16 << 20;
+        match self {
+            Self::Upload { name, data } => {
+                use std::io::Write;
+                ensure!(
+                    relative(&name)
+                        && !name.contains('/')
+                        && !name.starts_with('.')
+                        && !name.chars().any(char::is_control)
+                );
+                let bytes = STANDARD.decode(data)?;
+                ensure!(bytes.len() as u64 <= LIMIT);
+                // Keep creation relative to the pinned folder across renames.
+                let dir = std::path::PathBuf::from(format!("/proc/self/fd/{}", root.as_raw_fd()));
+                let mut stage = tempfile::NamedTempFile::new_in(&dir)?;
+                stage.write_all(&bytes)?;
+                stage.as_file().sync_all()?;
+                stage.persist_noclobber(dir.join(name))?;
+                root.sync_all()?;
+                Ok(Value::Null)
+            }
+            Self::Download { path } => {
+                ensure!(relative(&path));
+                let f = beneath(root, &path, OFlags::RDONLY | OFlags::NONBLOCK)?;
+                let meta = f.metadata()?;
+                ensure!(meta.is_file() && meta.nlink() == 1);
+                Ok(json!(STANDARD.encode(super::assets::bytes(f, LIMIT)?)))
+            }
+        }
+    }
 }
 
 impl Request {
@@ -91,12 +133,15 @@ impl Request {
         let path = profile.join("nodes").join(&id);
         let nodes = folder(&File::open(profile)?, "nodes", self.prepare);
         let root = match nodes.and_then(|nodes| folder(&nodes, &id, self.prepare)) {
-            Err(Errno::NOENT) if !self.prepare => {
+            Err(Errno::NOENT) if !self.prepare && self.transfer.is_none() => {
                 return Ok(json!({"path":path,"missing":true,"folders":[]}));
             }
             Err(e) => return Err(e.into()),
             Ok(root) => root,
         };
+        if let Some(transfer) = self.transfer {
+            return transfer.run(&root);
+        }
         let mut remaining = 2048usize;
         let mut folders = vec![listing(&root, "", &mut remaining)?];
         for name in self.expanded {
@@ -220,6 +265,27 @@ mod tests {
     use std::{fs, os::unix::fs::symlink};
 
     #[test]
+    fn explicit_transfers_pin_the_folder_and_never_overwrite() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = File::open(tmp.path())?;
+        let upload = |name: &str| {
+            Transfer::Upload {
+                name: name.into(),
+                data: STANDARD.encode(b"remote"),
+            }
+            .run(&root)
+        };
+        let download = |path: &str| Transfer::Download { path: path.into() }.run(&root);
+        upload("example.txt")?;
+        assert_eq!(download("example.txt")?, STANDARD.encode(b"remote"));
+        assert!(upload("example.txt").is_err());
+        assert!(upload("../escape").is_err());
+        symlink("example.txt", tmp.path().join("link"))?;
+        assert!(download("link").is_err());
+        Ok(())
+    }
+
+    #[test]
     fn files_require_a_window_and_a_visible_node() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let dir = tmp.path();
@@ -229,6 +295,7 @@ mod tests {
             PageOperation::NodeFiles {
                 request: Request {
                     known: None,
+                    transfer: None,
                     node,
                     prepare,
                     expanded: vec![],

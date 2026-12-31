@@ -11,6 +11,12 @@ use serde_json::{Value, json};
 use std::{fs, os::unix::fs::OpenOptionsExt, path::Path};
 
 #[derive(Deserialize, Serialize)]
+pub struct NoteEdit {
+    revision: i64,
+    body: String,
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub enum PageOperation {
     App(crate::apps::AppOperation),
@@ -83,6 +89,10 @@ pub enum PageOperation {
     PageHistory {
         command: PageCommand,
     },
+    Note {
+        owner: String,
+        edit: Option<NoteEdit>,
+    },
     NodeDraft {
         edit: String,
         request: String,
@@ -143,6 +153,7 @@ impl PageOperation {
             Self::NodeFiles { .. } => "nodeFiles",
             Self::Living { .. } => "living",
             Self::PageHistory { .. } => "pageHistory",
+            Self::Note { .. } => "note",
             Self::NodeDraft { .. } => "nodeDraft",
             Self::Remember { .. } => "remember",
             Self::Change {
@@ -197,6 +208,12 @@ impl PageOperation {
         ensure!(
             match &self {
                 Self::App(request) => request.allowed(role),
+                Self::JournalLinks { .. }
+                | Self::SetJournalLink(_)
+                | Self::Journal { .. }
+                | Self::JournalAuto(
+                    journal::auto::Request::Status { .. } | journal::auto::Request::Set { .. },
+                ) => matches!(role, StoragePeer::Window | StoragePeer::Bridge),
                 Self::State { request } => role != StoragePeer::Window && request.allowed(role),
                 Self::Team { .. } | Self::Deliver(_) | Self::Command { .. } =>
                     role == StoragePeer::Cli,
@@ -226,6 +243,7 @@ impl PageOperation {
                 | Self::Organize(_)
                 | Self::WorkLink(_)
                 | Self::SeeHistory { .. }
+                | Self::Note { .. }
                 | Self::NodeDraft { .. }
                 | Self::Remember { .. }
                 | Self::Change { .. }
@@ -261,6 +279,34 @@ impl PageOperation {
             }
         })?;
         let value = match self {
+            Self::Note { owner, edit } => {
+                use rusqlite::OptionalExtension;
+                ensure!(crate::valid_uuid(&owner));
+                let tx = pages
+                    .0
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let (mut revision, mut body) = tx
+                    .query_row(
+                        "SELECT revision,body FROM conversation_note WHERE owner=?",
+                        [&owner],
+                        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+                    )
+                    .optional()?
+                    .unwrap_or_default();
+                if let Some(edit) = edit
+                    && body != edit.body
+                {
+                    ensure!(
+                        revision == edit.revision && edit.body.len() <= 1024 * 1024,
+                        "Conversation note changed"
+                    );
+                    revision += 1;
+                    body = edit.body;
+                    tx.execute("INSERT INTO conversation_note VALUES(?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,body=excluded.body", rusqlite::params![owner,revision,body])?;
+                }
+                tx.commit()?;
+                return Ok(json!({"revision":revision,"body":body}));
+            }
             Self::Living {
                 node,
                 after,
@@ -408,13 +454,29 @@ pub(super) fn request(profile: &Profile, operation: PageOperation) -> Outcome<Va
         .open(profile.path.join("pages.sqlite"))
         .map_err(|e| (Failure::NotDispatched, e.into()))?;
     let kind = operation.kind();
-    runtime.block_on(transport::exchange(
-        Header::Pages(profile.clone()),
-        kind,
-        &file,
-        operation,
-        |_| Err(transport::unavailable()),
-    ))
+    // Only receipt-backed page commands can be reconciled automatically.
+    // Keep the original file proof and exact payload through the second exchange.
+    let exchange = || {
+        runtime.block_on(transport::exchange(
+            Header::Pages(profile.clone()),
+            kind,
+            &file,
+            &operation,
+            |_| Err(transport::unavailable()),
+        ))
+    };
+    match exchange() {
+        Err((Failure::Unknown, error))
+            if error.is::<transport::Refusal>()
+                && matches!(&operation, PageOperation::Command { .. }) =>
+        {
+            Err((Failure::Rejected, error))
+        }
+        Err((Failure::Unknown, error)) if matches!(&operation,PageOperation::Command{publication,..} if publication.request.is_some()) => {
+            exchange().map_err(|_| (Failure::Unknown, error))
+        }
+        result => result,
+    }
 }
 
 #[test]
@@ -429,12 +491,13 @@ fn storage_excludes_native_and_generation_commands() {
 }
 
 pub fn page_command(profile: &Path, command: PageCommand) -> Outcome<Value> {
-    publish_page(profile, command, None)
+    publish_page(profile, command, None, None)
 }
 pub fn publish_page(
     profile: &Path,
     command: PageCommand,
     reason: Option<String>,
+    id: Option<String>,
 ) -> Outcome<Value> {
     let profile = Profile::open(profile).map_err(|e| (Failure::NotDispatched, e))?;
     let root = match command {
@@ -446,7 +509,11 @@ pub fn publish_page(
     } else {
         None
     };
-    let publication = Publication { agent, reason };
+    let publication = Publication {
+        agent,
+        reason,
+        request: id,
+    };
     let value = request(
         &profile,
         PageOperation::Command {

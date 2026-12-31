@@ -1,5 +1,6 @@
 mod core;
 mod page_cli;
+mod upgrade;
 
 use anyhow::{Context, Result, bail};
 use rig_pages::{Outcome, transport::Failure};
@@ -11,8 +12,7 @@ use std::{
     path::Path,
 };
 
-const USAGE: &str =
-    "rig page|app|conversation|whoami|core [ARGS]\nRun rig COMMAND --help for usage.";
+const USAGE: &str = "rig page|app|conversation|whoami|core|machine|connect [ARGS]\nRun rig COMMAND --help for usage.";
 const CORE_USAGE: &str = "rig core status --profile DIR";
 
 enum Reply {
@@ -88,6 +88,14 @@ const WAIT_USAGE: &str =
     "rig conversation wait WHO [WHO...] [--in 20m] from the pilot’s running turn.";
 
 pub fn cli() -> i32 {
+    // Core health probes are part of activation itself.
+    let _admission = match env::args_os().nth(1) {
+        Some(verb) if verb != "core" && verb != "--help" => match upgrade::admit() {
+            Ok(lock) => lock,
+            Err(error) => return Reply::error(Failure::NotDispatched, error).print(),
+        },
+        _ => None,
+    };
     command(|args| match *args {
         ["--help"] => Ok(Reply::Help(USAGE)),
         ["page" | "node", "--help"] | ["page" | "node", _, "--help"] => {
@@ -105,11 +113,22 @@ pub fn cli() -> i32 {
             Err((outcome, error)) => Reply::error(outcome, error),
         }),
         ["page" | "node", ref rest @ ..] => {
-            let (profile, request, reason) = page_cli::parse(rest)?;
-            Ok(match rig_pages::publish_page(&profile, request, reason) {
-                Ok(value) => Reply::Success(value),
-                Err((outcome, error)) => Reply::error(outcome, error),
-            })
+            let page_cli::Input {
+                profile,
+                command,
+                reason,
+                request,
+            } = page_cli::parse(rest)?;
+            Ok(
+                match rig_pages::publish_page(&profile, command, reason, request.clone()) {
+                    Ok(value) => Reply::Success(value),
+                    Err((Failure::Unknown, error)) if request.is_some() => Reply::Failed(
+                        Failure::Unknown,
+                        json!({"error":error.to_string(),"requestId":request}),
+                    ),
+                    Err((outcome, error)) => Reply::error(outcome, error),
+                },
+            )
         }
         ["conversation" | "whoami", ..] => Ok(
             match rig_pages::conversation_cli(args, core::list::client)? {
@@ -151,6 +170,7 @@ pub fn core_main() -> i32 {
             };
             let mode = match tail {
                 [] => core::Start::Foreground,
+                ["--headless"] => core::Start::Headless,
                 ["--session", generation] => core::Start::Session(generation),
                 ["--trial"] => core::Start::Trial,
                 _ => bail!("rig-core serve --profile DIR"),

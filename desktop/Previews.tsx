@@ -129,6 +129,9 @@ function Preview({
 	workspace: Workspace;
 	active: boolean;
 }) {
+	const remote = useState(
+		() => (window.pages.machines?.()?.active ?? "Local") !== "Local",
+	)[0];
 	const html = /\.html?$/i.test(file);
 	const cwd = file.slice(0, file.lastIndexOf("/"));
 	const frame = useRef<HTMLIFrameElement>(null);
@@ -222,19 +225,21 @@ function Preview({
 								>
 									Reload
 								</button>
-								<button
-									type="button"
-									onClick={() => window.pages.preview("browser", file, cwd)}
-								>
-									Open in browser
-								</button>
+								{!remote && (
+									<button
+										type="button"
+										onClick={() => window.pages.preview("browser", file, cwd)}
+									>
+										Open in browser
+									</button>
+								)}
 							</>
 						)}
 						<button
 							type="button"
 							onClick={() => window.pages.preview("reveal", file, cwd)}
 						>
-							Reveal file
+							{remote ? "Download" : "Reveal file"}
 						</button>
 						<button type="button" onClick={() => window.pages.copyFolder(file)}>
 							Copy path

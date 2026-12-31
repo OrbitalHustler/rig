@@ -1,3 +1,4 @@
+mod reader;
 use super::{Arc, CoreStore, Value};
 use anyhow::{Context, Result, ensure};
 use nix::{
@@ -15,7 +16,11 @@ use tokio_util::sync::CancellationToken;
 
 // Admission and publication are short SQLite transactions owned by Core.
 // A killed worker cannot write to the profile or retry a charged call.
-pub(super) async fn poll(store: &Arc<CoreStore>, stop: &CancellationToken) -> Result<()> {
+pub(super) async fn poll(
+    store: &Arc<CoreStore>,
+    stop: &CancellationToken,
+    headless: bool,
+) -> Result<()> {
     let mut changes = store.dashboard_changes();
     loop {
         if stop.is_cancelled() {
@@ -24,7 +29,7 @@ pub(super) async fn poll(store: &Arc<CoreStore>, stop: &CancellationToken) -> Re
         let db = store.clone();
         match tokio::task::spawn_blocking(move || db.next_summary()).await? {
             Ok(Some(job)) => {
-                let reply = review(serde_json::to_vec(&job.input)?)
+                let reply = review(serde_json::to_vec(&job.input)?, headless)
                     .await
                     .unwrap_or(Value::Null);
                 let db = store.clone();
@@ -47,7 +52,22 @@ pub(super) async fn poll(store: &Arc<CoreStore>, stop: &CancellationToken) -> Re
     }
 }
 
-async fn review(input: Vec<u8>) -> Result<Value> {
+async fn review(input: Vec<u8>, headless: bool) -> Result<Value> {
+    if headless {
+        return reader::read(input, true).await;
+    }
+    reader(input, "desktop/summary.cjs").await
+}
+
+pub(super) async fn suggest(input: Vec<u8>, headless: bool) -> Result<Value> {
+    ensure!(input.len() <= 132 * 1024);
+    if headless {
+        return reader::read(input, false).await;
+    }
+    Ok(reader(input, "desktop/title-reader.cjs").await?["result"].take())
+}
+
+async fn reader(input: Vec<u8>, script: &str) -> Result<Value> {
     let exe = env::current_exe()?;
     let release = exe.ancestors().nth(3).context("Missing release")?;
     let home = PathBuf::from(env::var_os("HOME").context("Missing home")?);
@@ -58,7 +78,7 @@ async fn review(input: Vec<u8>) -> Result<Value> {
         .env_clear()
         .env("HOME", home)
         .env("ELECTRON_RUN_AS_NODE", "1")
-        .arg(release.join("desktop/summary.cjs"));
+        .arg(release.join(script));
     run(
         &mut command,
         input,

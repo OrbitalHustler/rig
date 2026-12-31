@@ -4,16 +4,12 @@ import { once } from "node:events";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 
-export function status(profile) {
-	const result = spawnSync(
-		resolve("target/debug/rig"),
-		["core", "status", "--profile", profile],
-		{
-			env: { HOME: profile },
-			encoding: "utf8",
-			timeout: 2000,
-		},
-	);
+export function status(profile, cli = resolve("target/debug/rig")) {
+	const result = spawnSync(cli, ["core", "status", "--profile", profile], {
+		env: { HOME: profile },
+		encoding: "utf8",
+		timeout: 2000,
+	});
 	if (result.status === 0) return JSON.parse(result.stdout).pid;
 }
 

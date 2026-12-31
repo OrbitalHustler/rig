@@ -5,6 +5,7 @@ const {
 	BrowserWindow,
 	clipboard,
 	ClipboardItem,
+	dialog,
 	nativeImage,
 	Menu,
 	ipcMain: ipc,
@@ -61,7 +62,6 @@ function start() {
 	app.whenReady().then(() => openWindow(diagnostics));
 }
 
-const database = join(directory, "pages.sqlite");
 const validPage = (page) => Number.isSafeInteger(page) && page > 0;
 
 function boundedJob(binary, args, timeout, input, signal) {
@@ -129,6 +129,7 @@ function boundedJob(binary, args, timeout, input, signal) {
 }
 
 function openWindow(diagnostics) {
+	const machine = require("./machines.cjs")(directory);
 	Menu.setApplicationMenu(null);
 	// These registrations belong to the window pair, not the lifetime of Electron.
 	const cleanup = [];
@@ -152,6 +153,7 @@ function openWindow(diagnostics) {
 		/^\/tmp\/rig-editor-[^/]+\/profile$/.test(directory) &&
 		fs.existsSync(join(__dirname, "../.git"));
 	const productionApps =
+		!machine.remote &&
 		!fixtureEnabled &&
 		!process.env.RIG_INSTALL_TRIAL &&
 		!process.env.RIG_APP_HEALTH_CHECK;
@@ -162,6 +164,7 @@ function openWindow(diagnostics) {
 		...state.options,
 		backgroundColor: "#181b21",
 		webPreferences: {
+			partition: machine.partition,
 			preload: join(__dirname, "preload.cjs"),
 			sandbox: true,
 			contextIsolation: true,
@@ -236,8 +239,44 @@ function openWindow(diagnostics) {
 		);
 	}
 
-	previews.install(directory, trusted, ipcMain);
-	cleanup.push(() => previews.uninstall());
+	ipcMain.on("machines", (event) => {
+		event.returnValue = trusted(event)
+			? { active: machine.active, choices: machine.choices }
+			: null;
+	});
+	cleanup.push(
+		machine.watch(() =>
+			announce("machinesChanged", {
+				active: machine.active,
+				choices: machine.choices,
+			}),
+		),
+	);
+	let switching;
+	ipcMain.on("machine", (event, name) => {
+		if (
+			!trusted(event) ||
+			closing ||
+			stopping ||
+			name === machine.active ||
+			!machine.choices.includes(name)
+		)
+			return;
+		switching = name;
+		void close();
+	});
+	const transfer = machine.remote
+		? async (operation) => (await core.acquire()).request(operation)
+		: null;
+	cleanup.push(
+		previews.install(
+			directory,
+			trusted,
+			ipcMain,
+			contents.session.protocol,
+			transfer,
+		),
+	);
 	ipcMain.handle("copyFolder", (event, path) => {
 		if (
 			!trusted(event) ||
@@ -285,12 +324,14 @@ function openWindow(diagnostics) {
 		});
 	}
 	let stopping = false;
-	const shots = require("./screenshots.cjs")(directory, nativeImage);
+	const shots = require("./screenshots.cjs")(directory, nativeImage, transfer);
 	const clean = () =>
 		shots.clean().catch(() => console.warn("Screenshot cleanup deferred"));
-	void clean();
-	const cleaner = setInterval(clean, 3600000).unref();
-	cleanup.push(() => clearInterval(cleaner));
+	if (!machine.remote) {
+		void clean();
+		const cleaner = setInterval(clean, 3600000).unref();
+		cleanup.push(() => clearInterval(cleaner));
+	}
 	ipcMain.handle("screenshot", async (event, op, value) => {
 		if (!trusted(event) || stopping || closing) throw Error("Unavailable");
 		if (op === "save") return shots.save(value);
@@ -314,7 +355,7 @@ function openWindow(diagnostics) {
 			announce("change", sequence);
 			catalog?.sync();
 		},
-		undefined,
+		machine.launch,
 		(ok) => {
 			announce("connection", ok);
 			if (ok && apps) catalog?.sync();
@@ -355,10 +396,10 @@ function openWindow(diagnostics) {
 		return readOnce(event, node, async (signal) => {
 			const evidence = await readWindow({ op: "nodeReview", node });
 			if (!evidence || signal.aborted) throw Error("Node unavailable");
-			const result = await require("./title-reader.cjs").review(
-				evidence,
-				signal,
-			);
+			const result = await (await core.acquire()).request({
+				op: "summarizeNode",
+				data: evidence,
+			});
 			if (signal.aborted || closing || stopping) throw Error("Reader closed");
 			return (await core.acquire()).request({
 				op: "saveReview",
@@ -391,10 +432,10 @@ function openWindow(diagnostics) {
 				const evidence = await readWindow(source);
 				if (!evidence || (evidence.title ?? "") !== current || signal.aborted)
 					throw Error("Title unavailable");
-				const choices = await require("./title-reader.cjs")(
-					{ evidence, hint, previous },
-					signal,
-				);
+				const choices = await (await core.acquire()).request({
+					op: "suggestTitles",
+					data: { evidence, hint, previous },
+				});
 				if (
 					signal.aborted ||
 					!require("node:util").isDeepStrictEqual(
@@ -496,17 +537,30 @@ function openWindow(diagnostics) {
 		});
 	});
 
+	// The local bridge must outlive a lost Core receipt so it can still
+	// report the provider session ID and distinguish a failed refresh.
+	async function localConversation(operation) {
+		const input = `${JSON.stringify({ id: 1, ...operation })}\n`;
+		const { code, stdout } = await boundedJob(
+			"rig-core",
+			["bridge", join(directory, "pages.sqlite")],
+			120000,
+			input,
+		).closed;
+		if (code !== 0) throw new Error("Conversation interrupted");
+		const reply = JSON.parse(stdout);
+		if (reply.error) throw new Error("Conversation failed");
+		return reply.value;
+	}
 	let conversation;
 	async function ask(operation) {
 		if (conversation) throw new Error("Conversation busy");
-		const input = `${JSON.stringify({ id: 1, ...operation })}\n`;
-		conversation = boundedJob("rig-core", ["bridge", database], 120000, input);
+		if (process.env.RIG_INSTALL_TRIAL) throw new Error("Installation trial");
+		conversation = machine.remote
+			? transfer(operation)
+			: localConversation(operation);
 		try {
-			const { code, stdout } = await conversation.closed;
-			if (code !== 0) throw new Error("Conversation interrupted");
-			const reply = JSON.parse(stdout);
-			if (reply.error) throw new Error("Conversation failed");
-			return reply.value;
+			return await conversation;
 		} finally {
 			conversation = undefined;
 		}
@@ -529,7 +583,7 @@ function openWindow(diagnostics) {
 			}
 		});
 	}
-	const drafts = records(directory, "draft");
+	const drafts = machine.remote ? null : records(directory, "draft");
 	ipcMain.handle("checkpoint", (event, id, draft) => {
 		if (
 			stopping ||
@@ -539,7 +593,10 @@ function openWindow(diagnostics) {
 		)
 			return false;
 		try {
-			if (draft === null) drafts.remove(id);
+			if (machine.remote) {
+				if (draft === null) machine.pending.drafts.delete(id);
+				else machine.pending.drafts.set(id, draft);
+			} else if (draft === null) drafts.remove(id);
 			else drafts.write(id, draft);
 			return true;
 		} catch {
@@ -555,19 +612,39 @@ function openWindow(diagnostics) {
 			if (catalog && !catalog.read()) await catalog.initialize(result.apps);
 			return {
 				...result,
-				drafts: fs.readdirSync(directory).flatMap((file) => {
-					const found = /^\.draft-(\d+)\.json$/.exec(file);
-					return found ? [drafts.read(found[1])] : [];
-				}),
+				layout: machine.remote
+					? (machine.pending.layout ?? result.layout)
+					: result.layout,
+				drafts: machine.remote
+					? [...machine.pending.drafts.values()]
+					: fs.readdirSync(directory).flatMap((file) => {
+							const found = /^\.draft-(\d+)\.json$/.exec(file);
+							return found ? [drafts.read(found[1])] : [];
+						}),
 			};
 		},
 	);
+	ipcMain.handle("note", async (event, owner, edit) => {
+		if (!machine.remote || !trusted(event) || stopping || !valid(owner))
+			throw Error("Invalid remote note");
+		return (await core.acquire()).request({ op: "note", owner, edit });
+	});
 	handle("nodeDraft", ({ edit, request, text }) => {
 		if (!valid(edit) || !valid(request) || typeof text !== "string")
 			throw new Error("Invalid node draft");
 		return { op: "nodeDraft", edit, request, text };
 	});
-	handle("remember", (layout) => ({ op: "remember", layout }));
+	ipcMain.handle("remember", async (event, layout) => {
+		if (stopping || !trusted(event)) throw Error("Unavailable");
+		try {
+			await (await core.acquire()).request({ op: "remember", layout });
+			if (machine.remote) machine.pending.layout = undefined;
+		} catch (error) {
+			if (!machine.remote || !closing || !(error instanceof Disconnected))
+				throw error;
+			machine.pending.layout = layout;
+		}
+	});
 	handle(
 		"change",
 		({ treeVersion, kind, id, roots, parent, before, expected }) => ({
@@ -647,6 +724,79 @@ function openWindow(diagnostics) {
 			throw new Error("Invalid comparison");
 		return { op: "nodeGit", request: { node, checkout, committed, file } };
 	});
+	ipcMain.handle("transferFile", async (event, node, path) => {
+		if (
+			!transfer ||
+			!trusted(event) ||
+			!validPage(node) ||
+			closing ||
+			stopping ||
+			(path !== null && typeof path !== "string")
+		)
+			throw Error("Transfer unavailable");
+		const send = (action) =>
+			transfer({
+				op: "nodeFiles",
+				request: {
+					node,
+					expanded: [],
+					selected: null,
+					prepare: path === null,
+					transfer: action,
+				},
+			});
+		if (path === null) {
+			const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+				properties: ["openFile"],
+			});
+			if (canceled || !filePaths.length || closing || stopping) return;
+			const file = filePaths[0];
+			const handle = await fs.promises.open(
+				file,
+				fs.constants.O_RDONLY |
+					fs.constants.O_NONBLOCK |
+					fs.constants.O_NOFOLLOW,
+			);
+			try {
+				const meta = await handle.stat();
+				if (!meta.isFile() || meta.size > 16 * 1024 * 1024)
+					throw Error("Invalid file");
+				const data = Buffer.alloc(meta.size);
+				let offset = 0;
+				while (offset < data.length) {
+					const { bytesRead } = await handle.read(
+						data,
+						offset,
+						data.length - offset,
+						null,
+					);
+					if (!bytesRead) throw Error("File changed");
+					offset += bytesRead;
+				}
+				if ((await handle.stat()).ctimeMs !== meta.ctimeMs)
+					throw Error("File changed");
+				await send({
+					kind: "upload",
+					name: basename(file),
+					data: data.toString("base64"),
+				});
+			} finally {
+				await handle.close();
+			}
+		} else {
+			const { canceled, filePath } = await dialog.showSaveDialog(win, {
+				defaultPath: basename(path),
+			});
+			if (canceled || !filePath || closing || stopping) return;
+			const data = await send({ kind: "download", path });
+			await fs.promises.writeFile(filePath, Buffer.from(data, "base64"), {
+				mode: 0o600,
+				flag: "wx",
+				flush: true,
+			});
+		}
+		return true;
+	});
 	handle("nodeFiles", ({ node, expanded, selected, prepare, known }) => {
 		const path = (value) => typeof value === "string" && value.length <= 4095;
 		if (
@@ -694,14 +844,11 @@ function openWindow(diagnostics) {
 		)
 			throw new Error("Invalid catalog");
 		const request = { action: "models", provider, key };
-		const input = `${JSON.stringify({ id: 1, op: "conversation", page: null, request })}\n`;
-		const { stdout } = await boundedJob(
-			"rig-core",
-			["bridge", database],
-			15000,
-			input,
-		).closed;
-		const value = JSON.parse(stdout).value;
+		const value = await (await core.acquire()).request({
+			op: "conversation",
+			page: null,
+			request,
+		});
 		if (!Array.isArray(value?.models)) throw new Error("Catalog unavailable");
 		return value;
 	});
@@ -797,6 +944,9 @@ function openWindow(diagnostics) {
 	let closing = false;
 	const handoff = state.attach(app, win, () => closing || stopping);
 	const journal = createJournal({
+		storage: machine.remote
+			? async (operation) => (await core.acquire()).request(operation)
+			: undefined,
 		profile: directory,
 		closing: () => closing || stopping,
 		run: (binary, args, input, signal) =>
@@ -810,13 +960,18 @@ function openWindow(diagnostics) {
 		"journalAuto",
 	]) {
 		ipcMain.handle(channel, (event, id, to) => {
-			if (!trusted(event) || closing || stopping)
+			if (
+				(machine.remote &&
+					(channel === "journalNow" || channel === "journalSource")) ||
+				!trusted(event) ||
+				closing ||
+				stopping
+			)
 				throw new Error("Journal unavailable");
 			return journal[channel](id, to);
 		});
 	}
-	// Keep provider reads outside the storage queue and its health probe.
-	const jobs = new Map();
+	let jobs = 0;
 	ipcMain.handle("act", async (event, rig, request) => {
 		if (process.env.RIG_INSTALL_TRIAL) return;
 		if (!trusted(event) || stopping || !valid(rig) || !validAction(request))
@@ -876,30 +1031,18 @@ function openWindow(diagnostics) {
 			!trusted(event) ||
 			stopping ||
 			closing ||
-			jobs.size >= 4 ||
+			jobs >= 4 ||
 			!valid(id) ||
 			action !== "usage"
 		)
 			return { error: "Request unavailable" };
-		let closed;
+		jobs++;
 		try {
-			const job = boundedJob(
-				"rig",
-				["conversation", action, id, "--profile", directory],
-				8000,
-			);
-			closed = job.closed;
-			jobs.set(closed, job.child);
-			const { code, stdout } = await closed;
-			if (code !== 0 && code !== 1) return {};
-			const reply = JSON.parse(stdout);
-			if (code === 1) return {};
-			if (reply.id !== id) return {};
-			return { usage: reply.usage };
+			return await (await core.acquire()).request({ op: "usage", rig: id });
 		} catch {
 			return {};
 		} finally {
-			jobs.delete(closed);
+			jobs--;
 		}
 	});
 	let registered;
@@ -908,18 +1051,30 @@ function openWindow(diagnostics) {
 		if (stopping) return;
 		stopping = true;
 		core.pause();
-		for (const reader of jobs.values()) reader?.kill("SIGKILL");
 		const [appResult] = await Promise.allSettled([
 			apps?.close(),
 			core.current?.stop(),
-			conversation?.closed,
+			conversation,
 			journal.stop(),
-			...jobs.keys(),
 		]);
 		if (appResult.status === "rejected") {
 			console.error("Could not stop local applications.", appResult.reason);
 			failed = true;
 			drained = false;
+		}
+		if (switching && !failed) {
+			try {
+				machine.select(switching);
+				second?.destroy();
+				for (const dispose of cleanup) dispose();
+				openWindow(diagnostics);
+				win.destroy();
+				return;
+			} catch (error) {
+				console.error("Could not switch machines", error);
+				app.exit(1);
+				return;
+			}
 		}
 		if (openFailed) diagnostics.fail("startup");
 		else diagnostics.stop();
@@ -943,6 +1098,7 @@ function openWindow(diagnostics) {
 		if (details.isMainFrame && !details.isSameDocument) registered = undefined;
 	});
 	function veto(error) {
+		switching = undefined;
 		closing = false;
 		core.resume();
 		acknowledge?.("veto");
@@ -967,7 +1123,7 @@ function openWindow(diagnostics) {
 			if (stopping) return;
 			if (!registered) return void stop();
 			draining = true;
-			contents.send("close");
+			contents.send("close", Boolean(switching && machine.remote));
 		} catch (error) {
 			if (!stopping) veto(error);
 		}

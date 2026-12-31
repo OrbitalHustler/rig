@@ -1,4 +1,5 @@
 import {
+	useCallback,
 	useId,
 	useLayoutEffect,
 	useRef,
@@ -32,6 +33,10 @@ export function Notes({
 	owner: string;
 	append?: (text: string) => void;
 }) {
+	const [remote] = useState(() => {
+		const m = window.pages.machines?.();
+		return !!m && m.active !== "Local";
+	});
 	const id = useId();
 	const [open, setOpen] = useState(false);
 	const [expanded, setExpanded] = useState(false);
@@ -48,11 +53,82 @@ export function Notes({
 		() => localStorage.getItem(key) ?? "",
 	);
 	const [unsaved, setUnsaved] = useState<string>();
+	// The remote browser partition is memory-only. Retain the editor buffer
+	// there across switches, and serialize writes against the host revision.
+	const pendingKey = `${key}.pending`;
+	const [loading, setLoading] = useState(remote);
+	const [saving, setSaving] = useState(false);
+	const revision = useRef(0);
+	const writer = useRef<Promise<void> | undefined>(undefined);
+	const latest = useRef<string | undefined>(undefined);
+	const [failure, setFailure] = useState(false);
+	const flush = useCallback(
+		(value: string) => {
+			latest.current = value;
+			localStorage.setItem(
+				pendingKey,
+				JSON.stringify({ revision: revision.current, body: value }),
+			);
+			if (writer.current) return;
+			setSaving(true);
+			setFailure(false);
+			writer.current = (async () => {
+				while (latest.current !== undefined) {
+					const body: string = latest.current;
+					const receipt = await window.pages.note(owner, {
+						body,
+						revision: revision.current,
+					});
+					revision.current = receipt.revision;
+					if (latest.current === body) {
+						latest.current = undefined;
+						localStorage.removeItem(pendingKey);
+					} else
+						localStorage.setItem(
+							pendingKey,
+							JSON.stringify({
+								revision: revision.current,
+								body: latest.current,
+							}),
+						);
+				}
+			})()
+				.catch(() => setFailure(true))
+				.finally(() => {
+					writer.current = undefined;
+					setSaving(false);
+				});
+		},
+		[owner, pendingKey],
+	);
+	useLayoutEffect(() => {
+		if (!remote) return;
+		let ignored = false;
+		window.pages
+			.note(owner)
+			.then((note) => {
+				if (ignored) return;
+				const pending = localStorage.getItem(pendingKey);
+				const draft = pending ? JSON.parse(pending) : note;
+				revision.current = draft.revision;
+				localStorage.setItem(key, draft.body);
+				window.dispatchEvent(new Event("rig-notes"));
+				setLoading(false);
+				if (pending) flush(draft.body);
+			})
+			.catch(() => {
+				if (!ignored) setFailure(true);
+			});
+		return () => {
+			ignored = true;
+		};
+	}, [remote, owner, key, pendingKey, flush]);
 	const text = unsaved ?? saved;
 	function save(value: string) {
 		try {
 			if (value) localStorage.setItem(key, value);
 			else localStorage.removeItem(key);
+			if (remote) flush(value);
 			setUnsaved(undefined);
 			window.dispatchEvent(new Event("rig-notes"));
 		} catch {
@@ -166,16 +242,27 @@ export function Notes({
 						aria-label="Conversation notes"
 						ref={area}
 						value={text}
+						disabled={loading}
 						rows={4}
 						placeholder="What do you want to ask later?"
 						onChange={(event) => save(event.target.value)}
 					/>
 				)}
 				<div>
-					{unsaved !== undefined ? (
+					{unsaved !== undefined || failure ? (
 						<span role="alert">Not saved. Copy before leaving.</span>
 					) : (
-						<span>{text ? "Saved locally" : "Never sent automatically"}</span>
+						<span>
+							{loading
+								? "Loading…"
+								: saving
+									? "Saving…"
+									: text
+										? remote
+											? "Saved on server"
+											: "Saved locally"
+										: "Never sent automatically"}
+						</span>
 					)}
 					<button
 						type="button"

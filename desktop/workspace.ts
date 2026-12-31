@@ -117,6 +117,11 @@ type Request =
 declare global {
 	interface Window {
 		pages: SeeBridge & {
+			onMachines?(
+				listen: (state: { active: string; choices: string[] }) => void,
+			): () => void;
+			machines?(): { active: string; choices: string[] } | null;
+			machine(name: string): void;
 			models?(
 				provider: string,
 				key?: string,
@@ -140,6 +145,10 @@ declare global {
 			): void;
 			act: import("./writing/session").ActBridge["act"];
 			nodeGit: import("./nodes/Git").ReadChanges;
+			transferFile(
+				node: number,
+				path: string | null,
+			): Promise<boolean | undefined>;
 			nodeFiles: import("./nodes/files").ReadFiles;
 			living: import("./living/model").Read;
 			pageHistory: import("./page-history").HistoryRequests;
@@ -176,6 +185,10 @@ declare global {
 				import("./conversation/transfers").TransferTalk;
 			onTalk: import("./conversation/talk").Bridge["onTalk"];
 			onConnection(listener: (connected: boolean) => void): void;
+			note(
+				owner: string,
+				edit?: { revision: number; body: string },
+			): Promise<{ revision: number; body: string }>;
 			nodeDraft(draft: {
 				edit: string;
 				request: string;
@@ -199,7 +212,7 @@ declare global {
 				request: Creation & { treeVersion: number },
 			): Promise<Result<{ page: Page }>>;
 			save(page: Page): Promise<Receipt>;
-			onClose(drain: () => Promise<boolean>): void;
+			onClose(drain: (switching?: boolean) => Promise<boolean>): void;
 		};
 	}
 }
@@ -688,7 +701,7 @@ export class Workspace {
 			this.data.wanted = Math.max(this.data.wanted, sequence);
 			this.schedule();
 		});
-		window.pages.onClose(async () => {
+		window.pages.onClose(async (switching) => {
 			// Until list and layout load, no editor can have accepted input.
 			// Closing cancels startup and leaves the last saved view intact.
 			if (!this.loaded) {
@@ -719,7 +732,7 @@ export class Workspace {
 				settingsSaved &&
 				repliesSaved &&
 				!(inFlight && (this.failure || this.notice)) &&
-				pagesSaved
+				(pagesSaved || (switching && (await this.drafts.preserveOffline())))
 			) {
 				if (await this.remember()) return true;
 			}
@@ -1247,9 +1260,17 @@ export class Workspace {
 			this.accept(result);
 			const layout = result.layout;
 			if (layout?.choice) this.spaces[0].choice = layout.choice;
+			const machines = window.pages.machines?.();
+			if (machines && machines.active !== "Local")
+				this.spaces[0].choice = {
+					...this.spaces[0].choice,
+					name: `All on ${machines.active}`,
+				};
 			await this.navigation.load(
 				layout,
-				!!layout?.spaces?.length || !!layout?.second,
+				(machines?.choices.length ?? 0) > 1 ||
+					!!layout?.spaces?.length ||
+					!!layout?.second,
 			);
 			for (const saved of layout?.spaces ?? []) {
 				const view = new Navigation(() => this.pages);

@@ -5,6 +5,8 @@ use crate::conversations::cli::Bound;
 pub struct Publication {
     pub agent: Option<(String, Bound, Option<String>)>,
     pub reason: Option<String>,
+    #[serde(default)]
+    pub request: Option<String>,
 }
 
 impl Publication {

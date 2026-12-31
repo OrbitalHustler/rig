@@ -45,7 +45,14 @@ function reviewWindow(turns, observed) {
 	return { to };
 }
 
-function pipeline({ profile, run, closing = () => false, execute, signal }) {
+function pipeline({
+	profile,
+	storage,
+	run,
+	closing = () => false,
+	execute,
+	signal,
+}) {
 	function available() {
 		check(!signal.aborted && !closing());
 	}
@@ -62,6 +69,7 @@ function pipeline({ profile, run, closing = () => false, execute, signal }) {
 		return JSON.parse(stdout);
 	}
 	async function store(operation) {
+		if (storage) return storage(operation);
 		const reply = await request(
 			"rig-core",
 			["bridge", join(profile, "pages.sqlite")],
@@ -199,7 +207,13 @@ function pipeline({ profile, run, closing = () => false, execute, signal }) {
 	return { available, store, snapshot, review, source };
 }
 
-module.exports = function createJournal({ profile, run, closing, execute }) {
+module.exports = function createJournal({
+	profile,
+	storage,
+	run,
+	closing,
+	execute,
+}) {
 	const controller = new AbortController();
 	const { signal } = controller;
 	const active = new Set();
@@ -207,6 +221,7 @@ module.exports = function createJournal({ profile, run, closing, execute }) {
 	let linkWrite;
 	const { available, store, snapshot, review, source } = pipeline({
 		profile,
+		storage,
 		run,
 		closing,
 		execute,

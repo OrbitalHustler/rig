@@ -43,13 +43,17 @@ fn start(b: &Budget, root: &Path, cli: &str) -> Result<()> {
         .replace('"', "\\\"");
     let id = crate::uuid()?;
     let mut cmd = command("/usr/bin/systemd-run")?;
+    // systemd 252 lacks --expand-environment. Only the executable path
+    // varies in ExecStart. Fail closed on older managers if it contains '$'.
+    if cli.contains('$') {
+        cmd.arg("--expand-environment=no");
+    }
     cmd.env("CODEX_HOME", root)
         .args([
             "--user",
             "--quiet",
             "--collect",
             "--service-type=exec",
-            "--expand-environment=no",
             "--property=ExitType=cgroup",
             "--property=TimeoutStopSec=180s",
             "--property=UnsetEnvironment=HC_SCOPE HC_TERMINAL_ID HC_TERMINAL_SOCKET HERDR_PANE_ID \

@@ -16,6 +16,7 @@ pub(super) const USAGE: &str = "rig page VERB [ID] --profile DIR [OPTIONS]
   restore ID --tree-version N
 Create, append and write read UTF-8 stdin through EOF, including empty input.
 Use rig node as an alias. Add --reason TEXT to create, append, write or revert (required for Rig agents).
+Use --request-id UUID on mutations to recover a lost reply with identical arguments and input.
 Use revision from read, treeVersion and undo ID from tree.";
 
 fn number(text: &str, name: &str, minimum: i64) -> Result<i64> {
@@ -25,7 +26,13 @@ fn number(text: &str, name: &str, minimum: i64) -> Result<i64> {
         .with_context(|| format!("Invalid {name}"))
 }
 
-pub(super) fn parse(args: &[&str]) -> Result<(PathBuf, PageCommand, Option<String>)> {
+pub(super) struct Input {
+    pub profile: PathBuf,
+    pub command: PageCommand,
+    pub reason: Option<String>,
+    pub request: Option<String>,
+}
+pub(super) fn parse(args: &[&str]) -> Result<Input> {
     let mut args = args.iter().copied();
     let verb = args.next().context(USAGE)?;
     let id = match verb {
@@ -34,6 +41,11 @@ pub(super) fn parse(args: &[&str]) -> Result<(PathBuf, PageCommand, Option<Strin
         | "restore" => Some(number(args.next().context(USAGE)?, "page ID", 1)?),
         _ => bail!(USAGE),
     };
+    let mut request = None;
+    let mutation = matches!(
+        verb,
+        "create" | "append" | "write" | "revert" | "move" | "delete" | "restore"
+    );
     let mut profile = None;
     let mut root = None;
     let mut depth = None;
@@ -49,6 +61,11 @@ pub(super) fn parse(args: &[&str]) -> Result<(PathBuf, PageCommand, Option<Strin
             .next()
             .with_context(|| format!("Missing value for {flag}"))?;
         match (verb, flag) {
+            (_, "--request-id")
+                if mutation && request.is_none() && rig_pages::valid_uuid(value) =>
+            {
+                request = Some(value.to_owned())
+            }
             (_, "--profile") if profile.is_none() && !value.is_empty() => {
                 profile = Some(PathBuf::from(value))
             }
@@ -128,5 +145,13 @@ pub(super) fn parse(args: &[&str]) -> Result<(PathBuf, PageCommand, Option<Strin
         },
         _ => bail!(USAGE),
     };
-    Ok((profile, command, reason))
+    if mutation && request.is_none() {
+        request = Some(rig_pages::uuid()?);
+    }
+    Ok(Input {
+        profile,
+        command,
+        reason,
+        request,
+    })
 }

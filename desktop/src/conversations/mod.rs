@@ -1,3 +1,4 @@
+pub(crate) mod assets;
 mod beginning;
 mod bookkeeper;
 mod bridge;

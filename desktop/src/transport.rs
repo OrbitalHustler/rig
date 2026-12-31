@@ -109,6 +109,8 @@ pub enum Header {
     ListV1(Profile),
     #[serde(rename = "window")]
     Window(Profile),
+    #[serde(rename = "relay_v1")]
+    Relay(Profile),
     #[serde(rename = "pages")]
     Pages(Profile),
     #[serde(rename = "read")]
@@ -188,6 +190,7 @@ impl Header {
     pub fn profile(&self) -> &Profile {
         match self {
             Self::Window(profile)
+            | Self::Relay(profile)
             | Self::ListV1(profile)
             | Self::Pages(profile)
             | Self::Read(profile) => profile,
@@ -327,7 +330,10 @@ pub enum StoragePeer {
 pub async fn storage_peer(socket: &UnixStream, header: &Header) -> Result<StoragePeer> {
     let process = pin(socket)?;
     let pid = peer(socket)?.context("Missing peer")?;
-    let role = if let Header::Window(profile) = header {
+    let role = if matches!(header, Header::Relay(_)) {
+        sibling(pid, "rig")?;
+        StoragePeer::Window
+    } else if let Header::Window(profile) = header {
         let exe = std::env::current_exe()?;
         let electron = exe
             .ancestors()
@@ -436,7 +442,7 @@ pub const READ_LIMIT: usize = 8 * 1024 * 1024;
 impl Header {
     pub fn payload_limit(&self) -> Option<usize> {
         match self {
-            Self::Window(_) | Self::ListV1(_) => None,
+            Self::Window(_) | Self::Relay(_) | Self::ListV1(_) => None,
             Self::Read(_) => Some(64 * 1024),
             Self::Pages(_) => Some(PAGE_LIMIT),
         }
@@ -445,7 +451,7 @@ impl Header {
     fn limit(&self) -> usize {
         match self {
             Self::ListV1(_) => LIST_LIMIT,
-            Self::Window(_) | Self::Pages(_) => TREE_LIMIT,
+            Self::Window(_) | Self::Relay(_) | Self::Pages(_) => TREE_LIMIT,
             Self::Read(_) => READ_LIMIT,
         }
     }
@@ -606,38 +612,79 @@ pub(crate) fn greet_window(dir: &Path) -> Result<()> {
     let socket = std::os::unix::net::UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
     socket.set_nonblocking(true)?;
     crate::runtime()?.block_on(async {
-        let deadline = Instant::now() + Duration::from_secs(4);
         let mut socket = UnixStream::from_std(socket)?;
-        let process = pin(&socket)?;
-        let pid = peer(&socket)?;
-        tokio::time::timeout_at(deadline, async {
-            send(
-                &mut socket,
-                &Request {
-                    id: crate::uuid()?,
-                    header: Header::Window(profile.clone()),
-                },
-            )
-            .await?;
-            let owner: Owner = frame(&mut socket).await?;
-            verify_owner(&owner, pid, &profile)?;
-            live(&process)?;
-            let reader = crate::RollbackReader::open(dir)?;
-            let grant = write_grant(&profile)?;
-            let mut phase = Failure::NotDispatched;
-            prove(
-                &mut socket,
-                reader.file(),
-                Some(&grant),
-                deadline,
-                &mut phase,
-            )
-            .await?;
-            ensure!(socket.read_u8().await? == b'W', "Window greeting refused");
-            Ok(())
-        })
-        .await?
+        greet(&mut socket, Header::Window(profile), crate::uuid()?).await
     })
+}
+
+async fn greet(socket: &mut UnixStream, header: Header, id: String) -> Result<()> {
+    let profile = header.profile().clone();
+    let dir = &profile.path;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let process = pin(socket)?;
+    let pid = peer(socket)?;
+    tokio::time::timeout_at(deadline, async {
+        send(socket, &Request { id, header }).await?;
+        let owner: Owner = frame(socket).await?;
+        verify_owner(&owner, pid, &profile)?;
+        live(&process)?;
+        let reader = crate::RollbackReader::open(dir)?;
+        let grant = write_grant(&profile)?;
+        let mut phase = Failure::NotDispatched;
+        prove(socket, reader.file(), Some(&grant), deadline, &mut phase).await?;
+        ensure!(socket.read_u8().await? == b'W', "Window greeting refused");
+        Ok(())
+    })
+    .await?
+}
+
+// SSH transports only the framed stream. All descriptor proofs stay on the host.
+pub fn relay(dir: &Path) -> Result<()> {
+    use std::io::Write;
+    let profile = Profile::open(dir)?;
+    let mut socket = crate::runtime()?.block_on(async {
+        let mut socket = UnixStream::connect(address(&profile)).await?;
+        let client = std::env::var("RIG_RELAY_CLIENT").unwrap_or(crate::uuid()?);
+        ensure!(crate::valid_uuid(&client));
+        greet(&mut socket, Header::Relay(profile), client).await?;
+        Ok::<_, anyhow::Error>(socket.into_std()?)
+    })?;
+    socket.set_nonblocking(false)?;
+    // Concurrent first connections must observe the same durable identity.
+    let control = dir.join(".control");
+    let path = control.join("relay-id");
+    if !path.try_exists()? {
+        let mut tmp = tempfile::NamedTempFile::new_in(&control)?;
+        tmp.write_all(crate::uuid()?.as_bytes())?;
+        tmp.as_file().sync_all()?;
+        if let Err(e) = tmp.persist_noclobber(&path)
+            && e.error.kind() != io::ErrorKind::AlreadyExists
+        {
+            return Err(e.into());
+        }
+        fs::File::open(&control)?.sync_all()?;
+    }
+    let identity = fs::read_to_string(path)?;
+    ensure!(crate::valid_uuid(&identity));
+    let mut output = fs::File::from(io::stdout().as_fd().try_clone_to_owned()?);
+    output.write_all(b"RIG1")?;
+    output.write_all(identity.as_bytes())?;
+    let mut upstream = socket.try_clone()?;
+    std::thread::spawn(move || {
+        let _ = io::copy(&mut io::stdin().lock(), &mut upstream);
+        let _ = upstream.shutdown(std::net::Shutdown::Write);
+    });
+    // io::copy may buffer small replies until EOF when writing to a File.
+    // A live window waits for each reply before sending its next request.
+    let mut buffer = [0; 32768];
+    loop {
+        let n = std::io::Read::read(&mut socket, &mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        output.write_all(&buffer[..n])?;
+    }
+    Ok(())
 }
 
 #[tokio::test]

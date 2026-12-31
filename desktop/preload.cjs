@@ -7,6 +7,13 @@ contextBridge.exposeInMainWorld("diagnostics", {
 	retry: () => ipcRenderer.invoke("diagnostics:retry"),
 });
 contextBridge.exposeInMainWorld("pages", {
+	onMachines: (listen) => {
+		const changed = (_, state) => listen(state);
+		ipcRenderer.on("machinesChanged", changed);
+		return () => ipcRenderer.off("machinesChanged", changed);
+	},
+	machines: () => ipcRenderer.sendSync("machines"),
+	machine: (name) => ipcRenderer.send("machine", name),
 	preview: (op, value, cwd) => ipcRenderer.invoke("preview", op, value, cwd),
 	models: (provider, key) => ipcRenderer.invoke("models", provider, key),
 	workspaces: (refresh) => ipcRenderer.invoke("workspaces", refresh),
@@ -55,18 +62,20 @@ contextBridge.exposeInMainWorld("pages", {
 		ipcRenderer.on("change", (_event, sequence) => changed(sequence));
 	},
 	list: () => ipcRenderer.invoke("list"),
+	note: (owner, edit) => ipcRenderer.invoke("note", owner, edit),
 	nodeDraft: (draft) => ipcRenderer.invoke("nodeDraft", draft),
 	remember: (layout) => ipcRenderer.invoke("remember", layout),
 	change: (request) => ipcRenderer.invoke("change", request),
 	create: (request) => ipcRenderer.invoke("create", request),
 	nodeGit: (request) => ipcRenderer.invoke("nodeGit", request),
+	transferFile: (node, path) => ipcRenderer.invoke("transferFile", node, path),
 	nodeFiles: (request) => ipcRenderer.invoke("nodeFiles", request),
 	living: (request) => ipcRenderer.invoke("living", request),
 	pageHistory: (command) => ipcRenderer.invoke("pageHistory", command),
 	save: (page) => ipcRenderer.invoke("save", page),
 	onClose: (drain) => {
-		ipcRenderer.on("close", async () =>
-			ipcRenderer.send("drained", await drain()),
+		ipcRenderer.on("close", async (_, switching) =>
+			ipcRenderer.send("drained", await drain(switching)),
 		);
 		ipcRenderer.send("close-handler");
 	},

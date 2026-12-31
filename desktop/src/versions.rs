@@ -119,6 +119,9 @@ const MIGRATIONS: &[(usize, Migration)] = &[
         db.execute_batch(include_str!("migrations/26.sql"))?;
         track(db, "document_events")
     }),
+    (27, |db, _| {
+        db.execute_batch(include_str!("migrations/27.sql"))
+    }),
 ];
 
 fn track(db: &Connection, table: &str) -> rusqlite::Result<()> {
@@ -327,6 +330,13 @@ pub(crate) fn prepare_restore(current: &Path, copy: &Path) -> Result<Value> {
     let before = version(&saved)?;
     let after = version(&tx)?;
     let mut count = 0_i64;
+    if before >= 27 && after < 27 {
+        count += saved.query_one(
+            "SELECT count(*) FROM conversation_note WHERE body!=''",
+            [],
+            |r| r.get::<_, i64>(0),
+        )?;
+    }
     if before >= 21 && after < 21 {
         count += saved.query_one("SELECT count(*) FROM node_draft", [], |r| {
             r.get::<_, i64>(0)
@@ -612,6 +622,30 @@ mod tests {
         assert!(!db.table_exists(None, "conversation_names")?);
         db.pragma_update(None, "max_page_count", 1000)?;
         startup(&mut db)
+    }
+
+    #[test]
+    fn remote_upgrade_preserves_living_document_events() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        through(&db, 26)?;
+        db.execute_batch(
+            "INSERT INTO pages(id,token) VALUES(1,'document');
+             INSERT INTO document_events VALUES(1,1,123,'{}');",
+        )?;
+        startup(&mut db)?;
+        check_schema(&db)?;
+        assert_eq!(
+            db.query_one(
+                "SELECT event FROM document_events WHERE node=1 AND position=1",
+                [],
+                |r| r.get::<_, String>(0)
+            )?,
+            "{}"
+        );
+        for table in ["conversation_note", "page_receipt"] {
+            assert!(db.table_exists(None, table)?);
+        }
+        Ok(())
     }
 
     #[test]
