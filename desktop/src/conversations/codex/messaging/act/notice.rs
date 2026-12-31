@@ -209,6 +209,37 @@ pub(crate) fn follow_up(store: &CoreStore, db: &mut Connection, rig: &str) -> Re
     if lane.stopping.lock().unwrap().as_ref() == Some(&current.view) {
         return Ok(());
     }
+    // A resume can itself trigger dashboard changes. Retry failed checks
+    // on the repair interval, without delaying interrupts or newer mail.
+    let running = current.running;
+    if running
+        && lane
+            .failed_check
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|(id, through, at)| {
+                id == &turn
+                    && *through == last
+                    && at.elapsed() < crate::conversations::codex::listener::REPAIR
+            })
+    {
+        return Ok(());
+    }
+    let result = deliver_follow_up(store, db, rig, current, &turn, last);
+    *lane.failed_check.lock().unwrap() =
+        (running && result.is_err()).then(|| (turn, last, std::time::Instant::now()));
+    result
+}
+
+fn deliver_follow_up(
+    store: &CoreStore,
+    db: &mut Connection,
+    rig: &str,
+    current: Current,
+    turn: &str,
+    last: i64,
+) -> Result<()> {
     let mut s = lane::session(&current.binding)?;
     s.workspace(db, rig)?;
     let send = Send {
@@ -223,13 +254,12 @@ pub(crate) fn follow_up(store: &CoreStore, db: &mut Connection, rig: &str) -> Re
         text: String::new(),
     };
     let mut checked = current;
-    s.prepare(&send, &mut checked)?;
     if checked.running {
         // Parallel calls form a single step. Wait for the final result.
         let mut busy = false;
         s.client.pages(
             &s.budget, "thread/items/list",
-            json!({"threadId":s.binding.thread,"turnId":turn,"sortDirection":"desc","deferOutput":true,"deferImages":true}),
+            json!({"threadId":s.binding.thread,"turnId":turn,"sortDirection":"desc","deferOutput":crate::conversations::codex::deferred_output(),"deferImages":true}),
             |page| {
                 for entry in page["data"].as_array().context("Missing items")? {
                     let item = &entry["item"];
@@ -246,10 +276,11 @@ pub(crate) fn follow_up(store: &CoreStore, db: &mut Connection, rig: &str) -> Re
             return Ok(());
         }
     }
+    s.prepare(&send, &mut checked)?;
     let permit = store.see.deciding(|live| {
         ensure!(
             live.watch(rig) == rig_rules::Watch::Current
-                && live.follow_up.get(rig) == Some(&(turn, last)),
+                && live.follow_up.get(rig) == Some(&(turn.to_owned(), last)),
             "Follow-up changed"
         );
         claim(

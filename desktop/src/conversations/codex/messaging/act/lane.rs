@@ -22,6 +22,7 @@ pub(crate) struct Lane {
     pub(crate) stream: Mutex<Option<(String, u64)>>,
     pub watching_tools: std::sync::atomic::AtomicBool,
     pub wake_pending: std::sync::atomic::AtomicBool,
+    pub(super) failed_check: Mutex<Option<(String, i64, std::time::Instant)>>,
     pub(super) stopping: Mutex<Option<View>>,
 }
 impl Lanes {

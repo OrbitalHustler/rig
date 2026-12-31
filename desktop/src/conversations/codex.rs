@@ -82,6 +82,10 @@ impl std::fmt::Display for MissingAnchor {
     }
 }
 impl std::error::Error for MissingAnchor {}
+fn deferred_output() -> Value {
+    json!({"commandExecution":true,"mcpToolCall":true})
+}
+
 fn result(mut reply: Value) -> Result<Value> {
     if reply["error"]["code"] == -32602
         && reply["error"]["message"]

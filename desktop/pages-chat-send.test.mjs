@@ -1060,7 +1060,8 @@ for (const stop of [true, false])
 						(c) =>
 							c.method === "thread/items/list" &&
 							c.params.turnId === turn.id &&
-							c.params.deferOutput,
+							c.params.deferOutput?.commandExecution &&
+							c.params.deferOutput?.mcpToolCall,
 					),
 				)
 				.toBe(true);
@@ -1079,3 +1080,43 @@ for (const stop of [true, false])
 		await expect(win.locator(".queued-followups")).toHaveCount(0);
 		await d.close();
 	});
+
+test("Rejected tool checks cannot loop on dashboard changes or lose the queue", async (t) => {
+	const { win, d, daemon, later, end } = await busyConversation(t);
+	const [thread] = daemon.threads.values();
+	const turn = thread.turns[0];
+	let checks = 0;
+	daemon.rejectItems = (p) => {
+		if (
+			p.turnId !== turn.id ||
+			!p.deferOutput ||
+			p.limit !== 100 ||
+			p.sortDirection !== "desc"
+		)
+			return false;
+		checks++;
+		return true;
+	};
+	await win.evaluate(() => window.pages.pauseWakes(false));
+	await later("Keep this safe");
+	daemon.notify("item/completed", {
+		threadId: thread.id,
+		turnId: turn.id,
+		item: { id: "tool", type: "commandExecution", status: "completed" },
+	});
+	await expect.poll(() => checks).toBeGreaterThan(0);
+	for (const paused of [false, true, false, true])
+		await win.evaluate((p) => window.pages.pauseWakes(p), paused);
+	await expect(win.locator(".queued-followups")).toContainText(
+		"Keep this safe",
+	);
+	daemon.add = (p, reply) => reply({ queuedSubmission: { ...p, id: "idle" } });
+	end();
+	await expect(win.locator(".queued-followups")).toHaveCount(0);
+	assert.equal(checks, 1);
+	assert.equal(
+		daemon.calls.filter((c) => c.method === "thread/queue/add").length,
+		1,
+	);
+	await d.close();
+});

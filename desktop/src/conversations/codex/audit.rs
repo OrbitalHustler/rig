@@ -26,7 +26,7 @@ async fn history(client: &mut Client, job: &Job) -> Result<Vec<Message>> {
     let mut overlap = None;
     loop {
         let page=client.call("thread/items/list",json!({"threadId":job.thread,"sortDirection":"desc",
-            "cursor":cursor,"limit":64,"deferImages":true,"deferOutput":{"commandExecution":true,"mcpToolCall":true}})).await?;
+            "cursor":cursor,"limit":64,"deferImages":true,"deferOutput":crate::conversations::codex::deferred_output()})).await?;
         for row in page["data"].as_array().context("Missing history")? {
             let i = &row["item"];
             let text = match i["type"].as_str() {

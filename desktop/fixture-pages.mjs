@@ -532,6 +532,17 @@ async function sharedDaemon(t, home) {
 					return fixture.image(params, send);
 				case "thread/items/read":
 				case "thread/items/list": {
+					if (
+						typeof params.deferOutput === "boolean" ||
+						fixture.rejectItems?.(params)
+					) {
+						return socket.send(
+							JSON.stringify({
+								id,
+								error: { code: -32602, message: "Invalid thread item options" },
+							}),
+						);
+					}
 					if (params.itemIds && !params.deferOutput) {
 						fixture.details.push(() => send({ data: [] }));
 						return;

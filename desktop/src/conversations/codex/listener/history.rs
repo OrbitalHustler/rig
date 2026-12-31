@@ -123,7 +123,7 @@ fn filtered(
                 "thread/items/list",
                 json!({
                     "threadId":thread,"turnId":turn,"cursor":after,"sortDirection":"asc","limit":64,
-                    "deferImages":true,"deferOutput":{"commandExecution":true,"mcpToolCall":true}
+                    "deferImages":true,"deferOutput":crate::conversations::codex::deferred_output()
                 }),
             )?;
             for entry in result["data"].as_array_mut().context("Missing items")? {
@@ -243,7 +243,7 @@ pub(in crate::conversations::codex) fn slice(
             let anchor = boundary
                 .and_then(|e| e.item.as_ref())
                 .map(|item| json!({"type":"item","itemId":item}));
-            let mut request = json!({"threadId":thread,"turnId":turn,"deferImages":true,"deferOutput":{"commandExecution":true,"mcpToolCall":true}});
+            let mut request = json!({"threadId":thread,"turnId":turn,"deferImages":true,"deferOutput":crate::conversations::codex::deferred_output()});
             let mut entries = vec![];
             let mut query = request.clone();
             request["sortDirection"] = json!(if asc { "asc" } else { "desc" });
