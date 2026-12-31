@@ -14,7 +14,6 @@ export function ReadyChat({
 	middle,
 	close,
 	links,
-	expand,
 }: {
 	workspace: Workspace;
 	row: Conversation;
@@ -23,7 +22,6 @@ export function ReadyChat({
 	middle: boolean;
 	close: () => void;
 	links?: ReactNode;
-	expand: () => void;
 }) {
 	const form = workspace.beginning(row.key);
 	const takeover = useEditor(`chat/${row.key}`);
@@ -81,11 +79,7 @@ export function ReadyChat({
 			<div className="reader">
 				{(!inline || middle) && (
 					<div className="chat-bar read-header">
-						<button
-							type="button"
-							className="chat-fold"
-							onClick={middle ? close : expand}
-						>
+						<button type="button" className="chat-fold" onClick={close}>
 							{row.name ?? provider} #{row.number} · Ready
 						</button>
 						<button

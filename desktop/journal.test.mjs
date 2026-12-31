@@ -6,6 +6,7 @@ import { expect } from "@playwright/test";
 import { openRenderer } from "./renderer-fixture.mjs";
 
 function fixture({
+	restored,
 	sidebar,
 	homes,
 	unnamed,
@@ -495,7 +496,7 @@ function fixture({
 		const list = window.pages.list;
 		window.pages.list = async () => ({
 			...(await list()),
-			layout: { ...view, spaces },
+			layout: { ...view, spaces, ...restored },
 		});
 	}
 	if (inside) {
@@ -1656,8 +1657,7 @@ test("Here now unfolds one row in place and keeps its neighbours available", asy
 	await heads.last().press("Enter");
 	await expect(list.locator(".chat")).toHaveCount(0);
 	await heads.first().dblclick();
-	await expect(page.locator('.chat[data-middle="true"]')).toBeVisible();
-	await page.getByRole("button", { name: "Back", exact: true }).click();
+	await expect(page.locator('.chat[data-middle="true"]')).toHaveCount(0);
 	await expect(
 		items.first().locator('.chat[data-middle="false"]'),
 	).toBeVisible();
@@ -1681,10 +1681,7 @@ test("double click follows the lower row even when unfolding scrolls it", async 
 	await expect(head).toBeInViewport({ ratio: 1 });
 	const { x, y, height } = await head.boundingBox();
 	await page.mouse.dblclick(x + 35, y + height / 2, { delay: 60 });
-	await expect(page.locator('.chat[data-middle="true"]')).toContainText(
-		"Codex #11",
-	);
-	await page.getByRole("button", { name: "Back", exact: true }).click();
+	await expect(page.locator('.chat[data-middle="true"]')).toHaveCount(0);
 	await expect(row.locator('.chat[data-middle="false"]')).toBeVisible();
 	await expect(head).toBeInViewport({ ratio: 1 });
 	assert.deepEqual(errors, []);
@@ -3177,7 +3174,9 @@ test("Conversation sidebar keeps home branches stable across spaces and attentio
 	await expect(
 		p.locator(".here .session-open[aria-expanded=true]"),
 	).toContainText("Keyboard shortcuts");
-	await p.getByRole("button", { name: "Open in middle", exact: true }).click();
+	await expect(
+		p.getByRole("button", { name: "Open in middle", exact: true }),
+	).toHaveCount(0);
 	await expect(
 		p.locator(".chat .composer-completion .chat-completion").first(),
 	).toHaveText("Mark done");
@@ -3235,6 +3234,50 @@ test("Conversation sidebar keeps home branches stable across spaces and attentio
 	assert.deepEqual(errors, []);
 });
 
+test("restored and background chats at the same Home keep their own drafts", async (t) => {
+	const { page: p, errors } = await openRenderer(
+		t,
+		{ width: 1350, height: 820 },
+		fixture,
+		{
+			reader: true,
+			teams: true,
+			extra: 7,
+			sidebar: true,
+			restored: {
+				selected: "chat:b",
+				tabs: [2, "chat:b"],
+				history: { back: ["dashboard", 2], forward: [] },
+			},
+		},
+	);
+	const title = p.getByLabel("Node title", { exact: true });
+	const selected = p.locator(".here .session-open[aria-expanded=true]");
+	const draft = p.locator(".here .chat textarea");
+	await expect(title).toHaveValue("Sidebar design");
+	await expect(selected).toContainText("Keyboard shortcuts");
+	await draft.fill("Original draft");
+	await p
+		.locator(".here .session-open")
+		.filter({ hasText: "Approve build" })
+		.click({ modifiers: ["Control"] });
+	await expect(draft).toHaveValue("Original draft");
+	await p.getByRole("tab", { name: "Approve build" }).click();
+	await expect(title).toHaveValue("Sidebar design");
+	await expect(selected).toContainText("Approve build");
+	await expect(draft).toHaveValue("");
+	await p
+		.locator(".here .session-open")
+		.filter({ hasText: "Keyboard shortcuts" })
+		.click();
+	await expect(draft).toHaveValue("Original draft");
+	await p.getByRole("button", { name: "Back", exact: true }).click();
+	await expect(p.locator('.db-row[data-id="2"] .db-name a')).toBeVisible();
+	await p.getByRole("button", { name: "Forward", exact: true }).click();
+	await expect(selected).toContainText("Keyboard shortcuts");
+	assert.deepEqual(errors, []);
+});
+
 test("sidebar workers use their own Home and Done opens the exact chat in a narrow layout", async (t) => {
 	const { page: p, errors } = await openRenderer(
 		t,
@@ -3285,12 +3328,13 @@ test("sidebar workers use their own Home and Done opens the exact chat in a narr
 	await p.getByRole("button", { name: "Design only", exact: true }).click();
 	await show.click();
 	await row("Layout review").click();
-	await expect(p.locator(".chat[data-middle=true]")).toBeVisible();
+	await expect(title).toHaveValue("Studio");
+	await expect(opened).toContainText("Layout review");
 	await expect(current).toHaveText("Layout review");
 	await expect(p.locator(".chat textarea")).toHaveValue(
 		"Keep this with the worker",
 	);
-	await expect(title).toHaveCount(0);
+	await expect(p.locator(".chat[data-middle=true]")).toHaveCount(0);
 	assert.deepEqual(errors, []);
 });
 
@@ -3594,10 +3638,13 @@ test("chat links follow the worker's own Home, respecting modifiers and space sc
 	await p.getByRole("button", { name: "Design only", exact: true }).click();
 	await row.click();
 	await link.click();
-	await expect(title).toHaveCount(0);
-	await expect(p.locator(".chat[data-middle=true] .chat-bar")).toContainText(
-		"Layout review",
-	);
+	await expect(title).toHaveValue("Studio");
+	await expect(
+		p.locator(".here .session-open[aria-expanded=true]"),
+	).toContainText("Layout review");
+	await expect(p.locator(".chat[data-middle=true]")).toHaveCount(0);
+	await p.getByRole("button", { name: "Nodes", exact: true }).click();
+	await expect(p.locator(".node-title a")).toHaveText(["Sidebar design"]);
 	assert.deepEqual(errors, []);
 });
 
@@ -3648,6 +3695,10 @@ test("a transfer lands on its exact message at Home or in its background tab, ne
 	await expect(tab).toHaveAttribute("aria-selected", "false");
 	await expect(title).toHaveValue("Claude support");
 	await tab.click();
+	await expect(title).toHaveValue("Architecture");
+	await expect(
+		p.locator(".here .session-open[aria-expanded=true]"),
+	).toContainText("Architect");
 	await expect(target).toContainText("Please send the paint code.");
 	await p.getByRole("button", { name: "Back", exact: true }).click();
 	await source.click();

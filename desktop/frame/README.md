@@ -20,7 +20,7 @@ Ctrl+K or + opens Finder. Empty shows spaces needing attention first, then other
 
 ## Opening and returning
 
-One function takes kind, ID, origin and modifier. Dashboard, sidebar and search select a matching middle in this space or create a tab. Ctrl or middle click stays behind. Conversations and Nodes are fixed dashboards. Select exactly one dashboard or tab. Within tabs, links open beside. Arrow, double click and Alt+click change the middle. A held pin stays left, links there change the middle. Alt+N starts beside or, from dashboards, in a tab.
+One function takes kind, ID, origin and modifier. Dashboard, sidebar and search select a matching middle in this space or create a tab. Ctrl or middle click stays behind. Conversations and Nodes are fixed dashboards. Select exactly one dashboard or tab. Within tabs, links open beside. Conversation rows act once per click sequence. Opening a chat keeps its Home on the left and that exact chat on the right, including when visiting a Home outside the current space. Only a missing or deleted Home permits standalone viewing. A held pin stays left, links there change the middle. Alt+N starts beside or, from dashboards, in a tab.
 
 Alt+C/V selects dashboards, Alt+1–9 tabs, Alt+W closes. Alt+Shift with digits or up/down changes space, Alt+backtick returns. Back and Forward restore visits including the right side. A fresh visit clears Forward. News and background opens leave history alone.
 
@@ -56,7 +56,7 @@ Use the desktop suite on a disposable profile. Check each path with the sidebar 
 - Write Markdown, undo an edit, open History and restore. Deny a save and recover the local draft. Keep the editor, selection and scroll when returning.
 - Find by title and number with Ctrl+K. Open in front and behind. Traverse Back and Forward and close a tab. Keep the saved slots through startup and branch restoration.
 - Enter Conversations, jump from For you, open All beside Nodes, reveal put-away conversations, check uncertain launches, Done and Undo.
-- Start Claude and Codex, choose a folder, link and import a chat, use its actions menu, open in Herdr, read Chat and Journal, follow journal links, write and recover a draft. Switch between beside and middle.
+- Start Claude and Codex, choose a folder, link and import a chat, use its actions menu, open in Herdr, read Chat and Journal, follow journal links, write and recover a draft. Check that a conversation opens beside its Home, including from a background tab.
 - Exercise minimize, maximize, restore and close, including a refused close. Keep recovery and incident menus reachable.
 
 ## Desktop 6b, spaces and named tabs

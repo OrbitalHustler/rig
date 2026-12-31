@@ -16,6 +16,7 @@ import { LinkAction } from "./journal";
 import { useJournalLinks } from "./journal-links";
 import { Marks } from "./marks";
 import type { Linked } from "./nodes/linked";
+import { RowAction } from "./RowAction";
 import { Summary } from "./summary";
 
 import type { Conversation, Provider, Reply, Workspace } from "./workspace";
@@ -225,7 +226,6 @@ export function Conversations({
 				places={workspace.navigation.reading}
 				settings={workspace.journals}
 				middle={!!middle}
-				expand={() => workspace.openChat(chat.key, "middle")}
 				journal={middle ? journals.has(middle) : !!panel?.journal}
 				showJournal={(value) =>
 					middle
@@ -356,8 +356,7 @@ export function Conversations({
 						setActions(row.key);
 					}}
 				>
-					<button
-						type="button"
+					<RowAction
 						className="session-open"
 						ref={(button) => {
 							if (button && !heading && refocus.current === row.key) {
@@ -393,7 +392,6 @@ export function Conversations({
 								return workspace.openChat(row.key, "middle", {
 									visit: visit.id,
 								});
-							if (e.detail === 1) workspace.firstChatClick = row.key;
 							toggle(row.key, expanded);
 						}}
 					>
@@ -442,7 +440,7 @@ export function Conversations({
 							)
 						)}
 						{waiting && <span className="team-attention">{waiting}</span>}
-					</button>
+					</RowAction>
 
 					{row.name && (
 						<span
@@ -466,16 +464,18 @@ export function Conversations({
 							Team{hidden && teamView(selectedCard.lines).needs > 0 ? " ●" : ""}
 						</button>
 					)}
-					{expanded && !member && (
-						<button
-							type="button"
-							className="chat-expand"
-							aria-label="Open in middle"
-							onClick={() => workspace.openChat(row.key, "middle")}
-						>
-							↗
-						</button>
-					)}
+					{expanded &&
+						!member &&
+						workspace.availableHome(row) === undefined && (
+							<button
+								type="button"
+								className="chat-expand"
+								aria-label="Open in middle"
+								onClick={() => workspace.openChat(row.key, "middle")}
+							>
+								↗
+							</button>
+						)}
 					{!(member && expanded) && (
 						<button
 							type="button"

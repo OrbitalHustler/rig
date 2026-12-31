@@ -43,7 +43,6 @@ function BoundChat({
 	links: neighbors,
 	places,
 	middle,
-	expand,
 	settings,
 	journal: requestedJournal,
 	showJournal,
@@ -59,7 +58,6 @@ function BoundChat({
 	links?: React.ReactNode;
 	places: Map<string, import("./conversation/Conversation").ReadingPlace>;
 	middle: boolean;
-	expand: () => void;
 	settings: JournalSettings;
 	journal: boolean;
 	showJournal: (value: boolean) => void;
@@ -246,14 +244,9 @@ function BoundChat({
 						type="button"
 						className="chat-fold"
 						aria-label={
-							middle
-								? "Return from conversation"
-								: "Show conversation in middle"
+							middle ? "Return from conversation" : "Close conversation panel"
 						}
-						onClick={(e) => {
-							if (middle) close();
-							else if (e.detail !== 1 || e.altKey) expand();
-						}}
+						onClick={close}
 					>
 						<Badge row={badge} />
 						<span>
@@ -274,12 +267,12 @@ function BoundChat({
 					>
 						<Icon name="close" />
 					</button>
-					{!middle && (
+					{!middle && workspace.availableHome(row) === undefined && (
 						<button
 							type="button"
 							className="chat-expand"
 							aria-label="Open in middle"
-							onClick={expand}
+							onClick={() => workspace.openChat(row.key, "middle")}
 						>
 							↗
 						</button>
@@ -374,7 +367,7 @@ function BoundChat({
 					/>
 					<JournalPane
 						key={id}
-						middle={middle}
+						primary={middle || page !== undefined}
 						workspace={workspace}
 						id={id}
 						settings={settings}

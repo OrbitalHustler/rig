@@ -145,7 +145,7 @@ export const LinkAction = createContext<
 	((key: { rig: string; to: number }) => React.ReactNode) | null
 >(null);
 export function Journal({
-	middle,
+	primary,
 	workspace,
 	number,
 	connected,
@@ -161,7 +161,7 @@ export function Journal({
 	current?: Position;
 	onClose?: () => void;
 	onMessages?: (open: boolean) => void;
-	middle: boolean;
+	primary: boolean;
 	workspace: Workspace;
 
 	id: string;
@@ -171,7 +171,7 @@ export function Journal({
 	jump: (turn: string, item?: string) => void;
 }) {
 	const [view, setView] = useState<View>(
-		middle && workspace.departure?.key === id ? "Actions" : "Story",
+		primary && workspace.departure?.key === id ? "Actions" : "Story",
 	);
 	const [search, setSearch] = useState("");
 	const query = search.trim().toLowerCase();
@@ -335,7 +335,7 @@ export function Journal({
 	}, [selected, query]);
 	useLayoutEffect(() => {
 		const target = workspace.departure;
-		if (!middle || target?.key !== id || !snapshot) return;
+		if (!primary || target?.key !== id || !snapshot) return;
 		if (view !== "Actions" || search) {
 			setView("Actions");
 			setSearch("");
@@ -349,7 +349,7 @@ export function Journal({
 			line.focus();
 			line.scrollIntoView({ block: "center" });
 		}
-	}, [workspace, snapshot, middle, id, view, search]);
+	}, [workspace, snapshot, primary, id, view, search]);
 	return (
 		<>
 			{source && <Source id={id} entry={source} back={() => open(undefined)} />}

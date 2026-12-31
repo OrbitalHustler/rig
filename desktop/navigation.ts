@@ -350,6 +350,23 @@ export class Navigation {
 		}
 		if (typeof id === "number") this.reveal(id);
 	}
+	// A background chat tab holds the exact chat until activation, even if
+	// another chat at the same Home is open. Resolve it without a Back loop.
+	followHome(home: number) {
+		const chat = this.middle;
+		if (!chat) return;
+		const state = this.state;
+		const tabs = state.tabs;
+		const i = tabs.indexOf(`chat:${chat}`);
+		if (i !== -1) tabs.splice(i, 1, ...(tabs.includes(home) ? [] : [home]));
+		state.selected = home;
+		const jump = this.transfers.get(chat);
+		if (jump) jump.destination = home;
+		const side = this.sides.get(`node/${home}`);
+		if (side) side.open = undefined;
+		this.panels.set(home, { key: chat, journal: this.journals.has(chat) });
+		this.visit(home);
+	}
 	open(id: Tab) {
 		this.send({ kind: "visit", to: id, background: true });
 	}

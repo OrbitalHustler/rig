@@ -51,20 +51,19 @@ export function Neighbors({
 	return (
 		<div className="neighbors">
 			{links.map((t) => (
-				<button
-					type="button"
+				<RowAction
 					key={key(t)}
 					onAuxClick={(e) => {
 						if (e.button === 1) w.openTarget(t, "background");
 					}}
 					onClick={(e) => {
-						const mode = openMode(e) ?? (e.detail > 1 ? "middle" : undefined);
+						const mode = openMode(e);
 						if (held || mode) w.openTarget(t, mode);
 						else w.beside(t, from);
 					}}
 				>
 					{t.name}
-				</button>
+				</RowAction>
 			))}
 		</div>
 	);
@@ -100,7 +99,6 @@ export function CompanionChat({
 				activity={w.see.status(row.number)}
 				journal={w.navigation.journals.has(row.key)}
 				showJournal={(open) => w.journal(row.key, open)}
-				expand={() => w.openChat(row.key, "middle")}
 				close={() => (held ? w.mark({ held: undefined }) : w.beside())}
 				links={
 					<Neighbors workspace={w} from={target} held={held} exclude={origin} />
@@ -141,13 +139,12 @@ export function Companions({
 		return (
 			<div className="companion" key={key(t)} data-open={open}>
 				<div className="companion-heading" data-chat={!!row}>
-					<button
-						type="button"
+					<RowAction
 						aria-expanded={open}
 						aria-label={t.name}
 						title={t.name}
 						onClick={(e) => {
-							const mode = openMode(e) ?? (e.detail > 1 ? "middle" : undefined);
+							const mode = openMode(e);
 							if (mode) w.openTarget(t, mode);
 							else w.beside(open ? undefined : t);
 						}}
@@ -162,7 +159,7 @@ export function Companions({
 						) : (
 							t.name
 						)}
-					</button>
+					</RowAction>
 					{from && (
 						<button
 							className="from"
@@ -175,7 +172,7 @@ export function Companions({
 						</button>
 					)}
 					<Marks target={t} where="card" />
-					{open && (
+					{open && (!row || w.availableHome(row) === undefined) && (
 						<button
 							type="button"
 							aria-label={`Open ${t.name} in middle`}

@@ -167,6 +167,8 @@ test("Working nodes keep overlapping stretches, return visits and a worker journ
 	if (await w.locator(".older button[aria-expanded=false]").count())
 		await w.locator(".older button").click();
 	await w.locator(".here .session-open").click();
+	await expect(d.title()).toHaveValue("Harbour");
+	await expect(w.locator(".here .journal-pane")).toBeVisible();
 	await expect(unknown).toBeFocused();
 	await click("Close journal");
 	await click("Working nodes");

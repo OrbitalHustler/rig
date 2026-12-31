@@ -718,9 +718,8 @@ test("dashboard, pins, All and search open the exact resident at Home", async (t
 	await button("Back").click();
 	await expect(link).toBeFocused();
 	await link.click({ modifiers: ["Alt"] });
-	await expect(win.locator(".chat[data-middle=true] textarea")).toHaveValue(
-		"Check the last return train",
-	);
+	await atHome();
+	await expect(draft).toHaveValue("Check the last return train");
 	await button("Back").click();
 	await win
 		.locator("#pinned")
@@ -736,11 +735,15 @@ test("dashboard, pins, All and search open the exact resident at Home", async (t
 	await button("Back").click();
 	await expect(result).toBeVisible();
 	await result.dblclick({ delay: 60 });
-	await expect(win.locator(".chat[data-middle=true] textarea")).toHaveValue(
-		"Check the last return train",
-	);
-	await button("Back").click();
 	await atHome();
+	await expect(draft).toHaveValue("Check the last return train");
+	await expect(button("Open in middle")).toHaveCount(0);
+	await opened.dblclick({ delay: 55 });
+	await expect(d.title()).toHaveValue("Distances");
+	await expect(win.locator(".chat")).toHaveCount(0);
+	await win.locator(".here .session-open").filter({ hasText: name }).dblclick();
+	await atHome();
+	await expect(draft).toHaveValue("Check the last return train");
 	await button("Nodes").click();
 	await win.locator('.nodes [data-node="1"] a[href="#conversation/3"]').click();
 	await atHome();

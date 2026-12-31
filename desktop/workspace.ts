@@ -359,7 +359,15 @@ export class Workspace {
 		return this.data.working;
 	}
 	private render(mode?: "commit") {
-		for (const w of this.data.windows) w.paint(mode);
+		for (const w of this.data.windows) {
+			// Restored tabs, Back and close fallbacks can bypass openChat.
+			if (mode === "commit" && w.navigation.middle) {
+				const row = w.conversations.find((r) => r.key === w.navigation.middle);
+				const home = row && w.availableHome(row);
+				if (home !== undefined) w.navigation.followHome(home);
+			}
+			w.paint(mode);
+		}
 	}
 	get second() {
 		return this.data.windows[1] as Workspace | undefined;
@@ -908,10 +916,14 @@ export class Workspace {
 		this.navigation.rail.width = width;
 		this.render();
 	}
-	firstChatClick?: string;
+	// An outside Home is a visit, just like opening an outside node from search.
+	// It doesn't change space membership. Only a missing Home permits a standalone chat.
+	availableHome(row: Conversation) {
+		return row.home !== undefined && this.pages.some((p) => p.id === row.home)
+			? row.home
+			: undefined;
+	}
 	departure?: { key: string; visit: number };
-	// Only the requested chat's own Home in this space can replace the document.
-	// A list can still expand a chat without a Home in its existing reader.
 	openChat(
 		key: string,
 		mode?: OpenMode,
@@ -931,10 +943,7 @@ export class Workspace {
 		const row = this.conversations.find((r) => r.key === key);
 		if (!row || !(row.bound || row.ready)) return;
 		const nav = this.navigation;
-		const home =
-			!mode && row.home !== undefined && this.scope.ids.has(String(row.home))
-				? row.home
-				: undefined;
+		const home = mode === "background" ? undefined : this.availableHome(row);
 		if (transfer) {
 			const { turn, item, card } = transfer;
 			if (turn)
@@ -946,13 +955,13 @@ export class Workspace {
 				});
 			else nav.transfers.delete(key);
 		}
+		this.departure = visit === undefined ? undefined : { key, visit };
 		if (home !== undefined) {
 			nav.visit(home);
-			return this.panel(home, key, journal);
+			return this.panel(home, key, journal || visit !== undefined);
 		}
 		if (!mode && row.home === undefined && fallbackPanel !== undefined)
 			return this.panel(fallbackPanel, key, journal);
-		this.departure = visit === undefined ? undefined : { key, visit };
 		if (journal || visit !== undefined) nav.journals.add(key);
 		else if (transfer) nav.journals.delete(key);
 		if (mode === "background") nav.open(`chat:${key}`);
@@ -980,7 +989,10 @@ export class Workspace {
 	selectTab(tab: Tab) {
 		if (typeof tab === "number") this.select(tab);
 		else if (tab.startsWith("file:")) this.preview(tab.slice(5));
-		else this.openChat(tab.slice(5), "middle");
+		else if (this.canNavigate) {
+			this.navigation.visit(tab);
+			this.render("commit");
+		}
 	}
 	showConversations() {
 		if (!this.canNavigate) return;
