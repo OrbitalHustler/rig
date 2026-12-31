@@ -28,6 +28,7 @@ import { useEditor, Windows } from "./frame/windows";
 import { Icon } from "./icon";
 import { Incidents } from "./incidents";
 import { JournalRecovery } from "./journal-auto";
+import { Living } from "./living/Document";
 import { Actions, Marks } from "./marks";
 import type { ShowMenu } from "./node-tree";
 import { revealPage } from "./node-tree";
@@ -375,6 +376,9 @@ function NodeBody({
 								page={page}
 								disabled={passive}
 							/>
+							{!flank && !passive && (
+								<Living key={page.id} node={page.id} workspace={workspace} />
+							)}
 							<Marks target={target} />
 							{catalog !== undefined && (
 								<AppAction node={page.id} catalog={catalog} />

@@ -141,6 +141,7 @@ declare global {
 			act: import("./writing/session").ActBridge["act"];
 			nodeGit: import("./nodes/Git").ReadChanges;
 			nodeFiles: import("./nodes/files").ReadFiles;
+			living: import("./living/model").Read;
 			pageHistory: import("./page-history").HistoryRequests;
 			refreshNode(node: number): Promise<boolean>;
 			suggestTitles(request: {

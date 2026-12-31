@@ -665,6 +665,17 @@ function openWindow(diagnostics) {
 			request: { node, expanded, selected, prepare, known },
 		};
 	});
+	handle("living", ({ node, after, append }) => {
+		if (
+			!validPage(node) ||
+			!Number.isSafeInteger(after) ||
+			after < 0 ||
+			closing ||
+			process.env.RIG_INSTALL_TRIAL
+		)
+			throw Error("Document unavailable");
+		return { op: "living", node, after, append };
+	});
 	handle("pageHistory", (command) => ({ op: "pageHistory", command }));
 	handle("save", ({ id, parent, title, body, revision }) => ({
 		op: "save",

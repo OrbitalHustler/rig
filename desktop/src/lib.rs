@@ -1,5 +1,6 @@
 mod apps;
 mod conversations;
+mod living;
 mod pages;
 mod profile;
 mod storage;

@@ -115,6 +115,10 @@ const MIGRATIONS: &[(usize, Migration)] = &[
         }
         track(db, "node_input")
     }),
+    (26, |db, _| {
+        db.execute_batch(include_str!("migrations/26.sql"))?;
+        track(db, "document_events")
+    }),
 ];
 
 fn track(db: &Connection, table: &str) -> rusqlite::Result<()> {

@@ -1,0 +1,202 @@
+dialog.living {
+	width: 96vw;
+	height: 94vh;
+	max-width: 1660px;
+	max-height: none;
+	padding: 0;
+	border: 1px solid #494745;
+	border-radius: 12px;
+	background: #151718;
+	color: #dedfe3;
+	font:
+		15px / 1.55 DashboardInter,
+		system-ui,
+		sans-serif;
+	overflow: hidden;
+}
+.living::backdrop {
+	background: #090a0caa;
+}
+.living[open] {
+	display: flex;
+	flex-direction: column;
+}
+.living > header,
+.living-bar {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	justify-content: space-between;
+}
+.living > header {
+	padding: 12px 22px;
+	border-bottom: 1px solid #ffffff1f;
+}
+.living > header span {
+	margin-right: auto;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: #bbb7b0;
+}
+.living-grid {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) clamp(330px, 35%, 520px);
+	min-height: 0;
+	flex: 1;
+}
+.living-grid > main {
+	display: block;
+	background: #28241f;
+	color: #ece6dc;
+	padding: 30px clamp(18px, 4vw, 68px);
+	overflow: auto;
+	overflow-wrap: anywhere;
+	user-select: text;
+}
+.living-grid > aside {
+	padding: 20px;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	min-height: 0;
+	overflow: auto;
+}
+.living-grid > main section {
+	padding: 16px 0;
+	border-bottom: 1px solid #ffffff22;
+	margin-bottom: 16px;
+}
+.living-grid h1 {
+	font:
+		600 32px / 1.3 "Source Serif 4",
+		Georgia,
+		serif;
+}
+.living-grid h2 {
+	margin: 0;
+	font-size: 18px;
+}
+.living-start {
+	margin-top: 12vh;
+	max-width: 52ch;
+}
+.living button,
+.living select {
+	font: inherit;
+	font-size: 14px;
+	color: #b1cfff;
+	cursor: pointer;
+	border: 0;
+	border-radius: 6px;
+	padding: 7px 10px;
+	background: none;
+	text-align: left;
+}
+.living button:hover,
+.living button[aria-current="true"],
+.living select {
+	background: #293444;
+}
+.living button:disabled {
+	opacity: 0.55;
+	cursor: default;
+}
+.living button.living-primary {
+	background: #b1cfff;
+	color: #162334;
+	font-weight: 600;
+}
+.living textarea,
+.living input {
+	display: block;
+	background: #1d2125;
+	color: #eee;
+	width: 100%;
+	box-sizing: border-box;
+	resize: vertical;
+	border-radius: 8px;
+	border: 1px solid #ffffff26;
+	margin: 8px 0;
+	padding: 12px;
+	font: inherit;
+}
+.living textarea {
+	min-height: 90px;
+}
+.living-grid .document-preview {
+	padding: 10px 0;
+	margin: 0;
+	overflow: visible;
+	height: auto;
+}
+.living-grid .document-preview p {
+	margin: 6px 0;
+}
+.living-grid > main .living-proposal {
+	padding-left: 18px;
+	border-left: 3px solid #92bfff;
+}
+.living pre {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.living ins {
+	color: #b4f0c9;
+	background: #214b35;
+}
+.living del {
+	color: #ffb9ae;
+	background: #572c27;
+}
+.living small {
+	color: #b5b1aa;
+}
+.living-chat {
+	overflow: auto;
+	flex: 1 0 140px;
+	overflow-wrap: anywhere;
+	user-select: text;
+}
+.living .living-chat p,
+.living-chat blockquote {
+	white-space: pre-wrap;
+	margin: 6px 0 14px;
+}
+.living-chat blockquote {
+	padding-left: 10px;
+	border-left: 2px solid #97baff;
+	color: #b0bac9;
+}
+.living-list,
+.living-compose {
+	max-height: 28vh;
+	overflow: auto;
+	flex: none;
+}
+.living .living-list button,
+.living .living-compose > button {
+	display: block;
+	width: 100%;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.living [role="alert"] {
+	color: #ffb9ae;
+}
+@media (max-width: 760px) {
+	.living-grid {
+		grid-template-columns: 100%;
+		grid-template-rows: 48% 52%;
+	}
+	.living > header {
+		padding: 6px;
+	}
+	.living > header span {
+		display: none;
+	}
+	.living select {
+		max-width: 40vw;
+	}
+}

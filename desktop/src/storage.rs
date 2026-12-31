@@ -75,6 +75,11 @@ pub enum PageOperation {
     NodeFiles {
         request: conversations::node_files::Request,
     },
+    Living {
+        node: i64,
+        after: i64,
+        append: Option<Value>,
+    },
     PageHistory {
         command: PageCommand,
     },
@@ -136,6 +141,7 @@ impl PageOperation {
             Self::Command { .. } => "command",
             Self::NodeGit { .. } => "nodeGit",
             Self::NodeFiles { .. } => "nodeFiles",
+            Self::Living { .. } => "living",
             Self::PageHistory { .. } => "pageHistory",
             Self::NodeDraft { .. } => "nodeDraft",
             Self::Remember { .. } => "remember",
@@ -194,6 +200,7 @@ impl PageOperation {
                 Self::State { request } => role != StoragePeer::Window && request.allowed(role),
                 Self::Team { .. } | Self::Deliver(_) | Self::Command { .. } =>
                     role == StoragePeer::Cli,
+                Self::Living { .. } => role == StoragePeer::Window,
                 Self::PageHistory { command } =>
                     role == StoragePeer::Window
                         && matches!(
@@ -254,6 +261,11 @@ impl PageOperation {
             }
         })?;
         let value = match self {
+            Self::Living {
+                node,
+                after,
+                append,
+            } => crate::living::events(&mut pages.0, &store.see, node, after, append)?,
             Self::App(request) => request.execute(&mut pages.0)?,
             Self::NodeGit { .. } | Self::NodeFiles { .. } => unreachable!(),
             Self::Team { request, from } => return request.execute(store, &mut pages.0, from),

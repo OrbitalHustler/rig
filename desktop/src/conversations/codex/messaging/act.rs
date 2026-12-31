@@ -530,3 +530,24 @@ pub(crate) fn acknowledge_claude(
     live.submissions.remove(client);
     Ok(())
 }
+
+// Same Later intake as the regular composer, in the document transaction.
+// This composer does not own the ordinary chat draft.
+pub(crate) fn queue_document(
+    db: &Connection,
+    live: &Live,
+    rig: &str,
+    client: &str,
+    text: &str,
+) -> Result<()> {
+    let send = Send {
+        rig: rig.into(),
+        client: client.into(),
+        text: text.into(),
+        source: Source::Window,
+        mode: Mode::Later,
+        reply_to: None,
+    };
+    send.validate()?;
+    accept_words(db, live, &send, now_ms()?)
+}
