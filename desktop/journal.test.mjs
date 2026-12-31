@@ -3202,6 +3202,9 @@ test("Conversation sidebar keeps home branches stable across spaces and attentio
 	await list
 		.getByRole("button", { name: "Mark done Keyboard shortcuts" })
 		.click();
+	const done = list.getByRole("button", { name: "Recently done", exact: true });
+	await expect(done).toHaveAttribute("aria-expanded", "false");
+	await done.click();
 	await expect(
 		list.locator(".rail-section").last().locator("bdi").first(),
 	).toHaveText("Keyboard shortcuts");
@@ -3266,6 +3269,18 @@ test("sidebar workers use their own Home and Done opens the exact chat in a narr
 	await expect(current).toHaveText("Old result");
 	await expect(reply).toBeInViewport({ ratio: 1 });
 	await p.screenshot({ path: "artifacts/sidebar-home-done.png" });
+	const recent = rail.getByRole("button", {
+		name: "Recently done",
+		exact: true,
+	});
+	await recent.click();
+	await p.getByRole("button", { name: "Back", exact: true }).click();
+	await expect(opened).toContainText("Layout review");
+	await p.getByRole("button", { name: "Forward", exact: true }).click();
+	await expect(opened).toContainText("Old result");
+	await expect(recent).toHaveAttribute("aria-expanded", "false");
+	await recent.click();
+	await expect(current).toHaveText("Old result");
 	// Team membership and a visit keep the worker in scope, but its Home is outside.
 	await p.getByRole("button", { name: "Design only", exact: true }).click();
 	await show.click();

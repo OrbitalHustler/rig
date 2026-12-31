@@ -70,13 +70,11 @@ export function ConversationRail({
 		Array.from(chats.values()).find((c) => c.workers.includes(current));
 	const ownerId = owner ? owner.id : undefined;
 	const focus = current ? owner || current : undefined;
+	// Recently done is opened only by its own disclosure, never by selection.
 	const area =
 		focus &&
-		(needs.includes(focus)
-			? "Needs you"
-			: done.includes(focus)
-				? "Recently done"
-				: "Other conversations");
+		!done.includes(focus) &&
+		(needs.includes(focus) ? "Needs you" : "Other conversations");
 	const trail = focus?.path.map((n) => n.id).join("/") ?? "";
 	useLayoutEffect(() => {
 		if (!selected || !area) return;
