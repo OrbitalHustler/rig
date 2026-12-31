@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useState } from "react";
-import type { SeeEvent } from "./dashboard/contract";
+import { openMode, type SeeEvent } from "./dashboard/contract";
 import { date as day, Stamp } from "./date";
 import { Icon } from "./icon";
 import type { JournalEntry, Snapshot } from "./journal";
@@ -120,10 +120,9 @@ function ActionLine({
 						type="button"
 						title="Open worker journal"
 						aria-label="Open worker journal"
-						onClick={() => {
-							workspace.middle(id);
-							workspace.journal(id, true);
-						}}
+						onClick={(event) =>
+							workspace.openChat(id, openMode(event), { journal: true })
+						}
 					>
 						<Icon name="page" />
 					</button>

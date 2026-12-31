@@ -210,7 +210,12 @@ export class Navigation {
 	>();
 	readonly transfers = new Map<
 		string,
-		{ turn: string; item?: string; card?: string }
+		{
+			destination: number | "middle";
+			turn: string;
+			item?: string;
+			card?: string;
+		}
 	>();
 	readonly journals = new Set<string>();
 	readonly positions = new Map<number, Position & { body: string }>();

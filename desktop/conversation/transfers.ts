@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import type { OpenMode } from "../dashboard/contract";
 import type { Conversation, Workspace } from "../workspace";
 import type { Item, Turn } from "./contract";
 
@@ -24,7 +25,7 @@ export type TransferLink = {
 	name: string;
 	label: string;
 	text?: string;
-	follow: (background: boolean) => void;
+	follow: (mode?: OpenMode) => void;
 };
 
 export function withTransfers(
@@ -32,7 +33,7 @@ export function withTransfers(
 	key: string,
 	edges: Transfer[],
 	rows: Conversation[],
-	open: Workspace["openTransfer"],
+	open: Workspace["openChat"],
 	picked?: string,
 ): Turn[] {
 	const people = new Map(rows.map((row) => [row.key, row]));
@@ -84,14 +85,14 @@ export function withTransfers(
 							: `Worker · ${e.kind}`
 						: "From",
 				text: sent && result ? undefined : (e.body ?? undefined),
-				follow: (background) =>
-					open(
-						other.key,
-						sent ? (dest.received ?? undefined) : e.origin,
-						sent ? (dest.item ?? (direct ? dest.id : undefined)) : e.id,
-						background,
-						sent && dest.item ? dest.id : undefined,
-					),
+				follow: (mode) =>
+					open(other.key, mode, {
+						transfer: {
+							turn: sent ? (dest.received ?? undefined) : e.origin,
+							item: sent ? (dest.item ?? (direct ? dest.id : undefined)) : e.id,
+							card: sent && dest.item ? dest.id : undefined,
+						},
+					}),
 			};
 			if (!sent && e.item) {
 				const index = items.findIndex((i) => i.id === e.item);
@@ -133,7 +134,7 @@ export function useTransfers(
 	workspace: Workspace,
 	row: Conversation,
 	turns: Turn[],
-	middle: boolean,
+	destination: number | "middle" | undefined,
 	findTurn: (turn: string, item?: string) => void,
 	history: string,
 ) {
@@ -141,7 +142,10 @@ export function useTransfers(
 	const [data, set] = useState<{ key: string; edges: Transfer[] }>();
 	const pending = workspace.navigation.transfers;
 	const [picked, pick] = useState<string>();
-	const target = middle ? pending.get(key) : undefined;
+	// Held and companion readers have no destination. Only the requested
+	// panel or standalone tab may consume this jump, including after Back.
+	const jump = pending.get(key);
+	const target = jump?.destination === destination ? jump : undefined;
 	const rows = workspace.conversations;
 	// A delivery receipt can arrive after the provider history was rendered.
 	const request = useMemo(() => ({ key, history, rows }), [key, history, rows]);
@@ -174,7 +178,7 @@ export function useTransfers(
 						key,
 						data.edges,
 						rows,
-						workspace.openTransfer.bind(workspace),
+						workspace.openChat.bind(workspace),
 						picked,
 					)
 				: turns,

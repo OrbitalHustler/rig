@@ -1,5 +1,6 @@
 import { marked, type Token } from "marked";
 import { Fragment, memo, type ReactNode } from "react";
+import { openMode } from "../dashboard/contract";
 import { Open } from "../dashboard/TeamCard";
 import { full as exact } from "../date";
 import { ChatLink } from "../Previews";
@@ -172,9 +173,9 @@ function Transfer({ link }: { link: import("./transfers").TransferLink }) {
 			className="read-transfer"
 			data-picked={link.picked || undefined}
 			data-report={link.report || undefined}
-			onClick={(event) => link.follow(event.ctrlKey || event.metaKey)}
+			onClick={(event) => link.follow(openMode(event))}
 			onAuxClick={(event) => {
-				if (event.button === 1) link.follow(true);
+				if (event.button === 1) link.follow("background");
 			}}
 		>
 			<span aria-hidden="true">

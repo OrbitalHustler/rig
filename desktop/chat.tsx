@@ -3,7 +3,11 @@ import { Conversation as Reader } from "./conversation/Conversation";
 import { project, useLog } from "./conversation/talk";
 import { Badge } from "./dashboard/Badge";
 import { Completion } from "./dashboard/Completion";
-import type { Navigate, Conversation as Row } from "./dashboard/contract";
+import {
+	type Navigate,
+	openMode,
+	type Conversation as Row,
+} from "./dashboard/contract";
 import type { See } from "./dashboard/see";
 import { quiet } from "./dashboard/TeamCard";
 import { useSeconds } from "./date";
@@ -35,6 +39,7 @@ export function Chat(props: Parameters<typeof BoundChat>[0]) {
 function BoundChat({
 	workspace,
 	inline,
+	page,
 	links: neighbors,
 	places,
 	middle,
@@ -44,13 +49,13 @@ function BoundChat({
 	showJournal,
 	rows,
 	row,
-	openPeer,
 	see,
 	activity,
 	close,
 }: {
 	workspace: Workspace;
 	inline: boolean;
+	page?: number;
 	links?: React.ReactNode;
 	places: Map<string, import("./conversation/Conversation").ReadingPlace>;
 	middle: boolean;
@@ -60,7 +65,6 @@ function BoundChat({
 	showJournal: (value: boolean) => void;
 	rows: Conversation[];
 	row: Conversation;
-	openPeer: (key: string, where?: "background" | "middle") => void;
 	activity?: string;
 	see: See;
 	close: () => void;
@@ -161,7 +165,7 @@ function BoundChat({
 		workspace,
 		row,
 		projected,
-		middle,
+		middle ? "middle" : page,
 		findTurn,
 		writer.history,
 	);
@@ -222,7 +226,7 @@ function BoundChat({
 	}, [see.snapshot, rows, row]);
 	const follow: Navigate = (target, where) => {
 		const chat = rows.find((r) => String(r.number) === target.id);
-		if (chat) openPeer(chat.key, where);
+		if (chat) workspace.openChat(chat.key, where);
 	};
 	const detail = useCallback(
 		async (turn: string, item: string) => {
@@ -328,7 +332,10 @@ function BoundChat({
 						{links.map(({ peer, direction, client }) => (
 							<div key={direction + peer.key}>
 								Delegated {direction}{" "}
-								<button type="button" onClick={() => openPeer(peer.key)}>
+								<button
+									type="button"
+									onClick={(e) => workspace.openChat(peer.key, openMode(e))}
+								>
 									#{peer.number} ·{" "}
 									<bdi>
 										{peer.name ??

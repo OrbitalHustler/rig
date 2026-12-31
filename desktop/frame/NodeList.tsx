@@ -78,7 +78,11 @@ export const NodeList = memo(
 						} else {
 							const row = rows.get(target.id);
 							if (row && !row.bound && !row.ready) workspace.panel(null);
-							else if (row) workspace.middle(row.key, mode === "background");
+							else if (row)
+								workspace.openChat(
+									row.key,
+									mode === "compose" ? undefined : mode,
+								);
 						}
 					}}
 				/>

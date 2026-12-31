@@ -1,6 +1,6 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { key } from "../beside/related";
-import type { Target } from "../dashboard/contract";
+import { openMode, type Target } from "../dashboard/contract";
 import { Icon } from "../icon";
 import { Marks } from "../marks";
 import type { Workspace } from "../workspace";
@@ -96,10 +96,10 @@ export function Pins({ workspace: w }: { workspace: Workspace }) {
 							title={t.name}
 							onClick={(e) => {
 								if (compact) ref.current?.hidePopover();
-								w.openTarget(t, e.ctrlKey || e.metaKey);
+								w.openTarget(t, openMode(e));
 							}}
 							onAuxClick={(e) => {
-								if (e.button === 1) w.openTarget(t, true);
+								if (e.button === 1) w.openTarget(t, "background");
 							}}
 						>
 							{t.name}

@@ -1,5 +1,6 @@
 import { type ReactNode, useLayoutEffect, useState } from "react";
 import { Completion } from "../dashboard/Completion";
+import { openMode } from "../dashboard/contract";
 import { age, full } from "../dashboard/TeamCard";
 import { Icon } from "../icon";
 import { Marks } from "../marks";
@@ -132,12 +133,10 @@ export function ConversationRail({
 							.join("\n")}
 						onClick={(e) => {
 							if (!key) workspace.panel(null);
-							else if (e.ctrlKey || e.metaKey) workspace.middle(key, true);
-							else if (e.altKey) workspace.middle(key);
-							else workspace.openFromSidebar(key);
+							else workspace.openChat(key, openMode(e));
 						}}
 						onAuxClick={(e) => {
-							if (e.button === 1 && key) workspace.middle(key, true);
+							if (e.button === 1 && key) workspace.openChat(key, "background");
 						}}
 					>
 						<svg role="img" aria-label={state} viewBox="0 0 24 24">
@@ -230,7 +229,9 @@ export function ConversationRail({
 										type="button"
 										disabled={!workspace.canNavigate || !main.key}
 										title={`Open main conversation #${main.id}`}
-										onClick={() => main.key && workspace.middle(main.key)}
+										onClick={(e) =>
+											main.key && workspace.openChat(main.key, openMode(e))
+										}
 									>
 										{main.state} ↗
 									</button>

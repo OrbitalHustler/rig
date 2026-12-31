@@ -61,11 +61,19 @@ test("two identical instructions in one wake have distinct forward and reverse t
 	const links = worker.items[0].transfers;
 	assert.equal(links["mail:first"].picked, false);
 	assert.equal(links["mail:follow"].picked, true);
-	parent.items.at(-1).transfer.follow(true);
-	links["mail:follow"].follow(false);
+	parent.items.at(-1).transfer.follow("background");
+	links["mail:follow"].follow();
 	assert.deepEqual(calls, [
-		["worker", "wake", "batch", true, "mail:follow"],
-		["parent", "sent", "mail:follow", false, undefined],
+		[
+			"worker",
+			"background",
+			{ transfer: { turn: "wake", item: "batch", card: "mail:follow" } },
+		],
+		[
+			"parent",
+			undefined,
+			{ transfer: { turn: "sent", item: "mail:follow", card: undefined } },
+		],
 	]);
 });
 
@@ -79,10 +87,18 @@ test("a report points to its producing turn and back to the actual delivery", ()
 	const worker = show("worker", turn("reply", "answer"));
 	const result = parent.items[0].transfers["stop:5"];
 	assert.equal(result.label, "Worker finished");
-	result.follow(false);
-	worker.items.at(-1).transfer.follow(false);
+	result.follow();
+	worker.items.at(-1).transfer.follow();
 	assert.deepEqual(calls, [
-		["worker", "reply", "stop:5", false, undefined],
-		["parent", "return", "report", false, "stop:5"],
+		[
+			"worker",
+			undefined,
+			{ transfer: { turn: "reply", item: "stop:5", card: undefined } },
+		],
+		[
+			"parent",
+			undefined,
+			{ transfer: { turn: "return", item: "report", card: "stop:5" } },
+		],
 	]);
 });

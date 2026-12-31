@@ -1,5 +1,5 @@
 import { key as targetKey } from "./beside/related";
-import type { SeeBridge, Target } from "./dashboard/contract";
+import type { OpenMode, SeeBridge, Target } from "./dashboard/contract";
 import { See } from "./dashboard/see";
 import { type Draft, Drafts, type Receipt } from "./drafts";
 import { type Choice, choice, membership } from "./frame/spaces";
@@ -589,11 +589,11 @@ export class Workspace {
 				}
 			: undefined;
 	}
-	openTarget(t: Target, background = false) {
-		if (t.kind === "node") this.select(Number(t.id), background);
+	openTarget(t: Target, mode?: OpenMode) {
+		if (t.kind === "node") this.select(Number(t.id), mode === "background");
 		else {
 			const row = this.rowFor(t);
-			if (row) this.middle(row.key, background);
+			if (row) this.openChat(row.key, mode);
 		}
 	}
 	mark(values: Partial<Choice>) {
@@ -908,47 +908,55 @@ export class Workspace {
 		this.navigation.rail.width = width;
 		this.render();
 	}
-	openFromSidebar(key: string) {
-		if (!this.canNavigate) return;
-		// A sidebar branch may represent a visit or the pilot's home.
-		// Only the selected conversation's own visible home can be opened.
-		const home = this.conversations.find((row) => row.key === key)?.home;
-		if (home === undefined || !this.scope.ids.has(String(home)))
-			return this.middle(key);
-		this.navigation.visit(home);
-		this.panel(home, key);
-	}
+	firstChatClick?: string;
 	departure?: { key: string; visit: number };
-	openTransfer(
+	// Only the requested chat's own Home in this space can replace the document.
+	// A list can still expand a chat without a Home in its existing reader.
+	openChat(
 		key: string,
-		turn?: string,
-		item?: string,
-		background = false,
-		card?: string,
+		mode?: OpenMode,
+		{
+			fallbackPanel,
+			journal,
+			transfer,
+			visit,
+		}: {
+			fallbackPanel?: number | null;
+			journal?: boolean;
+			transfer?: { turn?: string; item?: string; card?: string };
+			visit?: number;
+		} = {},
 	) {
-		if (
-			!this.canNavigate ||
-			!this.conversations.some((r) => r.key === key && r.bound)
-		)
-			return;
+		if (!this.canNavigate) return;
+		const row = this.conversations.find((r) => r.key === key);
+		if (!row || !(row.bound || row.ready)) return;
 		const nav = this.navigation;
-		nav.journals.delete(key);
-		if (turn) nav.transfers.set(key, { turn, item, card });
-		else nav.transfers.delete(key);
-		this.middle(key, background);
-	}
-	middle(key: string, background = false, visit?: number) {
-		if (
-			!this.canNavigate ||
-			!this.conversations.some(
-				(row) => row.key === key && (row.bound || row.ready),
-			)
-		)
-			return;
+		const home =
+			!mode && row.home !== undefined && this.scope.ids.has(String(row.home))
+				? row.home
+				: undefined;
+		if (transfer) {
+			const { turn, item, card } = transfer;
+			if (turn)
+				nav.transfers.set(key, {
+					destination: home ?? "middle",
+					turn,
+					item,
+					card,
+				});
+			else nav.transfers.delete(key);
+		}
+		if (home !== undefined) {
+			nav.visit(home);
+			return this.panel(home, key, journal);
+		}
+		if (!mode && row.home === undefined && fallbackPanel !== undefined)
+			return this.panel(fallbackPanel, key, journal);
 		this.departure = visit === undefined ? undefined : { key, visit };
-		if (visit !== undefined) this.navigation.journals.add(key);
-		if (background) this.navigation.open(`chat:${key}`);
-		else this.navigation.visit(`chat:${key}`);
+		if (journal || visit !== undefined) nav.journals.add(key);
+		else if (transfer) nav.journals.delete(key);
+		if (mode === "background") nav.open(`chat:${key}`);
+		else nav.visit(`chat:${key}`);
 		this.render("commit");
 	}
 	journal(key: string, open: boolean) {
@@ -972,7 +980,7 @@ export class Workspace {
 	selectTab(tab: Tab) {
 		if (typeof tab === "number") this.select(tab);
 		else if (tab.startsWith("file:")) this.preview(tab.slice(5));
-		else this.middle(tab.slice(5));
+		else this.openChat(tab.slice(5), "middle");
 	}
 	showConversations() {
 		if (!this.canNavigate) return;

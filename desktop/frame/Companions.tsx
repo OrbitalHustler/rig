@@ -1,7 +1,7 @@
 import { type ReactNode, useState } from "react";
 import { key } from "../beside/related";
 import { Chat } from "../chat";
-import type { Target } from "../dashboard/contract";
+import { openMode, type Target } from "../dashboard/contract";
 import { HereDetail } from "../HereDetail";
 import { LinkAction } from "../journal";
 import { useJournalLinks } from "../journal-links";
@@ -55,11 +55,11 @@ export function Neighbors({
 					type="button"
 					key={key(t)}
 					onAuxClick={(e) => {
-						if (e.button === 1) w.openTarget(t, true);
+						if (e.button === 1) w.openTarget(t, "background");
 					}}
 					onClick={(e) => {
-						if (held || e.altKey || e.ctrlKey || e.metaKey || e.detail > 1)
-							w.openTarget(t, e.ctrlKey || e.metaKey);
+						const mode = openMode(e) ?? (e.detail > 1 ? "middle" : undefined);
+						if (held || mode) w.openTarget(t, mode);
 						else w.beside(t, from);
 					}}
 				>
@@ -100,8 +100,7 @@ export function CompanionChat({
 				activity={w.see.status(row.number)}
 				journal={w.navigation.journals.has(row.key)}
 				showJournal={(open) => w.journal(row.key, open)}
-				expand={() => w.middle(row.key)}
-				openPeer={(id) => w.middle(id)}
+				expand={() => w.openChat(row.key, "middle")}
 				close={() => (held ? w.mark({ held: undefined }) : w.beside())}
 				links={
 					<Neighbors workspace={w} from={target} held={held} exclude={origin} />
@@ -148,8 +147,8 @@ export function Companions({
 						aria-label={t.name}
 						title={t.name}
 						onClick={(e) => {
-							if (e.altKey || e.detail > 1 || e.ctrlKey || e.metaKey)
-								w.openTarget(t, e.ctrlKey || e.metaKey);
+							const mode = openMode(e) ?? (e.detail > 1 ? "middle" : undefined);
+							if (mode) w.openTarget(t, mode);
 							else w.beside(open ? undefined : t);
 						}}
 					>
@@ -180,7 +179,7 @@ export function Companions({
 						<button
 							type="button"
 							aria-label={`Open ${t.name} in middle`}
-							onClick={() => w.openTarget(t)}
+							onClick={() => w.openTarget(t, "middle")}
 						>
 							↗
 						</button>

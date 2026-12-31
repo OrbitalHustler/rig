@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { openMode } from "../dashboard/contract";
 import { Stamp } from "../date";
 import type { Conversation, Workspace } from "../workspace";
 import "./home.css";
@@ -92,7 +93,7 @@ export function MainChat({
 			{main && (
 				<button
 					type="button"
-					onClick={() => workspace.panel(node, main.key)}
+					onClick={(e) => workspace.openChat(main.key, openMode(e))}
 					disabled={disabled || !(main.bound || main.ready)}
 				>
 					{main.bound || main.ready ? "Open" : "Launch uncertain"}

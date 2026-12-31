@@ -12,6 +12,7 @@ import type {
 	NodeRef,
 	Target,
 } from "./contract";
+import { openMode } from "./contract";
 import {
 	attention,
 	type Line,
@@ -95,14 +96,7 @@ export function Open({
 			aria-label={title}
 			onClick={(e) => {
 				e.preventDefault();
-				open(
-					target,
-					e.ctrlKey || e.metaKey
-						? "background"
-						: e.altKey
-							? "middle"
-							: undefined,
-				);
+				open(target, openMode(e));
 			}}
 			onAuxClick={(e) => {
 				if (e.button === 1) {

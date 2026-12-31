@@ -7,6 +7,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { type OpenMode, openMode } from "./dashboard/contract";
 import { Stamp } from "./date";
 import type { JournalEntry } from "./journal";
 import { Reference } from "./reference";
@@ -238,7 +239,7 @@ export function PageHistory({
 	workspace: Pick<Workspace, "canManage" | "bringBack"> & {
 		drafts: Pick<Workspace["drafts"], "offline" | "flush">;
 	};
-	openJournal?: (rig: string) => void;
+	openJournal?: (rig: string, mode?: OpenMode) => void;
 	request?: HistoryRequests;
 	page: Page;
 	close: () => void;
@@ -422,9 +423,10 @@ export function PageHistory({
 						<button
 							type="button"
 							disabled={busy}
-							onClick={() => {
-								close();
-								openJournal(note.rig);
+							onClick={(event) => {
+								const mode = openMode(event);
+								if (mode !== "background") close();
+								openJournal(note.rig, mode);
 							}}
 						>
 							Open journal

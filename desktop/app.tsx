@@ -18,7 +18,7 @@ import { AppAction, appError, useCatalog } from "./apps/Manager";
 import { useApplication } from "./apps/Work";
 import { key as targetKey } from "./beside/related";
 import { Conversations } from "./conversations";
-import type { Target } from "./dashboard/contract";
+import { openMode, type Target } from "./dashboard/contract";
 import { Inbox } from "./dashboard/Inbox";
 import { CompanionChat, Companions, Neighbors } from "./frame/Companions";
 import { NodeList } from "./frame/NodeList";
@@ -412,10 +412,9 @@ function NodeBody({
 						focus={focusNote}
 						history={(close) => (
 							<PageHistory
-								openJournal={(rig) => {
-									workspace.middle(rig);
-									workspace.journal(rig, true);
-								}}
+								openJournal={(rig, mode) =>
+									workspace.openChat(rig, mode, { journal: true })
+								}
 								workspace={workspace}
 								page={page}
 								close={close}
@@ -783,7 +782,19 @@ function App() {
 					<div className="stage" inert={workspace.closing}>
 						{heldVisible && <div className="held">{flank(held, "held")}</div>}
 						<div className="frame-panes">
-							<section className="document">
+							<section
+								className="document"
+								onClickCapture={(e) => {
+									// Opening Home can replace the list under the second click.
+									const key = workspace.firstChatClick;
+									workspace.firstChatClick = undefined;
+									if (key && e.detail === 2 && !openMode(e)) {
+										e.preventDefault();
+										e.stopPropagation();
+										workspace.openChat(key, "middle");
+									}
+								}}
+							>
 								<Previews workspace={workspace} />
 								{loaded && (
 									<Inbox

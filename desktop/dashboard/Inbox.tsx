@@ -59,7 +59,7 @@ export function Inbox({ workspace, see }: { workspace: Workspace; see: See }) {
 		}
 		if ("attempt" in target && typeof target.attempt === "string")
 			writing.for(row.key).target = target.attempt;
-		workspace.middle(row.key, mode === "background");
+		workspace.openChat(row.key, mode);
 		if (!workspace.navigation.dashboard) origin.current = from;
 	};
 	return (

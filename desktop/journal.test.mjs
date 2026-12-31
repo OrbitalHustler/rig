@@ -3556,3 +3556,105 @@ test("Working with queued messages keeps Journal by the input and links old acti
 		"Original failure",
 	);
 });
+
+test("chat links follow the worker's own Home, respecting modifiers and space scope", async (t) => {
+	const { page: p, errors } = await openRenderer(
+		t,
+		{ width: 1340, height: 870 },
+		fixture,
+		{ reader: true, teams: true, extra: 7, sidebar: true },
+	);
+	await p.evaluate(() => {
+		const talk = window.pages.talk;
+		window.pages.talk = async (key, request) => {
+			const log = await talk(key, request);
+			if (key === "b" && log.turns)
+				log.turns.at(-1).items[1].parts[0].text =
+					"See [Layout review](rig:chat/6).";
+			return log;
+		};
+	});
+	const title = p.getByLabel("Node title", { exact: true });
+	const row = p.locator(".rail-row").filter({ hasText: "Keyboard shortcuts" });
+	const link = p.locator('.here a[href="#conversation/6"]');
+	await row.click();
+	await link.click({ modifiers: ["Control"] });
+	await expect(p.getByRole("tab", { name: "Layout review" })).toHaveAttribute(
+		"aria-selected",
+		"false",
+	);
+	await expect(title).toHaveValue("Sidebar design");
+	await link.click();
+	await expect(title).toHaveValue("Studio");
+	await expect(
+		p.locator(".here .session-open[aria-expanded=true]"),
+	).toContainText("Layout review");
+	await p.getByRole("button", { name: "Back", exact: true }).click();
+	await expect(link).toBeVisible();
+	await p.getByRole("button", { name: "Design only", exact: true }).click();
+	await row.click();
+	await link.click();
+	await expect(title).toHaveCount(0);
+	await expect(p.locator(".chat[data-middle=true] .chat-bar")).toContainText(
+		"Layout review",
+	);
+	assert.deepEqual(errors, []);
+});
+
+test("a transfer lands on its exact message at Home or in its background tab, never in Hold", async (t) => {
+	const { page: p, errors } = await openRenderer(
+		t,
+		{ width: 1520, height: 840 },
+		fixture,
+		{ reader: true, homes: true, extra: 1 },
+	);
+	await p.evaluate(() => {
+		const talk = window.pages.talk;
+		window.pages.talk = async (id, request) =>
+			request.kind === "transfers"
+				? [
+						{
+							id: "mail:assignment",
+							from: "b",
+							to: "0",
+							origin: "8",
+							at: 1,
+							body: "Review the paint",
+							kind: "Sent to",
+							received: "7",
+							item: "paint",
+						},
+					]
+				: talk(id, request);
+	});
+	const title = p.getByLabel("Node title", { exact: true });
+	const source = p.locator(".here .read-transfer");
+	const target = p.locator(".document .read-entry:focus");
+	await p.locator("#page-1").click();
+	const architect = p
+		.locator(".here .session")
+		.filter({ hasText: "Architect" });
+	await architect.hover();
+	await architect.getByRole("button", { name: "Hold Architect" }).click();
+	await expect(p.locator(".held .read-log")).toContainText(
+		"The hinges are in.",
+	);
+	await p
+		.locator(".here .session-open")
+		.filter({ hasText: "Protocol investigation" })
+		.click();
+	await source.click({ modifiers: ["Control"] });
+	const tab = p.getByRole("tab", { name: "Architect" });
+	await expect(tab).toHaveAttribute("aria-selected", "false");
+	await expect(title).toHaveValue("Claude support");
+	await tab.click();
+	await expect(target).toContainText("Please send the paint code.");
+	await p.getByRole("button", { name: "Back", exact: true }).click();
+	await source.click();
+	await expect(title).toHaveValue("Architecture");
+	await expect(p.locator(".held .chat")).toHaveCount(0);
+	await expect(target).toContainText("Please send the paint code.");
+	await expect(target).toBeInViewport();
+	await p.screenshot({ path: "artifacts/transfer-home.png" });
+	assert.deepEqual(errors, []);
+});

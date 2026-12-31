@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Badge } from "../dashboard/Badge";
-import type { Target } from "../dashboard/contract";
+import { type OpenMode, openMode, type Target } from "../dashboard/contract";
 import { attention } from "../dashboard/groups";
 import { reasonText } from "../dashboard/TeamCard";
 import { Tip } from "../dashboard/Tip";
@@ -12,7 +12,7 @@ import type { Node, Person, Nodes as Snapshot } from "./generated";
 import "../dashboard/dashboard.css";
 import "./nodes.css";
 
-type Open = (target: Target, mode: "open" | "background" | "compose") => void;
+type Open = (target: Target, mode?: OpenMode | "compose") => void;
 
 function Link({
 	target,
@@ -28,7 +28,7 @@ function Link({
 			href={`#${target.kind}/${encodeURIComponent(target.id)}`}
 			onClick={(e) => {
 				e.preventDefault();
-				open(target, e.ctrlKey || e.metaKey ? "background" : "open");
+				open(target, openMode(e));
 			}}
 			onAuxClick={(e) => {
 				if (e.button === 1) {

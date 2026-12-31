@@ -2,6 +2,7 @@ import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { TeamTree } from "./beside/TeamTree";
 import { Chat } from "./chat";
 import { ConversationActions } from "./conversation-actions";
+import { openMode } from "./dashboard/contract";
 import { attention, teamView } from "./dashboard/groups";
 import { AwayUndo } from "./dashboard/Inbox";
 import { excerpt, workerAttention } from "./dashboard/TeamCard";
@@ -82,13 +83,6 @@ export function Conversations({
 	const panel = workspace.navigation.panels.get(page);
 	const { journals } = workspace.navigation;
 	const selected = middle ?? (node ? node.selected : panel?.key);
-	const select = (key?: string) =>
-		middle && key
-			? workspace.middle(key)
-			: workspace.panel(
-					key && !rows.some((row) => row.key === key) ? null : page,
-					key,
-				);
 	const [actions, setActions] = useState<string>();
 	// Folding affects browsing and new recipients, never a saved relationship.
 	const peers = workspace.conversations.filter(boundConversation);
@@ -220,6 +214,7 @@ export function Conversations({
 			<Chat
 				workspace={workspace}
 				inline={page !== null}
+				page={page ?? undefined}
 				links={
 					!middle &&
 					page !== null &&
@@ -230,7 +225,7 @@ export function Conversations({
 				places={workspace.navigation.reading}
 				settings={workspace.journals}
 				middle={!!middle}
-				expand={() => workspace.middle(chat.key)}
+				expand={() => workspace.openChat(chat.key, "middle")}
 				journal={middle ? journals.has(middle) : !!panel?.journal}
 				showJournal={(value) =>
 					middle
@@ -239,16 +234,14 @@ export function Conversations({
 				}
 				rows={peers}
 				row={chat}
-				openPeer={(key, where) =>
-					where ? workspace.middle(key, where === "background") : select(key)
-				}
 				activity={activity(chat)}
 				see={see}
-				close={() => (middle ? workspace.returnFromChat() : select(undefined))}
+				close={() =>
+					middle ? workspace.returnFromChat() : workspace.panel(page)
+				}
 			/>
 		</LinkAction>
 	);
-	const first = useRef<string | undefined>(undefined);
 	const newId = useId();
 	async function create() {
 		if (page === null) return;
@@ -305,7 +298,11 @@ export function Conversations({
 	});
 	function toggle(key: string, close = false) {
 		if (node && !middle && workspace.canNavigate) refocus.current = key;
-		select(close ? undefined : key);
+		if (close) workspace.panel(page);
+		else
+			workspace.openChat(key, undefined, {
+				fallbackPanel: middle ? undefined : page,
+			});
 	}
 	function render(
 		row: Conversation,
@@ -387,14 +384,16 @@ export function Conversations({
 						disabled={!boundConversation(row) || !workspace.canNavigate}
 						title={local ? (row.name ?? identity) : `Read in Rig · ${row.cwd}`}
 						onAuxClick={(e) => {
-							if (e.button === 1) workspace.middle(row.key, true);
+							if (e.button === 1) workspace.openChat(row.key, "background");
 						}}
 						onClick={(e) => {
-							if (e.ctrlKey || e.metaKey || e.altKey)
-								return workspace.middle(row.key, e.ctrlKey || e.metaKey);
+							const mode = openMode(e);
+							if (mode) return workspace.openChat(row.key, mode);
 							if (!expanded && visit?.ended != null)
-								return workspace.middle(row.key, false, visit.id);
-							if (e.detail === 1) first.current = row.key;
+								return workspace.openChat(row.key, "middle", {
+									visit: visit.id,
+								});
+							if (e.detail === 1) workspace.firstChatClick = row.key;
 							toggle(row.key, expanded);
 						}}
 					>
@@ -472,7 +471,7 @@ export function Conversations({
 							type="button"
 							className="chat-expand"
 							aria-label="Open in middle"
-							onClick={() => workspace.middle(row.key)}
+							onClick={() => workspace.openChat(row.key, "middle")}
 						>
 							↗
 						</button>
@@ -533,7 +532,7 @@ export function Conversations({
 						type="button"
 						aria-expanded={older || chosen}
 						onClick={() => {
-							if (chosen) select(undefined);
+							if (chosen) workspace.panel(page);
 							fold(!(older || chosen));
 							find("");
 						}}
@@ -625,16 +624,6 @@ export function Conversations({
 	const list = (
 		<div
 			onScroll={remember}
-			onClickCapture={(e) => {
-				// Unfolding a lower row can put its reader under the second click.
-				const key = first.current;
-				first.current = undefined;
-				if (key && e.detail === 2 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-					e.preventDefault();
-					e.stopPropagation();
-					workspace.middle(key);
-				}
-			}}
 			className={
 				page === null ? "conversations directory" : "conversations here"
 			}

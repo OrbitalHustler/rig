@@ -29,6 +29,7 @@ test("Working nodes keep overlapping stretches, return visits and a worker journ
 	const db = seedTree(t, d.profile, d.database, [
 		[1, "a", "Sea routes", "", null],
 		[2, "b", "Lamps", "", null],
+		[3, "c", "Harbour", "", null],
 	]);
 	const rig = crypto.randomUUID(),
 		worker = crypto.randomUUID(),
@@ -66,6 +67,10 @@ test("Working nodes keep overlapping stretches, return visits and a worker journ
 		turn,
 		JSON.stringify({ Completed: Math.floor(at / 1000) }),
 		turn,
+	);
+	db.prepare("INSERT INTO conversation_home(rig,node) VALUES(?,3),(?,2)").run(
+		rig,
+		worker,
 	);
 	const request = db.prepare("INSERT INTO team_request VALUES(?,1,?,?,?,?)");
 	request.run(
@@ -127,6 +132,14 @@ test("Working nodes keep overlapping stretches, return visits and a worker journ
 		"1",
 	);
 	await d.shot("work-journal");
+	await click("Open worker journal");
+	await expect(d.title()).toHaveValue("Lamps");
+	await expect(w.locator(".here .journal-pane")).toContainText(
+		"The crossing takes an hour.",
+	);
+	await click("Back");
+	await expect(d.title()).toHaveValue("Harbour");
+	await click("Actions");
 	await d.resize(560, 520);
 	await unknown.scrollIntoViewIfNeeded();
 	await expect(unknown).toBeInViewport();
@@ -144,7 +157,15 @@ test("Working nodes keep overlapping stretches, return visits and a worker journ
 		"Allow an hour for the crossing.",
 	);
 	await d.shot("work-history");
-	await w.keyboard.press("Escape");
+	await click("Open journal");
+	await expect(d.title()).toHaveValue("Harbour");
+	await expect(w.locator(".here .journal-pane")).toContainText(
+		"Allow an hour for the crossing.",
+	);
+	await click("Back");
+	await expect(d.title()).toHaveValue("Sea routes");
+	if (await w.locator(".older button[aria-expanded=false]").count())
+		await w.locator(".older button").click();
 	await w.locator(".here .session-open").click();
 	await expect(unknown).toBeFocused();
 	await click("Close journal");

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { openMode } from "../dashboard/contract";
 import { Stamp } from "../date";
 import { folders, useFolderRefresh } from "../folders";
 import type { Workspace } from "../workspace";
@@ -221,7 +222,9 @@ export function Git({
 										key={u.id}
 										type="button"
 										disabled={!chat}
-										onClick={() => chat && workspace.panel(node, chat.key)}
+										onClick={(e) =>
+											chat && workspace.openChat(chat.key, openMode(e))
+										}
 									>
 										#{u.id}
 									</button>

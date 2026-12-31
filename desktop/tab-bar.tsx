@@ -300,11 +300,12 @@ export function TabBar({
 							return workspace.select(Number(target.id), background);
 						const row = chats.get(target.id);
 						if (!row) return;
-						if (row.bound) return workspace.middle(row.key, background);
+						if (row.bound || row.ready)
+							return workspace.openChat(row.key, mode);
 						if (background) return;
 						const reply = await workspace.conversation(
 							workspace.active?.id ?? null,
-							{ action: row.bound ? "open" : "check", key: row.key },
+							{ action: "check", key: row.key },
 						);
 						report(
 							reply?.message ??

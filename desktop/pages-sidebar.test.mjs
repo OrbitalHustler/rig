@@ -619,8 +619,7 @@ test("Act panel sends once, keeps drafts and exposes the exact approval and unce
 	await Promise.all([closed, d.close()]);
 });
 
-test("sidebar opens the selected resident on Home and keeps visits and standalone chats distinct", async (t) => {
-	const { d, win, button } = await seeDesktop(t, "few");
+async function residents(win) {
 	// All three visit Coastal walks. Only the first and third live on Distances.
 	const main = await win.evaluate(async () => {
 		const { rows } = await window.pages.snapshot();
@@ -640,9 +639,17 @@ test("sidebar opens the selected resident on Home and keeps visits and standalon
 		});
 		return rows[0].key;
 	});
+	await expect(
+		win.locator(".rail-row").filter({ hasText: "Distances" }),
+	).toBeVisible();
+	return main;
+}
+
+test("sidebar opens the selected resident on Home and keeps visits and standalone chats distinct", async (t) => {
+	const { d, win, button } = await seeDesktop(t, "few");
+	const main = await residents(win);
 	const row = (name) =>
 		win.locator(".rail-chat .rail-row").filter({ hasText: name });
-	await expect(row("Distances")).toBeVisible();
 	await win.locator("#page-1").click();
 	await d.body().fill("Keep this note while checking the route.");
 	await row("Check train times").click({ modifiers: ["Control"] });
@@ -678,5 +685,87 @@ test("sidebar opens the selected resident on Home and keeps visits and standalon
 		"aria-current",
 		"true",
 	);
+	await d.close();
+});
+
+test("dashboard, pins, All and search open the exact resident at Home", async (t) => {
+	const { d, win, button } = await seeDesktop(t, "few");
+	const main = await residents(win);
+	const name = "Check train times";
+	const opened = win.locator(".here .session-open[aria-expanded=true]");
+	async function atHome() {
+		await expect(d.title()).toHaveValue("Distances");
+		await expect(opened).toContainText(name);
+		await expect(
+			win.getByLabel("Main conversation", { exact: true }),
+		).toHaveValue(main);
+	}
+	const link = win.getByRole("link", {
+		name: "Open Check train times #3",
+		exact: true,
+	});
+	await link.hover();
+	await win
+		.locator('.db-row[data-id="3"]')
+		.getByRole("button", { name: "Pin Check train times" })
+		.click();
+	await link.click();
+	await expect(win.locator(".document .chat textarea")).toBeVisible();
+	await atHome();
+	const draft = win.locator(".here .chat textarea");
+	await draft.fill("Check the last return train");
+	await d.shot("dashboard-home");
+	await button("Back").click();
+	await expect(link).toBeFocused();
+	await link.click({ modifiers: ["Alt"] });
+	await expect(win.locator(".chat[data-middle=true] textarea")).toHaveValue(
+		"Check the last return train",
+	);
+	await button("Back").click();
+	await win
+		.locator("#pinned")
+		.getByRole("button", { name, exact: true })
+		.click();
+	await atHome();
+	await button("All conversations").click();
+	const result = win
+		.locator(".directory .session-open")
+		.filter({ hasText: name });
+	await result.press("Enter");
+	await atHome();
+	await button("Back").click();
+	await expect(result).toBeVisible();
+	await result.dblclick({ delay: 60 });
+	await expect(win.locator(".chat[data-middle=true] textarea")).toHaveValue(
+		"Check the last return train",
+	);
+	await button("Back").click();
+	await atHome();
+	await button("Nodes").click();
+	await win.locator('.nodes [data-node="1"] a[href="#conversation/3"]').click();
+	await atHome();
+	await win.locator("#page-1").click();
+	await win.locator(".here .session-open").filter({ hasText: name }).click();
+	await atHome();
+	await button("Conversations").click();
+	await win.keyboard.press("Control+k");
+	const query = win.locator(".finder").getByRole("textbox");
+	await query.fill(name);
+	await query.press("Enter");
+	await atHome();
+	await expect(draft).toHaveValue("Check the last return train");
+	await button("New conversation").click();
+	const first = win.locator(".ready-chat textarea");
+	await first.fill("Unsent first message");
+	const number = await win.evaluate(
+		async () =>
+			(await window.pages.snapshot()).rows.find((r) => r.ready).number,
+	);
+	await button("All conversations").click();
+	await win.keyboard.press("Control+k");
+	await query.fill(`#${number}`);
+	await query.press("Enter");
+	await expect(d.title()).toHaveValue("Distances");
+	await expect(first).toHaveValue("Unsent first message");
 	await d.close();
 });

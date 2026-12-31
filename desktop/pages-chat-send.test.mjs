@@ -394,13 +394,15 @@ test("a restored reply keeps the question and only a generated preview hides the
 		.first()
 		.click();
 	await question(win, id).getByRole("button", { name: "Reply" }).click();
+	await expect(win.locator(".here .reply-target")).toContainText("Back up?");
 	await field.fill("After restart");
 	await d.close();
 	await stopTrial(d.profile, "SIGKILL");
 	chat.start();
 	const w = await d.launch();
-	await reopenTab(w, 1);
-	await expect(w.locator(".reply-target")).toContainText("Back up?");
+	await expect(w.getByRole("tab")).toHaveCount(1);
+	await reopenTab(w);
+	await expect(w.locator(".here .reply-target")).toContainText("Back up?");
 	const restored = w.getByRole("textbox", { name: "Message" });
 	await expect(restored).toHaveValue("After restart");
 

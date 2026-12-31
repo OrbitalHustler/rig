@@ -8,7 +8,13 @@ export type Target = {
 	id: string;
 	name: string;
 };
-export type Navigate = (target: Target, mode?: "middle" | "background") => void;
+export type OpenMode = "middle" | "background";
+export type Navigate = (target: Target, mode?: OpenMode) => void;
+
+export function openMode(e: React.MouseEvent): OpenMode | undefined {
+	if (e.ctrlKey || e.metaKey) return "background";
+	if (e.altKey) return "middle";
+}
 export type Click = {
 	id: string;
 	turn: string;

@@ -491,18 +491,15 @@ test("historical delegations still open the right conversation and keep its draf
 	await expect(win.locator(".chat-bar")).toContainText("#2");
 	await resize(1260, 840);
 	await links().getByRole("button", { name: "#1 · Reviewer" }).click();
-	await expect(button("All conversations")).toHaveAttribute(
-		"aria-current",
-		"true",
-	);
-	await expect(sessions()).toHaveCount(3);
+	await expect(win.locator("#page-1")).toHaveAttribute("aria-current", "page");
+	await expect(sessions()).toHaveCount(1);
 	await expect(win.locator(".chat-bar")).toContainText("#1");
 	const draft = "For the first worker only.";
 	await win.locator(".composer textarea").fill(draft);
-	await shot("all-conversations");
+	await shot("delegation-home");
 	await close();
 	win = await launch();
-	await win.getByRole("button", { name: "All conversations" }).click();
+	await win.locator("#page-1").click();
 	await expect(win.locator(".chat-bar")).toContainText("#1");
 	await expect(win.locator(".composer textarea")).toHaveValue(draft);
 	await win.locator("#page-2").click();
@@ -514,6 +511,7 @@ test("historical delegations still open the right conversation and keep its draf
 	await confirmDelete(win);
 	await win.locator("#page-2").click();
 	await links().getByRole("button", { name: "#1 · Reviewer" }).click();
+	await expect(win.locator(".chat[data-middle=true]")).toBeVisible();
 	await expect(win.locator(".chat-bar")).toContainText("#1");
 	await expect(win.locator(".composer textarea")).toHaveValue(draft);
 	await close();
