@@ -12,10 +12,12 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import { expect } from "@playwright/test";
 import {
 	desktop,
 	desktopCheckout,
+	fixtureRequest,
 	seedTree,
 	sharedEditor,
 } from "./fixture-pages.mjs";
@@ -273,4 +275,131 @@ document.querySelector("main").textContent=[localStorage.note,typeof window.page
 	await expect(w.locator(".file-view")).toContainText(
 		"Cannot display this image",
 	);
+});
+
+test("Note figures resize, isolate scripts and preserve revisions", async (t) => {
+	const d = desktop(t);
+	const w = await d.launch(d.profile, undefined, [1600, 900]);
+	const button = (name) => w.getByRole("button", { name, exact: true });
+	await d.create();
+	await d.title().fill("Figures");
+	const file = join(d.profile, "sample.txt");
+	writeFileSync(file, "private fixture");
+	const note = (label) =>
+		[
+			"# Quotes",
+			"Intro paragraph.\n\n".repeat(45),
+			"```rig-html",
+			`<details><summary>${label}</summary><p>Two rows</p></details>`,
+			`<button>Animate</button>
+<script>
+const button=document.querySelector('button');
+button.onclick=()=>{button.textContent='Playing'};
+fetch(${JSON.stringify(pathToFileURL(file).href)}).then(
+ () => button.textContent='File accessible',
+ () => button.textContent=['Ready',window.origin,typeof window.pages,typeof require].join(' ')
+);
+</script>`,
+			"```",
+		].join("\n");
+	await d.body().fill(note("Four rows"));
+	await d.saved();
+	await button("Preview").click();
+	const frame = w.frameLocator(".document-preview iframe");
+	const summary = frame.locator("summary");
+	await expect(summary).toHaveText("Four rows");
+	const height = () =>
+		w.locator(".document-preview iframe").evaluate((el) => el.clientHeight);
+	await expect.poll(height).toBeLessThan(100);
+	const initial = await height();
+	await summary.click();
+	await expect.poll(height).toBeGreaterThan(initial);
+	await expect(button("Run scripts")).toHaveCount(0);
+	const animate = frame.getByRole("button");
+	await expect(animate).toHaveText("Ready null undefined undefined");
+	await animate.click();
+	await expect(animate).toHaveText("Playing");
+	fixtureRequest(d.home, d.database, {
+		op: "save",
+		page: { id: 1, title: "Figures", body: note("Two rows") },
+	});
+	await expect(summary).toHaveText("Two rows");
+	await expect(animate).toHaveText("Ready null undefined undefined");
+	await button("Show files").click();
+	await button("History").click();
+	await w.locator(".history-list button").nth(1).click();
+	await button("Preview revision").click();
+	await expect(
+		w.frameLocator(".page-history iframe").locator("summary"),
+	).toHaveText("Four rows");
+});
+
+test("Figure reads stay in the owning node and history uses current files", async (t) => {
+	const d = desktop(t);
+	const w = await d.launch(d.profile, undefined, [1600, 900]);
+	const button = (name) => w.getByRole("button", { name, exact: true });
+	await d.create();
+	await d.title().fill("Live chart");
+	const root = join(d.profile, "nodes/1");
+	mkdirSync(join(root, "data"), { recursive: true });
+	const data = join(root, "data/quotes.json");
+	writeFileSync(data, '{"rows":4}');
+	writeFileSync(
+		join(root, "plot.png"),
+		await w.screenshot({ clip: { x: 0, y: 0, width: 12, height: 12 } }),
+	);
+	const outside = join(d.profile, "private.txt");
+	writeFileSync(outside, "secret");
+	symlinkSync(outside, join(root, "escape"));
+	const note = [
+		"# Original",
+		"```rig-html",
+		'<output></output><img alt="Plot"><button>Check</button><button id="retry">Retry</button>',
+		`<script>
+ const output=document.querySelector("output");
+ rig.readFile("data/quotes.json").then(text=>output.textContent=JSON.parse(text).rows);
+ rig.readFile("plot.png").then(src=>document.querySelector("img").src=src);
+ document.querySelector("#retry").onclick=async()=>{output.textContent=await rig.readFile("missing.csv")};
+ document.querySelector("button").onclick=async()=>{
+   const errors=[];
+   for(const path of ["../../private.txt",${JSON.stringify(outside)},"escape","missing.csv"]){
+     try { await rig.readFile(path); } catch { errors.push(path); }
+   }
+   output.textContent=errors.length+" denied";
+ };
+ </script>`,
+		"```",
+	].join("\n");
+	await d.body().fill(note);
+	await d.saved();
+	await button("Preview").click();
+	const frame = w.frameLocator(".document-preview iframe");
+	await expect(frame.locator("output")).toHaveText("4");
+	await expect(frame.locator("img")).toHaveJSProperty("naturalWidth", 12);
+	await frame.getByText("Check").click();
+	await expect(frame.locator("output")).toHaveText("4 denied");
+	await expect(w.locator(".document-figure [role=alert]")).toContainText(
+		"missing.csv",
+	);
+	writeFileSync(join(root, "missing.csv"), "available");
+	await frame.getByText("Retry").click();
+	await expect(frame.locator("output")).toHaveText("available");
+	await expect(w.locator(".document-figure [role=alert]")).toHaveCount(0, {
+		timeout: 1000,
+	});
+	fixtureRequest(d.home, d.database, {
+		op: "save",
+		page: { id: 1, title: "Live chart", body: "# Updated" },
+	});
+	await expect(w.locator(".document-preview")).toHaveText("Updated");
+	writeFileSync(data, '{"rows":2}');
+	if (await button("Show files").isVisible())
+		await button("Show files").click();
+	await button("History").click();
+	await w.locator(".history-list button").nth(1).click();
+	await button("Preview revision").click();
+	await expect(
+		w.frameLocator(".page-history iframe").locator("output"),
+	).toHaveText("2");
+	await d.close();
 });

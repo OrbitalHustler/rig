@@ -1,12 +1,15 @@
 import { memo, useState } from "react";
 import { Markdown } from "../conversation/Message";
+import { Figure } from "./Figure";
 import type { Preview } from "./files";
 
 // Core decides which bytes may cross IPC. Text renderers only receive decoded text.
 export function FilePreview({
+	node,
 	path,
 	file,
 }: {
+	node?: number;
 	path: string;
 	file: Preview | { text?: string; unavailable?: string };
 }) {
@@ -14,7 +17,7 @@ export function FilePreview({
 	if ("image" in file) return <ImagePreview src={file.image} path={path} />;
 	const text = file.text ?? "";
 	if (/\.html?$/i.test(path)) return <HtmlPreview key={text} text={text} />;
-	if (/\.md$/i.test(path)) return <MarkdownPreview text={text} />;
+	if (/\.md$/i.test(path)) return <MarkdownPreview node={node} text={text} />;
 	return <pre>{text || "Empty file"}</pre>;
 }
 // GFM tables pad even a sparse row to the full header width. Bound
@@ -28,8 +31,10 @@ function plainText(text: string) {
 	);
 }
 export const MarkdownPreview = memo(function MarkdownPreview({
+	node,
 	text,
 }: {
+	node?: number;
 	text: string;
 }) {
 	if (plainText(text))
@@ -42,7 +47,13 @@ export const MarkdownPreview = memo(function MarkdownPreview({
 	return (
 		<article className="document-preview">
 			{text ? (
-				<Markdown text={text} links={{}} open={() => {}} />
+				<Markdown
+					key={text}
+					figure={(html) => <Figure key={node} node={node} html={html} />}
+					text={text}
+					links={{}}
+					open={() => {}}
+				/>
 			) : (
 				<small>Empty document</small>
 			)}

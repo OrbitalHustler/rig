@@ -10,6 +10,7 @@ import {
 import { type OpenMode, openMode } from "./dashboard/contract";
 import { Stamp } from "./date";
 import type { JournalEntry } from "./journal";
+import { MarkdownPreview } from "./nodes/FilePreview";
 import { Reference } from "./reference";
 
 import type { Page, Workspace } from "./workspace";
@@ -246,6 +247,7 @@ export function PageHistory({
 }) {
 	const { id } = page;
 	const [list, setList] = useState<List>();
+	const [rendered, showRendered] = useState(false);
 	const [choice, select] = useState<number | Note>();
 	const selected = typeof choice === "number" ? choice : undefined;
 	const note = typeof choice === "object" ? choice : undefined;
@@ -408,7 +410,11 @@ export function PageHistory({
 							<p>{note.entry.body}</p>
 						</div>
 					) : ready ? (
-						<Compare key={selected} before={page} after={preview} />
+						rendered ? (
+							<MarkdownPreview node={id} key={selected} text={preview.body} />
+						) : (
+							<Compare key={selected} before={page} after={preview} />
+						)
 					) : (
 						<p>Reading…</p>
 					)}
@@ -436,12 +442,15 @@ export function PageHistory({
 			)}
 			{ready && (
 				<div className="history-bottom">
+					<button type="button" onClick={() => showRendered(!rendered)}>
+						{rendered ? "Show changes" : "Preview revision"}
+					</button>
 					{current === selected ? (
 						"Current version"
 					) : (
 						<>
-							<span className="removed-key">− Current</span>
-							<span className="added-key">+ Selected</span>
+							{!rendered && <span className="removed-key">− Current</span>}
+							{!rendered && <span className="added-key">+ Selected</span>}
 							<button
 								type="button"
 								disabled={

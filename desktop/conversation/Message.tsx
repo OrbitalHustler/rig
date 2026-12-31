@@ -21,10 +21,15 @@ function AgentMarkdown({
 }
 export const Markdown = memo(function Markdown({
 	text,
+	figure,
 	live,
 	links,
 	open,
-}: Links & { text: string; live?: boolean }) {
+}: Links & {
+	text: string;
+	live?: boolean;
+	figure?: (html: string) => ReactNode;
+}) {
 	function render(tokens: Token[], tail = false): ReactNode {
 		// Tokens have no persistent IDs. Their positions refer only to this source.
 		return Array.from(tokens.entries(), ([offset, t]) => (
@@ -64,6 +69,11 @@ export const Markdown = memo(function Markdown({
 			case "codespan":
 				return <code>{t.text}</code>;
 			case "code":
+				if (
+					figure &&
+					(t.lang === "rig-html" || t.lang === "rig-html interactive")
+				)
+					return figure(t.text);
 				return (
 					<pre>
 						<code>{t.text}</code>

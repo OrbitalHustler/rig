@@ -386,7 +386,7 @@ export function Documents({
 					</div>
 					{app && application?.view}
 				</div>
-				{note && !editing && <MarkdownPreview text={body} />}
+				{note && !editing && <MarkdownPreview node={node} text={body} />}
 				{selection === "git" && git}
 				{past && history(() => select("note"))}
 				{path && (
@@ -394,7 +394,7 @@ export function Documents({
 						{!file || "items" in file ? (
 							<p>{node ? (files.message ?? "Reading…") : "File unavailable"}</p>
 						) : (
-							<FilePreview path={path} file={file} />
+							<FilePreview node={node} path={path} file={file} />
 						)}
 					</div>
 				)}

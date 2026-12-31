@@ -38,6 +38,14 @@
 	white-space: nowrap;
 	border-radius: 6px;
 }
+.document-figure {
+	margin: 1em 0;
+}
+.document-figure iframe {
+	display: block;
+	width: 100%;
+	border: 0;
+}
 .node-documents :is(button, summary):hover {
 	background: #ffffff0d;
 	color: white;

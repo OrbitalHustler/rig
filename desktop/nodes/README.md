@@ -45,3 +45,31 @@ Send passes the first message and the node to read under one key. The host suppl
 Open `/conversation/?scene=files` in the desktop Vite preview. This scene supplies invented files, an in-memory document and two sample versions. It never opens a node folder. Use the folder button in a narrow pane, switch between files and History, and return to the draft. Run `RIG_CHROMIUM=/usr/sbin/chromium node desktop/conversation/check.mjs` for both layouts.
 
 The desktop editor uses the same Documents view with its existing CodeMirror instance and saved revisions. Note is the SQLite document. The desktop reads the selected node folder through Core, including any real README.md. The tree appears with the first file or on request. Opening Files alone never creates a folder. History measures its own pane so a short stacked layout can open the comparison in a dialog.
+
+## Figures in notes and Markdown files
+
+Keep the explanation in Markdown. To draw a comparison, table or diagram, put a self-contained HTML fragment in a `rig-html` fence. The note stores the figure with the prose. In History, select a version and choose **Preview revision** to see them together.
+
+```rig-html
+<div class="flow">
+  <section><b>Inbox</b><small>Four quotes</small></section>
+  <div class="arrow">Filter by recipient</div>
+  <section><b>Client A</b><small>Two quotes</small></section>
+</div>
+```
+
+Use `.columns` for side-by-side sections or `.flow` with `.arrow` between steps. Both stack in narrow panes. Tables, `aside` callouts and `details` with a `summary` have built-in styles. Mark relevant values with `.keep`, `.exclude` or `.accent`, and strike through discarded rows with `.removed`. Include text labels so color is optional.
+
+Inline JavaScript runs automatically when a figure opens, including in revision previews. Use inline CSS, SVG, data images and embedded data. The sandbox blocks external requests. Figures can read files in their own node through `rig.readFile`. Changing the Markdown resets the figure and its temporary storage. Chat displays fences as code.
+
+Paths start at the node folder, even in nested Markdown files. Each call reads the current file, including when you open an old revision. Embed values directly in the note to preserve a snapshot. Reopening the preview or calling the method again picks up changes.
+
+```rig-html
+<output>Loading…</output>
+<script type="module">
+const text = await rig.readFile("data/quotes.json");
+document.querySelector("output").textContent = JSON.parse(text).rows;
+</script>
+```
+
+The promise returns a string for UTF-8 text up to 256 KiB and a data URL for supported raster images up to 4 MiB. Use the URL as an image’s `src`. Missing or inaccessible files reject the promise and show an error above the figure. Avoid absolute paths, `.`, `..`, symlinks and hard links. Limit concurrent reads to 16 per figure. Figures cannot list folders or write files.
