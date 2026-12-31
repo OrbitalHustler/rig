@@ -335,7 +335,7 @@ impl ActRequest {
             let snapshot = ActSnapshot {
                 started:view.started,
                 context:live.context.get(rig).copied(),
-                can_steer:settings.provider!="claude",
+                can_steer:settings.provider!="claude" || live.claude.get(rig).is_some_and(|s|s.can_steer),
                 model: (!settings.model.is_empty()).then_some(settings.model),
                 effort: (!settings.effort.is_empty()).then_some(settings.effort),
                 change: c.view.change.to_string(),
@@ -444,7 +444,7 @@ impl ActRequest {
                     );
                     Ok(())
                 })?,
-                Self::Promote { .. } | Self::Remove { .. } | Self::ContinueGoal { .. } => {
+                Self::Remove { .. } | Self::ContinueGoal { .. } => {
                     anyhow::bail!("This action is unavailable for Claude")
                 }
                 _ => (),
@@ -528,7 +528,7 @@ impl ActRequest {
                 reply_to,
             } => {
                 let mode = match mode {
-                    SendMode::Now if claude && !c.held => Mode::Later,
+                    SendMode::Now if claude && !c.held && !c.running => Mode::Later,
                     SendMode::Now => Mode::Now,
                     SendMode::Later => Mode::Later,
                 };

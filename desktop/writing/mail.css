@@ -104,3 +104,15 @@
 	margin-inline: 0;
 	white-space: normal;
 }
+.letter-queue {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 4px 12px;
+}
+.letter-queue .edit-queued {
+	font-size: 13px;
+	color: var(--accent);
+	cursor: pointer;
+}

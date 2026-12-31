@@ -1,5 +1,5 @@
-//! A wake has no special transport. It is an idle-only Later, claimed
-//! together with its exact wait. Goal setters consume one permission each.
+//! Timer and report wakes require idle. Follow-ups use the current turn or
+//! the observed interruption. Both claim their exact inputs before dispatch.
 use super::*;
 use crate::conversations::{
     CoreStore,
@@ -131,6 +131,145 @@ pub(crate) fn lift(
         // A rejected setter emits no goal event to reveal Continue goal.
         store.see.changed();
     }
+    Ok(())
+}
+
+// Item notifications can be scoped to joined clients. Keep listening for
+// queued mail even after the last window closes, without holding the lane.
+pub(crate) fn watch_tools(store: &CoreStore, rig: &str, turn: &str) -> Result<()> {
+    use crate::conversations::codex::listener;
+    let lane = store.see.lanes.get(rig);
+    let db = store.writer()?;
+    let mut s = {
+        let _guard = lane.provider.lock().unwrap();
+        let current = lane::observed(&db.0, rig)?.current;
+        if current.view.turn.as_deref() != Some(turn)
+            || !current.running
+            || lane.stopping.lock().unwrap().as_ref() == Some(&current.view)
+            || delivery::waiting_turn(&db.0, rig)?.as_deref() != Some(turn)
+        {
+            return Ok(());
+        }
+        let mut session = lane::session(&current.binding)?;
+        session.join_active(false, |msg| {
+            if listener::finished_tool(&msg) == Some(turn)
+                && msg["params"]["threadId"] == current.binding.thread
+            {
+                store.see.tool_finished(&db.0, rig, turn)?;
+            }
+            Ok(())
+        })?;
+        session
+    };
+    s.budget.runtime.block_on(async {
+        let mut check = tokio::time::interval(std::time::Duration::from_secs(2));
+        loop {
+            tokio::select! {
+                _ = check.tick() => {
+                    if delivery::waiting_turn(&db.0, rig)?.as_deref() != Some(turn) {
+                        return Ok(());
+                    }
+                }
+                msg = listener::receive(&mut s.client) => {
+                    let msg = msg?;
+                    if msg["params"]["threadId"] != s.binding.thread {
+                        continue;
+                    }
+                    if msg["method"] == "turn/completed" {
+                        return Ok(());
+                    }
+                    if listener::finished_tool(&msg) == Some(turn) {
+                        store.see.tool_finished(&db.0, rig, turn)?;
+                    }
+                }
+            }
+        }
+    })
+}
+
+pub(crate) fn follow_up(store: &CoreStore, db: &mut Connection, rig: &str) -> Result<()> {
+    let current = lane::observed(db, rig)?.current;
+    let Some((turn, last)) = store.see.deciding(|live| {
+        let Some((turn, last)) = live.follow_up.get(rig) else {
+            return Ok(None);
+        };
+        if current.view.turn.as_ref() != Some(turn)
+            || !(current.running || current.held)
+            || delivery::last_through(db, together::number(db, rig)?, *last)?.is_none()
+        {
+            live.follow_up.remove(rig);
+            return Ok(None);
+        }
+        Ok(Some((turn.clone(), *last)))
+    })?
+    else {
+        return Ok(());
+    };
+    let lane = store.see.lanes.get(rig);
+    if lane.stopping.lock().unwrap().as_ref() == Some(&current.view) {
+        return Ok(());
+    }
+    let mut s = lane::session(&current.binding)?;
+    s.workspace(db, rig)?;
+    let send = Send {
+        rig: rig.to_owned(),
+        client: crate::uuid()?,
+        reply_to: None,
+        source: Source::Wake {
+            request: None,
+            news: None,
+        },
+        mode: Mode::Now,
+        text: String::new(),
+    };
+    let mut checked = current;
+    s.prepare(&send, &mut checked)?;
+    if checked.running {
+        // Parallel calls form a single step. Wait for the final result.
+        let mut busy = false;
+        s.client.pages(
+            &s.budget, "thread/items/list",
+            json!({"threadId":s.binding.thread,"turnId":turn,"sortDirection":"desc","deferOutput":true,"deferImages":true}),
+            |page| {
+                for entry in page["data"].as_array().context("Missing items")? {
+                    let item = &entry["item"];
+                    if item["type"] == "userMessage" { return Ok(false); }
+                    if item["status"] == "inProgress" && item["type"] != "agentMessage" {
+                        busy = true;
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            },
+        )?;
+        if busy {
+            return Ok(());
+        }
+    }
+    let permit = store.see.deciding(|live| {
+        ensure!(
+            live.watch(rig) == rig_rules::Watch::Current
+                && live.follow_up.get(rig) == Some(&(turn, last)),
+            "Follow-up changed"
+        );
+        claim(
+            live,
+            db,
+            send,
+            now_ms()?,
+            |_, _, _| Ok(()),
+            |tx| {
+                let fresh = lane::observed(tx, rig)?.current;
+                ensure!(
+                    fresh.binding == checked.binding && fresh.view == checked.view,
+                    "Turn changed"
+                );
+                Ok(fresh)
+            },
+        )
+    })?;
+    lane::submit_claim(&store.see, db, &mut s, permit)?;
+    store.see.changed();
     Ok(())
 }
 

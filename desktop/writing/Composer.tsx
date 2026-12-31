@@ -327,7 +327,7 @@ export function Composer(
 	const act = (action: Action) => writing.act(conversation.id, action);
 	const turn = conversation.turn;
 	const waiting = writing.queued;
-	const sendLabel = active ? "Send after this reply" : "Send";
+	const sendLabel = active ? "Queue message" : "Send";
 	const hasDraft = !!draft.trim();
 	const steer = active && canSteer && hasDraft;
 	const sendKey = JSON.stringify([conversation.id, work, draft]);
@@ -522,7 +522,7 @@ export function Composer(
 				) : (
 					<>
 						<span className="shortcut">
-							{active ? "After this reply" : "Send"} <kbd>Enter</kbd>
+							{active ? "Queue" : "Send"} <kbd>Enter</kbd>
 						</span>
 						{steer && (
 							<RowAction

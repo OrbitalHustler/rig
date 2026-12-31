@@ -255,7 +255,7 @@ test("Reply settles just its question at acceptance and Remove reopens it in bot
 	await question(win, id).getByRole("button", { name: "Reply" }).click();
 	await expect(field).toBeFocused();
 	await expect(
-		win.getByRole("button", { name: "Send after this reply", exact: true }),
+		win.getByRole("button", { name: "Queue message", exact: true }),
 	).toBeVisible();
 	const sibling = await askPerson(chat, "One more choice?");
 	await expect(
@@ -352,9 +352,7 @@ test("an opposite-window Done prevents a stale Reply and keeps the draft until C
 	await expect(question(other, id)).toHaveCount(0);
 	const words = "Leave this with me.";
 	await field.fill(words);
-	await win
-		.getByRole("button", { name: "Send after this reply", exact: true })
-		.click();
+	await win.getByRole("button", { name: "Queue message", exact: true }).click();
 	const db = fixtureDatabase(d.database);
 	t.after(() => db.close());
 	await expect
@@ -406,15 +404,11 @@ test("a restored reply keeps the question and only a generated preview hides the
 	const restored = w.getByRole("textbox", { name: "Message" });
 	await expect(restored).toHaveValue("After restart");
 
-	await w
-		.getByRole("button", { name: "Send after this reply", exact: true })
-		.click();
+	await w.getByRole("button", { name: "Queue message", exact: true }).click();
 	await expect(w.locator(".remove-queued")).toBeEnabled();
 	await restored.fill("Measure the height too");
 
-	await w
-		.getByRole("button", { name: "Send after this reply", exact: true })
-		.click();
+	await w.getByRole("button", { name: "Queue message", exact: true }).click();
 	await expect(w.locator(".remove-queued")).toHaveCount(2);
 	const db = fixtureDatabase(d.database);
 	t.after(() => db.close());
@@ -944,3 +938,144 @@ test("Enter queues, promotion steers once and keeps a new draft", async (t) => {
 	);
 	await d.close();
 });
+
+function queueAgentNotes(d, notes) {
+	const db = fixtureDatabase(d.database);
+	const { number } = db.prepare("SELECT number FROM conversations").get();
+	const sender = db
+		.prepare(
+			"INSERT INTO conversations(rig,cwd,provider,root,session,account) VALUES(?,'nodes/1','codex','fixture',?,'Local') RETURNING number",
+		)
+		.get(crypto.randomUUID(), crypto.randomUUID()).number;
+	for (const words of notes)
+		db.prepare(
+			"INSERT INTO team_mail(request,sender,recipient,created,why,words) VALUES(?,?,?,?,'Route',?)",
+		).run(crypto.randomUUID(), sender, number, Date.now(), words);
+	db.close();
+	return sender;
+}
+
+for (const stopped of [false, true])
+	test(`Send now delivers one agent mail while ${stopped ? "stopped" : "running"}`, async (t) => {
+		const { win, field, d, daemon, end, later } = await busyConversation(t);
+		const sender = queueAgentNotes(d, ["First note", "Second note"]);
+		if (stopped) {
+			end({ status: "interrupted" });
+			await expect(
+				win.getByText("Reply stopped", { exact: true }),
+			).toBeVisible();
+		}
+		if (!stopped) await later("Keep queued");
+		await field.fill("My draft");
+		const card = win.locator(".letter").filter({ hasText: "Second note" });
+		await expect(card).toBeVisible();
+		await d.shot(`peer-queue-${stopped}`);
+		const send = card.getByRole("button", { name: "Send now" });
+		await expect(send).toBeEnabled();
+		if (stopped) await expect(card).toContainText("Conversation stopped");
+		daemon.start = (p, reply) => {
+			const thread = daemon.threads.get(p.threadId);
+			const turn = assignmentTurn(p.clientUserMessageId, p.input[0].text);
+			turn.status = "inProgress";
+			turn.completedAt = null;
+			thread.status = { type: "active", activeFlags: [] };
+			thread.turns.push(turn);
+			reply({ turn });
+			daemon.changed(thread);
+		};
+		daemon.steer = (_, ok) => ok({});
+		await send.click();
+		const calls = () =>
+			daemon.calls.filter(
+				(c) => c.method === (stopped ? "turn/start" : "turn/steer"),
+			);
+		await expect.poll(() => calls().length).toBe(1);
+		const text = calls()[0].params.input[0].text;
+		assert.ok(text.includes(`From rig:conversation/${sender} ·`));
+		assert.ok(text.includes("Route\nSecond note"));
+		assert.doesNotMatch(text, /First note|Keep queued/);
+		await expect(field).toHaveValue("My draft");
+		await expect(win.locator(".read-delivery .letter-words")).toHaveText(
+			"Second note",
+		);
+		await expect(
+			win
+				.locator(".letter")
+				.filter({ hasText: "First note" })
+				.getByRole("button", { name: "Send now" }),
+		).toBeVisible();
+		if (!stopped)
+			await expect(win.locator(".queued-followups")).toContainText(
+				"Keep queued",
+			);
+		await expect(send).toHaveCount(0);
+		await d.close();
+	});
+
+for (const stop of [true, false])
+	test(`automatic follow-up after ${stop ? "interrupt" : "tool completion"}`, async (t) => {
+		const { d, win, field, daemon, later, end } = await busyConversation(t);
+		const [thread] = daemon.threads.values();
+		const turn = thread.turns[0];
+		const tool = {
+			id: "tool",
+			type: "commandExecution",
+			command: "date",
+			status: "inProgress",
+			commandActions: [],
+			cwd: thread.cwd,
+		};
+		turn.items.push(tool);
+		const event = { threadId: thread.id, turnId: turn.id, item: tool };
+		daemon.notify("item/started", event);
+		const sends = [];
+		daemon.steer = (p, ok) => {
+			sends.push(["steer", p]);
+			ok({});
+		};
+		daemon.start = (p, ok) => {
+			sends.push(["start", p]);
+			const next = assignmentTurn(p.clientUserMessageId, p.input[0].text);
+			thread.turns.push(next);
+			ok({ turn: next });
+			daemon.changed(thread);
+		};
+		await win.evaluate(() => window.pages.pauseWakes(false));
+		const sender = queueAgentNotes(d, ["Check the route"]);
+		await later("Check this first");
+		await expect(win.locator(".letter-words")).toHaveText("Check the route");
+		await field.fill("Still drafting");
+		await d.shot("waiting-for-tool");
+		assert.equal(sends.length, 0);
+		if (stop) end({ status: "interrupted" });
+		else {
+			const parallel = { ...tool, id: "parallel" };
+			turn.items.push(parallel);
+			daemon.notify("item/started", { ...event, item: parallel });
+			tool.status = "completed";
+			daemon.notify("item/completed", event);
+			await expect
+				.poll(() =>
+					daemon.calls.some(
+						(c) =>
+							c.method === "thread/items/list" &&
+							c.params.turnId === turn.id &&
+							c.params.deferOutput,
+					),
+				)
+				.toBe(true);
+			assert.equal(sends.length, 0);
+			parallel.status = "completed";
+			daemon.notify("item/completed", { ...event, item: parallel });
+		}
+		await expect.poll(() => sends.length, { timeout: 3500 }).toBe(1);
+		const [[method, p]] = sends;
+		assert.equal(method, stop ? "start" : "steer");
+		if (!stop) assert.equal(p.expectedTurnId, turn.id);
+		assert.ok(p.input[0].text.includes("Check this first"));
+		assert.ok(p.input[0].text.includes(`From rig:conversation/${sender} ·`));
+		assert.ok(p.input[0].text.includes("Route\nCheck the route"));
+		await expect(field).toHaveValue("Still drafting");
+		await expect(win.locator(".queued-followups")).toHaveCount(0);
+		await d.close();
+	});

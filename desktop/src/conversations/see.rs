@@ -31,6 +31,8 @@ pub(crate) use record::Selection;
 
 #[derive(Default)]
 pub(crate) struct Live {
+    // One opportunity to deliver only mail already waiting at this step.
+    pub(super) follow_up: HashMap<String, (String, i64)>,
     pub(super) context: HashMap<String, (u64, u64)>,
     pub(super) claude: HashMap<String, super::bridge::Session>,
     pub(super) start_failures: std::collections::HashSet<String>,
@@ -164,6 +166,20 @@ impl See {
         f(live.watch(rig))
     }
 
+    pub(crate) fn tool_finished(&self, db: &Connection, rig: &str, turn: &str) -> Result<()> {
+        self.deciding(|live| {
+            let caller = super::together::number(db, rig)?;
+            if super::together::delivery::waiting_turn(db, rig)?.as_deref() == Some(turn)
+                && let Some(last) = super::together::delivery::last_waiting(db, caller)?
+            {
+                live.follow_up
+                    .insert(rig.to_owned(), (turn.to_owned(), last));
+                self.changed();
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn changed(&self) {
         self.changed.send_replace(());
     }
@@ -248,6 +264,12 @@ impl See {
     }
 
     fn receive(&self, db: &mut Connection, target: &Target, update: Update) -> bool {
+        if let Update::ToolFinished(turn) = update {
+            if let Err(e) = self.tool_finished(db, &target.key, &turn) {
+                eprintln!("Cannot check follow-ups: {e}");
+            }
+            return false;
+        }
         if let Update::Book {
             compact,
             window,

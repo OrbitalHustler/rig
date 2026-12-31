@@ -20,6 +20,7 @@ pub(crate) struct Lanes(Mutex<HashMap<String, Arc<Lane>>>);
 pub(crate) struct Lane {
     pub provider: Mutex<()>,
     pub(crate) stream: Mutex<Option<(String, u64)>>,
+    pub watching_tools: std::sync::atomic::AtomicBool,
     pub wake_pending: std::sync::atomic::AtomicBool,
     pub(super) stopping: Mutex<Option<View>>,
 }
@@ -129,7 +130,7 @@ pub(super) fn submit(
         return see.deciding(|live| {
             let bridge = live.claude.get(&rig).context("Claude disconnected")?;
             ensure!(
-                bridge.connected() && bridge.direct.is_none() && !state.running,
+                bridge.connected() && bridge.direct.is_none() && (!state.running || bridge.can_steer),
                 "Wait for Claude to be idle"
             );
             let permit = claim(
@@ -143,7 +144,7 @@ pub(super) fn submit(
             .context("Claim reused")?;
             let r = permit.request;
             live.claude.get_mut(&rig).unwrap().direct = Some(json!({
-                "client":r.client,"text":r.text,"personal":true
+                "client":r.client,"text":r.text,"personal":matches!(r.source, Source::Window | Source::Resume { .. } | Source::Again { .. })
             }));
             Ok(())
         });

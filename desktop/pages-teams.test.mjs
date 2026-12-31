@@ -431,7 +431,7 @@ test("Terminal appears in the chat and obeys Pause wakes alongside personal word
 		.filter({ hasText: "Look at the time range" });
 	await expect(note.locator(".read-by")).toHaveText("Terminal");
 	await expect(note.locator("strong")).toHaveText("Check the trace");
-	await expect(note.locator("button")).toHaveCount(0);
+	await expect(note.getByRole("button")).toHaveText(["Send now"]);
 	await later("My own message");
 	await d.shot("terminal-waiting");
 	const submitted = [];

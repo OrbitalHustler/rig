@@ -212,9 +212,7 @@ impl Saved {
             Source::Wake { news, .. } => {
                 delivery::cards(db, &self.request.client, true, news.as_ref())
             }
-            Source::Window if self.request.mode == Mode::Later => {
-                delivery::cards(db, &self.request.client, false, None)
-            }
+            Source::Window => delivery::cards(db, &self.request.client, false, None),
             Source::Again { parent, .. } => lane::by_id(db, &self.request.rig, *parent)?.cards(db),
             _ => Ok(None),
         }
@@ -252,19 +250,15 @@ fn claim(
         ensure!(saved.request == request, "Conflicting submission");
         return Ok(None);
     }
+    let batch_delivery = matches!(request.source, Source::Wake { .. });
     let mut batch = None;
     // The lane validates user input before connecting. A wake is generated
     // here and can contain several conversations' worth of replies.
     let state = current(&tx)?;
     let mut retry = None;
-    let mut promotion = None;
     match &request.source {
         Source::Window => {
             save(&tx, &request.rig, "")?;
-        }
-        Source::Promote { request: id } => {
-            promotion = Some(id.clone());
-            request.source = Source::Window;
         }
         Source::Again { view, parent } => {
             ensure!(view == &state.view, "Conversation changed");
@@ -285,27 +279,50 @@ fn claim(
                 && state.resume == Some(request.text.as_str()),
             "Cannot resume"
         ),
+        Source::Promote { request: id } => {
+            ensure!(
+                request.mode == Mode::Now && request.reply_to.is_none(),
+                "Invalid promotion"
+            );
+            batch = Some((
+                None,
+                delivery::promote(&tx, &request.rig, id, &request.text)?,
+            ));
+        }
+        Source::Wake { request: None, .. } if request.mode == Mode::Now => {
+            let (turn, last) = live
+                .follow_up
+                .get(&request.rig)
+                .context("No follow-up due")?;
+            ensure!(
+                state.view.turn.as_ref() == Some(turn) && (state.running || state.held),
+                "Turn changed"
+            );
+            batch = Some((None, delivery::follow_up(&tx, &request.rig, *last)?));
+        }
         Source::Wake { request: wait, .. } => {
             ensure!(
                 request.mode == Mode::Later && !state.running && !state.held,
                 "Cannot wake this conversation"
             );
-            let mut selected = delivery::freeze(&tx, &request.rig, wait.as_deref())?;
-            request.text = std::mem::take(&mut selected.text);
-            // A user's deferred input retains its attribution and retry controls.
-            // Clearing the draft belonged to intake, never to this later claim.
-            let id = wait.clone();
-            if selected.from_user {
-                request.source = Source::Window;
-            } else {
-                request.source = Source::Wake {
-                    request: id.clone(),
-                    news: selected.news.take(),
-                };
-            }
-            batch = Some((id, selected));
+            batch = Some((
+                wait.clone(),
+                delivery::freeze(&tx, &request.rig, wait.as_deref())?,
+            ));
         }
         Source::Agent { .. } => bail!("Existing command deliveries cannot be submitted again"),
+    }
+    if let Some((id, selected)) = &mut batch {
+        request.text = std::mem::take(&mut selected.text);
+        // Deferred input retains its attribution. Only intake clears the draft.
+        request.source = if selected.from_user {
+            Source::Window
+        } else {
+            Source::Wake {
+                request: id.clone(),
+                news: selected.news.clone(),
+            }
+        };
     }
     tx.execute(
         "INSERT INTO attempt(client,rig,binding,request,claimed_view,created,retry_of,evidence)
@@ -320,17 +337,6 @@ fn claim(
             retry
         ],
     )?;
-    if let Some(id) = promotion {
-        // Compare the exact queued revision and claim it with the new attempt.
-        // Never clear a later draft or remove the message before dispatch is durable.
-        ensure!(
-            request.mode == Mode::Now && request.reply_to.is_none(),
-            "Invalid promotion"
-        );
-        let changed = tx.execute("UPDATE team_mail SET client=? WHERE id=(SELECT id FROM mail_waiting WHERE request=? AND recipient=? AND personal) AND words=?",
-                params![request.client,id,together::number(&tx,&request.rig)?,request.text])?;
-        ensure!(changed == 1, "Queued message changed or already sent");
-    }
     if request.reply_to.is_some() {
         accept_words(&tx, live, &request, now)?;
     }
@@ -346,6 +352,9 @@ fn claim(
     let expected = screenshots::input(&tx, &request)?;
     let input = screenshots::inline(&expected)?;
     tx.commit()?;
+    if request.mode == Mode::Now && batch_delivery {
+        live.follow_up.remove(&request.rig);
+    }
     live.submissions.insert(request.client.clone(), None);
     Ok(Some(Permit {
         expected,
@@ -467,7 +476,11 @@ pub(crate) fn claim_claude(
         live.submissions.remove(&client?);
     }
     drop(stale);
-    let Some(wake) = delivery::ready(db, rig)? else {
+    let wake = if live.follow_up.contains_key(rig) {
+        None
+    } else if let Some(wake) = delivery::ready(db, rig)? {
+        Some(wake)
+    } else {
         return Ok(None);
     };
     let send = Send {
@@ -475,10 +488,14 @@ pub(crate) fn claim_claude(
         client: crate::uuid()?,
         reply_to: None,
         source: Source::Wake {
-            request: wake.request.clone(),
+            request: wake.as_ref().and_then(|w| w.request.clone()),
             news: None,
         },
-        mode: Mode::Later,
+        mode: if wake.is_some() {
+            Mode::Later
+        } else {
+            Mode::Now
+        },
         text: String::new(),
     };
     let permit = claim(
@@ -488,7 +505,7 @@ pub(crate) fn claim_claude(
         now_ms()?,
         |tx, _, _| {
             ensure!(
-                delivery::ready(tx, rig)?.as_ref() == Some(&wake),
+                wake.is_none() || delivery::ready(tx, rig)? == wake,
                 "Wait changed"
             );
             Ok(())

@@ -109,6 +109,22 @@ pub(crate) fn freeze(tx: &Transaction<'_>, rig: &str, request: Option<&str>) -> 
         reports(tx, caller, wait, true)?
     };
     ensure!(notice.is_some() || !mail.is_empty(), "No wake ready");
+    compose(tx, caller, mail, notice, request)
+}
+
+pub(crate) fn promote(tx: &Transaction<'_>, rig: &str, id: &str, text: &str) -> Result<Batch> {
+    let caller = number(tx, rig)?;
+    let message = mail::waiting(tx, caller, id, text)?;
+    compose(tx, caller, vec![message], None, None)
+}
+
+fn compose(
+    tx: &Transaction<'_>,
+    caller: Id,
+    mail: Vec<mail::Message>,
+    notice: Option<Notice>,
+    request: Option<&str>,
+) -> Result<Batch> {
     let mut batch = Batch {
         news: None,
         text: String::new(),
@@ -182,6 +198,38 @@ pub(crate) fn freeze(tx: &Transaction<'_>, rig: &str, request: Option<&str>) -> 
     Ok(batch)
 }
 
+pub(crate) fn waiting_turn(db: &Connection, rig: &str) -> Result<Option<String>> {
+    let who = number(db, rig)?;
+    if let Some(Turn {
+        id,
+        phase: Phase::Running(_),
+    }) = subject(db, who)?.1.latest().turn
+        && last_waiting(db, who)?.is_some()
+    {
+        return Ok(Some(id.to_string()));
+    }
+    Ok(None)
+}
+
+pub(crate) fn last_waiting(db: &Connection, caller: Id) -> Result<Option<i64>> {
+    last_through(db, caller, i64::MAX)
+}
+
+pub(crate) fn last_through(db: &Connection, caller: Id, through: i64) -> Result<Option<i64>> {
+    Ok(db.query_one(
+        "SELECT max(id) FROM mail_waiting WHERE recipient=? AND id<=? AND (personal OR NOT ?)",
+        params![caller, through, paused(db)?],
+        |row| row.get(0),
+    )?)
+}
+
+pub(crate) fn follow_up(tx: &Transaction<'_>, rig: &str, last: i64) -> Result<Batch> {
+    let caller = number(tx, rig)?;
+    let messages = mail::through(tx, caller, true, last)?;
+    ensure!(!messages.is_empty(), "Queue changed");
+    compose(tx, caller, messages, None, None)
+}
+
 pub(crate) fn paused(db: &Connection) -> Result<bool> {
     Ok(db.query_one("SELECT paused FROM team_control", [], |r| r.get(0))?)
 }
@@ -251,14 +299,16 @@ pub(crate) fn claimed(
     for id in &batch.messages {
         mark.execute([client, id])?;
     }
-    if batch.from_user {
-        return Ok(());
+    // A manual send can select one message without taking any team reports.
+    if let Some(news) = &batch.news {
+        let pilot = number(tx, rig)?;
+        let mut mark = tx.prepare_cached(
+            "UPDATE team_stop SET client=? WHERE pilot=? AND id=? AND NOT seen AND client IS NULL",
+        )?;
+        for id in &news.stops {
+            mark.execute(params![client, pilot, id])?;
+        }
     }
-    // The same writer transaction just gathered every unread, unclaimed report.
-    tx.execute(
-        "UPDATE team_stop SET client=? WHERE pilot=? AND NOT seen AND client IS NULL",
-        params![client, number(tx, rig)?],
-    )?;
     Ok(())
 }
 
@@ -406,7 +456,7 @@ fn check_exits(db: &Connection, live: &Live, at: Time) -> Result<()> {
 // never waits for provider I/O. Work is rechecked after taking the lane.
 pub(crate) fn due(store: &Arc<CoreStore>, db: &mut Connection, at: Time) -> Result<Option<Time>> {
     let mut next: Option<Time> = None;
-    let work = store.see.observing(|live| -> Result<Vec<_>> {
+    let (work, watches) = store.see.observing(|live| -> Result<_> {
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let changed = tx.execute(
             "UPDATE team_wait SET notice=json_object('reason','Deadline'), ready=?1
@@ -416,6 +466,7 @@ pub(crate) fn due(store: &Arc<CoreStore>, db: &mut Connection, at: Time) -> Resu
         next = clocks(&tx, live, at)?;
         check_exits(&tx, live, at)?;
         let mut work = Vec::new();
+        let mut watches = Vec::new();
         {
             let mut q = tx.prepare_cached(
                 "SELECT rig FROM conversations WHERE provider='codex' AND session IS NOT NULL AND number IN (
@@ -425,8 +476,11 @@ pub(crate) fn due(store: &Arc<CoreStore>, db: &mut Connection, at: Time) -> Resu
             )?;
             for row in q.query_map([], |r| r.get::<_, String>(0))? {
                 let rig=row?;
-                if eligible(&tx,live,&rig)?.is_some() {
+                if live.watch(&rig) != Watch::Current { continue; }
+                if live.follow_up.contains_key(&rig) || eligible(&tx,live,&rig)?.is_some() {
                     work.push(rig);
+                } else if let Some(turn) = waiting_turn(&tx,&rig)? {
+                    watches.push((rig,turn));
                 }
             }
             for rig in live.permit.keys() {
@@ -439,13 +493,30 @@ pub(crate) fn due(store: &Arc<CoreStore>, db: &mut Connection, at: Time) -> Resu
         if changed > 0 {
             store.see.changed();
         }
-        Ok(work)
+        Ok((work, watches))
     })?;
-    if !work.is_empty() {
+    if !work.is_empty() || !watches.is_empty() {
         // Unclaimed work can survive a failed preflight without a change of
         // provider status. Check again at the listener's usual repair cadence.
         let repair = at + codex::listener::REPAIR.as_secs();
         next = Some(next.map_or(repair, |t| t.min(repair)));
+    }
+    for (rig, turn) in watches {
+        let lane = store.see.lanes.get(&rig);
+        if lane.watching_tools.swap(true, Ordering::Relaxed) {
+            continue;
+        }
+        let s = store.clone();
+        let watching = lane.clone();
+        std::thread::Builder::new()
+            .name("queued-mail".into())
+            .spawn(move || {
+                if let Err(e) = notice::watch_tools(&s, &rig, &turn) {
+                    eprintln!("Cannot watch queued mail: {e}");
+                }
+                watching.watching_tools.store(false, Ordering::Relaxed);
+            })
+            .inspect_err(|_| lane.watching_tools.store(false, Ordering::Relaxed))?;
     }
     for rig in work {
         let lane = store.see.lanes.get(&rig);
@@ -472,6 +543,12 @@ pub(crate) fn due(store: &Arc<CoreStore>, db: &mut Connection, at: Time) -> Resu
 
 fn run(store: &CoreStore, rig: &str) -> Result<()> {
     let db = &mut store.writer()?.0;
+    if store
+        .see
+        .observing(|live| Ok(live.follow_up.contains_key(rig)))?
+    {
+        notice::follow_up(store, db, rig)?;
+    }
     if let Some(proof) = store.see.observing(|live| goals::proof(db, live, rig))? {
         return notice::lift(store, db, rig, proof);
     }

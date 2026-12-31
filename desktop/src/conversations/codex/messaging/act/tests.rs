@@ -738,3 +738,32 @@ fn promotion_claims_only_the_displayed_waiting_revision_once() -> Result<()> {
     assert_eq!(draft(&db, RIG)?, "new draft");
     Ok(())
 }
+
+#[test]
+fn claude_can_claim_a_follow_up_once_during_work() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Connection::open(dir.path().join("test.db"))?;
+    init(&mut db, &binding())?;
+    let turn = "019abc00-0000-7000-8000-000000000001";
+    db.execute("UPDATE conversations SET provider='claude'", [])?;
+    db.execute(
+        "INSERT INTO see(rig,turn,phase,started) VALUES(?,?,json_object('Running',null),1)",
+        [RIG, turn],
+    )?;
+    let mut live = Live::checked(&[RIG]);
+    accept_words(&db, &live, &send(), 10)?;
+    assert!(claim_claude(&mut db, &mut live, RIG)?.is_none());
+    let last = delivery::last_waiting(&db, together::number(&db, RIG)?)?.unwrap();
+    live.follow_up.insert(RIG.into(), (turn.into(), last));
+    let message = claim_claude(&mut db, &mut live, RIG)?.unwrap();
+    assert_eq!(message["text"], WORDS);
+    assert_eq!(message["personal"], true);
+    acknowledge_claude(
+        &mut db,
+        &mut live,
+        RIG,
+        &json!({"client":message["client"],"ok":true,"turn":turn}),
+    )?;
+    assert!(claim_claude(&mut db, &mut live, RIG)?.is_none());
+    Ok(())
+}

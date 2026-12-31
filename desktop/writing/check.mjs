@@ -18,7 +18,7 @@ export async function writing(visit, proof, width) {
 	const p = await visit("write", width);
 	const field = p.getByRole("textbox");
 	const log = p.locator(".read-log");
-	await expect(button(p, "Send after this reply")).toBeDisabled();
+	await expect(button(p, "Queue message")).toBeDisabled();
 	await expect(button(p, "Send now")).toHaveCount(0);
 	await expect(p.locator(".reply-dots")).toBeVisible();
 	await p.screenshot({ path: join(proof, `write-${width}.png`) });
@@ -69,7 +69,7 @@ export async function writing(visit, proof, width) {
 	await field.fill("Check the ferry");
 	await expect(p.locator(".outgoing")).toHaveCount(0);
 	await expect(p.getByText("Check the tide", { exact: true })).toHaveCount(1);
-	if (width === 760) await button(p, "Send after this reply").click();
+	if (width === 760) await button(p, "Queue message").click();
 	else await field.press("Enter");
 	await expect(p.locator(".outgoing")).toContainText("Queued");
 	await field.fill("Next draft");

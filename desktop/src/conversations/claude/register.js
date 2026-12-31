@@ -27,6 +27,7 @@ async function run($) {
 					receipt: snapshot,
 					permission,
 					sending,
+					canSteer: true,
 				}),
 			});
 			if (response.ok) {
@@ -41,7 +42,7 @@ async function run($) {
 					sending = true;
 					choice = action.choice;
 					void $.prompt
-						.submit({ text: action.text, asUser: action.personal })
+						.submit({ text: action.text, asUser: action.personal, wait: false })
 						.then(
 							(result) => {
 								receipt = {

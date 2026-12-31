@@ -86,8 +86,8 @@ export function Letter({
 	message: m,
 	links,
 	open,
-	waiting = false,
-}: Links & { message: Message | Report; waiting?: boolean }) {
+	waiting,
+}: Links & { message: Message | Report; waiting?: React.ReactNode }) {
 	const from = m.sender && peer(links, m.sender);
 	return (
 		<div
@@ -118,7 +118,7 @@ export function Letter({
 				</strong>
 			)}
 			{m.text && <div className="letter-words">{caption(m.text)}</div>}
-			{waiting && <small>Waits until it has time</small>}
+			{waiting && <div className="letter-queue">{waiting}</div>}
 		</div>
 	);
 }

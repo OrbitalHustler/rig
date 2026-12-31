@@ -131,6 +131,7 @@ pub fn install(root: &Path, p: &Preview, choice: &Choice, cmd: &mut Command) -> 
 }
 
 pub(super) struct Session {
+    pub can_steer: bool,
     pub direct: Option<Value>,
     pub partial: String,
     pub last: Instant,
@@ -180,6 +181,7 @@ impl CoreStore {
         let result = self.see.deciding(|live| {
             let fresh = !live.claude.contains_key(rig);
             let state = live.claude.entry(rig.into()).or_insert_with(|| Session {
+                can_steer: false,
                 direct: None,
                 partial: String::new(),
                 last: Instant::now(),
@@ -194,6 +196,7 @@ impl CoreStore {
                 || state.turn != *turn
                 || state.permission != *permission
                 || !input["receipt"].is_null();
+            state.can_steer = input["canSteer"] == true;
             state.last = Instant::now();
             state.partial = input["partial"].as_str().unwrap_or_default().to_owned();
             if state.turn["id"] != turn["id"] {
@@ -253,10 +256,20 @@ impl CoreStore {
             if idle {
                 state.stop = None;
             }
+            let steer = !idle && state.can_steer && state.stop.is_none();
             if !input["receipt"].is_null() {
                 codex::act::acknowledge_claude(db, live, rig, &input["receipt"])?;
             }
-            if idle && input["sending"] == false && permission.is_null() {
+            if (idle || steer) && input["sending"] == false && permission.is_null() {
+                if steer
+                    && let Some(last) =
+                        together::delivery::last_waiting(db, together::number(db, rig)?)?
+                {
+                    live.follow_up.insert(
+                        rig.into(),
+                        (turn["id"].as_str().context("Missing turn")?.into(), last),
+                    );
+                }
                 let direct = live.claude.get_mut(rig).unwrap().direct.take();
                 let send = match direct {
                     Some(send) => Some(send),

@@ -312,14 +312,33 @@ pub(super) fn receipts(tx: &Transaction<'_>, caller: Id) -> Result<Vec<Value>> {
 
 // A read from a running agent can take its notes, never the person's
 // deferred words. An automatic claim can take only unclaimed messages.
+pub(super) fn waiting(db: &Connection, caller: Id, request: &str, text: &str) -> Result<Message> {
+    messages(
+        db,
+        "id IN (SELECT id FROM mail_waiting WHERE recipient=? AND request=?) AND words=?",
+        params![caller, request, text],
+    )?
+    .pop()
+    .context("Queued message changed or already sent")
+}
+
 pub(super) fn unread(tx: &Transaction<'_>, caller: Id, automatic: bool) -> Result<Vec<Message>> {
+    through(tx, caller, automatic, i64::MAX)
+}
+
+pub(super) fn through(
+    tx: &Transaction<'_>,
+    caller: Id,
+    automatic: bool,
+    last: i64,
+) -> Result<Vec<Message>> {
     let mut rows = messages(
         tx,
-        "recipient=?1 AND
+        "recipient=?1 AND id<=?4 AND
         CASE WHEN ?2 THEN id IN (SELECT id FROM mail_waiting WHERE recipient=?1 AND (personal OR NOT ?3))
              ELSE NOT seen AND NOT closed AND NOT personal AND delivery!='removed' END
          ORDER BY NOT personal,id LIMIT 64",
-        params![caller, automatic, delivery::paused(tx)?],
+        params![caller, automatic, delivery::paused(tx)?,last],
     )?;
     let mut bytes = 0;
     let take = rows

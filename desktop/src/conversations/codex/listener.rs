@@ -55,6 +55,7 @@ pub(crate) struct Reading {
 }
 
 pub(crate) enum Update {
+    ToolFinished(String),
     Book {
         compact: bool,
         window: Option<u64>,
@@ -75,7 +76,7 @@ impl Update {
     pub fn watch(&self, previous: Watch) -> Watch {
         match self {
             Self::Read(_) => Watch::Current,
-            Self::Book { .. } => previous,
+            Self::ToolFinished(_) | Self::Book { .. } => previous,
             _ if matches!(previous, Watch::NotWatching { .. }) => previous,
             Self::Checking | Self::Input { .. } | Self::GoalChanged { .. } => Watch::CatchingUp,
             Self::Lost => Watch::NotWatching { since: now() },
@@ -341,6 +342,11 @@ impl Session {
         };
         if let Some(method) = msg["method"].as_str() {
             let params = &msg["params"];
+            if let Some(turn) = finished_tool(&msg)
+                && let Some(target) = params["threadId"].as_str().and_then(|id| threads.get(id))
+            {
+                emit(target, Update::ToolFinished(turn.to_owned()));
+            }
             let compact = method == "item/started" && params["item"]["type"] == "contextCompaction";
             let window = params["tokenUsage"]["modelContextWindow"].as_u64();
             if (compact
@@ -498,7 +504,30 @@ fn verify(root: &str, target: &Target, metadata: &Value) -> Result<()> {
     verify_history(root, id, metadata)
 }
 
-async fn receive(client: &mut Client) -> Result<Value> {
+pub(crate) fn finished_tool(msg: &Value) -> Option<&str> {
+    let p = &msg["params"];
+    if msg["method"] == "item/completed"
+        && matches!(
+            p["item"]["type"].as_str(),
+            Some(
+                "commandExecution"
+                    | "fileChange"
+                    | "mcpToolCall"
+                    | "dynamicToolCall"
+                    | "collabAgentToolCall"
+                    | "webSearch"
+                    | "imageView"
+                    | "imageGeneration"
+            )
+        )
+    {
+        p["turnId"].as_str()
+    } else {
+        None
+    }
+}
+
+pub(crate) async fn receive(client: &mut Client) -> Result<Value> {
     while let Some(frame) = client.socket.next().await {
         match frame? {
             Message::Text(text) => {

@@ -338,7 +338,30 @@ pub(crate) fn observe(
             params![activity, target.key],
         )?;
     }
+    // Only a live transition can restart a stopped conversation. Later arrivals
+    // and repeated observations of a stopped turn never grant permission.
+    let interrupted = match (previous.turn, reading.snapshot.turn) {
+        (
+            Some(Turn {
+                id,
+                phase: rig_rules::Phase::Running(_),
+            }),
+            Some(Turn {
+                id: next,
+                phase: rig_rules::Phase::Interrupted(_),
+            }),
+        ) if id == next && target.previous.get().is_some() => {
+            together::delivery::last_waiting(&tx, number)?.map(|last| (id.to_string(), last))
+        }
+        _ => None,
+    };
     tx.commit()?;
+    if previous.turn != reading.snapshot.turn {
+        live.follow_up.remove(&target.key);
+    }
+    if let Some(boundary) = interrupted {
+        live.follow_up.insert(target.key.clone(), boundary);
+    }
     // An ordinary repair read of the same idle chat keeps its start time.
     record.rows.watch = rig_rules::Watch::Current;
     if record.rows.delivery_block(false).is_none() {

@@ -12,7 +12,11 @@ import {
 	DeliveryStatus,
 } from "./Composer";
 import type { Attempt, Writing } from "./contract";
-import type { DeliveryState, Outgoing as Submission } from "./generated";
+import type {
+	DeliveryState,
+	Message,
+	Outgoing as Submission,
+} from "./generated";
 import { Delivered, Letter } from "./Mail";
 import { replyFocus, writing } from "./session";
 import "./panel.css";
@@ -54,7 +58,7 @@ export function useWriting(id: string, name: string, connected: boolean) {
 		change: s?.change,
 		queued:
 			(s?.attempts.filter((a) => a.state === "queued").length ?? 0) +
-			(s?.messages?.filter((m) => m.sender === null).length ?? 0),
+			(s?.messages?.length ?? 0),
 		work: s?.work ?? null,
 		requests: editor.requests.map((r) =>
 			r.kind === "terminal"
@@ -93,6 +97,37 @@ export function useWriting(id: string, name: string, connected: boolean) {
 }
 type Panel = NonNullable<ReturnType<typeof useWriting>>;
 
+function SendNow({
+	editor,
+	message,
+}: {
+	editor: Panel["editor"];
+	message: Message;
+}) {
+	const snapshot = editor.snapshot;
+	if (!snapshot?.canSteer) return null;
+	return (
+		<RowAction
+			className="edit-queued"
+			disabled={
+				!editor.ready ||
+				!!editor.revision ||
+				!snapshot.current ||
+				snapshot.work?.kind === "stopping"
+			}
+			onClick={() =>
+				editor.act({
+					kind: "promote",
+					request: message.requestId,
+					text: message.text,
+				})
+			}
+		>
+			Send now
+		</RowAction>
+	);
+}
+
 export function WriteBox({
 	panel,
 	toolbar,
@@ -115,25 +150,7 @@ export function WriteBox({
 								Queued in Rig
 							</small>
 							<div className="waiting-actions">
-								{editor.snapshot?.canSteer && (
-									<RowAction
-										className="edit-queued"
-										disabled={
-											!editor.ready ||
-											!!editor.revision ||
-											!editor.snapshot.current
-										}
-										onClick={() =>
-											editor.act({
-												kind: "promote",
-												request: m.requestId,
-												text: m.text,
-											})
-										}
-									>
-										Send now
-									</RowAction>
-								)}
+								<SendNow editor={editor} message={m} />
 								<button
 									type="button"
 									className="edit-queued"
@@ -293,7 +310,16 @@ export function Outgoing({
 						message={m}
 						links={links}
 						open={open}
-						waiting
+						waiting={
+							<>
+								<small>
+									{editor.snapshot?.work?.kind === "stopped"
+										? "Queued · Conversation stopped"
+										: "Queued in Rig"}
+								</small>
+								<SendNow editor={editor} message={m} />
+							</>
+						}
 					/>
 				) : null,
 			)}

@@ -636,3 +636,31 @@ fn transfers_join_the_exact_read_on_both_sides_and_ignore_pending_mail() -> Resu
     assert!(find("mail:again")["item"].is_null());
     Ok(())
 }
+
+#[test]
+fn a_step_claim_leaves_later_mail_and_team_reports_alone() -> Result<()> {
+    let mut db = fixture()?;
+    apply(&mut db, &send("note", "b", "a", "Route"))?;
+    db.execute("UPDATE conversations SET pilot=1 WHERE number=3", [])?;
+    human(&db, "first", "Earlier")?;
+    let last = delivery::last_waiting(&db, 1)?.unwrap();
+    human(&db, "second", "Later")?;
+    let tx = db.transaction()?;
+    record(&tx, 3, TurnId::parse_str(TURN)?, "Finished", 3)?;
+    let batch = delivery::follow_up(&tx, "a", last)?;
+    assert!(batch.text.contains("From rig:conversation/2"));
+    assert!(batch.text.contains("Earlier"));
+    assert!(!batch.text.contains("Later"));
+    assert!(!batch.text.contains("Finished"));
+    tx.execute(
+        "INSERT INTO attempt(client,rig,binding,request,claimed_view,created,evidence)
+        VALUES('step','a','{}','{}','{}',4,'pending')",
+        [],
+    )?;
+    delivery::claimed(&batch, &tx, "a", None, "step")?;
+    assert!(delivery::follow_up(&tx, "a", last).is_err());
+    let next = delivery::freeze(&tx, "a", None)?;
+    assert!(next.text.contains("Later"));
+    assert!(next.text.contains("Finished"));
+    Ok(())
+}
