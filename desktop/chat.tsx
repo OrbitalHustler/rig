@@ -6,11 +6,12 @@ import { Completion } from "./dashboard/Completion";
 import {
 	type Navigate,
 	openMode,
+	type PendingWait,
 	type Conversation as Row,
 } from "./dashboard/contract";
 import type { See } from "./dashboard/see";
-import { quiet } from "./dashboard/TeamCard";
-import { useSeconds } from "./date";
+import { quiet, WaitingFor } from "./dashboard/TeamCard";
+import { clock, date, full, group, useSeconds } from "./date";
 import { FolderChips } from "./folders";
 import { Handover } from "./handover";
 import { Icon } from "./icon";
@@ -18,6 +19,7 @@ import { Marks } from "./marks";
 import { Models } from "./nodes/Models";
 import { Titles } from "./nodes/Titles";
 import { LinkContext } from "./Previews";
+import { RowAction } from "./RowAction";
 import { WorkNodes } from "./work-links";
 import type { Conversation, Workspace } from "./workspace";
 import "./chat.css";
@@ -235,6 +237,7 @@ function BoundChat({
 		[id],
 	);
 	const now = useSeconds();
+	const pendingWait = see.snapshot?.waits?.[badge.id];
 	const silence = see.available && quiet(badge, now);
 	const header = (
 		<>
@@ -434,6 +437,27 @@ function BoundChat({
 						}}
 					/>
 				</LinkContext.Provider>
+				{pendingWait && (
+					<WakeIndicator
+						key={pendingWait.request}
+						wait={pendingWait}
+						hasTargets={badge.watches.length > 0}
+						paused={!!see.snapshot?.wakesPaused}
+						disabled={
+							!see.available ||
+							!writer.editor.ready ||
+							!writer.editor.snapshot?.current
+						}
+						wake={() =>
+							writer.editor.act({
+								kind: "wakeNow",
+								request: pendingWait.request,
+							})
+						}
+					>
+						<WaitingFor row={badge} links={peers} open={follow} />
+					</WakeIndicator>
+				)}
 				<WriteBox
 					toolbar={
 						writer.editor.snapshot || row.provider === "codex" ? (
@@ -492,4 +516,79 @@ function BoundChat({
 			</div>
 		</section>
 	);
+}
+
+function WakeIndicator({
+	wait,
+	hasTargets,
+	paused,
+	disabled,
+	wake,
+	children,
+}: {
+	wait: PendingWait;
+	hasTargets: boolean;
+	paused: boolean;
+	disabled: boolean;
+	wake: () => void;
+	children: React.ReactNode;
+}) {
+	const { deadline, ready, claimed } = wait;
+	const [now, tick] = useState(() => Math.floor(Date.now() / 1000));
+	useEffect(() => {
+		if (deadline === null || ready || claimed) return;
+		const timer = window.setInterval(
+			() => tick(Math.floor(Date.now() / 1000)),
+			1000,
+		);
+		return () => clearInterval(timer);
+	}, [deadline, ready, claimed]);
+	const due = ready || (deadline !== null && now >= deadline);
+	const when = deadline === null ? null : new Date(deadline * 1000);
+	return (
+		<div className="chat-wake">
+			<Icon name="clock" />
+			<div className="wake-info">
+				{paused && !claimed && <span>Wakes paused</span>}
+				{claimed ? (
+					"Wake sent"
+				) : due ? (
+					"Wake pending"
+				) : (
+					<>
+						{when && deadline !== null && Number.isFinite(when.getTime()) && (
+							<time dateTime={when.toISOString()} title={full.format(when)}>
+								{paused
+									? "Scheduled for"
+									: `Wakes ${hasTargets ? "within" : "in"} ${remaining(deadline - now)} ·`}{" "}
+								{group(when) !== "Today" && `${date.format(when)} `}
+								{clock(deadline)}
+							</time>
+						)}
+						{children}
+					</>
+				)}
+			</div>
+			{!claimed && !due && (
+				<RowAction
+					disabled={paused || disabled}
+					title={
+						paused
+							? "Resume automatic wakes in Conversations first"
+							: "End this wait and let the agent continue"
+					}
+					onClick={wake}
+				>
+					Wake now
+				</RowAction>
+			)}
+		</div>
+	);
+}
+function remaining(seconds: number) {
+	if (seconds < 60) return `${seconds} sec`;
+	const minutes = Math.round(seconds / 60);
+	if (minutes < 60) return `${minutes} min`;
+	const hours = Math.floor(minutes / 60);
+	return `${hours} hr${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
 }

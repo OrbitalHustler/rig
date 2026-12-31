@@ -52,6 +52,9 @@ pub enum ActRequest {
         text: String,
         client: String,
     },
+    WakeNow {
+        request: String,
+    },
     Unsend {
         request: String,
     },
@@ -552,6 +555,9 @@ impl ActRequest {
                     db,
                     send(client, text, Mode::Now, Source::Promote { request }),
                 )?;
+            }
+            Self::WakeNow { request } => {
+                see.observing(|_| delivery::wake_now(db, rig, &request))?;
             }
             Self::Unsend { request } => mail::remove(db, rig, &request)?,
             Self::Receive { request, done } => {

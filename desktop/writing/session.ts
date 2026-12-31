@@ -344,7 +344,7 @@ export class Writer {
 		action:
 			| Action
 			| { kind: "promote"; request: string; text: string }
-			| { kind: "unsend"; request: string },
+			| { kind: "wakeNow" | "unsend"; request: string },
 		shown?: string,
 	) {
 		if (frozen) return;
@@ -414,6 +414,7 @@ export class Writer {
 					client: crypto.randomUUID(),
 				};
 				break;
+			case "wakeNow":
 			case "unsend":
 			case "answer":
 				request = action;

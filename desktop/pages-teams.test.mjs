@@ -899,3 +899,80 @@ test("journal links survive restart and deletion of the source node", async (t) 
 	);
 	await d.close();
 });
+
+for (const kind of ["timer", "conversation", "both"])
+	test(`Chat shows the wake condition and Wake now ends only that wait: ${kind}`, async (t) => {
+		const { d, win, daemon, end, field } = await busyConversation(t);
+		const [actor] = daemon.threads.values();
+		if (kind !== "timer") {
+			await seedChat(win, "codex");
+			const worker = [...daemon.threads.values()][1];
+			worker.turns = [
+				{
+					...assignmentTurn(crypto.randomUUID(), "Checking"),
+					status: "inProgress",
+					completedAt: null,
+				},
+			];
+			worker.status = { type: "active", activeFlags: [] };
+			daemon.changed(worker);
+		}
+		await win.evaluate(() => window.pages.pauseWakes(false));
+		const request = crypto.randomUUID();
+		const { stdout } = await promisify(execFile)(
+			resolve("target/debug/rig"),
+			[
+				"conversation",
+				"wait",
+				...(kind === "timer" ? [] : ["2"]),
+				...(kind === "conversation" ? [] : ["--in", "6m"]),
+				"--request-id",
+				request,
+				"--profile",
+				d.profile,
+			],
+			{
+				cwd: actor.cwd,
+				env: {
+					HOME: d.home,
+					CODEX_SESSION_ID: actor.id,
+					CODEX_THREAD_ID: actor.id,
+				},
+				timeout: 5000,
+			},
+		);
+		const answer = JSON.parse(stdout);
+		assert.equal(answer.waiting, true);
+		await field.fill("Keep my draft");
+		end({ completedAt: Math.floor(Date.now() / 1000) });
+		const wake = win.getByRole("button", { name: "Wake now" });
+		await expect(wake).toBeEnabled();
+		const timer = win.locator(".chat-wake time");
+		if (kind !== "timer")
+			await expect(win.locator(".chat-wake .wait-links")).toContainText("#2");
+		if (kind === "conversation") await expect(timer).toHaveCount(0);
+		else {
+			await expect(timer).toHaveAttribute(
+				"datetime",
+				new Date(answer.deadline * 1000).toISOString(),
+			);
+			await expect(timer).toContainText("6 min");
+		}
+		await d.shot(`chat-wake-${kind}`);
+		await win.evaluate(() => window.pages.pauseWakes(true));
+		await expect(wake).toBeDisabled();
+		await expect(win.locator(".chat-wake")).toContainText("Wakes paused");
+		await win.evaluate(() => window.pages.pauseWakes(false));
+		const sent = [];
+		daemon.add = (p, reply) => {
+			sent.push(p.input[0].text);
+			reply({ queuedSubmission: { ...p, id: "manual" } });
+		};
+		await wake.click();
+		await expect.poll(() => sent.length).toBe(1);
+		assert.ok(sent[0].includes(`Rig wake · ${request}`));
+		assert.ok(sent[0].includes("Manual wake"));
+		await expect(wake).toHaveCount(0);
+		await expect(field).toHaveValue("Keep my draft");
+		await d.close();
+	});

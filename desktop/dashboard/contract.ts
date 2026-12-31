@@ -67,7 +67,14 @@ export type ReaderStatus = {
 	incomplete?: string[];
 	lines: Record<string, Handover>;
 };
+export type PendingWait = {
+	request: string;
+	deadline: number | null;
+	ready: boolean;
+	claimed: boolean;
+};
 export type DashboardSnapshot = Dashboard & {
+	waits?: Record<string, PendingWait>;
 	workspaces?: import("../folders").Folder[];
 	pilotChanges?: PilotChange[];
 	messages?: Message[];

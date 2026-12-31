@@ -8,6 +8,45 @@
 .session-open[aria-expanded="true"] {
 	background: #769cff1c;
 }
+.chat-wake {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: calc(100% - 24px);
+	max-width: 836px;
+	margin: 6px auto;
+	padding: 6px 10px;
+	color: var(--ink);
+	background: var(--raised);
+	border-radius: 9px;
+	font-size: 13px;
+	line-height: 20px;
+}
+.chat-wake > svg {
+	width: 16px;
+	height: 16px;
+	flex: none;
+	fill: none;
+	stroke: var(--accent);
+	stroke-width: 1.7;
+	stroke-linecap: round;
+}
+.wake-info {
+	flex: 1;
+	min-width: 0;
+}
+.wake-info time {
+	font-variant-numeric: tabular-nums;
+}
+.wake-info > span {
+	display: block;
+	color: #edbe78;
+}
+.chat-wake > button {
+	color: var(--accent);
+	padding: 4px;
+	white-space: nowrap;
+}
 .chat {
 	position: absolute;
 	inset: 0 0 0 auto;
@@ -334,4 +373,11 @@
 			transform: translateX(-6px);
 		}
 	}
+}
+.chat-wake .wait-links a {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	color: var(--ink);
+	overflow-wrap: anywhere;
 }

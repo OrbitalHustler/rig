@@ -230,6 +230,27 @@ pub(crate) fn follow_up(tx: &Transaction<'_>, rig: &str, last: i64) -> Result<Ba
     compose(tx, caller, messages, None, None)
 }
 
+// Complete the displayed wait through normal notice delivery. A concurrent
+// result, replacement, or deadline always keeps its original reason.
+pub(crate) fn wake_now(db: &mut Connection, rig: &str, request: &str) -> Result<()> {
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let caller = number(&tx, rig)?;
+    let (_, rows) = subject(&tx, caller)?;
+    ensure!(!paused(&tx)?, "Automatic wakes are paused.");
+    ensure!(
+        sleeping(&tx, caller, &rows)?,
+        "This conversation is no longer waiting."
+    );
+    let at = now();
+    tx.execute(
+        "UPDATE team_wait SET notice=json_object('reason',CASE WHEN deadline<=?1 THEN 'Deadline' ELSE 'Manual wake' END),ready=?1
+         WHERE caller=?2 AND request=?3 AND notice IS NULL AND client IS NULL AND NOT withdrawn",
+        params![at,caller,request],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 pub(crate) fn paused(db: &Connection) -> Result<bool> {
     Ok(db.query_one("SELECT paused FROM team_control", [], |r| r.get(0))?)
 }

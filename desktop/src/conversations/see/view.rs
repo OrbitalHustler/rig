@@ -34,6 +34,8 @@ struct View {
     workspaces: Vec<Value>,
     reader: Value,
     wakes_paused: bool,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    waits: HashMap<String, Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pilot_changes: Vec<together::team::Change>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -233,6 +235,17 @@ pub(super) fn dashboard(
         let mut indices = places.unwrap_or_default();
         indices.sort_unstable();
         let waiting_for = if together::sleeping(tx, number, rows)? {
+            let wait = tx.prepare_cached(
+                "SELECT request,deadline,notice IS NOT NULL,client IS NOT NULL FROM team_wait WHERE caller=?",
+            )?.query_one([number], |r| {
+                Ok(serde_json::json!({
+                    "request": r.get::<_, String>(0)?,
+                    "deadline": r.get::<_, Option<Time>>(1)?,
+                    "ready": r.get::<_, bool>(2)?,
+                    "claimed": r.get::<_, bool>(3)?,
+                }))
+            })?;
+            view.waits.insert(id.clone(), wait);
             let mut stmt = tx.prepare_cached(
                 "SELECT subject FROM team_target WHERE caller=? ORDER BY subject",
             )?;

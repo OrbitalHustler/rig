@@ -682,3 +682,29 @@ fn two_stops_join_an_unrelated_wait_without_taking_later_reports() -> Result<()>
 
 mod lives;
 mod messages;
+
+#[test]
+fn waking_early_respects_replacements_and_the_first_result() -> Result<()> {
+    let mut db = fixture()?;
+    apply(&mut db, &wait("first", "a", &[]))?;
+    apply(&mut db, &wait("second", "a", &[]))?;
+    db.execute("UPDATE team_wait SET deadline=unixepoch()+600", [])?;
+    assert!(delivery::wake_now(&mut db, "a", "second").is_err());
+    db.execute(
+        "UPDATE see SET phase=json_object('Completed',12) WHERE rig='a'",
+        [],
+    )?;
+    delivery::wake_now(&mut db, "a", "first")?;
+    assert!(delivery::ready(&db, "a")?.is_none());
+    db.execute(
+        "UPDATE team_wait SET notice=json_object('reason','New message')",
+        [],
+    )?;
+    delivery::wake_now(&mut db, "a", "second")?;
+    let tx = db.transaction()?;
+    assert_eq!(
+        wait_results(&tx, 1, now())?.unwrap().reason.as_deref(),
+        Some("New message")
+    );
+    Ok(())
+}
